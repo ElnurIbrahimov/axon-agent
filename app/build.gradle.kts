@@ -498,6 +498,9 @@ dependencies {
 
     // tests
     testImplementation(libs.junit)
+    // runTest, advanceTimeBy, StandardTestDispatcher (10 JVM test files): declared rather than
+    // taken from whichever test library happens to pull it in, on the same version as the core.
+    testImplementation(libs.kotlinx.coroutines.test)
     // Audit 2026-10-18 P2.4.2 - Android runtime for Room DAO tests on the JVM.
     testImplementation(libs.robolectric)
     testImplementation(libs.koin.test)
