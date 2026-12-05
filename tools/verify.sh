@@ -272,7 +272,9 @@ stage_guards() {
     node tools/check-android-regex.mjs --self-test
     node tools/check-android-regex.mjs
     # audit-2026-10-25 1.5 - mutating tools must declare an effect contract; the backlog may
-    # only shrink (see docs/references/effect-coverage-ledger.json).
+    # only shrink, and an accounted tool that loses its contract fails (see
+    # docs/references/effect-coverage-ledger.json). The self-test proves the matcher first.
+    node tools/check-effect-coverage.mjs --self-test
     node tools/check-effect-coverage.mjs --check docs/references/effect-coverage-ledger.json
     node web-ui/scripts/check-mutation-errors.mjs
     if command -v pnpm >/dev/null 2>&1 && [ -d web-ui/node_modules ]; then
