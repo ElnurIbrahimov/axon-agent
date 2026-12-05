@@ -69,6 +69,69 @@ android {
     }
 }
 
+/**
+ * Writes one third-party notice into a generated assets folder, as licenses/<assetName>: a short
+ * header naming what it covers, the upstream LICENSE byte for byte, then any upstream NOTICE file
+ * (Apache-2.0 section 4(d)). Read from the pinned submodule at build time, so the text can never
+ * drift from the code it covers; a missing LICENSE (submodule not checked out) fails the build
+ * rather than shipping an APK without it.
+ */
+abstract class SubmoduleNoticeTask : DefaultTask() {
+    @get:InputFile
+    @get:PathSensitive(PathSensitivity.NONE)
+    abstract val licenseFile: RegularFileProperty
+
+    @get:InputFiles
+    @get:PathSensitive(PathSensitivity.NONE)
+    abstract val noticeFiles: ConfigurableFileCollection
+
+    @get:Input
+    abstract val header: Property<String>
+
+    @get:Input
+    abstract val assetName: Property<String>
+
+    @get:OutputDirectory
+    abstract val outputDir: DirectoryProperty
+
+    @TaskAction
+    fun write() {
+        val licenses = outputDir.get().dir("licenses").asFile
+        licenses.deleteRecursively()
+        licenses.mkdirs()
+        val text = java.io.ByteArrayOutputStream()
+        text.write("${header.get()}\n\n".toByteArray(Charsets.UTF_8))
+        text.write(licenseFile.get().asFile.readBytes())
+        noticeFiles.files.filter { it.isFile }.forEach { notice ->
+            text.write("\n\n---- ${notice.name} ----\n\n".toByteArray(Charsets.UTF_8))
+            text.write(notice.readBytes())
+        }
+        licenses.resolve(assetName.get()).writeBytes(text.toByteArray())
+    }
+}
+
+// llama.cpp's own licence ships in the APK next to the app's other notices (assets/licenses/),
+// merged in from this library's assets. The code it vendors has separate notices in
+// app/src/main/assets/licenses/.
+androidComponents {
+    onVariants { variant ->
+        val notice = tasks.register<SubmoduleNoticeTask>(
+            "generate${variant.name.replaceFirstChar { it.uppercaseChar() }}ThirdPartyNotice",
+        ) {
+            licenseFile.set(layout.projectDirectory.file("native/llama.cpp/LICENSE"))
+            assetName.set("llama.cpp-MIT.txt")
+            header.set(
+                "llama.cpp and ggml (https://github.com/ggml-org/llama.cpp), compiled into this " +
+                    "app's native libraries from the llama-cpp/native/llama.cpp submodule. " +
+                    "Licence: MIT. The text below is that submodule's LICENSE, copied at build " +
+                    "time. The nlohmann/json and cpp-httplib code llama.cpp vendors has its own " +
+                    "notices: nlohmann-json-MIT.txt and cpp-httplib-MIT.txt.",
+            )
+        }
+        variant.sources.assets?.addGeneratedSourceDirectory(notice, SubmoduleNoticeTask::outputDir)
+    }
+}
+
 dependencies {
     implementation(project(":ai"))
     implementation(project(":local-llm"))

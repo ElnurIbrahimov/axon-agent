@@ -11,6 +11,68 @@ android {
     }
 }
 
+/**
+ * Writes one third-party notice into a generated assets folder, as licenses/<assetName>: a short
+ * header naming what it covers, the upstream LICENSE byte for byte, then any upstream NOTICE file
+ * (Apache-2.0 section 4(d)). Read from the pinned submodule at build time, so the text can never
+ * drift from the code it covers; a missing LICENSE (submodule not checked out) fails the build
+ * rather than shipping an APK without it.
+ */
+abstract class SubmoduleNoticeTask : DefaultTask() {
+    @get:InputFile
+    @get:PathSensitive(PathSensitivity.NONE)
+    abstract val licenseFile: RegularFileProperty
+
+    @get:InputFiles
+    @get:PathSensitive(PathSensitivity.NONE)
+    abstract val noticeFiles: ConfigurableFileCollection
+
+    @get:Input
+    abstract val header: Property<String>
+
+    @get:Input
+    abstract val assetName: Property<String>
+
+    @get:OutputDirectory
+    abstract val outputDir: DirectoryProperty
+
+    @TaskAction
+    fun write() {
+        val licenses = outputDir.get().dir("licenses").asFile
+        licenses.deleteRecursively()
+        licenses.mkdirs()
+        val text = java.io.ByteArrayOutputStream()
+        text.write("${header.get()}\n\n".toByteArray(Charsets.UTF_8))
+        text.write(licenseFile.get().asFile.readBytes())
+        noticeFiles.files.filter { it.isFile }.forEach { notice ->
+            text.write("\n\n---- ${notice.name} ----\n\n".toByteArray(Charsets.UTF_8))
+            text.write(notice.readBytes())
+        }
+        licenses.resolve(assetName.get()).writeBytes(text.toByteArray())
+    }
+}
+
+// Material Color Utilities' licence (and NOTICE, if upstream has one) ships in the APK next to the
+// app's other notices (assets/licenses/), merged in from this library's assets.
+androidComponents {
+    onVariants { variant ->
+        val notice = tasks.register<SubmoduleNoticeTask>(
+            "generate${variant.name.replaceFirstChar { it.uppercaseChar() }}ThirdPartyNotice",
+        ) {
+            licenseFile.set(layout.projectDirectory.file("material-color-utilities/LICENSE"))
+            noticeFiles.from(layout.projectDirectory.file("material-color-utilities/NOTICE"))
+            assetName.set("material-color-utilities-Apache-2.0.txt")
+            header.set(
+                "Material Color Utilities (https://github.com/material-foundation/" +
+                    "material-color-utilities), whose Kotlin sources are compiled into this app " +
+                    "from the material3/material-color-utilities submodule. Licence: Apache-2.0. " +
+                    "The text below is that submodule's LICENSE, copied at build time.",
+            )
+        }
+        variant.sources.assets?.addGeneratedSourceDirectory(notice, SubmoduleNoticeTask::outputDir)
+    }
+}
+
 dependencies {
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.material3)
