@@ -34,6 +34,17 @@ android {
                     // CPU_ARM_ARCH are mutually exclusive by ggml's own CMake check.
                     "-DGGML_CPU_ALL_VARIANTS=ON",
                     "-DGGML_BACKEND_DL=ON",
+                    // Never tune for the build machine: the variants above are the only CPU
+                    // selection. Spelled out rather than left to ggml's default, so the APK
+                    // cannot depend on the machine that built it.
+                    "-DGGML_NATIVE=OFF",
+                    // Optimised in every variant. AGP configures debuggable variants with
+                    // CMAKE_BUILD_TYPE=Debug (unoptimised), which left llama.cpp's kernels
+                    // slow in debug APKs and in the instrumented tests. These arguments come
+                    // after AGP's own on the CMake command line, so this one wins. Release
+                    // variants already build RelWithDebInfo, so for them nothing changes, and
+                    // debug builds still carry debug info. See docs/references/native-deps.md.
+                    "-DCMAKE_BUILD_TYPE=RelWithDebInfo",
                 )
             }
         }
