@@ -257,8 +257,12 @@ android {
         // otherwise redden a green tree with zero code change. A periodic currency wave
         // bumps these deliberately (litertlm-style holds documented inline).
         informational.add("GradleDependency")
-        informational.add("NewerVersionAvailable")
         informational.add("AndroidGradlePluginVersion")
+        // NewerVersionAvailable is off by default for a reason: it asks the remote repositories
+        // about every dependency on every lint run (slow, and hangs on a stalled connection).
+        // Giving it a severity switched it ON. GradleDependency above keeps the offline currency
+        // hints, so the intent of this block holds without the network round-trips.
+        disable.add("NewerVersionAvailable")
     }
     tasks.withType<KotlinCompile>().configureEach {
         compilerOptions.optIn.add("androidx.compose.material3.ExperimentalMaterial3Api")
