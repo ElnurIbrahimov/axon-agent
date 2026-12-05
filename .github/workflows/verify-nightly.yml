@@ -158,7 +158,8 @@ jobs:
 
   # Audit 2026-10-18 P0.7.6 - the instrumented reconciler/migration suite was compile-only
   # in the gate and its runner script could not even parse --allow-no-device. Run the real
-  # on-device sweep nightly on an emulator; red here means a migration/reconciler regression.
+  # on-device sweep nightly on an emulator; red here means a migration/reconciler regression,
+  # or a llama.cpp native library that no longer loads (the :llama-cpp androidTests).
   instrumented:
     name: Instrumented reconciler + migration sweep (emulator)
     runs-on: ubuntu-latest
@@ -217,7 +218,7 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
 
-      - name: Run instrumented suite (reconciler, migrations, backup, cron recovery)
+      - name: Run instrumented suites (reconciler, migrations, backup, cron recovery, llama.cpp)
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 35
@@ -227,7 +228,17 @@ jobs:
           # -no-metrics: the emulator warns that its metrics question will become a blocking
           # prompt in a future release; answering it here keeps a headless boot unattended.
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot -no-metrics
-          script: bash tools/verify-instrumented.sh --extended
+          # The action runs every script line as its own `sh -c` and stops at the first one
+          # that fails, so both suites share one line: the :llama-cpp androidTests still run
+          # when the reconciler sweep is red, and the step fails if either one failed.
+          # LlamaCppNativeSmokeTest asserts the native library loads and reports its CPU
+          # features; the model tests skip without /data/local/tmp/llamacpp-test.gguf, so only
+          # their fixture-free error paths run here.
+          script: >-
+            st=0;
+            bash tools/verify-instrumented.sh --extended || st=1;
+            ./gradlew :llama-cpp:connectedDebugAndroidTest --console=plain || st=1;
+            exit $st
 
       - name: Upload instrumented results
         if: always()
@@ -239,4 +250,6 @@ jobs:
           path: |
             app/build/outputs/androidTest-results/**
             app/build/reports/androidTests/**
+            llama-cpp/build/outputs/androidTest-results/**
+            llama-cpp/build/reports/androidTests/**
 
