@@ -57,3 +57,17 @@ research-eval.local.properties
 # Python bytecode
 __pycache__/
 *.pyc
+
+# Signing keys and secrets under any name (only /rikkahub-release.jks was covered)
+*.jks
+*.keystore
+*.p12
+*.pfx
+.env
+.env.*
+!.env.example
+# Logs and installed packages anywhere in the tree
+*.log
+node_modules/
+# The phone course's run results (device screen text and replies)
+/tools/phone-course/results*.json
