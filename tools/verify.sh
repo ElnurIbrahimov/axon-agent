@@ -51,22 +51,41 @@ if [ "$FROM_SCRATCH" -eq 1 ]; then GRADLE+=(--rerun-tasks); fi
 # packageFullDebug once deadlocked inside apksig. Every Gradle call in every stage gets a
 # wall-clock limit of VERIFY_GRADLE_TIMEOUT_MIN minutes (default 60; the slowest green stage on
 # record is assemble+lint from scratch at 32 min). On a timeout the daemons are stopped too, so
-# the hung build does not keep holding memory for the next stage. stdin is closed: a Gradle
-# client in timeout's background process group would stop on a terminal read.
+# the hung build does not keep holding memory for the next stage. stdin is closed: the gate
+# never answers a prompt, and a run without a terminal must not wait for one.
+#
+# Ctrl-C has to reach Gradle. GNU timeout normally moves itself and the command into a process
+# group of their own, which a terminal's SIGINT never reaches, so it runs with --foreground (the
+# command stays in this shell's group; on the limit it gets TERM, then KILL 60 s later). Only a
+# real timeout is called one: timeout exits 124, or 137 when the KILL was needed, but 137 is also
+# what an OOM-killed client returns and 124 could be the command's own code, so either counts
+# only once the limit has actually elapsed. 130/137/143 before that are Ctrl-C, the OOM killer
+# or a cancelled job, and are reported as such.
 GRADLE_TIMEOUT_MIN="${VERIFY_GRADLE_TIMEOUT_MIN:-60}"
 gradle_run() {
-    local st=0
+    local st=0 fired=0
     local limit=$((GRADLE_TIMEOUT_MIN * 60))
+    local t0=$SECONDS
     if timeout --version >/dev/null 2>&1; then
-        timeout --kill-after=60 "$limit" "${GRADLE[@]}" "$@" </dev/null || st=$?
+        timeout --foreground --kill-after=60 "$limit" "${GRADLE[@]}" "$@" </dev/null || st=$?
+        if { [ "$st" -eq 124 ] || [ "$st" -eq 137 ]; } && [ "$limit" -gt 0 ] && [ $((SECONDS - t0)) -ge "$limit" ]; then
+            fired=1
+        fi
     else
-        # No GNU timeout (stock macOS): a watchdog that looks every 5 s and ends with the build.
+        # No GNU timeout (stock macOS): Gradle runs as a background job next to a watchdog that
+        # looks every 5 s and ends with the build. A background job of a non-interactive shell
+        # ignores SIGINT, so an INT or TERM for this shell is forwarded to Gradle as TERM; the
+        # watchdog leaves a marker when it is the one that stopped the build.
+        local marker
+        marker=$(mktemp "${TMPDIR:-/tmp}/verify-watchdog.XXXXXX")
+        rm -f "$marker"
         "${GRADLE[@]}" "$@" </dev/null &
         local pid=$!
         (
             waited=0
             while kill -0 "$pid" 2>/dev/null; do
                 if [ "$limit" -gt 0 ] && [ "$waited" -ge "$limit" ]; then
+                    : > "$marker"
                     kill -TERM "$pid" 2>/dev/null || true
                     sleep 60
                     kill -KILL "$pid" 2>/dev/null || true
@@ -76,11 +95,25 @@ gradle_run() {
                 waited=$((waited + 5))
             done
         ) >/dev/null 2>&1 &
-        wait "$pid" || st=$?
+        local watchdog=$!
+        trap 'kill -TERM "$pid" 2>/dev/null || true' INT TERM
+        while :; do
+            st=0
+            wait "$pid" || st=$?
+            # A trapped signal makes wait return early (status > 128) while Gradle is still
+            # shutting down; wait again for its own exit status.
+            kill -0 "$pid" 2>/dev/null || break
+        done
+        trap - INT TERM
+        kill "$watchdog" 2>/dev/null || true
+        if [ -e "$marker" ]; then fired=1; fi
+        rm -f "$marker"
     fi
-    if [ "$st" -eq 124 ] || [ "$st" -eq 137 ] || [ "$st" -eq 143 ]; then
+    if [ "$fired" -eq 1 ]; then
         echo "verify.sh: TIMEOUT - './gradlew $*' was stopped after the ${GRADLE_TIMEOUT_MIN}-min limit (exit $st); stopping Gradle daemons" >&2
         ./gradlew --stop >/dev/null 2>&1 || true
+    elif [ "$st" -gt 128 ]; then
+        echo "verify.sh: './gradlew $*' ended on signal $((st - 128)) (exit $st) before the ${GRADLE_TIMEOUT_MIN}-min limit - not a timeout (Ctrl-C, a cancelled job or the OOM killer)" >&2
     fi
     return "$st"
 }
@@ -90,7 +123,9 @@ SUFFIX=""
 if [ "$FROM_SCRATCH" -eq 1 ]; then SUFFIX="-scratch"; fi
 LOG=".hermes/verify/$(date +%Y%m%d-%H%M)-$LANE$SUFFIX.log"
 if [ "$SELF_TEST" -eq 0 ]; then
-    exec > >(tee "$LOG") 2>&1
+    # The logger ignores SIGINT: it shares the terminal's process group, and a Ctrl-C that killed
+    # it took every later line - the summary included - and failed the script's next write.
+    exec > >(trap '' INT; exec tee "$LOG") 2>&1
     echo "verify.sh: lane=$LANE log=$LOG"
 fi
 
@@ -145,12 +180,18 @@ STATUS=0
 STAGE_NAMES=()
 STAGE_STATUS=()
 STAGE_SECS=()
+# Ctrl-C (or an INT from a cancelled job) stops the gate: the Gradle call it reaches ends and its
+# row says FAILED, no later stage starts, and the run exits 130 after the summary. Without this,
+# each Ctrl-C only ended the current Gradle call and the next stage started another.
+INTERRUPTED=0
+trap 'INTERRUPTED=1' INT
 
 # Runs one stage without letting set -e or a failing stage abort the script: every stage
 # must run so the XML scan below stays reachable (ten-lens 2026-10-13 L15-04; still the
-# promise this gate makes).
+# promise this gate makes). The one exception is an interrupt: nothing new starts after it.
 run_stage() {
     local name="$1"; shift
+    [ "$INTERRUPTED" -eq 0 ] || return 0
     local t0 t1 st=0
     t0=$(date +%s)
     # audit/2026-10-29 1.1 - `if ! cmd` disables `set -e` for the WHOLE call, so a stage
@@ -442,6 +483,10 @@ while [ "$i" -lt "${#STAGE_NAMES[@]}" ]; do
     i=$((i + 1))
 done
 
+if [ "$INTERRUPTED" -eq 1 ]; then
+    echo "verify.sh: INTERRUPTED - stopped on Ctrl-C/INT; the stages after the last row did not run"
+    exit 130
+fi
 if [ "$STATUS" -ne 0 ]; then
     # Every failure is a FAILED row above, build stage or not, so name them instead of blaming
     # "a build stage" (which this line did even when every build stage was ok).

@@ -62,7 +62,11 @@ snippet are summaries of this file.
   number and aborts with an infrastructure error instead of letting Gradle die mid-build.
 - Every Gradle call in every lane is capped at `VERIFY_GRADLE_TIMEOUT_MIN` minutes (default 60).
   A call that runs past it is stopped, prints `verify.sh: TIMEOUT`, stops the Gradle daemons and
-  fails its stage. The JaCoCo reports write XML only (the ratchet reads nothing else).
+  fails its stage. Only a call that reached the limit is called a timeout: one that ends on a
+  signal before it (exit 130/137/143 - Ctrl-C, the OOM killer, a cancelled job) says that instead.
+  Ctrl-C reaches Gradle (`timeout --foreground`; without GNU timeout the watchdog forwards INT/TERM
+  to Gradle), and the run stops after the summary with exit 130 instead of starting the next
+  stage. The JaCoCo reports write XML only (the ratchet reads nothing else).
 
 ## Known deviations (do not “fix” by weakening)
 
