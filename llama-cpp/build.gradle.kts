@@ -60,6 +60,12 @@ android {
     packaging {
         // llama.cpp ships its own copies for tooling; keep only ours.
         jniLibs.pickFirsts += "**/libc++_shared.so"
+        // Extract native libraries at install time in this module's own test APK, as :app
+        // does for the shipped one. ggml registers its CPU backend by listing
+        // applicationInfo.nativeLibraryDir for libggml-cpu-*.so (LlamaCppJni.loadBackends),
+        // and a library left inside the APK (the default from minSdk 23) is not in that
+        // directory, so the instrumented tests would find no backend.
+        jniLibs.useLegacyPackaging = true
     }
 }
 
