@@ -45,8 +45,15 @@ jobs:
       - name: Accept Android SDK licenses
         run: yes | sdkmanager --licenses > /dev/null || true
 
+      # NDK 28.2.13676358 is AGP's default NDK (no module sets ndkVersion). Gradle needs it
+      # even here, where nothing native is compiled: AGP downloads it while configuring the
+      # first build otherwise. Installing it in this step keeps that download out of the gate.
       - name: Install required SDK packages
-        run: sdkmanager --install "platforms;android-37.0" "platform-tools"
+        run: |
+          sdkmanager --install \
+            "platforms;android-37.0" \
+            "platform-tools" \
+            "ndk;28.2.13676358"
 
       - name: Set up Gradle (with cache)
         uses: gradle/actions/setup-gradle@v4
@@ -120,8 +127,16 @@ jobs:
       - name: Accept Android SDK licenses
         run: yes | sdkmanager --licenses > /dev/null || true
 
+      # AGP's default NDK (no module sets ndkVersion) and the CMake that :llama-cpp and
+      # :workspace pin. Without them here AGP downloads both in the middle of the assemble:
+      # the NDK while configuring, CMake when the native build starts.
       - name: Install required SDK packages
-        run: sdkmanager --install "platforms;android-37.0" "platform-tools"
+        run: |
+          sdkmanager --install \
+            "platforms;android-37.0" \
+            "platform-tools" \
+            "ndk;28.2.13676358" \
+            "cmake;3.22.1"
 
       - name: Set up Gradle (with cache)
         uses: gradle/actions/setup-gradle@v4
