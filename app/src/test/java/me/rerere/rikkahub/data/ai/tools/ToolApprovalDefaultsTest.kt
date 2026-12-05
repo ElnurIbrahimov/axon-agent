@@ -438,4 +438,12 @@ class ToolApprovalDefaultsTest {
         assertFalse(ToolApprovalDefaults.requiresApproval("room_task"))
         assertFalse(ToolApprovalDefaults.allowedUnattended("room_task"))
     }
+
+    @Test
+    fun `room claims writes like the task board, without asking in a chat, never unattended`() {
+        // Its sibling on the board (WRITE_LOCAL, interactive auto-approve): pinned too, so a
+        // regrouping of the room tools cannot change its approval unnoticed (AGENTS.md rule 5).
+        assertFalse(ToolApprovalDefaults.requiresApproval("room_claims"))
+        assertFalse(ToolApprovalDefaults.allowedUnattended("room_claims"))
+    }
 }
