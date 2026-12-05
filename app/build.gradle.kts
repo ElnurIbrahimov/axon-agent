@@ -291,8 +291,28 @@ tasks.register("buildAll") {
     description = "Build both APK and AAB"
 }
 
+// Room reads the committed schemas in app/schemas for its AutoMigrations and exports the current
+// one there. As a plain string option the directory was no input of the KSP tasks (a changed
+// schema did not re-run them) and its absolute path sat in their cache key (another checkout
+// missed the build cache). The provider makes the files a nested input, fingerprinted relative to
+// the project.
+class RoomSchemaArgProvider(
+    @get:InputDirectory
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    val schemaDir: File,
+) : CommandLineArgumentProvider {
+    override fun asArguments(): Iterable<String> = listOf("room.schemaLocation=${schemaDir.path}")
+}
+
 ksp {
-    arg("room.schemaLocation", "$projectDir/schemas")
+    val roomSchemas = file("schemas")
+    // KSP 2.3.10 rejects a provider argument containing whitespace ("Processor arguments not in
+    // the format \S+=\S+"), so a checkout path with a space keeps the plain option.
+    if (roomSchemas.path.any { it.isWhitespace() }) {
+        arg("room.schemaLocation", roomSchemas.path)
+    } else {
+        arg(RoomSchemaArgProvider(roomSchemas))
+    }
 }
 
 kotlin {
