@@ -25,5 +25,13 @@ subprojects {
         // into an immediate, attributable failure. Only a JVM-raised OOM triggers it; tests that
         // construct or throw OutOfMemoryError themselves are unaffected.
         jvmArgs("-XX:+ExitOnOutOfMemoryError")
+        // Say WHY a test failed in the log itself (assertion message + stack trace), not only the
+        // exception class and line: the JUnit XML lives in a CI artifact that is not always at hand.
+        testLogging {
+            events(org.gradle.api.tasks.testing.logging.TestLogEvent.FAILED)
+            exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
+            showCauses = true
+            showStackTraces = true
+        }
     }
 }
