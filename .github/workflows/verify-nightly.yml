@@ -120,6 +120,9 @@ jobs:
           name: gate-nightly
           if-no-files-found: ignore
           retention-days: 30
+          # The gate log lives under .hermes/, and upload-artifact leaves out hidden files
+          # and directories unless this is set: without it the log never reached the artifact.
+          include-hidden-files: true
           path: |
             .hermes/verify/*.log
             **/build/test-results/**/*.xml

@@ -86,6 +86,9 @@ jobs:
           name: test-reports-fast
           if-no-files-found: ignore
           retention-days: 14
+          # The gate log lives under .hermes/, and upload-artifact leaves out hidden files
+          # and directories unless this is set: without it the log never reached the artifact.
+          include-hidden-files: true
           path: |
             **/build/test-results/**/*.xml
             **/build/reports/tests/**
