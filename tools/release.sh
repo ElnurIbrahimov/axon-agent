@@ -21,9 +21,11 @@ cd "$(dirname "$0")/.."
 # audit/2026-10-29 7.4 - the table row used to be written by a bare `python`, which exists on
 # this maintainer's git-bash and not on a stock Debian/CI host. The failure landed AFTER the
 # bump commit and the row commit, so a release died half-cut. Resolve once, up front, and name
-# the override.
+# the override. PYTHON=... is read before the variable is reused: it used to be reset to "" on
+# the line before, so the override never took effect.
+PYTHON_OVERRIDE="${PYTHON:-}"
 PYTHON=""
-for candidate in "${PYTHON:-}" python3 python; do
+for candidate in "$PYTHON_OVERRIDE" python3 python; do
     if [ -n "$candidate" ] && command -v "$candidate" >/dev/null 2>&1; then
         PYTHON="$candidate"
         break
@@ -62,15 +64,21 @@ fi
 #  3. the signed APK is verified with apksigner before tagging.
 GRADLE="app/build.gradle.kts"
 DOCS="docs/releases.md"
-LAST_ROW=$(grep -E '^\| v[0-9][^|]*myagent[[:space:]]*\|' "$DOCS" | tail -1)
+# `|| true` on these lookups: under set -e + pipefail a grep that finds nothing ended the script
+# right here, silently, before the message that says what is missing.
+LAST_ROW=$(grep -E '^\| v[0-9][^|]*myagent[[:space:]]*\|' "$DOCS" | tail -1 || true)
 if [ -z "$LAST_ROW" ]; then
     echo "release.sh: no release row found in $DOCS" >&2
     exit 1
 fi
 ROW_NAME=$(echo "$LAST_ROW" | awk -F'|' '{v=$4; gsub(/^[ \t]+|[ \t]+$/,"",v); sub(/^v/,"",v); print v}')
 ROW_CODE=$(echo "$LAST_ROW" | awk -F'|' '{v=$5; gsub(/^[ \t]+|[ \t]+$/,"",v); print v}')
-CUR_CODE=$(grep -oE 'versionCode = [0-9]+' "$GRADLE" | grep -oE '[0-9]+')
-CUR_NAME=$(grep -oE 'versionName = "[^"]+"' "$GRADLE" | head -1 | sed -E 's/.*"([^"]+)"/\1/')
+CUR_CODE=$(grep -oE 'versionCode = [0-9]+' "$GRADLE" | grep -oE '[0-9]+' || true)
+CUR_NAME=$(grep -oE 'versionName = "[^"]+"' "$GRADLE" | head -1 | sed -E 's/.*"([^"]+)"/\1/' || true)
+if [ -z "$CUR_CODE" ] || [ -z "$CUR_NAME" ]; then
+    echo "release.sh: no versionCode / versionName found in $GRADLE" >&2
+    exit 1
+fi
 if [ "$ROW_NAME" != "$CUR_NAME" ] || [ "$ROW_CODE" != "$CUR_CODE" ]; then
     echo "release.sh: $DOCS is stale - last row is v$ROW_NAME ($ROW_CODE), build.gradle is v$CUR_NAME ($CUR_CODE)" >&2
     echo "release.sh: append the missing row(s) and re-run (a tag cut on drifted docs is untraceable)" >&2
@@ -172,8 +180,9 @@ grep -q "\"versionName\": \"$NEXT_NAME\"" "$META"
 # `app-full-arm64-v8a-release.apk`, not `app-arm64-v8a-release.apk`. The hardcoded path made
 # sha256sum the step that killed the cut, one line after a signed APK had been built and before
 # the tag, so 2.8.93 had to be finished by hand. Resolve the artefact instead of naming it, and
-# fail with a message that says what is on disk.
-APK=$(ls app/build/outputs/apk/full/release/*arm64-v8a-release.apk 2>/dev/null | head -1)
+# fail with a message that says what is on disk. (`|| true`: with no match, ls fails and
+# pipefail used to end the script here, before that message.)
+APK=$(ls app/build/outputs/apk/full/release/*arm64-v8a-release.apk 2>/dev/null | head -1 || true)
 if [ -z "$APK" ] || [ ! -f "$APK" ]; then
     echo "release.sh: no arm64 release APK under app/build/outputs/apk/full/release/" >&2
     ls -la app/build/outputs/apk/full/release/ >&2 || true
@@ -198,7 +207,7 @@ if [ -z "$SDK_DIR" ] && [ -f local.properties ]; then
     # with the bump and the table row already committed. Escaping is the bug, so escaping is
     # not the tool: the only backslashes in this value are escapes, so they are deleted by
     # their octal code (\134 = backslash, \015 = CR from the .properties line ending).
-    SDK_DIR=$(grep -E '^sdk\.dir=' local.properties | head -1 | cut -d= -f2- | tr -d '\134\015')
+    SDK_DIR=$(grep -E '^sdk\.dir=' local.properties | head -1 | cut -d= -f2- | tr -d '\134\015' || true)
     SDK_DIR=$(printf '%s' "$SDK_DIR" | sed -e 's/^[[:space:]]*//')
 fi
 # A machine with ANDROID_HOME unset and no sdk.dir still has a default SDK location.

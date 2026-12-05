@@ -449,9 +449,15 @@ stage_skipped_tests() {
 
 # Fallback when node is unavailable: a growing skip count is silent coverage loss.
 skipped_tests_without_node() {
-    local skipped baseline="${SKIP_BASELINE:-118}"
-    skipped=$(grep -rh '<testsuite ' --include='*.xml' */build/test-results 2>/dev/null \
-        | grep -oE 'skipped="[0-9]+"' | grep -oE '[0-9]+' | awk '{s+=$1} END {print s+0}')
+    local suites skipped baseline="${SKIP_BASELINE:-118}"
+    # `|| true`: with no XML every grep in the count fails, and under set -e + pipefail that
+    # ended the check silently instead of saying why.
+    suites=$(grep -rh '<testsuite ' --include='*.xml' */build/test-results 2>/dev/null || true)
+    if [ -z "$suites" ]; then
+        echo "verify.sh: FAIL - skipped-test check could not grade this run: no test-result XML (no node: legacy check)" >&2
+        return 1
+    fi
+    skipped=$(printf '%s\n' "$suites" | grep -oE 'skipped="[0-9]+"' | grep -oE '[0-9]+' | awk '{s+=$1} END {print s+0}' || true)
     if [ -n "$skipped" ] && [ "$skipped" -gt 0 ]; then
         if [ "$skipped" -gt "$baseline" ]; then
             echo "verify.sh: FAIL - $skipped tests skipped, baseline is $baseline" >&2
