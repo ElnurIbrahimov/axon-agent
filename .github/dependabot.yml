@@ -1,0 +1,10 @@
+# Weekly update PRs for the actions used in .github/workflows, so a deprecated action
+# runtime or a new major version arrives as a reviewable PR instead of a runner warning.
+version: 2
+updates:
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    commit-message:
+      prefix: "ci"
