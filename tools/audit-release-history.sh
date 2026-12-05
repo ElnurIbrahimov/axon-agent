@@ -11,12 +11,22 @@
 # tools/release.sh started asserting this) are reported as legacy exceptions and do not
 # fail the run; everything after the cutoff must comply.
 #
+# History re-root (a documented deviation: docs/releases.md, "History re-root"). The
+# repository was restarted from a single root commit dated RELEASE_AUDIT_REROOT (default
+# 2026-12-06, the committer date of 262ed23). The commits and tags of the releases recorded
+# before that do not exist here and cannot be recreated, so an untagged row is LEGACY when
+# its date is before the re-root AND no object in this repository has its commit hash. Those
+# rows pass by default and fail under --strict. Every other untagged row - dated on or after
+# the re-root, or whose commit is here - is a MISSING TAG and fails: that release can be
+# checked out, so it must be tagged.
+#
 # Usage: tools/audit-release-history.sh [--strict]
-#   --strict: also fail on legacy (pre-cutoff) violations.
+#   --strict: also fail on legacy exceptions (pre-cutoff tags and pre-re-root untagged rows).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 CUTOFF="${RELEASE_AUDIT_CUTOFF:-2026-10-18}"
+REROOT="${RELEASE_AUDIT_REROOT:-2026-12-06}"
 STRICT=0
 for arg in "$@"; do
     case "$arg" in
@@ -28,6 +38,16 @@ done
 CHECKED=0
 LEGACY=0
 FAILED=0
+
+# The docs/releases.md row whose first cell is exactly $1 (a tag), or nothing.
+table_row() {
+    awk -F'|' -v tag="$1" '{t = $2; gsub(/^[ \t]+|[ \t]+$/, "", t)} t == tag {print; exit}' docs/releases.md
+}
+# Cell $2 of row $1, trimmed of blanks and backticks. The row starts with `|`, so awk's field 2
+# is the first cell: 2 tag, 3 commit, 4 version, 5 versionCode, 6 date.
+row_cell() {
+    printf '%s\n' "$1" | awk -F'|' -v n="$2" '{c = $n; gsub(/^[ \t`]+|[ \t`]+$/, "", c); print c}'
+}
 
 for tag in $(git tag -l 'v*-myagent' --sort=creatordate); do
     commit=$(git rev-parse "${tag}^{commit}")
@@ -80,17 +100,38 @@ done
 # audit/2026-10-29 7.1 - the reverse direction. Every `vX.Y.Z-myagent` row in the table must have
 # a tag: a documented release nobody can check out is a release whose tree is unrecoverable, and
 # the tag loop above cannot see it because it iterates tags, not rows. 2.8.90 shipped that way.
+# The one exception is a release recorded before the history re-root (see the header): its tree
+# is unrecoverable HERE whatever is done, so it is reported as LEGACY instead of failing forever.
 MISSING=0
-while IFS= read -r row; do
-    [ -n "$row" ] || continue
-    if ! git rev-parse -q --verify "refs/tags/v$row" >/dev/null 2>&1; then
-        MISSING=$((MISSING + 1))
-        echo "audit: MISSING TAG v$row (documented in docs/releases.md)"
+REROOTED=0
+while IFS= read -r version; do
+    [ -n "$version" ] || continue
+    if git rev-parse -q --verify "refs/tags/v$version" >/dev/null 2>&1; then
+        continue
     fi
+    row=$(table_row "v$version")
+    hash=$(row_cell "$row" 3)
+    rdate=$(row_cell "$row" 6)
+    # LEGACY needs all three: a well-formed row, dated before the re-root, whose commit hash
+    # matches no object here (--disambiguate lists every object with that prefix).
+    if [[ "$hash" =~ ^[0-9a-f]{7,40}$ ]] && [[ "$rdate" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] &&
+        [[ "$rdate" < "$REROOT" ]] && [ -z "$(git rev-parse --disambiguate="$hash" 2>/dev/null || true)" ]; then
+        REROOTED=$((REROOTED + 1))
+        if [ "$STRICT" -eq 1 ]; then
+            FAILED=1
+            echo "audit: LEGACY   v$version -> $hash ($rdate) has no tag: recorded before the $REROOT history re-root, commit not in this repository"
+        fi
+        continue
+    fi
+    MISSING=$((MISSING + 1))
+    echo "audit: MISSING TAG v$version (documented in docs/releases.md)"
 done < <(grep -oE '[0-9]+\.[0-9]+\.[0-9]+-myagent' docs/releases.md | sort -u)
 if [ "$MISSING" -gt 0 ]; then FAILED=1; fi
+if [ "$REROOTED" -gt 0 ] && [ "$STRICT" -eq 0 ]; then
+    echo "audit: $REROOTED untagged row(s) were recorded before the $REROOT history re-root and their commits are not in this repository - LEGACY (docs/releases.md, 'History re-root'); --strict fails on them"
+fi
 
-echo "audit: $CHECKED compliant tag(s), $LEGACY pre-$CUTOFF legacy exception(s), $MISSING row(s) without a tag"
+echo "audit: $CHECKED compliant tag(s), $LEGACY pre-$CUTOFF legacy exception(s), $REROOTED pre-$REROOT untagged legacy row(s), $MISSING row(s) without a tag"
 if [ "$FAILED" -ne 0 ]; then
     echo "release history audit FAILED - fix the tag/row/release-commit chain or re-tag" >&2
     exit 1

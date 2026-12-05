@@ -72,3 +72,8 @@ snippet are summaries of this file.
   database and the UI). warnings-as-errors covers `:ai` + `:common` test compilation; the
   remaining libraries rely on behavior tests + the source-pin budget.
 - `MigrationChainTest` runs only in the nightly emulator lane.
+- Release history: the repository was re-rooted on 2026-12-06, so the 94 releases recorded in
+  `docs/releases.md` before that have no commit or tag here. `tools/audit-release-history.sh`
+  reports those untagged rows as LEGACY (pass; `--strict` fails on them) and still fails on a
+  tag that breaks the rules and on any untagged release cut after the re-root. Revisit when the
+  old history is published into this repository (`docs/releases.md`, "History re-root").
