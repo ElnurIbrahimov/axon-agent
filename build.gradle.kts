@@ -19,5 +19,11 @@ subprojects {
             .getOrElse(2)
         // Gradle's default 512 MB per fork ran out during the full Robolectric suite (2026-12-04).
         maxHeapSize = "1536m"
+        // A fork that runs out of heap must fail, not wedge: on the first full Linux CI run a
+        // test worker hit OutOfMemoryError and sat silent for 34 minutes until verify.sh's 60-min
+        // limit killed the whole tests stage (verify-fast run 47567948154). Exiting turns that
+        // into an immediate, attributable failure. Only a JVM-raised OOM triggers it; tests that
+        // construct or throw OutOfMemoryError themselves are unaffected.
+        jvmArgs("-XX:+ExitOnOutOfMemoryError")
     }
 }
