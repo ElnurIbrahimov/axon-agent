@@ -71,8 +71,16 @@ class WorkspaceDownloadFolder(
             File(dir, it.name + DONE).delete()
         }
         // When this copy was finished (after the old ones went: an unlink moves a shared file's
-        // ctime), kept beside it where no command sees it (m4).
-        File(dir, next.name + DONE).writeText(System.currentTimeMillis().toString())
+        // ctime), kept beside it where no command sees it (m4). The stamp is the copy's own newest
+        // ctime, read from the clock [tampered] reads, not the wall clock: the kernel stamps files
+        // from a coarse tick, so a rewrite a moment after the copy used to carry a ctime at or
+        // before a currentTimeMillis() taken later, and the tampered copy was linked into the next
+        // one (nine runs in ten on Linux). The copy is handed out only once that file clock has
+        // moved past the stamp, so whatever a command changes is strictly newer.
+        val stamp = File(dir, next.name + DONE)
+        val newest = newestCtime(next)
+        stamp.writeText((newest ?: System.currentTimeMillis()).toString())
+        if (newest != null && ctimeOf == null) awaitFileClockPast(stamp.toPath(), newest)
         next
     }
 
@@ -193,25 +201,65 @@ class WorkspaceDownloadFolder(
 
     /**
      * C review m4: whether a command changed [path] in the copy it was given after that copy was
-     * made (chmod u+w, a rewrite, touch -r all move the file's ctime past the copy's finish, which
-     * is kept beside it, out of the command's sight). Where ctime can't be read it counts as changed.
+     * made (chmod u+w, a rewrite, touch -r all move the file's ctime past the copy's own newest
+     * ctime, which is kept beside it, out of the command's sight). Where ctime can't be read it
+     * counts as changed.
      * Wave 7: after a link made in [linked] (ms), a ctime within it (give or take the file system
      * clock's coarseness) is the link's own; any other change since the copy was done counts.
      */
     private fun tampered(previous: File, path: Path, linked: LongRange? = null): Boolean {
         val done = File(previous.parentFile, previous.name + DONE).takeIf { it.isFile }?.readText()?.trim()?.toLongOrNull() ?: return true
-        val ctime = ctimeOf?.invoke(path) ?: try {
-            (Files.getAttribute(path, "unix:ctime", LinkOption.NOFOLLOW_LINKS) as? java.nio.file.attribute.FileTime)?.toMillis()
-        } catch (e: UnsupportedOperationException) {
-            noCtime(e)
-        } catch (e: IllegalArgumentException) {
-            noCtime(e)
-        } catch (e: IOException) {
-            System.err.println("WorkspaceDownloadFolder: ctime unreadable, copying afresh: ${e.message}")
-            null
-        } ?: return true
+        val ctime = ctimeMillis(path) ?: return true
         if (ctime <= done) return false
         return linked == null || ctime < linked.first - CLOCK_SLACK_MS || ctime > linked.last + CLOCK_SLACK_MS
+    }
+
+    /** [path]'s ctime in ms, from [ctimeOf] or the file system; null where it can't be read. */
+    private fun ctimeMillis(path: Path): Long? = ctimeOf?.invoke(path) ?: try {
+        (Files.getAttribute(path, "unix:ctime", LinkOption.NOFOLLOW_LINKS) as? java.nio.file.attribute.FileTime)?.toMillis()
+    } catch (e: UnsupportedOperationException) {
+        noCtime(e)
+    } catch (e: IllegalArgumentException) {
+        noCtime(e)
+    } catch (e: IOException) {
+        System.err.println("WorkspaceDownloadFolder: ctime unreadable, copying afresh: ${e.message}")
+        null
+    }
+
+    /** The newest ctime among [generation]'s files, or null when any is unreadable (or there are none). */
+    private fun newestCtime(generation: File): Long? {
+        var newest: Long? = null
+        var unreadable = false
+        Files.walkFileTree(generation.toPath(), object : SimpleFileVisitor<Path>() {
+            override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
+                val ctime = ctimeMillis(file)
+                if (ctime == null) {
+                    unreadable = true
+                    return FileVisitResult.TERMINATE
+                }
+                newest = maxOf(newest ?: ctime, ctime)
+                return FileVisitResult.CONTINUE
+            }
+        })
+        return if (unreadable) null else newest
+    }
+
+    /**
+     * Waits (at most [CLOCK_WAIT_MAX_MS]) until the file clock reads past [newest]: [probe] is
+     * re-stamped until its own ctime is newer. Usually a single tick (a few ms).
+     */
+    private fun awaitFileClockPast(probe: Path, newest: Long) {
+        val deadline = System.currentTimeMillis() + CLOCK_WAIT_MAX_MS
+        while (true) {
+            val now = ctimeMillis(probe) ?: return
+            if (now > newest) return
+            if (System.currentTimeMillis() > deadline) {
+                System.err.println("WorkspaceDownloadFolder: the file clock did not pass the copy's stamp in time")
+                return
+            }
+            Thread.sleep(1)
+            probe.toFile().setLastModified(System.currentTimeMillis())
+        }
     }
 
     @Volatile
@@ -285,5 +333,7 @@ class WorkspaceDownloadFolder(
         const val TERMINAL = "~terminal"
         /** How far a file system's timestamps may trail the wall clock (a coarse kernel tick). */
         const val CLOCK_SLACK_MS = 50L
+        /** The longest a copy waits for the file clock to pass its stamp. */
+        const val CLOCK_WAIT_MAX_MS = 100L
     }
 }
