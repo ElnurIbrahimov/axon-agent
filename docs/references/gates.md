@@ -16,10 +16,10 @@ snippet are summaries of this file.
 
 | Command | What it proves | Runs in CI |
 |---|---|---|
-| `tools/verify.sh` (full) | all module tests (the `:app` suite once, on the full flavor; foss has no test sources of its own) + `:ai` coverage ratchet + guard checks + `:app` compile + lint + benchmark + androidTest compile + JUnit XML scan | nightly (as `--from-scratch`) |
-| `tools/verify.sh --fast` | all module tests + coverage ratchet + guard checks + `:app` compile + XML scan (no lint/benchmark/androidTest) | fast workflow |
-| `tools/verify.sh --lint` | `:app:lintFullDebug` only, for the lint fix loop | — |
-| `tools/verify.sh --security` | the 26-class security lane (tool policy, approvals, AI-log redaction, MCP guards, budgets) | — |
+| `tools/verify.sh` (full) | all module tests (the `:app` suite once, on the full flavor; foss has no test sources of its own) + `:ai` coverage ratchet + guard checks + `:app` compile + lint + benchmark + androidTest compile + JUnit XML scan + skipped-test check | nightly (as `--from-scratch`) |
+| `tools/verify.sh --fast` | all module tests + coverage ratchet + guard checks + `:app` compile + XML scan + skipped-test check (no lint/benchmark/androidTest) | fast workflow |
+| `tools/verify.sh --lint` | `:app:lintFullDebug` only, for the lint fix loop (no XML scan or skipped-test check: the lane runs no test suite) | — |
+| `tools/verify.sh --security` | the 26-class security lane (tool policy, approvals, AI-log redaction, MCP guards, budgets); a failing test fails the stage itself, and the full-suite XML scan and skipped-test check do not run | — |
 | `tools/verify.sh --from-scratch` | any lane above with `--rerun-tasks`; required before a release tag. Full lane also refuses to start with < 3584 MiB free RAM (Gradle 4 GB + Kotlin daemon 4 GB) | nightly |
 | `tools/release.sh` | release bump → full gate → signed APK → `apksigner` → annotated tag → history-row re-check | — (local only) |
 | `tools/release-smoke.sh [--upgrade-from OLD.apk]` | the minified release build installs and launches on the emulator with no FATAL; `--upgrade-from` first installs and launches the old build, so every schema migration runs through the real production open path. Emulator only (refuses any other serial). Run before every phone install | — (local only) |
@@ -34,7 +34,7 @@ snippet are summaries of this file.
 | `cd web-ui && pnpm typecheck` | `guards` stage when pnpm + `web-ui/node_modules` exist | fast workflow, `web-ui` job |
 | `node tools/check-android-regex.mjs [--self-test]` | `guards` stage (fast/full): literals passed to `Regex(…)`, `Pattern.compile(…)`, `.toRegex()` and string constants used by name; the self-test runs first | via `verify.sh` |
 | `node tools/check-effect-coverage.mjs [--self-test] --check docs/references/effect-coverage-ledger.json` | `guards` stage (fast/full): every mutating tool carries an effect contract (or is listed as backlog/no-readback); a tool the ledger lists as accounted that loses its contract fails, and so does a contracted count below `minimumAccounted`; the self-test runs first | via `verify.sh` |
-| `node tools/check-skipped-tests.mjs --check docs/references/skipped-tests-baseline.json` | the `skipped-tests` summary row, after the `xml-scan` row; platform-aware. Exit 1 = skips grew, 3 = the run cannot be graded (no baseline file, no entry for this platform, or no test-result XML), 4 = the platform's entry is unverified on CI; `verify.sh` prints a different verdict for each | via `verify.sh` |
+| `node tools/check-skipped-tests.mjs --check docs/references/skipped-tests-baseline.json` | the `skipped-tests` summary row, after the `xml-scan` row (fast/full only); platform-aware. Exit 1 = skips grew, 3 = the run cannot be graded (no baseline file, no entry for this platform, or no test-result XML), 4 = the platform's entry is unverified on CI; `verify.sh` prints a different verdict for each | via `verify.sh` |
 | `node tools/coverage-check.mjs --check docs/references/coverage-baseline.json` | `coverage` stage (fast/full), `:ai` ratchet | via `verify.sh` |
 | `tools/eval-smoke.sh` | — | nightly |
 | `tools/check-profile-liveness.sh` | — | nightly (warn-only; `--strict` gates) |

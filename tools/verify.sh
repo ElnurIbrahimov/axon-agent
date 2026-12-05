@@ -3,12 +3,13 @@
 #
 # Lanes (improve-10 M54):
 #   tools/verify.sh          - full lane: all module tests + debug build + lint + benchmark
-#                              (release-like R8) + androidTest compile + JUnit-XML scan.
-#                              Run before every release tag.
-#   tools/verify.sh --fast   - fast lane: all module tests + :app compile + the XML scan.
-#                              Use per fix commit; the full lane runs before tagging.
-#   tools/verify.sh --lint   - lint lane: :app:lintFullDebug + the XML scan (deep-20 C34;
-#                              for the lint fix loop - run after a green fast/full lane).
+#                              (release-like R8) + androidTest compile + JUnit-XML scan +
+#                              skipped-test check. Run before every release tag.
+#   tools/verify.sh --fast   - fast lane: all module tests + :app compile + the XML scan +
+#                              skipped-test check. Use per fix commit; the full lane runs
+#                              before tagging.
+#   tools/verify.sh --lint   - lint lane: :app:lintFullDebug only, for the lint fix loop (run
+#                              after a green fast/full lane).
 #   tools/verify.sh --security - security lane (audit 2026-10-18 P0.7.8): the tool-policy
 #                              matrix, approval defaults, AI-log redaction, incognito-scrub
 #                              coverage, injection-prompt, browser-approval, fast-path and
@@ -17,7 +18,9 @@
 #                              shortcut, so a release gate cannot pass on cached tasks.
 #
 # Every run is teed to .hermes/verify/<yyyyMMdd-HHmm>-<lane>.log and a per-stage timing
-# summary is printed at the end (no stage may mask another; the XML scan always runs).
+# summary is printed at the end (no stage may mask another). The XML scan and the skipped-test
+# check grade the suite the tests stage ran, so the fast and full lanes always run them, as rows
+# of their own; the lint and security lanes run no full suite and leave them out.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -413,11 +416,16 @@ if [ "$LANE" = "full" ]; then
     run_stage "benchmark" stage_benchmark
     run_stage "androidTest-compile" stage_androidtest_compile
 fi
-fi
 # Mark, do not exit: the per-stage summary below is the whole point on a red run, and an exit
 # here used to swallow it every time. run_stage marks STATUS and moves on.
 run_stage "xml-scan" stage_xml_scan
 run_stage "skipped-tests" stage_skipped_tests
+fi
+if [ "$LANE" = "lint" ] || [ "$LANE" = "security" ]; then
+    # Grading whatever XML happens to be on disk failed a fresh tree ("no test-result XML found")
+    # and could grade a stale run; the security lane's filtered tests fail their own stage.
+    echo "verify.sh: xml-scan and skipped-tests not run - the $LANE lane runs no full test suite"
+fi
 
 echo ""
 echo "verify.sh: stage summary (lane=$LANE)"
