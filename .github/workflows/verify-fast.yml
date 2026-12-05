@@ -92,6 +92,13 @@ jobs:
       # debug/test tasks, and the run must not depend on a maintainer's machine state.
       # (Release signing is a different lane: see verify-nightly.yml.)
       - name: Fast gate
+        env:
+          # verify.sh stops any single Gradle call after this many minutes (default 60).
+          # The fast lane makes 4 calls, and the slowest one measured on CI (tests) took
+          # about 12 minutes. 4 x 20 = 80 minutes, plus about a minute of setup and upload,
+          # fits this job's 90, so even a run where every call hangs still ends with
+          # verify.sh's stage summary and the upload below.
+          VERIFY_GRADLE_TIMEOUT_MIN: "20"
         run: bash tools/verify.sh --fast
 
       - name: Upload test reports

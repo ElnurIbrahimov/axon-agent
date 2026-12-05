@@ -27,7 +27,8 @@ jobs:
   full:
     name: Full gate (from scratch)
     runs-on: ubuntu-latest
-    timeout-minutes: 240
+    # Fits every Gradle call of the gate at its cap: see VERIFY_GRADLE_TIMEOUT_MIN below.
+    timeout-minutes: 300
     env:
       CI_RELEASE_KEYSTORE_PASSWORD: ci-throwaway-not-a-real-key
     steps:
@@ -103,6 +104,14 @@ jobs:
           } > local.properties
 
       - name: Full gate (from scratch)
+        env:
+          # verify.sh stops any single Gradle call after this many minutes (default 60).
+          # The full lane makes 7 calls, and the slowest one measured on CI (assemble+lint
+          # from scratch) took about 20 minutes, so 40 leaves twice that. 7 x 40 = 280
+          # minutes, plus a few minutes of setup, the checks below and the upload, fits the
+          # job's 300, so even a run where every call hangs still ends with verify.sh's
+          # stage summary, the checks and the evidence upload.
+          VERIFY_GRADLE_TIMEOUT_MIN: "40"
         run: bash tools/verify.sh --from-scratch
 
       # The three checks below read sources, fixtures and git history only, never the
