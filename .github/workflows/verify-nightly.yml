@@ -224,7 +224,9 @@ jobs:
           arch: x86_64
           profile: pixel_6
           disable-animations: true
-          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot
+          # -no-metrics: the emulator warns that its metrics question will become a blocking
+          # prompt in a future release; answering it here keeps a headless boot unattended.
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot -no-metrics
           script: bash tools/verify-instrumented.sh --extended
 
       - name: Upload instrumented results
