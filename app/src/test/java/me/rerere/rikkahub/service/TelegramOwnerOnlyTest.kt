@@ -78,6 +78,8 @@ class TelegramOwnerOnlyTest {
         AgentPause.resume()
         marked.forEach(HeadlessConversations::unmark)
         rig?.close()
+        sharedInboxRootOverride?.deleteRecursively()
+        sharedInboxRootOverride = null
     }
 
     private fun rig(): ChatEngineRig = ChatEngineRig { s ->
@@ -329,6 +331,9 @@ class TelegramOwnerOnlyTest {
      */
     @Test
     fun hisVoiceNoteIsTranscribedForTheModel() {
+        // His chat's files go to shared storage (/sdcard/...), a folder a Linux CI user cannot
+        // create at the filesystem root: download into a temp inbox instead.
+        sharedInboxRootOverride = kotlin.io.path.createTempDirectory("tg-inbox").toFile()
         val rig = rig()
         val bot = rig.bot(FakeTelegram())
         val asked = mutableListOf<Boolean>()
