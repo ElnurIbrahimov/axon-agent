@@ -16,7 +16,7 @@ snippet are summaries of this file.
 
 | Command | What it proves | Runs in CI |
 |---|---|---|
-| `tools/verify.sh` (full) | all module tests (the `:app` suite once, on the full flavor; foss has no test sources of its own) + `:ai` coverage ratchet + guard checks + `:app` compile + lint + benchmark + androidTest compile + JUnit XML scan + skipped-test check | nightly (as `--from-scratch`) |
+| `tools/verify.sh` (full) | all module tests (the `:app` suite once, on the full flavor; foss has no test sources of its own) + `:ai` coverage ratchet + guard checks + `:app` compile + lint + benchmark (`:app:assembleFullBenchmark`, the release-like R8 build, plus `:benchmark:assembleBenchmark` so the macrobenchmark module compiles) + androidTest compile + JUnit XML scan + skipped-test check | nightly (as `--from-scratch`) |
 | `tools/verify.sh --fast` | all module tests + coverage ratchet + guard checks + `:app` compile + XML scan + skipped-test check (no lint/benchmark/androidTest) | fast workflow |
 | `tools/verify.sh --lint` | `:app:lintFullDebug` only, for the lint fix loop (no XML scan or skipped-test check: the lane runs no test suite) | — |
 | `tools/verify.sh --security` | the 26-class security lane (tool policy, approvals, AI-log redaction, MCP guards, budgets); a failing test fails the stage itself, and the full-suite XML scan and skipped-test check do not run | — |

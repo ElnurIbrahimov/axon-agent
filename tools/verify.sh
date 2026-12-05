@@ -389,9 +389,12 @@ stage_security() {
 # The repo's most-repeated bug class is release-only R8 breakage (five past incidents
 # recorded in app/src/main/keepRules/rikkahub.keep); the benchmark variant is the
 # release-like minified build, so it belongs in the full lane (unsigned when local signing
-# keys are absent; no device needed).
+# keys are absent; no device needed). The macrobenchmark module that drives it
+# (:benchmark, a com.android.test module targeting :app) is assembled too, so it at least
+# compiles: no other gate builds it. It picks :app's full flavor through
+# missingDimensionStrategy("distribution", "full") in benchmark/build.gradle.kts.
 stage_benchmark() {
-    gradle_run :app:assembleFullBenchmark --console=plain
+    gradle_run :app:assembleFullBenchmark :benchmark:assembleBenchmark --console=plain
 }
 
 # Compile instrumented sources: `test` and assembleDebug never touch androidTest, so rot
