@@ -95,18 +95,26 @@ jobs:
       - name: Full gate (from scratch)
         run: bash tools/verify.sh --from-scratch
 
+      # The three checks below read sources, fixtures and git history only, never the
+      # gate's build outputs, so each reports every night: `!cancelled()` runs them after a
+      # red gate too, and the job still fails because the gate step failed. Running them
+      # before the gate instead would let one failing cheap check skip the whole gate.
+
       # Baseline-profile freshness (warn-only; pass --strict to gate). It used to have no
       # caller, so a stale profile could sit unnoticed forever.
       - name: Baseline profile liveness
+        if: ${{ !cancelled() }}
         run: bash tools/check-profile-liveness.sh
 
       # Audit 2026-10-18 P2.4.6 - the offline eval pipeline runs on every nightly: it
       # proves the runner + fixtures end-to-end with no model access or keys. Live quality
       # suites stay manual (they need a provider); a failure here is a red nightly.
       - name: Eval smoke (offline, no keys)
+        if: ${{ !cancelled() }}
         run: bash tools/eval-smoke.sh
 
       - name: Audit release history
+        if: ${{ !cancelled() }}
         run: bash tools/audit-release-history.sh
 
       - name: Assert gate log exists
