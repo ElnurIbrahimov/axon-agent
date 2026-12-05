@@ -56,9 +56,14 @@ for tag in $(git tag -l 'v*-myagent' --sort=creatordate); do
     subject=$(git log -1 --format=%s "$commit")
     name="${tag#v}"
 
+    # The tag's own row must record this commit. Compared as a prefix of the full hash, not as
+    # `git rev-parse --short`: the abbreviation grows with the object count (core.abbrev=auto),
+    # so a row written with 8 characters in one clone never matched a 7-character --short in
+    # another, and a correct tag read as a VIOLATION.
+    row=$(table_row "$tag")
+    row_hash=$(row_cell "$row" 3)
     row_ok=0
-    row=$(grep -F "\`$short\`" docs/releases.md | head -1 || true)
-    if [ -n "$row" ]; then row_ok=1; fi
+    if [[ "$row_hash" =~ ^[0-9a-f]{7,40}$ ]] && [ "${commit#"$row_hash"}" != "$commit" ]; then row_ok=1; fi
 
     # audit/2026-10-29 7.1 - the real invariant is "the tagged tree IS this release", so it is
     # read from the tagged tree instead of inferred from a commit-message pattern. The pattern was
