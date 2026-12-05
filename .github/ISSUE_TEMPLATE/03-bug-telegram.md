@@ -2,7 +2,7 @@
 name: 📨 Telegram bot bug
 about: Report a problem with the Telegram bot, slash commands, attachment handling, or approval keyboards
 title: '[Telegram] '
-labels: bug, telegram
+labels: bug
 assignees: ''
 
 ---

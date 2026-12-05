@@ -2,7 +2,7 @@
 name: 🌐 In-app browser bug
 about: Report a problem with the in-app browser, the AI driving it, or Telegram-streamed screenshots
 title: '[Browser] '
-labels: bug, browser
+labels: bug
 assignees: ''
 
 ---
