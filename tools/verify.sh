@@ -14,8 +14,10 @@
 #                              matrix, approval defaults, AI-log redaction, incognito-scrub
 #                              coverage, injection-prompt, browser-approval, fast-path and
 #                              cancellation/budget tests. Fast fix loop for policy work.
-#   tools/verify.sh --from-scratch - any lane, with Gradle --rerun-tasks: no up-to-date
-#                              shortcut, so a release gate cannot pass on cached tasks.
+#   tools/verify.sh --from-scratch - any lane, started cold: a `clean` row first and
+#                              --no-build-cache on every Gradle call, so nothing is graded on an
+#                              earlier run's outputs; later stages reuse what this run built (see
+#                              GRADLE below).
 #
 # Every run is teed to .hermes/verify/<yyyyMMdd-HHmm>-<lane>.log and a per-stage timing
 # summary is printed at the end (no stage may mask another). The XML scan and the skipped-test
@@ -42,10 +44,17 @@ for arg in "$@"; do
             ;;
     esac
 done
-# deep-10 D10 H4 - a release gate graded on up-to-date tasks is not a gate. --from-scratch
-# forces every task to execute so the reported test count is real.
+# A release gate graded on outputs from an earlier run is not a gate, so --from-scratch starts
+# cold: the `clean` stage deletes every project's build outputs before the first stage, and every
+# Gradle call of the lane runs with --no-build-cache, so no task output is restored from an
+# earlier run either (gradle.properties sets org.gradle.caching=true, and that cache outlives a
+# run). Within the run, later stages reuse what earlier ones built: :app compiles once per
+# variant, and the coverage stage's jacocoTestReport finds the tests stage's
+# testFullDebugUnitTest up to date instead of running the :app suite again. This used to add
+# --rerun-tasks to every call, which compiled :app about five times and ran its suite twice
+# without grading anything fresher than this does.
 GRADLE=(./gradlew)
-if [ "$FROM_SCRATCH" -eq 1 ]; then GRADLE+=(--rerun-tasks); fi
+if [ "$FROM_SCRATCH" -eq 1 ]; then GRADLE+=(--no-build-cache); fi
 
 # A hung stage must fail loudly instead of running all evening: lint has hung for hours, and
 # packageFullDebug once deadlocked inside apksig. Every Gradle call in every stage gets a
@@ -252,6 +261,12 @@ self_test_gate() {
 # with errexit ignored for its whole body, which is exactly what this test must not inherit.
 [ "$SELF_TEST" -eq 1 ] && self_test_gate
 
+# --from-scratch only: the cold start every later stage builds on (see GRADLE above). A failed
+# clean is a FAILED row, so the run cannot pass on whatever outputs were left behind.
+stage_clean() {
+    gradle_run clean --console=plain
+}
+
 stage_tests() {
     # audit/2026-10-29 9.1 - `--tests` is a command-line filter and Gradle does NOT track it as a
     # task input: after any manual filtered run ("just the room tests") the task is considered
@@ -443,6 +458,9 @@ skipped_tests_without_node() {
     fi
 }
 
+if [ "$FROM_SCRATCH" -eq 1 ]; then
+    run_stage "clean" stage_clean
+fi
 if [ "$LANE" = "lint" ]; then
     run_stage "lint" stage_lint
 elif [ "$LANE" = "security" ]; then

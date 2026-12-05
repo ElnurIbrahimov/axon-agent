@@ -24,9 +24,10 @@ upstream** (`ExTV/rikkahub-agent`); the tags exist only in the local clone.
 3. Append the history row (`| v<versionName> | `<commit>` | ... |`) and commit it. The row
    must exist before the gate: `ReleasesTablePinTest` compares the last row against
    `app/build.gradle.kts`.
-4. Run `bash tools/verify.sh --from-scratch` (full lane, every task executed). Per-fix
-   commits may use `--fast`; the full lane is what gates a tag. `--from-scratch` exists
-   because a gate graded on `UP-TO-DATE` tasks proves nothing about the tree.
+4. Run `bash tools/verify.sh --from-scratch` (full lane, started cold: `clean` first and no
+   build cache, so every task it grades executes in this run). Per-fix commits may use
+   `--fast`; the full lane is what gates a tag. `--from-scratch` exists because a gate graded on
+   an earlier run's outputs proves nothing about the tree.
 5. Build the signed APK: `./gradlew :app:assembleFullRelease`. The signing config reads
    `local.properties` and the keystore at `~/.android/rikkahub-release.jks`
    (both outside the repo). A missing keystore degrades to an **unsigned** release build

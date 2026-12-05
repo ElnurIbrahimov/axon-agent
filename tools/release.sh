@@ -6,8 +6,8 @@
 #   minor  - 2.8.84-myagent (275) -> 2.9.0-myagent (276)
 #   --skip-gate: skip the full verify.sh run. Requires ALLOW_UNVERIFIED_RELEASE=1, because
 #                a release whose only check is a two-file string compare is not a release.
-#   The pre-release gate always runs with --from-scratch (deep-10 D10 H4): a gate graded
-#   on up-to-date tasks proves nothing about the tree being tagged.
+#   The pre-release gate always runs with --from-scratch: a gate graded on an earlier run's
+#   outputs proves nothing about the tree being tagged.
 #
 # Steps (deep-20 C35/L20-F2 - gate AFTER the row, not before): bump
 # app/build.gradle.kts -> `chore: release` commit -> docs table row commit -> FULL gate
