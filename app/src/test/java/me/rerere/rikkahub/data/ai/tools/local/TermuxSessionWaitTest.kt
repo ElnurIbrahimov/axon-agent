@@ -33,6 +33,9 @@ class TermuxSessionWaitTest {
                 "  capture-pane) cat '$dir/screen';;\n" +
                 "esac\n",
         )
+        // The wait script runs "$t" itself: Linux needs the execute bit (git-bash on Windows runs any
+        // #! file), else every wait reads as "gone".
+        File(tmux).setExecutable(true)
         File(dir, "screen").writeText("~ \$ make\nbuilding\n")
     }
 
