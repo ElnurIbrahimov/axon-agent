@@ -117,9 +117,22 @@ jobs:
         if: ${{ !cancelled() }}
         run: bash tools/audit-release-history.sh
 
+      # tools/verify.sh tees every run to .hermes/verify/<stamp>-<lane>.log, here
+      # <stamp>-full-scratch.log. .hermes/ is gitignored, so a log found here was written by
+      # this run; none means the gate never ran or died before it wrote any evidence.
+      # `!cancelled()`, not always(): a cancelled run is expected to have no log.
       - name: Assert gate log exists
-        if: always()
-        run: ls -la .hermes/verify/ || true
+        if: ${{ !cancelled() }}
+        run: |
+          ls -la .hermes/verify/ || true
+          for log in .hermes/verify/*-full-scratch.log; do
+            if [ -s "$log" ]; then
+              echo "gate log: $log"
+              exit 0
+            fi
+          done
+          echo "::error::no gate log: tools/verify.sh writes .hermes/verify/<stamp>-full-scratch.log on every run"
+          exit 1
 
       - name: Upload gate evidence
         if: always()
