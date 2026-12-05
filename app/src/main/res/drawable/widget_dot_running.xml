@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The widget's "an agent is running" dot, in sage. -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="oval">
+    <solid android:color="@color/widget_sage" />
+    <size
+        android:width="8dp"
+        android:height="8dp" />
+</shape>

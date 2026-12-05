@@ -1,0 +1,21 @@
+{
+  "generatedBy": "tools/check-skipped-tests.mjs",
+  "notes": "P2.4.3 skipped-test baseline per platform. skipped may only go DOWN; a new skip needs a reviewed baseline bump. tests is informational. Windows skips POSIX-only suites by design, so windows and posix are tracked separately.",
+  "windows": {
+    "tests": 6884,
+    "skipped": 1,
+    "skippedSuites": [
+      {
+        "suite": "me.rerere.rikkahub.data.ai.tools.local.OpenFileToolTest",
+        "tests": 1,
+        "skipped": 1
+      }
+    ]
+  },
+  "posix": {
+    "unverified": true,
+    "tests": 0,
+    "skipped": 0,
+    "skippedSuites": []
+  }
+}

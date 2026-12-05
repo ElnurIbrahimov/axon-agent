@@ -1,0 +1,65 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="camera"
+        android:enabled="true"
+        android:icon="@drawable/ic_lucide_camera"
+        android:shortcutShortLabel="@string/shortcut_take_picture"
+        android:shortcutLongLabel="@string/shortcut_take_picture">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetClass="me.rerere.rikkahub.ui.activity.ShortcutHandlerActivity"
+            android:data="rikkahub://shortcut" />
+        <categories android:name="android.shortcut.conversation" />
+    </shortcut>
+    <shortcut
+        android:shortcutId="new_chat"
+        android:enabled="true"
+        android:icon="@drawable/ic_lucide_message_plus"
+        android:shortcutShortLabel="@string/shortcut_new_chat"
+        android:shortcutLongLabel="@string/shortcut_new_chat">
+        <intent
+            android:action="me.rerere.rikkahub.action.NEW_CHAT"
+            android:targetClass="me.rerere.rikkahub.RouteActivity" />
+    </shortcut>
+    <shortcut
+        android:shortcutId="ask_clipboard"
+        android:enabled="true"
+        android:icon="@drawable/ic_lucide_clipboard"
+        android:shortcutShortLabel="@string/shortcut_ask_clipboard"
+        android:shortcutLongLabel="@string/shortcut_ask_clipboard">
+        <intent
+            android:action="me.rerere.rikkahub.action.ASK_CLIPBOARD"
+            android:targetClass="me.rerere.rikkahub.RouteActivity" />
+    </shortcut>
+    <shortcut
+        android:shortcutId="voice"
+        android:enabled="true"
+        android:icon="@drawable/ic_lucide_mic"
+        android:shortcutShortLabel="@string/shortcut_voice"
+        android:shortcutLongLabel="@string/shortcut_voice">
+        <intent
+            android:action="me.rerere.rikkahub.action.VOICE"
+            android:targetClass="me.rerere.rikkahub.RouteActivity" />
+    </shortcut>
+    <shortcut
+        android:shortcutId="screen_context"
+        android:enabled="true"
+        android:icon="@drawable/ic_lucide_scan"
+        android:shortcutShortLabel="@string/shortcut_screen_context"
+        android:shortcutLongLabel="@string/shortcut_screen_context">
+        <intent
+            android:action="me.rerere.rikkahub.action.SCREEN_CONTEXT"
+            android:targetClass="me.rerere.rikkahub.RouteActivity" />
+    </shortcut>
+    <shortcut
+        android:shortcutId="translator"
+        android:enabled="true"
+        android:icon="@drawable/ic_translate"
+        android:shortcutShortLabel="@string/translator_page_title"
+        android:shortcutLongLabel="@string/translator_page_title">
+        <intent
+            android:action="me.rerere.rikkahub.action.TRANSLATE"
+            android:targetClass="me.rerere.rikkahub.RouteActivity" />
+    </shortcut>
+</shortcuts>

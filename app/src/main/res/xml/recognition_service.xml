@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Full-protocol round - referenced by the android.speech meta-data on RikkaRecognitionService.
+     The stub always answers ERROR_CLIENT and exists only because VoiceInteractionServiceInfo
+     rejects the digital-assistant role without a recognitionService. Platform default is
+     selectableAsDefault=true, which would list the stub in the system voice-input picker and
+     break dictation app-wide once selected; this opts it out. -->
+<recognition-service xmlns:android="http://schemas.android.com/apk/res/android"
+    android:selectableAsDefault="false" />

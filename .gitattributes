@@ -1,0 +1,15 @@
+# Line-ending control for a repo developed on Windows against a Unix toolchain.
+#
+# Without this, a Windows clone (core.autocrlf=true) checks `gradlew` out with
+# CRLF, and MSYS/Git-Bash then fails with:
+#   "Could not find or load main class org.gradle.wrapper.GradleWrapperMain"
+# — the classpath the launcher builds carries a stray CR. Shell launchers must
+# stay LF; the Windows batch launcher must stay CRLF.
+*.sh text eol=lf
+gradlew text eol=lf
+gradlew.bat text eol=crlf
+
+# Everything else is normalized to LF in the repository (a CRLF file once broke the
+# source pins that compare text). Test fixtures are always LF.
+* text=auto
+*.txt text eol=lf

@@ -1,0 +1,202 @@
+name: verify-fast
+
+# Audit 2026-10-18 P0.7 - the repo's gate (tools/verify.sh) was local-only, so nothing
+# proved a clean clone builds or that a pushed change is green. This workflow is the
+# required check; the nightly one runs the full lane.
+#
+# Fast lane: all module JVM tests + :app:compileFullDebugKotlin + the JUnit-XML scan.
+# It does NOT assemble/lint/benchmark - those are nightly/pre-tag work.
+
+on:
+  push:
+    branches:
+      - "**"
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: verify-fast-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  fast:
+    name: Fast gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Checkout (with submodules)
+        uses: actions/checkout@v4
+        with:
+          # material-color-utilities + llama.cpp are real build inputs.
+          submodules: recursive
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Accept Android SDK licenses
+        run: yes | sdkmanager --licenses > /dev/null || true
+
+      - name: Install required SDK packages
+        run: sdkmanager --install "platforms;android-37" "platform-tools"
+
+      - name: Set up Gradle (with cache)
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: "9.15.4"
+
+      - name: Set up bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.x"
+
+      - name: Cache bun store
+        uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('web-ui/pnpm-lock.yaml') }}
+          restore-keys: bun-${{ runner.os }}-
+
+      # No local.properties on purpose: ANDROID_HOME from setup-android is enough for
+      # debug/test tasks, and the run must not depend on a maintainer's machine state.
+      # (Release signing is a different lane: see verify-nightly.yml.)
+      - name: Fast gate
+        run: bash tools/verify.sh --fast
+
+      - name: Upload test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-reports-fast
+          if-no-files-found: ignore
+          retention-days: 14
+          path: |
+            **/build/test-results/**/*.xml
+            **/build/reports/tests/**
+            .hermes/verify/*.log
+
+  # Audit 2026-10-18 P0.7.3 - the fast gate above proves tests/compile, but not that a
+  # clean checkout can PACKAGE the app (resource merge, :web bundle, native lib merge,
+  # R8/keep for the release-like benchmark variant with a throwaway keystore). Start from
+  # a fresh clone with no local.properties and assemble.
+  clean-clone-assemble:
+    name: Clean-clone assemble (debug + benchmark)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout (with submodules)
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Accept Android SDK licenses
+        run: yes | sdkmanager --licenses > /dev/null || true
+
+      - name: Install required SDK packages
+        run: sdkmanager --install "platforms;android-37" "platform-tools"
+
+      - name: Set up Gradle (with cache)
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: "9.15.4"
+
+      - name: Set up bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.x"
+
+      - name: Throwaway signing config (benchmark variant needs a complete config)
+        run: |
+          keytool -genkeypair -v \
+            -keystore rikkahub-release.jks \
+            -alias rikkahub \
+            -keyalg RSA -keysize 2048 -validity 10000 \
+            -storepass ci-clean-clone -keypass ci-clean-clone \
+            -dname "CN=CI, OU=RikkaHub, O=CI" > /dev/null 2>&1
+          {
+            echo "sdk.dir=$ANDROID_HOME"
+            echo "storeFile=$(pwd)/rikkahub-release.jks"
+            echo "storePassword=ci-clean-clone"
+            echo "keyAlias=rikkahub"
+            echo "keyPassword=ci-clean-clone"
+          } > local.properties
+
+      - name: Web UI mutation-error guard
+        run: node web-ui/scripts/check-mutation-errors.mjs
+
+      - name: Source-pin budget (P2.4.1 ledger)
+        run: node tools/classify-source-pins.mjs --check docs/references/source-pin-ledger.json
+
+      - name: Assemble debug APK
+        run: ./gradlew :app:assembleFullDebug --console=plain
+
+      - name: Assemble benchmark (release-like, R8/keep) APK
+        run: ./gradlew :app:assembleFullBenchmark --console=plain
+
+      - name: Report APK sizes
+        run: |
+          ls -l app/build/outputs/apk/full/debug/*.apk app/build/outputs/apk/full/benchmark/*.apk || true
+
+
+  web-ui:
+    name: Web UI typecheck + mutation guard
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 9.15.4
+
+      - name: Install web-ui dependencies
+        working-directory: web-ui
+        run: pnpm install --frozen-lockfile
+
+      # The Vite build does not typecheck; this job is the only place tsc runs.
+      - name: Typecheck
+        working-directory: web-ui
+        run: pnpm typecheck
+
+      - name: Mutation-error guard
+        run: node web-ui/scripts/check-mutation-errors.mjs

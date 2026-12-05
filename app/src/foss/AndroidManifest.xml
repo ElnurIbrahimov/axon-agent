@@ -1,0 +1,27 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <!--
+      Audit 2026-10-18 P1.5.8 - FOSS flavor permission surface.
+
+      The foss build is for users who want the chat/agent features but not the phone-
+      automation capabilities. Removing a <uses-permission> here (tools:node="remove")
+      strips it from the merged manifest; the corresponding tools then fail their runtime
+      permission checks and stay unavailable, instead of asking for a grant the build cannot
+      receive.
+
+      Removed: SMS send/read, call-log read, all-files access, and the accessibility service
+      (screen reading / device control). Contacts, camera, microphone, location, calendar,
+      notifications and the local web server stay: they are core chat/agent features.
+    -->
+    <uses-permission android:name="android.permission.READ_SMS" tools:node="remove" />
+    <uses-permission android:name="android.permission.SEND_SMS" tools:node="remove" />
+    <uses-permission android:name="android.permission.READ_CALL_LOG" tools:node="remove" />
+    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" tools:node="remove" />
+
+    <application>
+        <service
+            android:name=".service.RikkaAccessibilityService"
+            tools:node="remove" />
+    </application>
+</manifest>

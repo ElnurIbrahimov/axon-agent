@@ -1,0 +1,66 @@
+/* The print theme of Axon's PDFs: light, A4, page-break rules, bordered tables, bundled fonts. */
+@font-face { font-family: 'Inter'; src: url('/fonts/inter.ttf') format('truetype'); font-weight: 100 900; font-style: normal; }
+@font-face { font-family: 'Source Serif 4'; src: url('/fonts/serif.ttf') format('truetype'); font-weight: 200 900; font-style: normal; }
+@font-face { font-family: 'JetBrains Mono'; src: url('/fonts/mono.ttf') format('truetype'); font-weight: 400; font-style: normal; }
+
+@page { size: A4; margin: 18mm 16mm 18mm 16mm; }
+
+html { -webkit-print-color-adjust: exact; print-color-adjust: exact; background: #ffffff; }
+body {
+  margin: 0;
+  padding: 0;
+  font-family: 'Inter', 'Noto Sans', sans-serif;
+  font-size: 10.5pt;
+  line-height: 1.5;
+  color: #1f2328;
+  background: #ffffff;
+  overflow-wrap: break-word;
+}
+body.theme-classic { font-family: 'Source Serif 4', 'Noto Serif', serif; font-size: 11pt; }
+body.theme-classic h1, body.theme-classic h2, body.theme-classic h3 { font-family: 'Inter', sans-serif; }
+body.theme-compact { font-size: 9.5pt; line-height: 1.4; }
+
+h1, h2, h3, h4, h5, h6 { line-height: 1.25; margin: 1.2em 0 0.5em; font-weight: 650; break-after: avoid; page-break-after: avoid; }
+h1 { font-size: 20pt; border-bottom: 1px solid #d0d7de; padding-bottom: 4pt; }
+h2 { font-size: 15pt; border-bottom: 1px solid #e5e7eb; padding-bottom: 3pt; }
+h3 { font-size: 12.5pt; }
+h4 { font-size: 11pt; }
+h5, h6 { font-size: 10.5pt; color: #57606a; }
+main > :first-child { margin-top: 0; }
+p { margin: 0 0 0.7em; orphans: 3; widows: 3; }
+
+table { border-collapse: collapse; width: 100%; margin: 0.6em 0 1em; font-size: 0.95em; }
+thead { display: table-header-group; }
+th, td { border: 1px solid #8c959f; padding: 4pt 6pt; vertical-align: top; text-align: left; }
+th { background: #eef1f4; font-weight: 650; }
+tr, img, pre, figure, blockquote, .katex-display, .mermaid { break-inside: avoid; page-break-inside: avoid; }
+
+pre {
+  background: #f6f8fa;
+  border: 1px solid #d0d7de;
+  border-radius: 4pt;
+  padding: 8pt 10pt;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 8.5pt;
+  line-height: 1.45;
+}
+code { font-family: 'JetBrains Mono', monospace; font-size: 0.88em; background: #f6f8fa; border-radius: 2pt; padding: 0 2pt; }
+pre code { background: transparent; padding: 0; font-size: inherit; }
+
+ul, ol { margin: 0 0 0.7em; padding-left: 1.6em; }
+li { margin: 0.15em 0; }
+li > p { margin: 0.2em 0; }
+blockquote { border-left: 3pt solid #d0d7de; margin: 0.6em 0; padding: 0.1em 10pt; color: #57606a; }
+hr { border: 0; border-top: 1px solid #d0d7de; margin: 1.2em 0; }
+a { color: #0b57d0; text-decoration: none; }
+img { max-width: 100%; height: auto; }
+figure { margin: 0.8em 0; text-align: center; }
+figure img { max-height: 120mm; }
+.katex { font-size: 1.05em; }
+.katex-display { margin: 0.8em 0; overflow: hidden; }
+.mermaid { text-align: center; margin: 0.8em 0; }
+.mermaid svg { max-width: 100%; height: auto; }
+.missing-image { color: #8c959f; font-style: italic; }
+.task-list-item { list-style: none; }

@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The home-screen widget in Paper & Clay (light). RemoteViews can't read the Compose theme,
+     so the Clay tokens are repeated here; values-night/widget_colors.xml holds the dark set. -->
+<resources>
+    <!-- AppSurfaces.card on paper, with the card hairline. -->
+    <color name="widget_paper">#FFFCFBF7</color>
+    <color name="widget_edge">#14000000</color>
+    <!-- onSurface and onSurfaceVariant. -->
+    <color name="widget_ink">#FF2B2A27</color>
+    <color name="widget_ink_muted">#FF68645B</color>
+    <!-- primary / onPrimary: the Ask pill. -->
+    <color name="widget_accent">#FFBB5836</color>
+    <color name="widget_on_accent">#FFFFFFFF</color>
+    <!-- AppSurfaces.raised: the Today pill. -->
+    <color name="widget_raised">#FFEDE8DD</color>
+    <!-- Kiln sage: the running-agent dot. -->
+    <color name="widget_sage">#FF3F6549</color>
+</resources>

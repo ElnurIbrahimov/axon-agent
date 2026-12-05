@@ -1,0 +1,20 @@
+<!DOCTYPE html>
+<html lang="en">
+<head><meta http-equiv="Content-Security-Policy" content="default-src 'self' data: blob:; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'none'; form-action 'none'; base-uri 'none'; object-src 'none'; frame-src 'none'; worker-src 'none'">
+<meta http-equiv="x-dns-prefetch-control" content="off">
+<meta charset="utf-8">
+<meta name="viewport" content="width=794">
+<title>Document</title>
+<!-- Axon's offline document engine, served only by DocEngine on its own origin. The policy above is
+     DOC_ENGINE_CSP (DocEngineTest checks they match), also sent as a header: no inline script, no
+     network. DNS prefetch is off. guard.js removes WebSocket, WebRTC, EventSource and sendBeacon
+     before any other script runs. -->
+<script src="/engine/guard.js"></script>
+<link rel="stylesheet" href="/lib/katex/katex.min.css">
+<link rel="stylesheet" href="/engine/doc.css">
+<script src="/engine/engine.js"></script>
+</head>
+<body class="theme-clean">
+<main id="doc"></main>
+</body>
+</html>

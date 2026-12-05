@@ -1,0 +1,89 @@
+# Chat-engine test rig
+
+`ChatEngineRig` (`app/src/test/java/me/rerere/rikkahub/testsupport/chat/`) builds the real
+`ChatService` in a Robolectric test. It replaces only four things and keeps all other production code:
+
+| Swapped | With | Why |
+|---|---|---|
+| The model | `GatedScriptedProvider`, registered as `openai` | scripted replies, one script per model id; a reply can pause mid-stream |
+| Built-in tools | a `LocalToolSource` returning the test's tools | a scenario picks its tools |
+| Settings | `SettingsStore` over an in-memory DataStore | no files, no keystore |
+| Foreground service | a no-op `ChatForegroundGate` | Robolectric never confirms `startForeground`, so every model round would wait out the 5 s startup timeout |
+
+The app's own Koin modules (`appModule`, `dataSourceModule`, `repositoryModule`) supply the
+rest, overridden only for those four plus an in-memory `AppDatabase`. The real `message_fts` is an
+FTS5 table whose `simple` tokenizer is native code the JVM can't load, so the rig creates a plain
+table with the same columns in its place.
+
+## Seams in production code
+None of these change behaviour; production uses the defaults.
+- `ChatService(..., foregroundGate: ChatForegroundGate = ChatGenerationForegroundService)`, with
+  `ChatForegroundGate` implemented by the service's companion.
+- `ChatService.localTools: LocalToolSource`, which `LocalTools` implements. Koin binds
+  `LocalTools` to it.
+- `AppScope(dispatcher = Dispatchers.Main, onUncaught = log)`. The rig records uncaught failures
+  in `rig.uncaught`.
+
+## Writing a test
+```kotlin
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], application = Application::class)
+class MyScenarioTest {
+    private lateinit var rig: ChatEngineRig
+    @Before fun setUp() { rig = ChatEngineRig(tools = listOf(myTool)) }
+    @After fun tearDown() = rig.close()
+
+    @Test fun scenario() {
+        rig.provider.script(MODEL_ID, reply("Hello world", pauseAfterChunk = 1), reply("next"))
+        val id = rig.newChat(history)
+        rig.send(id, "hi")
+        rig.awaitGate(rig.provider.gate(MODEL_ID, 1))      // the reply stands at "Hello"
+        rig.drive { rig.service.stopGeneration(id) }        // act while it is half written
+        rig.awaitIdle(id)
+        val saved = rig.persisted(id)!!                    // what the database holds
+    }
+}
+```
+- Create the rig in `@Before`, not in a field initializer: the Robolectric application must exist
+  first.
+- The test runs on the main looper, and ChatService posts to `Dispatchers.Main`. Never call a
+  ChatService suspend function with `runBlocking`, because the looper would stall. Use
+  `rig.drive { ... }`, which runs the block on the app scope and idles the looper until it ends.
+- `awaitState`, `awaitIdle` and `awaitGate` idle the looper and move its clock forward (10 ms per
+  pass), so delayed work on Main, such as the stream coalescer's trailing flush, runs as it would
+  in real time.
+- A tool that is not in the policy tables asks for approval. Approve it with
+  `rig.service.handleToolApproval(id, toolCallId, approved = true)`.
+- `GatedScriptedProvider.requests` records every request (model id, messages, streamed or not).
+
+## What it covers today
+- `ChatEngineRigSmokeTest`: send and save, a paused stream, a stop mid-stream, and approval
+  (park, approve, run once).
+- `ChatEditDuringReplyScenarioTest` (S1, R1.2): an edit or delete during a reply stops it first.
+- `ChatCompactionFailureScenarioTest` (S6, R2.5): a failed mid-turn summary doesn't end the turn.
+- `ChatTurnTicketScenarioTest` and `TelegramTurnBridgeScenarioTest` (S5, R3.6): a message sent
+  while another turn runs gets its own reply, in the engine and as Telegram posts it.
+
+## Telegram turns
+`TelegramTurnBridge` (service/) is the part of a Telegram turn after its message is queued:
+streaming into the placeholder, approval and ask_user keyboards, the final answer. It reaches
+Telegram only through `TelegramTurnOutput`, so a test drives it over the rig's real engine with
+`FakeTelegramTurnOutput` (testsupport/chat), which records one line per call:
+
+```kotlin
+val out = FakeTelegramTurnOutput()
+val bridge = TelegramTurnBridge(rig.service, rig.settings, rig.scope, out)
+val ticket = rig.service.sendMessageForTurn(id, listOf(UIMessagePart.Text("hi")))
+rig.drive {
+    bridge.awaitTurn(id, ticket, placeholderId = 7L) { baseline }
+    bridge.finish(id, 7L, { baseline }, generationError = null)
+}
+// out.finals() == ["edit-html 7: <the reply>"]
+```
+
+`TelegramBotService` keeps what is not the turn itself: the whitelist, commands, the conversation
+lookup, downloads, the ledger row, the headless marks and the session reference.
+
+Found with the rig on its first run: the cancellation finalize in `GenerationLoop` emits from a
+cancelled flow, which the flow refuses. Every stopped reply was saved without its `cancelled`
+stop mark. `ChatService` now stamps it (`withStopMark`).

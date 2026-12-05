@@ -1,0 +1,15 @@
+{
+  "generatedBy": "tools/coverage-check.mjs",
+  "module": "ai",
+  "notes": "Measured JaCoCo line/branch coverage for :ai unit tests. Percentages may only go DOWN via a reviewed baseline bump; a drop fails the gate.",
+  "line": {
+    "missed": 2867,
+    "covered": 4316
+  },
+  "branch": {
+    "missed": 2878,
+    "covered": 2732
+  },
+  "linePct": 60.09,
+  "branchPct": 48.7
+}

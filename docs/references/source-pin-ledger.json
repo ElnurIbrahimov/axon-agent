@@ -1,0 +1,1042 @@
+{
+  "generatedBy": "tools/classify-source-pins.mjs",
+  "notes": "Frozen baseline for P2.4.1. Counts may only go DOWN; raising one is a reviewed diff. Target: pinFiles < 60.",
+  "targetPinFiles": 60,
+  "totalTestFiles": 1612,
+  "pinFiles": 256,
+  "categories": {
+    "behavior": 1353,
+    "mixed": 182,
+    "source": 66,
+    "other-pin": 5,
+    "build": 2,
+    "docs": 1,
+    "support": 3
+  },
+  "files": [
+    {
+      "path": "ai/src/test/java/me/rerere/ai/provider/providers/google/GoogleProviderPromptBlockOrderTest.kt",
+      "category": "source"
+    },
+    {
+      "path": "ai/src/test/java/me/rerere/ai/provider/providers/StreamIntegrityTest.kt",
+      "category": "source"
+    },
+    {
+      "path": "ai/src/test/java/me/rerere/ai/provider/stream/StreamTraceReplayTest.kt",
+      "category": "other-pin"
+    },
+    {
+      "path": "ai/src/test/java/me/rerere/ai/util/KeyRouletteFailedKeyTest.kt",
+      "category": "source"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/assist/AssistManifestContractTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/assist/ScreenContextWiringTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/automation/IntegrationsC30WiringTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/BootRestoreGateCoverageTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/browser/RenderReaderGuardTest.kt",
+      "category": "source"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/CronRunSweepWiringTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/data/ai/AgentTurnScopeTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/data/ai/AiBodyBoundsTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/data/ai/ContextWireEmitTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/data/ai/exec/ExecJobWiringTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/data/ai/GenerationLoopResilienceGuardTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/data/ai/GenerationLoopStopReasonTest.kt",
+      "category": "source"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/data/ai/mcp/control/McpUpdatePreservationTest.kt",
+      "category": "source"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/data/ai/mcp/control/McpUrlGuardHeadlessTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/data/ai/mcp/McpAssistantScopingTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/data/ai/mcp/McpC23bWiringTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/data/ai/mcp/McpDispatchableNameTest.kt",
+      "category": "source"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/data/ai/mcp/McpOAuthEndpointWiringTest.kt",
+      "category": "source"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/data/ai/mcp/McpReadOnlyPolicyTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/data/ai/mcp/McpResultBoundsTest.kt",
+      "category": "source"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/data/ai/mcp/McpTransportRedirectPolicyTest.kt",
+      "category": "source"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/data/ai/media/MediaSpendLedgerTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/data/ai/memory/MemoryCurationWiringTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/data/ai/memory/MemoryDigestTest.kt",
+      "category": "source"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/data/ai/memory/MemoryEmbeddingGuardTest.kt",
+      "category": "source"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/data/ai/memory/MemoryRetrievalWiringTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/data/ai/memory/MemoryRevisionWiringTest.kt",
+      "category": "source"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/data/ai/memory/MemoryUxTruthTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/data/ai/memory/RecallSignalsTest.kt",
+      "category": "source"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/data/ai/MemoryInjectionCapTest.kt",
+      "category": "source"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/data/ai/net/NetworkConfigPinningTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/data/ai/ParallelToolFlagsTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/data/ai/ParallelToolPolicyTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/data/ai/PlanLiveWiringTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/data/ai/ProviderListModelsHygieneTest.kt",
+      "category": "source"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/data/ai/ProviderRetryBudgetTest.kt",
+      "category": "source"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/data/ai/ReplanPlanningTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/data/ai/research/DeepResearchEngineTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/data/ai/research/ResearchC25WiringTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/data/ai/research/ResearchDatesTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/data/ai/research/SearchDeadlineResearchTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/data/ai/research/SearchResearchHardeningTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/data/ai/SmartRoutingWiringTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/data/ai/StyleSignalsTest.kt",
+      "category": "source"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/data/ai/ToolBudgetEnvelopeTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/data/ai/ToolOutputSpillTest.kt",
+      "category": "source"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/data/ai/tools/ConversationToolsWiringTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/data/ai/tools/local/ArchiveToolsTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/data/ai/tools/local/ContentUriOwnProviderGuardTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/data/ai/tools/local/JobEditTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/data/ai/tools/local/LocalToolLikeEscapeTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/data/ai/tools/local/MediaGenToolsWiringTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/data/ai/tools/local/PathGuardConsumersTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/data/ai/tools/local/ReaderHonestyPinsTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/data/ai/tools/local/ScheduleJobToolValidationTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/data/ai/tools/local/SetTextPasswordGuardTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/data/ai/tools/local/WriteFileAtomicallyTest.kt",
+      "category": "other-pin"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/data/ai/tools/ParallelSafeCandidatesTest.kt",
+      "category": "source"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/data/ai/tools/ToolPolicyMetadataTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/data/ai/tools/ToolSchemaArrayItemsTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/data/ai/tools/ToolSearchWiringTest.kt",
+      "category": "source"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/data/ai/tools/UnattendedPolicyConsumersTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/data/ai/transformers/DocumentAsPromptTransformerTest.kt",
+      "category": "source"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/data/ai/transformers/PlaceholderCacheTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/data/ai/UserProfileTest.kt",
+      "category": "source"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/data/chat/ChatDraftWiringTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/data/codex/CodexGenerateTextStreamingTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/data/datastore/PreferencesStoreTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/data/datastore/SettingsLoadedValueGuardTest.kt",
+      "category": "source"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/data/db/AppDatabaseMigrationRegistryTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/data/db/CommitmentNudgeSchema46Test.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/data/db/dao/ScheduledJobSearchQueryTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/data/db/ForkReconcilerCoverageTest.kt",
+      "category": "other-pin"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/data/db/fts/MessageFtsFallbackTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/data/db/ImportedDatabaseReconcilerTest.kt",
+      "category": "source"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/data/db/ReconcilerOrderingTest.kt",
+      "category": "source"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/data/db/ReconcilerStampedRestoreTest.kt",
+      "category": "other-pin"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/data/db/RoomSchema55Test.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/data/favorite/FavoriteReclaimTest.kt",
+      "category": "source"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/data/files/FilesManagerChatTrashTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/data/forge/ForgeWiringTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/data/grok/GrokImageUrlEgressWiringTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/data/preferences/ScreenPackageGrantTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/data/preferences/TermuxPreferencesSeedTest.kt",
+      "category": "source"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/data/provider/GuardedFileProviderTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/data/repository/ConversationReadPathBatchingTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/data/repository/EntityGraphArmTest.kt",
+      "category": "source"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/data/repository/MemoryLexicalOverlapTest.kt",
+      "category": "source"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/data/repository/MemoryMergeAnchorTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/data/repository/MemoryRepositoryWritePathTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/data/repository/MemorySemanticRepositoryTest.kt",
+      "category": "source"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/data/repository/MemoryWipeScopeTest.kt",
+      "category": "source"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/data/repository/MemoryWriteTransactionTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/data/repository/RecallFloorTest.kt",
+      "category": "source"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/data/sync/AutoSnapshotListTest.kt",
+      "category": "source"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/data/sync/BackupCredentialMergeTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/data/sync/BackupHardeningTest.kt",
+      "category": "source"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/data/sync/BackupHygienePinsTest.kt",
+      "category": "source"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/data/sync/BackupManifestAwareRestoreTest.kt",
+      "category": "source"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/data/sync/MergeImportSideTablesTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/data/sync/NewerBackupSchemaTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/data/sync/PortableCredentialsTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/data/sync/RestorePreviewTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/data/telegram/TelegramStreamScreenshotDefaultsTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/data/timeline/TimelineKoinWiringTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/data/timeline/TimelineRepositoryTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/di/DiDaoProvidersTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/di/KoinViewModelRegistrationTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/di/McpRegistryBindingTest.kt",
+      "category": "source"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/di/ModelMetadataBindingTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/di/ProviderHttpProxyWiringTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/di/SearchHttpClientTimeoutTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/di/TtsControllerBindingTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/docs/ReleasesTablePinTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/incognito/IncognitoGatesTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/launcher/LauncherSurfacesTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/perf/PerfC33WiringTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/platform/AppStartupBudgetTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/platform/BuildConfigIntegrityTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/platform/CommentMarkerBudgetTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/platform/DependencyIntegrityTest.kt",
+      "category": "build"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/platform/DocDriftTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/platform/FossFlavorTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/platform/IntentRoutingTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/platform/LoggingConfigInjectionTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/platform/ModuleBoundaryTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/platform/PlatformHardeningTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/platform/RouteActivityExtractionTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/platform/SourcePinBudgetTest.kt",
+      "category": "build"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/platform/WebModulePackageTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/research/ResearchDigestsTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/room/RoomPersistenceTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/room/RoomUiWiringTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/runs/AutomationControlTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/ScreenSerializationGuardTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/SearchStackWiringTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/service/AutomationGatesTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/service/BackgroundBootWiringTest.kt",
+      "category": "source"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/service/CatchupPlannerTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/service/ChatDurabilityTest.kt",
+      "category": "source"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/service/ChatLifecycleGuardTest.kt",
+      "category": "source"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/service/ChatNotificationActionReceiverTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/service/ChatServiceSplitPinsTest.kt",
+      "category": "source"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/service/CommitmentNudgeSelectionTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/service/CronApprovalParkingTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/service/CronCostGuardsTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/service/CronJobWorkerReplayGuardTest.kt",
+      "category": "source"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/service/CronReplyReceiverTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/service/DeleteCancellationWiringTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/service/EmbeddingResolutionTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/service/ErrorScopeTest.kt",
+      "category": "source"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/service/ExactAlarmSchedulingTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/service/ForkTitleProvenanceTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/service/HeadlessPrepareWiringTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/service/NotificationCompletionHygieneTest.kt",
+      "category": "source"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/service/OrphanedHeadlessRunsTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/service/PanelThreadTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/service/Phase8WiringTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/service/RerunToolTimeoutTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/service/ScheduledRunStripTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/service/SessionDispatcherWiringTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/service/SubAgentStopCascadeWiringTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/service/SuccessNotificationWiringTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/service/TelegramBotReviveTest.kt",
+      "category": "source"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/service/TelegramCommandConfirmTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/service/TtsAndThermalPolicyTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/service/VoiceC27WiringTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/share/ShareIntakeTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/skills/CatalogMetaTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/skills/FastPathRouterTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/skills/js/JsSkillAllowedHostsTest.kt",
+      "category": "source"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/skills/js/RunJsEnabledSkillsWiringTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/skills/js/SkillEgressGuardTest.kt",
+      "category": "source"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/skills/js/SkillSecretsEditorWiringTest.kt",
+      "category": "source"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/skills/js/SkillSecretsFailClosedTest.kt",
+      "category": "source"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/skills/SkillEgressPinningTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/skills/SkillUrlImporterTest.kt",
+      "category": "source"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/skills/SkillZipImporterTest.kt",
+      "category": "docs"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/StartupRestoreGateTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/StringParityTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/subagent/SubAgentResultPartTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/subagent/SubAgentRunRecoveryTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/subagent/SubAgentSetupGuardTest.kt",
+      "category": "source"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/subagent/SubAgentTelemetryWiringTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/subagent/SubAgentToolScopesTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/ui/activity/AssistKeyguardGateTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/ui/activity/QuickActionGateTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/ui/ArtifactConversationWiringTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/ui/components/ai/ChatInputImeSendRoutingTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/ui/components/ai/completion/ComposerCompletionWiringTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/ui/components/message/AskPanelEntryWiringTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/ui/components/message/PlanToolLinkTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/ui/components/message/tools/DeepResearchToolUITest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/ui/components/ui/AccessibilityDialogWiringTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/ui/MainThreadIoPinsTest.kt",
+      "category": "source"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/ui/pages/artifact/ArtifactUndoWiringTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/ui/pages/artifact/ArtifactWiringTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/ui/pages/assistant/AssistantCloneLifecycleTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/ui/pages/assistant/detail/CompanionWiringTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/ui/pages/chat/DeleteUndoWiringTest.kt",
+      "category": "source"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/ui/pages/chat/PanelWiringTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/ui/pages/chat/RegenDiffTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/ui/pages/chat/WallpaperPersistWiringTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/ui/pages/chat/WallpaperWiringTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/ui/pages/commitments/CommitmentsWiringTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/ui/pages/entities/EntitiesWiringTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/ui/pages/extensions/skills/SkillImportCapsTest.kt",
+      "category": "source"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/ui/pages/research/ResearchHistoryWiringTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/ui/pages/runs/RunCenterWiringTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/ui/pages/search/SearchArtifactsWiringTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/ui/pages/search/SearchFilesWiringTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/ui/pages/search/SearchJobsWiringTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/ui/pages/search/SearchRunsWiringTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/ui/pages/setting/ApprovalSuggestionsWiringTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/ui/pages/setting/doctor/DoctorBundleWiringTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/ui/pages/setting/scheduledjobs/DailyBriefWiringTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/ui/pages/setting/SearchCurationWiringTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/ui/pages/setting/SearchSettingsResidualsTest.kt",
+      "category": "source"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/ui/pages/setting/SubAgentsToolbarInsetsTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/ui/pages/setting/VideoGenSeedingTest.kt",
+      "category": "source"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/ui/pages/timeline/RecapWiringTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/ui/pages/timeline/TimelineWiringTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/ui/ScaffoldBottomBarInsetsTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/ui/SurfaceErrorStatesTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/ui/ThemeAndChipHonestyTest.kt",
+      "category": "source"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/ui/UiTailWiringTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/utils/PrivacyPackTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/utils/QuickEntryTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/utils/SqlLikeEscapesTest.kt",
+      "category": "source"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/videogen/VideoGenAtomicityWiringTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/videogen/VideoGenPollBoundsTest.kt",
+      "category": "source"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/web/ConversationRouteGuardsTest.kt",
+      "category": "source"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/web/ConversationSearchScopeTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/web/DeviceConfirmationWiringTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/web/PairingCodesTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/web/routes/FilesRoutesGuardTest.kt",
+      "category": "source"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/web/WebApiHardeningTest.kt",
+      "category": "source"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/workflow/execution/WorkflowRunLifecycleTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/workflow/OperateWiringTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/workflow/record/RecordNotificationWiringTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/workflow/record/RecordWiringTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/workflow/TriggerBreadthTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "app/src/test/java/me/rerere/rikkahub/workflow/WorkflowWaitsTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "local-llm/src/test/java/me/rerere/locallm/ModelDownloadIntegrityTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "local-llm/src/test/java/me/rerere/locallm/OversizedModelGateTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "search/src/test/java/me/rerere/search/CustomJsSearchLimitsTest.kt",
+      "category": "source"
+    },
+    {
+      "path": "search/src/test/java/me/rerere/search/PublishedDateSurfacingTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "search/src/test/java/me/rerere/search/SearchDecodeRetryableTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "search/src/test/java/me/rerere/search/SearchEngineGateTest.kt",
+      "category": "mixed"
+    },
+    {
+      "path": "search/src/test/java/me/rerere/search/SearchProviderHardeningPinsTest.kt",
+      "category": "source"
+    },
+    {
+      "path": "workspace/src/test/java/me/rerere/workspace/RootfsInstallerTest.kt",
+      "category": "other-pin"
+    },
+    {
+      "path": "workspace/src/test/java/me/rerere/workspace/WorkspaceHttpServerTest.kt",
+      "category": "source"
+    }
+  ]
+}

@@ -1,0 +1,15 @@
+{
+  "generatedBy": "tools/coverage-check.mjs",
+  "module": "app",
+  "notes": "Measured JaCoCo line/branch coverage for :app unit tests. Percentages may only go DOWN via a reviewed baseline bump; a drop fails the gate. 2026-11-22: floors raised to just under the 2026-11-21 measurement (line 19.55%, branch 24.34%); the counters below are the first 2026-10-23 measurement.",
+  "line": {
+    "missed": 111042,
+    "covered": 18281
+  },
+  "branch": {
+    "missed": 47011,
+    "covered": 10691
+  },
+  "linePct": 19.0,
+  "branchPct": 23.8
+}

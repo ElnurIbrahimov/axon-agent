@@ -1,0 +1,375 @@
+package me.rerere.rikkahub.ui.components.ai
+
+import androidx.compose.material3.LoadingIndicator
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.ui.draw.clip
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearWavyProgressIndicator
+import androidx.compose.material3.ListItem
+import androidx.compose.material3.ListItemDefaults
+import androidx.compose.material3.LocalContentColor
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.SheetValue
+import androidx.compose.material3.rememberBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.util.fastFilter
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import me.rerere.hugeicons.HugeIcons
+import me.rerere.hugeicons.stroke.Alert01
+import me.rerere.hugeicons.stroke.Icon1stBracket
+import me.rerere.hugeicons.stroke.McpServer
+import me.rerere.rikkahub.R
+import me.rerere.rikkahub.data.ai.mcp.McpManager
+import me.rerere.rikkahub.data.ai.mcp.McpServerConfig
+import me.rerere.rikkahub.data.ai.mcp.McpStatus
+import me.rerere.rikkahub.data.model.Assistant
+import me.rerere.rikkahub.ui.components.ui.Tag
+import me.rerere.rikkahub.ui.components.ui.TagType
+import me.rerere.rikkahub.ui.components.ui.ToggleSurface
+import org.koin.compose.koinInject
+import me.rerere.rikkahub.ui.components.ui.AppBottomSheet
+import me.rerere.rikkahub.ui.components.ui.Switch
+import androidx.compose.material3.Surface
+import me.rerere.rikkahub.ui.theme.appSurfaces
+
+@Composable
+fun McpPickerButton(
+    assistant: Assistant,
+    servers: List<McpServerConfig>,
+    mcpManager: McpManager,
+    modifier: Modifier = Modifier,
+    onUpdateAssistant: ((Assistant) -> Assistant) -> Unit
+) {
+    var showMcpPicker by remember { mutableStateOf(false) }
+    val status by mcpManager.syncingStatus.collectAsStateWithLifecycle()
+    val loading = status.values.any { it == McpStatus.Connecting }
+    val enabledServers = servers.fastFilter {
+        it.commonOptions.enable && assistant.mcpServers.contains(it.id)
+    }
+    ToggleSurface(
+        modifier = modifier,
+        checked = assistant.mcpServers.isNotEmpty(),
+        onClick = {
+            showMcpPicker = true
+        }
+    ) {
+        Row(
+            modifier = Modifier
+                .padding(vertical = 8.dp, horizontal = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Box(
+                modifier = Modifier.size(24.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                if (loading) {
+                    LoadingIndicator(
+                        modifier = Modifier.size(20.dp)
+                    )
+                } else {
+                    BadgedBox(
+                        badge = {
+                            if (enabledServers.isNotEmpty()) {
+                                Badge(
+                                    containerColor = MaterialTheme.colorScheme.tertiaryContainer
+                                ) {
+                                    Text(text = enabledServers.size.toString())
+                                }
+                            }
+                        }
+                    ) {
+                        Icon(
+                            imageVector = HugeIcons.McpServer,
+                            contentDescription = stringResource(R.string.mcp_picker_title),
+                        )
+                    }
+
+                }
+            }
+        }
+    }
+    if (showMcpPicker) {
+        AppBottomSheet(
+            onDismissRequest = { showMcpPicker = false },
+            sheetState = rememberBottomSheetState(initialValue = SheetValue.Hidden, enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded))
+        ) {
+            Column(
+                modifier = Modifier.Companion
+                    .fillMaxWidth()
+                    .fillMaxHeight(0.7f)
+                    .padding(16.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
+                Text(
+                    text = stringResource(id = R.string.mcp_picker_title),
+                    style = MaterialTheme.typography.titleLarge.copy(
+                        fontWeight = FontWeight.Bold
+                    )
+                )
+                AnimatedVisibility(loading) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                        modifier = Modifier.padding(vertical = 4.dp)
+                    ) {
+                        LinearWavyProgressIndicator()
+                        Text(
+                            text = stringResource(id = R.string.mcp_picker_syncing),
+                            style = MaterialTheme.typography.bodyLarge
+                        )
+                    }
+                }
+                McpPicker(
+                    assistant = assistant,
+                    servers = servers,
+                    onUpdateAssistant = onUpdateAssistant,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun McpPickerListItem(
+    assistant: Assistant,
+    servers: List<McpServerConfig>,
+    mcpManager: McpManager,
+    modifier: Modifier = Modifier,
+    onUpdateAssistant: ((Assistant) -> Assistant) -> Unit
+) {
+    var showMcpPicker by remember { mutableStateOf(false) }
+    val status by mcpManager.syncingStatus.collectAsStateWithLifecycle()
+    val loading = status.values.any { it == McpStatus.Connecting }
+    val enabledServers = servers.fastFilter {
+        it.commonOptions.enable && assistant.mcpServers.contains(it.id)
+    }
+
+    ListItem(
+        leadingContent = {
+            if (loading) {
+                LoadingIndicator(modifier = Modifier.size(24.dp))
+            } else {
+                Icon(
+                    imageVector = HugeIcons.McpServer,
+                    contentDescription = stringResource(R.string.mcp_picker_title),
+                )
+            }
+        },
+        headlineContent = {
+            Text(stringResource(R.string.mcp_picker_title))
+        },
+        trailingContent = {
+            if (enabledServers.isNotEmpty()) {
+                Text(
+                    text = enabledServers.size.toString(),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            }
+        },
+        colors = ListItemDefaults.colors(
+            containerColor = androidx.compose.ui.graphics.Color.Transparent
+        ),
+        modifier = modifier
+            .clip(MaterialTheme.shapes.large)
+            .clickable {
+                showMcpPicker = true
+            },
+    )
+
+    if (showMcpPicker) {
+        McpPickerSheet(
+            assistant = assistant,
+            servers = servers,
+            loading = loading,
+            onUpdateAssistant = onUpdateAssistant,
+            onDismiss = { showMcpPicker = false },
+        )
+    }
+}
+
+@Composable
+private fun McpPickerSheet(
+    assistant: Assistant,
+    servers: List<McpServerConfig>,
+    loading: Boolean,
+    onUpdateAssistant: ((Assistant) -> Assistant) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AppBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberBottomSheetState(initialValue = SheetValue.Hidden, enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded))
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .fillMaxHeight(0.7f)
+                .padding(16.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            Text(
+                text = stringResource(id = R.string.mcp_picker_title),
+                style = MaterialTheme.typography.titleLarge.copy(
+                    fontWeight = FontWeight.Bold
+                )
+            )
+            AnimatedVisibility(loading) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier.padding(vertical = 4.dp)
+                ) {
+                    LinearWavyProgressIndicator()
+                    Text(
+                        text = stringResource(id = R.string.mcp_picker_syncing),
+                        style = MaterialTheme.typography.bodyLarge
+                    )
+                }
+            }
+            McpPicker(
+                assistant = assistant,
+                servers = servers,
+                onUpdateAssistant = onUpdateAssistant,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+            )
+        }
+    }
+}
+
+@Composable
+fun McpPicker(
+    assistant: Assistant,
+    servers: List<McpServerConfig>,
+    modifier: Modifier = Modifier,
+    contentPadding: PaddingValues = PaddingValues(0.dp),
+    onUpdateAssistant: ((Assistant) -> Assistant) -> Unit
+) {
+    val mcpManager = koinInject<McpManager>()
+    LazyColumn(
+        modifier = modifier.fillMaxSize(),
+        contentPadding = contentPadding,
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        items(servers.fastFilter { it.commonOptions.enable }, key = { it.id }) { server ->
+            val status by androidx.compose.runtime.remember(mcpManager, server.id) { mcpManager.getStatus(server) }.collectAsStateWithLifecycle(McpStatus.Idle)
+            // A flat raised tile: the picker sits on a card-coloured sheet (and on the assistant's page).
+            Surface(
+                shape = MaterialTheme.shapes.medium,
+                color = MaterialTheme.appSurfaces.raised,
+                contentColor = MaterialTheme.colorScheme.onSurface,
+            ) {
+                Row(
+                    modifier = Modifier
+                        .padding(horizontal = 16.dp, vertical = 8.dp)
+                        .fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    when (status) {
+                        McpStatus.Idle -> Icon(HugeIcons.Icon1stBracket, null)
+                        McpStatus.Connecting -> LoadingIndicator(
+                            modifier = Modifier.size(
+                                24.dp
+                            )
+                        )
+
+                        McpStatus.Connected -> Icon(HugeIcons.McpServer, null)
+                        is McpStatus.Reconnecting -> LoadingIndicator(
+                            modifier = Modifier.size(24.dp)
+                        )
+                        is McpStatus.Error -> Icon(HugeIcons.Alert01, null)
+                        McpStatus.NeedsAuthorization -> Icon(HugeIcons.Alert01, null)
+                        McpStatus.Authorizing -> LoadingIndicator(
+                            modifier = Modifier.size(24.dp)
+                        )
+                    }
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = server.commonOptions.name,
+                            style = MaterialTheme.typography.titleLarge,
+                        )
+                        Text(
+                            text = when (val s = status) {
+                                is McpStatus.Idle -> stringResource(R.string.mcp_status_idle)
+                                is McpStatus.Connecting -> stringResource(R.string.mcp_status_connecting)
+                                is McpStatus.Connected -> stringResource(R.string.mcp_status_connected)
+                                is McpStatus.Reconnecting ->
+                                    stringResource(R.string.mcp_status_reconnecting, s.attempt, s.maxAttempts)
+                                is McpStatus.Error -> stringResource(R.string.mcp_status_error, s.message)
+                                is McpStatus.NeedsAuthorization -> stringResource(R.string.mcp_status_needs_auth)
+                                is McpStatus.Authorizing -> stringResource(R.string.mcp_status_authorizing)
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = LocalContentColor.current.copy(alpha = 0.8f),
+                            maxLines = 5
+                        )
+                        if (status == McpStatus.Connected) {
+                            val tools = server.commonOptions.tools
+                            val enabledTools = tools.fastFilter { it.enable }
+                            Tag(
+                                type = TagType.INFO
+                            ) {
+                                Text(stringResource(R.string.mcp_tools_count, enabledTools.size, tools.size))
+                            }
+                        }
+                    }
+                    Switch(
+                        checked = server.id in assistant.mcpServers,
+                        onCheckedChange = { enable ->
+                            // Transform-based so a fast second tap can't
+                            // clobber the first (whole-object snapshots used to be
+                            // last-writer-wins over the same stale base).
+                            onUpdateAssistant { current ->
+                                val newServers = current.mcpServers.toMutableSet()
+                                if (enable) {
+                                    newServers.add(server.id)
+                                } else {
+                                    newServers.remove(server.id)
+                                }
+                                // remove invalid servers
+                                newServers.removeIf { id -> servers.none { s -> s.id == id } }
+                                current.copy(mcpServers = newServers.toSet())
+                            }
+                        }
+                    )
+                }
+            }
+        }
+    }
+}

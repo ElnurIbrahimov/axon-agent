@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- A1 (default digital-assistant role) - referenced by the android.voice_interaction
+     meta-data on RikkaAssistService. The system reads sessionService to find the class
+     that creates assist sessions; recognitionService is REQUIRED by
+     VoiceInteractionServiceInfo (a missing one is "No recognitionService specified" and
+     hides the app from the assistant picker entirely); supportsAssist enables AssistStructure/AssistContent
+     delivery; supportsLaunchVoiceAssistFromKeyguard allows the assist gesture from the
+     lock screen. There is no hotword attribute: CAPTURE_AUDIO_HOTWORD is a system
+     pre-grant that sideloaded apps cannot hold. -->
+<voice-interaction-service xmlns:android="http://schemas.android.com/apk/res/android"
+    android:sessionService="me.rerere.rikkahub.assist.RikkaAssistSessionService"
+    android:recognitionService="me.rerere.rikkahub.assist.RikkaRecognitionService"
+    android:supportsAssist="true"
+    android:supportsLaunchVoiceAssistFromKeyguard="true" />

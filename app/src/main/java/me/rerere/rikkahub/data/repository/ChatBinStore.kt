@@ -1,0 +1,121 @@
+package me.rerere.rikkahub.data.repository
+
+import androidx.room.withTransaction
+import me.rerere.common.android.Logging
+import me.rerere.rikkahub.data.db.AppDatabase
+import me.rerere.rikkahub.data.db.entity.ChatBinEntity
+import me.rerere.rikkahub.data.db.entity.ConversationEntity
+import me.rerere.rikkahub.data.model.Conversation
+import me.rerere.rikkahub.room.RoomMode
+import me.rerere.rikkahub.utils.JsonInstant
+import kotlin.uuid.Uuid
+
+/**
+ * "Recently deleted" chats. The delete itself stays a hard delete; this parks a copy of the
+ * header and of every node row (shown and stashed) next to it, so no reader of the live tables
+ * needs a deleted filter.
+ */
+internal class ChatBinStore(private val db: AppDatabase) {
+    private val dao get() = db.chatBinDao()
+
+    /**
+     * Inside the delete's transaction, BEFORE the conversation row goes (its nodes cascade with it).
+     * An older entry under the same id (an imported or ghost twin deleted before) is kept beside
+     * it under a fresh id, which is returned; binned rows that share a node id with this chat keep
+     * their place under fresh node ids. Nothing already in the bin is replaced.
+     */
+    suspend fun keep(entry: ChatBinEntity): String? {
+        val id = entry.conversationId
+        val movedTo = if (dao.byId(id) != null) {
+            Uuid.random().toString().also { fresh ->
+                dao.rekeyEntry(id, fresh)
+                dao.rekeyNodes(id, fresh)
+            }
+        } else {
+            null
+        }
+        dao.nodeIdsClashingWith(id).forEach { dao.renameNode(it, Uuid.random().toString()) }
+        dao.insert(entry)
+        dao.copyNodesIn(id)
+        return movedTo
+    }
+
+    /**
+     * Header first (message_node's FK needs it), then rows. A live chat holding the id again: comes
+     * back beside it under fresh ids; nodes whose ids a live chat uses come back under fresh ones too.
+     * Returns the id it is back under, or null when there is no such entry.
+     */
+    suspend fun putBack(id: String, header: (target: String) -> ConversationEntity): String? = db.withTransaction {
+        dao.byId(id) ?: return@withTransaction null
+        val target = if (db.conversationDao().existsById(id)) Uuid.random().toString() else id
+        db.conversationDao().insert(header(target))
+        if (target == id && !dao.nodeIdsInUse(id)) {
+            dao.copyNodesOut(id)
+        } else {
+            dao.nodeIds(id).forEach { old -> dao.copyNodeOutAs(old, Uuid.random().toString(), target) }
+        }
+        dao.deleteNodes(id)
+        dao.delete(id)
+        target
+    }
+
+    /**
+     * Drops the entry and returns its file urls. Its room board goes too, unless a live chat holds
+     * the id again (an undo put the room back): nothing else can bring the board back.
+     */
+    suspend fun forget(id: String): List<String> = db.withTransaction {
+        val row = dao.byId(id) ?: return@withTransaction emptyList()
+        dao.deleteNodes(id)
+        dao.delete(id)
+        if (!db.conversationDao().existsById(id)) {
+            db.roomTaskDao().deleteForConversation(id)
+            db.roomClaimDao().deleteForConversation(id)
+        }
+        runCatching { JsonInstant.decodeFromString<List<String>>(row.fileUrls) }
+            .onFailure { Logging.log("ChatBinStore", "binned chat $id lists its files unreadably; they stay on disk: ${it.message}") }
+            .getOrDefault(emptyList())
+    }
+
+    suspend fun expiredIds(nowMs: Long): List<String> = dao.expiredIds(nowMs - KEEP_MS)
+
+    companion object {
+        const val KEEP_MS = 30L * 24 * 60 * 60 * 1000
+    }
+}
+
+/** A binned chat's header as the bin stores it: the Conversation without its nodes. */
+internal fun encodeBinHeader(chat: Conversation): String = JsonInstant.encodeToString(chat.copy(messageNodes = emptyList()))
+
+/**
+ * The header [row] is restored under, with the id it is filed under. One that no longer decodes
+ * falls back to the list row (assistant and title), so the messages can still come back.
+ */
+internal fun decodeBinHeader(row: ChatBinEntity): Conversation {
+    val id = Uuid.parse(row.conversationId)
+    return runCatching { JsonInstant.decodeFromString<Conversation>(row.conversationJson) }
+        .onFailure { Logging.log("ChatBinStore", "binned chat header unreadable for $id; restoring with its title only: ${it.message}") }
+        .getOrNull()
+        ?.copy(id = id, messageNodes = emptyList())
+        ?: Conversation(id = id, assistantId = Uuid.parse(row.assistantId), title = row.title, messageNodes = emptyList())
+}
+
+/** Whether a live chat or a binned one still points at [fileUrl]. */
+internal suspend fun isFileReferenced(db: AppDatabase, fileUrl: String): Boolean {
+    val encoded = JsonInstant.encodeToString(fileUrl)
+    return db.messageNodeDao().hasFileReference(encoded) || db.chatBinDao().hasFileReference(encoded)
+}
+
+/** A restored chat whose assistant, room members or folder were deleted meanwhile still shows up somewhere. */
+internal fun rehomeRestoredChat(chat: Conversation, assistants: Set<Uuid>, fallbackAssistant: Uuid, folders: Set<Uuid>): Conversation {
+    val members = chat.participants.filter { it in assistants }
+    val host = chat.roomHostId?.takeIf { it in assistants }
+    val owner = chat.assistantId.takeIf { it in assistants } ?: host ?: members.firstOrNull() ?: fallbackAssistant
+    val stillRoom = chat.roomMode.isRoom && members.isNotEmpty()
+    return chat.copy(
+        assistantId = owner,
+        participants = if (stillRoom) members else emptyList(),
+        roomHostId = if (stillRoom) host else null,
+        roomMode = if (stillRoom) chat.roomMode else RoomMode.NONE,
+        folderId = chat.folderId?.takeIf { it in folders },
+    )
+}

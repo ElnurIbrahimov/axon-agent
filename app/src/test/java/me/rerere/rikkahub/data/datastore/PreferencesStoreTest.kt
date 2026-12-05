@@ -1,0 +1,168 @@
+package me.rerere.rikkahub.data.datastore
+
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonObject
+import me.rerere.ai.core.ReasoningLevel
+import me.rerere.rikkahub.data.model.Assistant
+import me.rerere.rikkahub.utils.JsonInstant
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class PreferencesStoreTest {
+    @Test
+    fun `compression target defaults to one percent of the active context`() {
+        val settings = Settings()
+
+        assertEquals(3_720, settings.getContextCompactionTargetTokens(372_000))
+    }
+
+    @Test
+    fun `compression target uses a safe fallback without model metadata`() {
+        val settings = Settings(contextCompactionTargetTokensK = null)
+
+        assertEquals(2_000, settings.getContextCompactionTargetTokens(null))
+        assertEquals(2_000, settings.getContextCompactionTargetTokens(0))
+    }
+
+    @Test
+    fun `token threshold supplies context metadata for the one percent default`() {
+        val settings = Settings(
+            contextCompactionTargetTokensK = null,
+            autoCompactionThresholdMode = AutoCompactionThresholdMode.TOKENS,
+            autoCompactionThresholdTokensK = 372,
+        )
+
+        assertEquals(372_000, settings.getCompactionContextLength(null))
+        assertEquals(3_720, settings.getContextCompactionTargetTokens(
+            settings.getCompactionContextLength(null),
+        ))
+    }
+
+    @Test
+    fun `explicit compression target overrides the fixed default`() {
+        val settings = Settings(contextCompactionTargetTokensK = 30)
+
+        assertEquals(30_000, settings.getContextCompactionTargetTokens(372_000))
+    }
+
+    /**
+     * #36: `subAgents` is a new field on [Settings]. An install that predates it wrote
+     * JSON with no "subAgents" key at all - reproduced here by stripping the key from a fresh
+     * encode - and it MUST still decode, defaulting to an empty list, the same way the
+     * `mcpServers` / `assistants` list fields already do.
+     */
+    @Test
+    fun `settings decodes when the subAgents key is absent, as in a pre-existing install`() {
+        val fullJson = JsonInstant.encodeToString(Settings())
+        val withoutSubAgents = JsonObject(
+            JsonInstant.parseToJsonElement(fullJson).jsonObject.filterKeys { it != "subAgents" }
+        )
+
+        val decoded = JsonInstant.decodeFromString<Settings>(withoutSubAgents.toString())
+
+        assertTrue(decoded.subAgents.isEmpty())
+    }
+
+    /**
+     * Upstream RikkaHub added `MAX` (@SerialName "max") to `ReasoningLevel` on 2026-08-14. An
+     * assistant JSON exported by upstream (or by this app after the level was added) carries
+     * that literal string, so it MUST decode back to [ReasoningLevel.MAX] instead of failing
+     * with an unknown-enum-constant error.
+     */
+    @Test
+    fun `assistant decodes a reasoningLevel of max, as exported by upstream RikkaHub`() {
+        val fullJson = JsonInstant.encodeToString(Assistant())
+        val withMaxReasoning = JsonObject(
+            JsonInstant.parseToJsonElement(fullJson).jsonObject.toMutableMap().apply {
+                put("reasoningLevel", JsonPrimitive("max"))
+            }
+        )
+
+        val decoded = JsonInstant.decodeFromString<Assistant>(withMaxReasoning.toString())
+
+        assertEquals(ReasoningLevel.MAX, decoded.reasoningLevel)
+    }
+
+    /**
+     * The loopback-only default is enforced at the READ path, not by the data-class default:
+     * `preferences[...] == true` resolved a missing key to false and shadowed the declared
+     * `true`, so enabling the web server bound 0.0.0.0 on every install that never touched
+     * the toggle. A missing key must resolve to true; an explicit user choice is preserved.
+     */
+    @Test
+    fun `web server localhost-only resolves to true when the preference has never been set`() {
+        assertEquals(true, resolveWebServerLocalhostOnly(null))
+        assertEquals(true, resolveWebServerLocalhostOnly(true))
+        assertEquals(false, resolveWebServerLocalhostOnly(false))
+    }
+
+    /**
+     * Completion notifications default ON at the READ path (`!= false`): a missing key must
+     * resolve to true so installs that never touched the toggle still get the delivery path
+     * for scheduled results. Mirrors the localhost-only resolver above.
+     */
+    @Test
+    fun `cron notify setting is wired through the key-value mapping and defaults on`() {
+        val src = repoFile("app/src/main/java/me/rerere/rikkahub/data/datastore/PreferencesStore.kt").readText().replace("\r\n", "\n")
+        assertTrue(src.contains("booleanPreferencesKey(\"cron_notify_on_success\")"))
+        assertTrue(src.contains("preferences[CRON_NOTIFY_ON_SUCCESS] = settings.cronNotifyOnSuccess"))
+        assertTrue(src.contains("cronNotifyOnSuccess = preferences[CRON_NOTIFY_ON_SUCCESS] != false"))
+    }
+
+    @Test
+    fun `cron notify defaults true when the key is absent from an old install`() {
+        val fullJson = JsonInstant.encodeToString(Settings())
+        val withoutKey = JsonObject(
+            JsonInstant.parseToJsonElement(fullJson).jsonObject.filterKeys { it != "cronNotifyOnSuccess" }
+        )
+
+        val decoded = JsonInstant.decodeFromString<Settings>(withoutKey.toString())
+
+        assertTrue(decoded.cronNotifyOnSuccess)
+    }
+
+    @Test
+    fun `cron notify off round-trips through settings serialization`() {
+        val decoded = JsonInstant.decodeFromString<Settings>(
+            JsonInstant.encodeToString(Settings(cronNotifyOnSuccess = false))
+        )
+
+        assertFalse(decoded.cronNotifyOnSuccess)
+    }
+
+    /**
+     * The assist toggles and model-metadata auto-refresh are data-class fields with live
+     * consumers but had NO DataStore mapping: they silently reverted on restart and no
+     * backup could carry them. Pin all four through the key-value mapping.
+     */
+    @Test
+    fun `assist and model-metadata toggles round-trip through the key-value mapping`() {
+        val src = repoFile("app/src/main/java/me/rerere/rikkahub/data/datastore/PreferencesStore.kt").readText().replace("\r\n", "\n")
+        listOf(
+            "booleanPreferencesKey(\"assist_include_screen_text\")",
+            "booleanPreferencesKey(\"assist_include_screenshot\")",
+            "booleanPreferencesKey(\"assist_voice_reply\")",
+            "booleanPreferencesKey(\"model_metadata_auto_refresh\")",
+            "preferences[ASSIST_INCLUDE_SCREEN_TEXT] = settings.assistIncludeScreenText",
+            "preferences[ASSIST_INCLUDE_SCREENSHOT] = settings.assistIncludeScreenshot",
+            "preferences[ASSIST_VOICE_REPLY] = settings.assistVoiceReply",
+            "preferences[MODEL_METADATA_AUTO_REFRESH] = settings.modelMetadataAutoRefresh",
+            "assistIncludeScreenText = preferences[ASSIST_INCLUDE_SCREEN_TEXT] != false",
+            "assistIncludeScreenshot = preferences[ASSIST_INCLUDE_SCREENSHOT] != false",
+            "assistVoiceReply = preferences[ASSIST_VOICE_REPLY] == true",
+            "modelMetadataAutoRefresh = preferences[MODEL_METADATA_AUTO_REFRESH] != false",
+        ).forEach { marker -> assertTrue("missing: $marker", src.contains(marker)) }
+    }
+
+    private fun repoFile(relative: String): java.io.File {
+        var dir: java.io.File? = java.io.File(System.getProperty("user.dir") ?: ".").absoluteFile
+        while (dir != null) {
+            if (java.io.File(dir, "settings.gradle.kts").exists()) return java.io.File(dir, relative)
+            dir = dir.parentFile
+        }
+        error("repo root not found")
+    }
+}

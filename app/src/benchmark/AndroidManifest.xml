@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!--
+      Benchmark build type only: src/benchmark is merged into the *Benchmark variants and no
+      other. This is the control surface of the streaming frame benchmark: an `adb shell content
+      call` with method "seed" starts a loopback server that replays a recorded SSE transcript
+      from assets/replay and points the current assistant at it; method "reset" undoes the
+      settings change. Exported so the shell can reach it; ReplayControlProvider refuses every
+      caller except the shell and root. Usage is in ReplayControlProvider.kt.
+    -->
+    <application>
+        <provider
+            android:name="me.rerere.rikkahub.replay.ReplayControlProvider"
+            android:authorities="${applicationId}.replay"
+            android:exported="true" />
+    </application>
+</manifest>

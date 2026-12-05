@@ -1,0 +1,8 @@
+{
+  "measuredAt": "2026-11-28",
+  "lookaheadLines": 3,
+  "note": "Silent = a runCatching with no Log./Logging./onFailure within 3 following lines. A PROXY metric: it may count an expected best-effort catch, so only the total is ratcheted. May only go DOWN.",
+  "runCatchingSites": 1680,
+  "silentSites": 1098,
+  "sourceFiles": 1642
+}

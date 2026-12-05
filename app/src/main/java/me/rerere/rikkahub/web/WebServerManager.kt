@@ -1,0 +1,244 @@
+package me.rerere.rikkahub.web
+
+import android.content.Context
+import android.util.Log
+import io.ktor.server.cio.CIOApplicationEngine
+import io.ktor.server.engine.EmbeddedServer
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import me.rerere.rikkahub.AppScope
+import me.rerere.rikkahub.data.datastore.SettingsStore
+import me.rerere.rikkahub.data.files.FilesManager
+import me.rerere.rikkahub.data.repository.ConversationRepository
+import me.rerere.rikkahub.data.repository.FolderRepository
+import me.rerere.rikkahub.service.ChatService
+import me.rerere.rikkahub.webserver.startWebServer
+import java.net.Inet4Address
+import java.net.NetworkInterface
+import java.net.ServerSocket
+
+/** Shown as the server's name; nothing advertises it on the network any more. */
+const val DEFAULT_SERVICE_NAME = "axon"
+
+private const val TAG = "WebServerManager"
+private const val HOST_LOOPBACK = "127.0.0.1"
+
+data class WebServerState(
+    val isRunning: Boolean = false,
+    val isLoading: Boolean = false,
+    val port: Int = 8080,
+    val serviceName: String = DEFAULT_SERVICE_NAME,
+    val localhostOnly: Boolean = false,
+    val hostname: String? = null,
+    val address: String? = null,
+    val error: String? = null,
+    // Identifies which start() attempt produced this state. StateFlow only keeps the
+    // latest value, so a collector sharing a dispatcher with the writer can miss an
+    // intermediate emission entirely (see WebServerService.shouldStopOnError); comparing
+    // this id against the one seen at subscribe time still detects a genuinely new
+    // attempt even when that happens.
+    val startId: Long = 0
+)
+
+/**
+ * Where the server listens. LAN mode used to listen on every interface (0.0.0.0), mobile data and
+ * VPNs included, and a phone's mobile-data IPv6 address can be reachable from the internet; it now
+ * listens on the phone's Wi-Fi address only. Null when LAN mode has no Wi-Fi to listen on.
+ */
+internal fun webServerHost(localhostOnly: Boolean, lanAddress: String?): String? =
+    if (localhostOnly) HOST_LOOPBACK else lanAddress
+
+/** Interface names of Wi-Fi (client or hotspot) and Ethernet; never mobile data or a VPN. */
+private val LAN_INTERFACE = Regex("^(wlan|swlan|ap|softap|eth).*")
+
+/** The phone's private IPv4 address on Wi-Fi (or its hotspot, or Ethernet), or null. */
+internal fun lanIpv4Address(): String? = try {
+    NetworkInterface.getNetworkInterfaces()?.toList().orEmpty()
+        .filter { it.isUp && !it.isLoopback && LAN_INTERFACE.matches(it.name) }
+        .sortedBy { if (it.name.startsWith("wlan")) 0 else 1 }
+        .firstNotNullOfOrNull { iface ->
+            iface.inetAddresses.toList().firstOrNull { it is Inet4Address && it.isSiteLocalAddress }?.hostAddress
+        }
+} catch (e: Exception) {
+    Log.w(TAG, "network interfaces could not be read", e)
+    null
+}
+
+class WebServerManager(
+    private val context: Context,
+    private val appScope: AppScope,
+    private val chatService: ChatService,
+    private val conversationRepo: ConversationRepository,
+    private val folderRepo: FolderRepository,
+    private val settingsStore: SettingsStore,
+    private val filesManager: FilesManager,
+    private val webSessions: WebSessions,
+) {
+    private var server: EmbeddedServer<CIOApplicationEngine, CIOApplicationEngine.Configuration>? = null
+
+    private val _state = MutableStateFlow(WebServerState())
+    val state: StateFlow<WebServerState> = _state.asStateFlow()
+
+    private var nextStartId = 0L
+
+    // LAN mode: restarts the server on the new address when Wi-Fi changes it.
+    private var addressWatch: android.net.ConnectivityManager.NetworkCallback? = null
+    @Volatile private var watchedAddress: String? = null
+
+    fun start(
+        port: Int = 8080,
+        serviceName: String = DEFAULT_SERVICE_NAME,
+        localhostOnly: Boolean = false
+    ) {
+        if (server != null) {
+            Log.w(TAG, "Server already running")
+            return
+        }
+
+        // Assigned synchronously (before the async body below runs) so a caller that reads
+        // state.value.startId right before calling start() gets a baseline that's guaranteed
+        // to differ from every state this attempt writes, regardless of coroutine scheduling.
+        val startId = ++nextStartId
+
+        appScope.launch {
+            startInternal(startId, port, serviceName, localhostOnly)
+        }
+    }
+
+    /**
+     * The start body, extracted so [restart] can run stop+start in
+     * ONE coroutine (the old stop();start() pair raced: stop nulled the server inside its
+     * own coroutine, so start()'s guard read the stale non-null server, skipped the
+     * start, and the pending stop then left the server down).
+     */
+    private suspend fun startInternal(
+        startId: Long,
+        port: Int,
+        serviceName: String,
+        localhostOnly: Boolean,
+    ) {
+            // 仅本机模式绑定回环地址
+            val lanAddress = if (localhostOnly) null else lanIpv4Address()
+            val host = webServerHost(localhostOnly, lanAddress)
+            val baseState = WebServerState(
+                port = port,
+                serviceName = serviceName,
+                localhostOnly = localhostOnly,
+                startId = startId
+            )
+            try {
+                _state.value = _state.value.copy(isLoading = true, startId = startId)
+                if (host == null) {
+                    Log.w(TAG, "LAN mode without Wi-Fi: not started")
+                    _state.value = baseState.copy(error = context.getString(me.rerere.rikkahub.R.string.web_server_no_wifi))
+                    return
+                }
+                Log.i(TAG, "Starting web server on $host:$port")
+                if (!isPortAvailable(port)) {
+                    Log.w(TAG, "Port $port is already in use")
+                    _state.value = baseState.copy(error = "Port $port is already in use")
+                    return
+                }
+                // Sign tokens with a salted key from the first start, not only after a revoke.
+                runCatching { ensureWebAuthSalt(context.filesDir) }
+                    .onFailure { Log.w(TAG, "web auth salt could not be created", it) }
+                server = startWebServer(port = port, host = host) {
+                    configureWebApi(context, chatService, conversationRepo, folderRepo, settingsStore, filesManager, webSessions)
+                }.start(wait = false)
+
+                _state.value = baseState.copy(isRunning = true, address = lanAddress)
+                if (lanAddress != null) watchAddress(lanAddress)
+                // LAN mode deliberately does not announce itself (no mDNS): the address is
+                // shown on the settings page, and nothing on the network learns the app is there.
+                Log.i(TAG, "Web server started successfully on $host:$port")
+            } catch (e: Exception) {
+                Log.e(TAG, "Failed to start web server", e)
+                _state.value = baseState.copy(error = e.message)
+            }
+    }
+
+    fun reportError(message: String) {
+        _state.value = _state.value.copy(isRunning = false, isLoading = false, error = message)
+    }
+
+    fun stop() {
+        _state.value =
+            _state.value.copy(isRunning = false, isLoading = true, hostname = null, address = null, error = null)
+        appScope.launch {
+            stopInternal()
+        }
+    }
+
+    private suspend fun stopInternal() {
+            unwatchAddress()
+            try {
+                Log.i(TAG, "Stopping web server")
+                server?.stop(1000, 2000)
+                server = null
+                _state.value = _state.value.copy(isLoading = false)
+                Log.i(TAG, "Web server stopped")
+            } catch (e: Exception) {
+                Log.e(TAG, "Failed to stop web server", e)
+                _state.value = _state.value.copy(isLoading = false, error = e.message)
+            }
+    }
+
+    fun restart(
+        port: Int = _state.value.port,
+        serviceName: String = _state.value.serviceName,
+        localhostOnly: Boolean = _state.value.localhostOnly
+    ) {
+        // One coroutine owns the full sequence; also the only correct
+        // way to apply a new port to a RUNNING server (previously a manual stop+start).
+        appScope.launch {
+            stopInternal()
+            startInternal(++nextStartId, port, serviceName, localhostOnly)
+        }
+    }
+
+    /** Restarts on the new address when the Wi-Fi address changes; stops when Wi-Fi is gone. */
+    private fun watchAddress(bound: String) {
+        unwatchAddress()
+        watchedAddress = bound
+        val connectivity = context.getSystemService(android.net.ConnectivityManager::class.java) ?: return
+        val callback = object : android.net.ConnectivityManager.NetworkCallback() {
+            override fun onLinkPropertiesChanged(network: android.net.Network, linkProperties: android.net.LinkProperties) = recheck()
+            override fun onLost(network: android.net.Network) = recheck()
+
+            private fun recheck() {
+                val now = lanIpv4Address()
+                if (now == watchedAddress || !_state.value.isRunning) return
+                watchedAddress = now
+                Log.i(TAG, "Wi-Fi address changed to $now: restarting the web server")
+                restart()
+            }
+        }
+        val request = android.net.NetworkRequest.Builder()
+            .addTransportType(android.net.NetworkCapabilities.TRANSPORT_WIFI)
+            .build()
+        runCatching { connectivity.registerNetworkCallback(request, callback) }
+            .onSuccess { addressWatch = callback }
+            .onFailure { Log.w(TAG, "Wi-Fi changes cannot be watched", it) }
+    }
+
+    private fun unwatchAddress() {
+        val callback = addressWatch ?: return
+        addressWatch = null
+        val connectivity = context.getSystemService(android.net.ConnectivityManager::class.java) ?: return
+        runCatching { connectivity.unregisterNetworkCallback(callback) }
+            .onFailure { Log.w(TAG, "Wi-Fi watch could not be removed", it) }
+    }
+
+    private fun isPortAvailable(port: Int): Boolean {
+        return try {
+            ServerSocket(port).use { true }
+        } catch (e: Exception) {
+            false
+        }
+    }
+}

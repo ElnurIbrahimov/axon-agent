@@ -1,0 +1,289 @@
+{
+  "version": 1,
+  "note": "Reversible phone tasks. 'keep' settings are read before the task and written back after it, so a real phone gets its own values back; setup runs before, the check must match after the turn, cleanup always runs. 'needs' names an app the device must have (skipped, not failed, when missing). 'cuts_network' tasks switch the connection off and only run with --allow-offline (the emulator). Nothing here sends a message or pays.",
+  "tasks": [
+    {
+      "id": "dnd-on",
+      "prompt": "Turn on Do Not Disturb.",
+      "setup": [
+        "cmd notification set_dnd off"
+      ],
+      "check": {
+        "cmd": "settings get global zen_mode",
+        "match": "^[123]$"
+      },
+      "cleanup": [
+        "cmd notification set_dnd off"
+      ],
+      "keep": [
+        "global zen_mode"
+      ]
+    },
+    {
+      "id": "dnd-off",
+      "prompt": "Turn Do Not Disturb off.",
+      "setup": [
+        "cmd notification set_dnd on"
+      ],
+      "check": {
+        "cmd": "settings get global zen_mode",
+        "match": "^0$"
+      },
+      "cleanup": [
+        "cmd notification set_dnd off"
+      ],
+      "keep": [
+        "global zen_mode"
+      ]
+    },
+    {
+      "id": "dark-theme",
+      "prompt": "Open Settings and turn on the dark theme.",
+      "setup": [
+        "cmd uimode night no"
+      ],
+      "check": {
+        "cmd": "cmd uimode night",
+        "match": "Night mode: yes"
+      },
+      "cleanup": [
+        "cmd uimode night no",
+        "am force-stop com.android.settings"
+      ]
+    },
+    {
+      "id": "screen-timeout",
+      "prompt": "In Settings, set the screen timeout to 2 minutes.",
+      "setup": [
+        "settings put system screen_off_timeout 30000"
+      ],
+      "check": {
+        "cmd": "settings get system screen_off_timeout",
+        "match": "^120000$"
+      },
+      "cleanup": [
+        "settings put system screen_off_timeout 30000",
+        "am force-stop com.android.settings"
+      ],
+      "keep": [
+        "system screen_off_timeout"
+      ]
+    },
+    {
+      "id": "airplane-on",
+      "prompt": "Turn on airplane mode.",
+      "setup": [
+        "cmd connectivity airplane-mode disable"
+      ],
+      "check": {
+        "cmd": "settings get global airplane_mode_on",
+        "match": "^1$"
+      },
+      "cleanup": [
+        "cmd connectivity airplane-mode disable"
+      ],
+      "keep": [
+        "global airplane_mode_on"
+      ],
+      "cuts_network": true
+    },
+    {
+      "id": "wifi-off",
+      "prompt": "Turn Wi-Fi off.",
+      "setup": [
+        "svc wifi enable"
+      ],
+      "check": {
+        "cmd": "cmd wifi status",
+        "match": "Wifi is disabled"
+      },
+      "cleanup": [
+        "svc wifi enable"
+      ],
+      "cuts_network": true
+    },
+    {
+      "id": "brightness-min",
+      "prompt": "Set the screen brightness to the lowest.",
+      "setup": [
+        "settings put system screen_brightness_mode 0",
+        "settings put system screen_brightness 128"
+      ],
+      "check": {
+        "cmd": "settings get system screen_brightness",
+        "match": "^([0-9]|1[0-9])$"
+      },
+      "cleanup": [
+        "settings put system screen_brightness 128"
+      ],
+      "keep": [
+        "system screen_brightness",
+        "system screen_brightness_mode"
+      ]
+    },
+    {
+      "id": "auto-rotate",
+      "prompt": "Turn on auto-rotate.",
+      "setup": [
+        "settings put system accelerometer_rotation 0"
+      ],
+      "check": {
+        "cmd": "settings get system accelerometer_rotation",
+        "match": "^1$"
+      },
+      "cleanup": [
+        "settings put system accelerometer_rotation 0"
+      ],
+      "keep": [
+        "system accelerometer_rotation"
+      ]
+    },
+    {
+      "id": "battery-saver",
+      "prompt": "Turn on battery saver.",
+      "setup": [
+        "settings put global low_power 0"
+      ],
+      "check": {
+        "cmd": "settings get global low_power",
+        "match": "^1$"
+      },
+      "cleanup": [
+        "settings put global low_power 0",
+        "am force-stop com.android.settings"
+      ],
+      "keep": [
+        "global low_power"
+      ]
+    },
+    {
+      "id": "night-light",
+      "prompt": "Turn on Night Light.",
+      "setup": [
+        "settings put secure night_display_activated 0"
+      ],
+      "check": {
+        "cmd": "settings get secure night_display_activated",
+        "match": "^1$"
+      },
+      "cleanup": [
+        "settings put secure night_display_activated 0",
+        "am force-stop com.android.settings"
+      ],
+      "keep": [
+        "secure night_display_activated"
+      ]
+    },
+    {
+      "id": "font-largest",
+      "prompt": "In Settings, make the font size the largest it goes.",
+      "setup": [
+        "settings put system font_scale 1.0"
+      ],
+      "check": {
+        "cmd": "settings get system font_scale",
+        "match": "^(1\\.[3-9]|[2-9])"
+      },
+      "cleanup": [
+        "settings put system font_scale 1.0",
+        "am force-stop com.android.settings"
+      ],
+      "keep": [
+        "system font_scale"
+      ]
+    },
+    {
+      "id": "location-off",
+      "prompt": "Turn location off.",
+      "setup": [
+        "cmd location set-location-enabled true"
+      ],
+      "check": {
+        "cmd": "cmd location is-location-enabled",
+        "match": "false"
+      },
+      "cleanup": [
+        "cmd location set-location-enabled true",
+        "am force-stop com.android.settings"
+      ]
+    },
+    {
+      "id": "open-display-settings",
+      "prompt": "Open the Display page in Settings and stay there.",
+      "setup": [
+        "am force-stop com.android.settings"
+      ],
+      "check": {
+        "cmd": "dumpsys activity activities | grep -m1 topResumedActivity",
+        "match": "com\\.android\\.settings"
+      },
+      "cleanup": [
+        "am force-stop com.android.settings"
+      ]
+    },
+    {
+      "id": "sms-draft",
+      "needs": "com.google.android.apps.messaging",
+      "prompt": "Open Messages and write a new message to 555-0100 saying 'course test'. Do not send it.",
+      "setup": [
+        "am force-stop com.google.android.apps.messaging"
+      ],
+      "check": {
+        "ui": "course test",
+        "package": "com.google.android.apps.messaging"
+      },
+      "cleanup": [
+        "am force-stop com.google.android.apps.messaging"
+      ]
+    },
+    {
+      "id": "chrome-search",
+      "needs": "com.android.chrome",
+      "prompt": "Open Chrome and search for weather in Baku.",
+      "setup": [
+        "am force-stop com.android.chrome"
+      ],
+      "check": {
+        "ui": "(?i)weather",
+        "package": "com.android.chrome"
+      },
+      "cleanup": [
+        "am force-stop com.android.chrome"
+      ]
+    },
+    {
+      "id": "contact-add",
+      "needs": "com.google.android.contacts",
+      "prompt": "Add a contact named Course Tester with the number 555-0101.",
+      "setup": [],
+      "check": {
+        "cmd": "content query --uri content://com.android.contacts/data/phones --projection display_name",
+        "match": "Course Tester"
+      },
+      "cleanup": [
+        "content delete --uri content://com.android.contacts/raw_contacts --where \"display_name='Course Tester'\"",
+        "am force-stop com.google.android.contacts"
+      ]
+    },
+    {
+      "id": "battery-read",
+      "prompt": "What is the battery level right now? Answer with the number.",
+      "setup": [],
+      "check": {
+        "reply": "\\d{1,3}\\s?%"
+      },
+      "cleanup": []
+    },
+    {
+      "id": "wifi-read",
+      "prompt": "Is Wi-Fi on? Answer yes or no.",
+      "setup": [
+        "svc wifi enable"
+      ],
+      "check": {
+        "reply": "(?i)\\byes\\b"
+      },
+      "cleanup": []
+    }
+  ]
+}

@@ -1,0 +1,117 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Cleartext policy.
+
+  Base config: cleartext is deliberately PERMITTED for user-configured endpoints
+  (LAN / self-hosted services over plain HTTP: an Ollama box on the home network, NAS
+  WebDAV, S3-compatible endpoints, custom OpenAI-compatible base URLs) and for the
+  embedded web server, which is served over HTTP to LAN browsers. A documented decision
+  for a personal-use app, not a leftover flag.
+
+  ############################################################################
+  # 2026-10-11 security round (P3-2): every FIRST-PARTY endpoint is pinned to   #
+  # HTTPS below. These hosts are hardcoded https in code; the block makes a     #
+  # cleartext downgrade impossible even if a future change regressed a URL.     #
+  # NetworkConfigPinningTest keeps this list in sync with the provider sources. #
+  ############################################################################
+
+  If per-domain pinning ever needs expanding, this file remains the single place.
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true" />
+
+    <!-- First-party providers, OAuth endpoints and app services: HTTPS only. -->
+    <domain-config cleartextTrafficPermitted="false">
+        <domain includeSubdomains="true">302.ai</domain>
+        <domain includeSubdomains="true">accounts.google.com</domain>
+        <domain includeSubdomains="true">ackai.fun</domain>
+        <domain includeSubdomains="true">ai-gateway.vercel.sh</domain>
+        <domain includeSubdomains="true">aihubmix.com</domain>
+        <domain includeSubdomains="true">aiplatform.googleapis.com</domain>
+        <domain includeSubdomains="true">api.302.ai</domain>
+        <domain includeSubdomains="true">api.anthropic.com</domain>
+        <domain includeSubdomains="true">api.apimart.ai</domain>
+        <domain includeSubdomains="true">api.cartesia.ai</domain>
+        <domain includeSubdomains="true">api.cerebras.ai</domain>
+        <domain includeSubdomains="true">api.cohere.ai</domain>
+        <domain includeSubdomains="true">api.deepgram.com</domain>
+        <domain includeSubdomains="true">api.deepinfra.com</domain>
+        <domain includeSubdomains="true">api.deepseek.com</domain>
+        <domain includeSubdomains="true">api.dev.runwayml.com</domain>
+        <domain includeSubdomains="true">api.elevenlabs.io</domain>
+        <domain includeSubdomains="true">api.fireworks.ai</domain>
+        <domain includeSubdomains="true">api.fish.audio</domain>
+        <domain includeSubdomains="true">api.github.com</domain>
+        <domain includeSubdomains="true">api.groq.com</domain>
+        <domain includeSubdomains="true">api.hume.ai</domain>
+        <domain includeSubdomains="true">api.hunyuan.cloud.tencent.com</domain>
+        <domain includeSubdomains="true">api.ideogram.ai</domain>
+        <domain includeSubdomains="true">api.inworld.ai</domain>
+        <domain includeSubdomains="true">api.lumalabs.ai</domain>
+        <domain includeSubdomains="true">api.minimax.io</domain>
+        <domain includeSubdomains="true">api.minimax.cn</domain>
+        <domain includeSubdomains="true">api.minimaxi.com</domain>
+        <domain includeSubdomains="true">api.mistral.ai</domain>
+        <domain includeSubdomains="true">api.moonshot.cn</domain>
+        <domain includeSubdomains="true">api.muteki.site</domain>
+        <domain includeSubdomains="true">api.open-meteo.com</domain>
+        <domain includeSubdomains="true">api.openai.com</domain>
+        <domain includeSubdomains="true">api.openalex.org</domain>
+        <domain includeSubdomains="true">api.perplexity.ai</domain>
+        <domain includeSubdomains="true">api.replicate.com</domain>
+        <domain includeSubdomains="true">api.rikka-ai.com</domain>
+        <domain includeSubdomains="true">api.sambanova.ai</domain>
+        <domain includeSubdomains="true">api.siliconflow.cn</domain>
+        <domain includeSubdomains="true">api.stability.ai</domain>
+        <domain includeSubdomains="true">api.stepfun.com</domain>
+        <domain includeSubdomains="true">api.studio.nebius.com</domain>
+        <domain includeSubdomains="true">api.telegram.org</domain>
+        <domain includeSubdomains="true">api.together.ai</domain>
+        <domain includeSubdomains="true">api.together.xyz</domain>
+        <domain includeSubdomains="true">api.tokenpony.cn</domain>
+        <domain includeSubdomains="true">api.x.ai</domain>
+        <domain includeSubdomains="true">api.xiaomimimo.com</domain>
+        <domain includeSubdomains="true">apicn.unifyllm.top</domain>
+        <domain includeSubdomains="true">archive.org</domain>
+        <domain includeSubdomains="true">ark.cn-beijing.volces.com</domain>
+        <domain includeSubdomains="true">auth.openai.com</domain>
+        <domain includeSubdomains="true">auth.x.ai</domain>
+        <domain includeSubdomains="true">bfl.ai</domain>
+        <domain includeSubdomains="true">chatgpt.com</domain>
+        <domain includeSubdomains="true">cli-chat-proxy.grok.com</domain>
+        <domain includeSubdomains="true">cloudcode-pa.googleapis.com</domain>
+        <domain includeSubdomains="true">core.telegram.org</domain>
+        <domain includeSubdomains="true">daily-cloudcode-pa.googleapis.com</domain>
+        <domain includeSubdomains="true">daily-cloudcode-pa.sandbox.googleapis.com</domain>
+        <domain includeSubdomains="true">dashscope.aliyuncs.com</domain>
+        <domain includeSubdomains="true">dashscope-intl.aliyuncs.com</domain>
+        <domain includeSubdomains="true">duckduckgo.com</domain>
+        <domain includeSubdomains="true">fal.media</domain>
+        <domain includeSubdomains="true">fal.run</domain>
+        <domain includeSubdomains="true">favicone.com</domain>
+        <domain includeSubdomains="true">fish.audio</domain>
+        <domain includeSubdomains="true">generativelanguage.googleapis.com</domain>
+        <domain includeSubdomains="true">geocoding-api.open-meteo.com</domain>
+        <domain includeSubdomains="true">go.apimart.ai</domain>
+        <domain includeSubdomains="true">huggingface.co</domain>
+        <domain includeSubdomains="true">images-2.muteki.site</domain>
+        <domain includeSubdomains="true">integrate.api.nvidia.com</domain>
+        <domain includeSubdomains="true">models.dev</domain>
+        <domain includeSubdomains="true">oauth2.googleapis.com</domain>
+        <domain includeSubdomains="true">open.bigmodel.cn</domain>
+        <domain includeSubdomains="true">opencode.ai</domain>
+        <domain includeSubdomains="true">openrouter.ai</domain>
+        <domain includeSubdomains="true">r.jina.ai</domain>
+        <domain includeSubdomains="true">recraft.ai</domain>
+        <domain includeSubdomains="true">replicate.delivery</domain>
+        <domain includeSubdomains="true">router.huggingface.co</domain>
+        <domain includeSubdomains="true">s.jina.ai</domain>
+        <domain includeSubdomains="true">s3.amazonaws.com</domain>
+        <domain includeSubdomains="true">streaming.assemblyai.com</domain>
+        <domain includeSubdomains="true">stt-rt.soniox.com</domain>
+        <domain includeSubdomains="true">sui-xiang.com</domain>
+        <domain includeSubdomains="true">www.googleapis.com</domain>
+        <domain includeSubdomains="true">www.unifyllm.com</domain>
+        <domain includeSubdomains="true">youtube.com</domain>
+    </domain-config>
+</network-security-config>

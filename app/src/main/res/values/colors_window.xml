@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Clay paper, shown behind the first frame and on the launch screen instead of white. -->
+    <color name="axon_paper_light">#FFF4F1EA</color>
+    <color name="axon_paper_dark">#FF151515</color>
+    <color name="axon_paper">@color/axon_paper_light</color>
+</resources>

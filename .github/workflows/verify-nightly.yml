@@ -1,0 +1,202 @@
+name: verify-nightly
+
+# Audit 2026-10-18 P0.7 - the full lane (tests + assembleDebug + lint + benchmark/R8 +
+# androidTest compile) took ~95 minutes locally and was the only thing gating a release.
+# It ran in a shell, not CI, and its last recorded run was RED. This workflow is the
+# enforcement arm: nightly + pre-tag + manual dispatch.
+
+on:
+  schedule:
+    # Quiet hours UTC; the repo's maintainer timezone is Asia/Baku.
+    - cron: "0 2 * * *"
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*-myagent"
+
+concurrency:
+  group: verify-nightly-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  full:
+    name: Full gate (from scratch)
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    env:
+      CI_RELEASE_KEYSTORE_PASSWORD: ci-throwaway-not-a-real-key
+    steps:
+      - name: Checkout (with submodules)
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 0
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Accept Android SDK licenses
+        run: yes | sdkmanager --licenses > /dev/null || true
+
+      - name: Install required SDK packages
+        run: |
+          sdkmanager --install \
+            "platforms;android-37" \
+            "platform-tools" \
+            "cmake;3.22.1"
+
+      - name: Set up Gradle (with cache)
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: "9.15.4"
+
+      - name: Set up bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.x"
+
+      # The full lane assembles the release-like benchmark variant, which needs a complete
+      # signing config. Generate a throwaway key so CI never depends on local.properties
+      # (P0.7.3) and never uses the maintainer's real keystore.
+      - name: Create throwaway signing config
+        run: |
+          keytool -genkeypair -v \
+            -keystore rikkahub-release.jks \
+            -alias rikkahub \
+            -keyalg RSA -keysize 2048 -validity 10000 \
+            -storepass "$CI_RELEASE_KEYSTORE_PASSWORD" \
+            -keypass "$CI_RELEASE_KEYSTORE_PASSWORD" \
+            -dname "CN=CI, OU=RikkaHub, O=CI" > /dev/null 2>&1
+          {
+            echo "sdk.dir=$ANDROID_HOME"
+            echo "storeFile=$(pwd)/rikkahub-release.jks"
+            echo "storePassword=$CI_RELEASE_KEYSTORE_PASSWORD"
+            echo "keyAlias=rikkahub"
+            echo "keyPassword=$CI_RELEASE_KEYSTORE_PASSWORD"
+          } > local.properties
+
+      - name: Full gate (from scratch)
+        run: bash tools/verify.sh --from-scratch
+
+      # Baseline-profile freshness (warn-only; pass --strict to gate). It used to have no
+      # caller, so a stale profile could sit unnoticed forever.
+      - name: Baseline profile liveness
+        run: bash tools/check-profile-liveness.sh
+
+      # Audit 2026-10-18 P2.4.6 - the offline eval pipeline runs on every nightly: it
+      # proves the runner + fixtures end-to-end with no model access or keys. Live quality
+      # suites stay manual (they need a provider); a failure here is a red nightly.
+      - name: Eval smoke (offline, no keys)
+        run: bash tools/eval-smoke.sh
+
+      - name: Audit release history
+        run: bash tools/audit-release-history.sh
+
+      - name: Assert gate log exists
+        if: always()
+        run: ls -la .hermes/verify/ || true
+
+      - name: Upload gate evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gate-nightly
+          if-no-files-found: ignore
+          retention-days: 30
+          path: |
+            .hermes/verify/*.log
+            **/build/test-results/**/*.xml
+            **/build/reports/lint-results*.xml
+            **/build/reports/lint-results*.html
+
+  # Audit 2026-10-18 P0.7.6 - the instrumented reconciler/migration suite was compile-only
+  # in the gate and its runner script could not even parse --allow-no-device. Run the real
+  # on-device sweep nightly on an emulator; red here means a migration/reconciler regression.
+  instrumented:
+    name: Instrumented reconciler + migration sweep (emulator)
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - name: Checkout (with submodules)
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Accept Android SDK licenses
+        run: yes | sdkmanager --licenses > /dev/null || true
+
+      - name: Install required SDK packages
+        run: sdkmanager --install "platforms;android-37" "platform-tools"
+
+      - name: Set up Gradle (with cache)
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: "9.15.4"
+
+      - name: Set up bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.x"
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Run instrumented suite (reconciler, migrations, backup, cron recovery)
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          profile: pixel_6
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot
+          script: bash tools/verify-instrumented.sh --extended
+
+      - name: Upload instrumented results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: instrumented-results
+          if-no-files-found: ignore
+          retention-days: 30
+          path: |
+            app/build/outputs/androidTest-results/**
+            app/build/reports/androidTests/**
+

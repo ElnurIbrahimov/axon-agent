@@ -1,0 +1,74 @@
+# Gates and verification scripts
+
+**Audit reference:** 2026-10-21 refinement pass. This is the single place that says which
+script proves what, and whether CI runs it. The older README table and the CONTRIBUTING
+snippet are summaries of this file.
+
+> **CI column vs reality (audit-2026-10-27 4.2).** The workflow files under
+> `.github/workflows` are checked in, but on this fork they have never executed: `my-agent`
+> has no upstream, and the only remote (`ExTV/rikkahub-agent`) carries no workflows on
+> `master`. Read the CI column as "the workflow that would run this once the branch is
+> pushed somewhere with a runner". Until then, every gate below is a manual one, and the
+> skipped-test baseline carried no `posix` entry, so both lanes would have failed at their
+> last step on a Linux runner.
+
+## Lanes
+
+| Command | What it proves | Runs in CI |
+|---|---|---|
+| `tools/verify.sh` (full) | all module tests (the `:app` suite once, on the full flavor; foss has no test sources of its own) + `:ai` coverage ratchet + guard checks + `:app` compile + lint + benchmark + androidTest compile + JUnit XML scan | nightly (as `--from-scratch`) |
+| `tools/verify.sh --fast` | all module tests + coverage ratchet + guard checks + `:app` compile + XML scan (no lint/benchmark/androidTest) | fast workflow |
+| `tools/verify.sh --lint` | `:app:lintFullDebug` only, for the lint fix loop | — |
+| `tools/verify.sh --security` | the 26-class security lane (tool policy, approvals, AI-log redaction, MCP guards, budgets) | — |
+| `tools/verify.sh --from-scratch` | any lane above with `--rerun-tasks`; required before a release tag. Full lane also refuses to start with < 3584 MiB free RAM (Gradle 4 GB + Kotlin daemon 4 GB) | nightly |
+| `tools/release.sh` | release bump → full gate → signed APK → `apksigner` → annotated tag → history-row re-check | — (local only) |
+| `tools/release-smoke.sh [--upgrade-from OLD.apk]` | the minified release build installs and launches on the emulator with no FATAL; `--upgrade-from` first installs and launches the old build, so every schema migration runs through the real production open path. Emulator only (refuses any other serial). Run before every phone install | — (local only) |
+| `tools/verify-instrumented.sh [--boot <avd>] [--extended]` | reconciler + migration suite on a device/emulator; `--extended` adds the 11-class sweep | nightly (emulator job) |
+
+## Checks inside the lanes
+
+| Check | Wired into `verify.sh` | CI |
+|---|---|---|
+| `tools/classify-source-pins.mjs --check docs/references/source-pin-ledger.json` | `guards` stage (fast/full) | fast workflow (separate step) |
+| `web-ui/scripts/check-mutation-errors.mjs` | `guards` stage (fast/full) | fast workflow (separate step) |
+| `cd web-ui && pnpm typecheck` | `guards` stage when pnpm + `web-ui/node_modules` exist | fast workflow, `web-ui` job |
+| `node tools/check-android-regex.mjs [--self-test]` | `guards` stage (fast/full): literals passed to `Regex(…)`, `Pattern.compile(…)`, `.toRegex()` and string constants used by name; the self-test runs first | via `verify.sh` |
+| `node tools/check-skipped-tests.mjs --check docs/references/skipped-tests-baseline.json` | inline after the XML scan (fast/full), platform-aware | via `verify.sh` |
+| `node tools/coverage-check.mjs --check docs/references/coverage-baseline.json` | `coverage` stage (fast/full), `:ai` ratchet | via `verify.sh` |
+| `tools/eval-smoke.sh` | — | nightly |
+| `tools/check-profile-liveness.sh` | — | nightly (warn-only; `--strict` gates) |
+| `tools/audit-release-history.sh` | — | nightly |
+| `tools/dsh-harness-gate.mjs` | — | — (maintainer ops: DSH profile health, read-only) |
+| `tools/prune-agent-artifacts.mjs` | — | — (maintainer ops; dry-run by default) |
+| `tools/macrobench.sh`, `tools/startup_bench.sh` | — | — (device benchmarks) |
+
+## Workflows
+
+- `.github/workflows/verify-fast.yml` — `tools/verify.sh --fast`, then the web mutation guard
+  and the source-pin budget as separate steps, then a clean-clone debug + benchmark assembly.
+- `.github/workflows/verify-nightly.yml` — `tools/verify.sh --from-scratch`, baseline-profile
+  liveness, offline eval smoke, release-history audit, gate-log artifact, plus the emulator
+  instrumented lane.
+
+## Host prerequisites
+
+- JDK 21 (`JAVA_HOME` or on `PATH`). `verify.sh` itself does not set it.
+- Node is optional for the Android lanes: the guard stage prints a skip when node is absent.
+  CI always has it.
+- `pnpm` + `web-ui/node_modules` are optional locally; without them the web typecheck step
+  prints a skip and the Android gate still runs. CI installs them in its own job.
+- The full `--from-scratch` lane needs >= 3.5 GiB free RAM; the preflight prints the measured
+  number and aborts with an infrastructure error instead of letting Gradle die mid-build.
+- Every Gradle call in every lane is capped at `VERIFY_GRADLE_TIMEOUT_MIN` minutes (default 60).
+  A call that runs past it is stopped, prints `verify.sh: TIMEOUT`, stops the Gradle daemons and
+  fails its stage. The JaCoCo reports write XML only (the ratchet reads nothing else).
+
+## Known deviations (do not “fix” by weakening)
+
+- Lint is pinned through `app/lint-baseline.xml`; a new lint error fails the gate, baseline
+  entries stay visible.
+- Two modules carry a JaCoCo ratchet: `:ai` (`coverage-baseline.json`) and `:app`
+  (`coverage-baseline-app.json`, added audit-2026-10-23 6.1 - it holds the agent loop, the
+  database and the UI). warnings-as-errors covers `:ai` + `:common` test compilation; the
+  remaining libraries rely on behavior tests + the source-pin budget.
+- `MigrationChainTest` runs only in the nightly emulator lane.

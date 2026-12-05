@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Axon mark: a neuron in one stroke weight (cell body, three dendrites, the axon and its
+     terminal). Drawn inside the 66dp adaptive-icon safe zone. Same geometry as AxonMark. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:pathData="M36.90,48.30 a7.98,7.98 0 1,0 15.96,0 a7.98,7.98 0 1,0 -15.96,0"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="4.85" />
+    <path
+        android:pathData="M39.24,42.66 L31.20,34.62 M37.55,51.44 L28.92,55.14 M43.95,40.37 L42.60,28.92 M50.87,53.57 L73.38,73.38 M60.84,61.98 L77.94,57.42"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeLineCap="round"
+        android:strokeWidth="4.85" />
+    <path
+        android:pathData="M68.43,73.38 a4.95,4.95 0 1,0 9.90,0 a4.95,4.95 0 1,0 -9.90,0 M74.59,57.42 a3.35,3.35 0 1,0 6.70,0 a3.35,3.35 0 1,0 -6.70,0"
+        android:fillColor="#FFFFFFFF" />
+</vector>
