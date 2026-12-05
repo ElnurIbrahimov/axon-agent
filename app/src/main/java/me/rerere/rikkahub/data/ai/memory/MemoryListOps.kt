@@ -1,6 +1,6 @@
 package me.rerere.rikkahub.data.ai.memory
 
-import me.rerere.rikkahub.data.model.AssistantMemory
+import me.rerere.rikkahub.data.model.AssistantMemory
 
 /**
  * Phase 9.6 - pure list operations backing the memory screen. Kept dependency-free so the
