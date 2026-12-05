@@ -34,7 +34,7 @@ snippet are summaries of this file.
 | `cd web-ui && pnpm typecheck` | `guards` stage when pnpm + `web-ui/node_modules` exist | fast workflow, `web-ui` job |
 | `node tools/check-android-regex.mjs [--self-test]` | `guards` stage (fast/full): literals passed to `Regex(…)`, `Pattern.compile(…)`, `.toRegex()` and string constants used by name; the self-test runs first | via `verify.sh` |
 | `node tools/check-effect-coverage.mjs [--self-test] --check docs/references/effect-coverage-ledger.json` | `guards` stage (fast/full): every mutating tool carries an effect contract (or is listed as backlog/no-readback); a tool the ledger lists as accounted that loses its contract fails, and so does a contracted count below `minimumAccounted`; the self-test runs first | via `verify.sh` |
-| `node tools/check-skipped-tests.mjs --check docs/references/skipped-tests-baseline.json` | inline after the XML scan (fast/full), platform-aware | via `verify.sh` |
+| `node tools/check-skipped-tests.mjs --check docs/references/skipped-tests-baseline.json` | the `skipped-tests` summary row, after the `xml-scan` row; platform-aware. Exit 1 = skips grew, 3 = the run cannot be graded (no baseline file, no entry for this platform, or no test-result XML), 4 = the platform's entry is unverified on CI; `verify.sh` prints a different verdict for each | via `verify.sh` |
 | `node tools/coverage-check.mjs --check docs/references/coverage-baseline.json` | `coverage` stage (fast/full), `:ai` ratchet | via `verify.sh` |
 | `tools/eval-smoke.sh` | — | nightly |
 | `tools/check-profile-liveness.sh` | — | nightly (warn-only; `--strict` gates) |

@@ -346,6 +346,59 @@ stage_androidtest_compile() {
         :web:compileDebugAndroidTestKotlin :llama-cpp:compileDebugAndroidTestKotlin --console=plain
 }
 
+# Failure scan without external interpreters: any XML carrying failures/errors > 0.
+# (The python version this replaced tripped over a Windows launcher shim on the maintainer's
+# host - the gate must not depend on an interpreter resolving.) It is a summary row of its own:
+# a red XML fails the gate even when every Gradle call exited 0, and the summary must say which.
+stage_xml_scan() {
+    local failed
+    failed=$(grep -rEl 'failures="[1-9]|errors="[1-9]' --include='*.xml' */build/test-results 2>/dev/null | sort -u || true)
+    if [ -n "$failed" ]; then
+        echo "verify.sh: failing tests found:"
+        echo "$failed"
+        return 1
+    fi
+}
+
+# Make host-gated skips visible instead of silent: several suites Assume()-skip on this
+# host and the count must not drift unnoticed.
+# Audit 2026-10-18 P2.4.3 - prefer the platform-aware baseline (windows vs posix) from
+# tools/check-skipped-tests.mjs; the old single "118" default was 86 too lax on Linux CI.
+# The checker's exit code says why it failed, and the verdict printed here says the same: a
+# grown skip count, a run it could not grade and an unpinned baseline on CI have different
+# fixes (this line used to say "baseline exceeded" for all of them).
+SKIP_BASELINE_FILE="docs/references/skipped-tests-baseline.json"
+stage_skipped_tests() {
+    if ! command -v node >/dev/null 2>&1 || [ ! -f "$SKIP_BASELINE_FILE" ]; then
+        skipped_tests_without_node
+        return
+    fi
+    local st=0
+    node tools/check-skipped-tests.mjs --check "$SKIP_BASELINE_FILE" || st=$?
+    case "$st" in
+        0) return 0 ;;
+        1) echo "verify.sh: FAIL - skipped-test baseline exceeded (see above)" >&2 ;;
+        3) echo "verify.sh: FAIL - skipped-test check could not grade this run: no baseline entry for this platform, or no test-result XML (see above)" >&2 ;;
+        4) echo "verify.sh: FAIL - skipped-test baseline is not pinned for this platform, and CI never skips the ratchet (see above)" >&2 ;;
+        *) echo "verify.sh: FAIL - skipped-test check exited $st (see above)" >&2 ;;
+    esac
+    return 1
+}
+
+# Fallback when node is unavailable: a growing skip count is silent coverage loss.
+skipped_tests_without_node() {
+    local skipped baseline="${SKIP_BASELINE:-118}"
+    skipped=$(grep -rh '<testsuite ' --include='*.xml' */build/test-results 2>/dev/null \
+        | grep -oE 'skipped="[0-9]+"' | grep -oE '[0-9]+' | awk '{s+=$1} END {print s+0}')
+    if [ -n "$skipped" ] && [ "$skipped" -gt 0 ]; then
+        if [ "$skipped" -gt "$baseline" ]; then
+            echo "verify.sh: FAIL - $skipped tests skipped, baseline is $baseline" >&2
+            return 1
+        fi
+        echo "verify.sh: NOTE - $skipped tests skipped on this host (no node: legacy baseline)"
+    fi
+}
+
 if [ "$LANE" = "lint" ]; then
     run_stage "lint" stage_lint
 elif [ "$LANE" = "security" ]; then
@@ -361,54 +414,30 @@ if [ "$LANE" = "full" ]; then
     run_stage "androidTest-compile" stage_androidtest_compile
 fi
 fi
-
-# Failure scan without external interpreters: any XML carrying failures/errors > 0.
-# (The python version this replaced tripped over a Windows launcher shim on the maintainer's
-# host - the gate must not depend on an interpreter resolving.)
-FAILED=$(grep -rEl 'failures="[1-9]|errors="[1-9]' --include='*.xml' */build/test-results 2>/dev/null | sort -u || true)
-if [ -n "$FAILED" ]; then
-    echo "verify.sh: failing tests found:"
-    echo "$FAILED"
-    # deep-20 C35 (L20-F4) - mark, do not exit: the per-stage summary below is the
-    # whole point on a red run, and the old exit here swallowed it every time.
-    STATUS=1
-fi
-# Make host-gated skips visible instead of silent: several suites Assume()-skip on this
-# host and the count must not drift unnoticed.
-# Audit 2026-10-18 P2.4.3 - prefer the platform-aware baseline (windows vs posix) from
-# tools/check-skipped-tests.mjs; the old single "118" default was 86 too lax on Linux CI.
-SKIP_BASELINE_FILE="docs/references/skipped-tests-baseline.json"
-if command -v node >/dev/null 2>&1 && [ -f "$SKIP_BASELINE_FILE" ]; then
-    if ! node tools/check-skipped-tests.mjs --check "$SKIP_BASELINE_FILE"; then
-        echo "verify.sh: FAIL - skipped-test baseline exceeded (see above)" >&2
-        STATUS=1
-    fi
-else
-    SKIPPED=$(grep -rh '<testsuite ' --include='*.xml' */build/test-results 2>/dev/null \
-        | grep -oE 'skipped="[0-9]+"' | grep -oE '[0-9]+' | awk '{s+=$1} END {print s+0}')
-    if [ -n "$SKIPPED" ] && [ "$SKIPPED" -gt 0 ]; then
-        # Fallback when node is unavailable: a growing skip count is silent coverage loss.
-        SKIP_BASELINE="${SKIP_BASELINE:-118}"
-        if [ "$SKIPPED" -gt "$SKIP_BASELINE" ]; then
-            echo "verify.sh: FAIL - $SKIPPED tests skipped, baseline is $SKIP_BASELINE" >&2
-            STATUS=1
-        else
-            echo "verify.sh: NOTE - $SKIPPED tests skipped on this host (no node: legacy baseline)"
-        fi
-    fi
-fi
+# Mark, do not exit: the per-stage summary below is the whole point on a red run, and an exit
+# here used to swallow it every time. run_stage marks STATUS and moves on.
+run_stage "xml-scan" stage_xml_scan
+run_stage "skipped-tests" stage_skipped_tests
 
 echo ""
 echo "verify.sh: stage summary (lane=$LANE)"
+FAILED_ROWS=""
 i=0
 while [ "$i" -lt "${#STAGE_NAMES[@]}" ]; do
-    if [ "${STAGE_STATUS[$i]}" -eq 0 ]; then st="ok"; else st="FAILED"; fi
+    if [ "${STAGE_STATUS[$i]}" -eq 0 ]; then
+        st="ok"
+    else
+        st="FAILED"
+        FAILED_ROWS="${FAILED_ROWS:+$FAILED_ROWS, }${STAGE_NAMES[$i]}"
+    fi
     printf '  %-20s %-8s %ss\n' "${STAGE_NAMES[$i]}" "$st" "${STAGE_SECS[$i]}"
     i=$((i + 1))
 done
 
 if [ "$STATUS" -ne 0 ]; then
-    echo "verify.sh: a build stage failed (see above)"
+    # Every failure is a FAILED row above, build stage or not, so name them instead of blaming
+    # "a build stage" (which this line did even when every build stage was ok).
+    echo "verify.sh: a gate failed: ${FAILED_ROWS:-see above} (see above)"
     exit "$STATUS"
 fi
 echo "verify.sh: all gates green (0 test failures)"

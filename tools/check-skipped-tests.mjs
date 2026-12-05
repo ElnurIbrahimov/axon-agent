@@ -14,7 +14,16 @@
  * Usage (from repo root, after a full suite run):
  *   node tools/check-skipped-tests.mjs --write docs/references/skipped-tests-baseline.json
  *   node tools/check-skipped-tests.mjs --check docs/references/skipped-tests-baseline.json
+ *
+ * --check exit codes (tools/verify.sh prints a different verdict for each):
+ *   0  within the baseline (or, off CI, the platform's entry is still unverified: a warning)
+ *   1  skipped tests GREW past the baseline - the regression this guard exists for
+ *   3  cannot evaluate: baseline file missing, no entry for this platform, or no test-result XML
+ *   4  the platform's entry is unverified and this is CI, where the ratchet is never skipped
  */
+const EXIT_GREW = 1;
+const EXIT_CANNOT_EVALUATE = 3;
+const EXIT_UNVERIFIED_ON_CI = 4;
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
@@ -106,16 +115,16 @@ if (checkAt >= 0 && args[checkAt + 1]) {
   const baselinePath = join(ROOT, args[checkAt + 1]);
   if (!existsSync(baselinePath)) {
     console.error(`skipped-test baseline missing: ${args[checkAt + 1]}`);
-    process.exit(1);
+    process.exit(EXIT_CANNOT_EVALUATE);
   }
   const recorded = JSON.parse(readFileSync(baselinePath, "utf8"))[PLATFORM];
   if (!recorded) {
     console.error(`baseline has no ${PLATFORM} entry; run --write on this platform first`);
-    process.exit(1);
+    process.exit(EXIT_CANNOT_EVALUATE);
   }
   if (entry.tests === 0) {
     console.error("no test-result XML found; run the suite before --check");
-    process.exit(1);
+    process.exit(EXIT_CANNOT_EVALUATE);
   }
   // audit-2026-10-27 4.1 - a platform that has never run the suite carries `unverified: true`.
   // Failing the lane there would mean the gate cannot start at all (it never could on Linux:
@@ -133,7 +142,7 @@ if (checkAt >= 0 && args[checkAt + 1]) {
     if (process.env.CI) {
       console.error(message);
       console.error("refusing to skip the ratchet on CI (pin the baseline with --write on this platform)");
-      process.exit(1);
+      process.exit(EXIT_UNVERIFIED_ON_CI);
     }
     console.log(message);
     process.exit(0);
@@ -145,7 +154,7 @@ if (checkAt >= 0 && args[checkAt + 1]) {
     for (const suite of entry.skippedSuites) {
       console.error(` - ${suite.suite}: ${suite.skipped}/${suite.tests}`);
     }
-    process.exit(1);
+    process.exit(EXIT_GREW);
   }
   console.log(
     `skipped-test budget ok (${PLATFORM}): skipped=${entry.skipped}/${recorded.skipped}, tests=${entry.tests}`,
