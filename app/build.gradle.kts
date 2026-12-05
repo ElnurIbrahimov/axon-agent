@@ -19,6 +19,8 @@ plugins {
 android {
     namespace = "me.rerere.rikkahub"
     compileSdk = 37
+    // Same pinned NDK as the library modules (rikkahub.ndkVersion in gradle.properties).
+    ndkVersion = providers.gradleProperty("rikkahub.ndkVersion").get()
 
     defaultConfig {
         applicationId = "excp.rikkahub"

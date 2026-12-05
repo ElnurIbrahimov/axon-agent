@@ -10,9 +10,12 @@ import org.jetbrains.kotlin.gradle.tasks.KotlinCompile
 class AndroidLibraryConventionPlugin : Plugin<Project> {
     override fun apply(target: Project) = with(target) {
         pluginManager.apply("com.android.library")
+        val pinnedNdk = providers.gradleProperty("rikkahub.ndkVersion").get()
 
         extensions.configure<LibraryExtension> {
             compileSdk = 37
+            // One NDK version for every module (rikkahub.ndkVersion in gradle.properties).
+            ndkVersion = pinnedNdk
 
             defaultConfig {
                 minSdk = 26
