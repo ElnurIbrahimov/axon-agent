@@ -76,7 +76,10 @@ jobs:
       - name: Set up bun
         uses: oven-sh/setup-bun@v2
         with:
-          bun-version: "1.x"
+          # Exact, not "1.x": :web runs `bun install --frozen-lockfile`, which migrates
+          # pnpm-lock.yaml into bun.lock, and a new bun release must not change that
+          # between two runs of one commit. 1.4.5 is what "1.x" resolved to on CI last.
+          bun-version: "1.4.5"
 
       - name: Cache bun store
         uses: actions/cache@v5
@@ -159,7 +162,10 @@ jobs:
       - name: Set up bun
         uses: oven-sh/setup-bun@v2
         with:
-          bun-version: "1.x"
+          # Exact, not "1.x": :web runs `bun install --frozen-lockfile`, which migrates
+          # pnpm-lock.yaml into bun.lock, and a new bun release must not change that
+          # between two runs of one commit. 1.4.5 is what "1.x" resolved to on CI last.
+          bun-version: "1.4.5"
 
       - name: Throwaway signing config (benchmark variant needs a complete config)
         run: |

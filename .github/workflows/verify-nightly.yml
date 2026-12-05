@@ -76,7 +76,10 @@ jobs:
       - name: Set up bun
         uses: oven-sh/setup-bun@v2
         with:
-          bun-version: "1.x"
+          # Exact, not "1.x": :web runs `bun install --frozen-lockfile`, which migrates
+          # pnpm-lock.yaml into bun.lock, and a new bun release must not change that
+          # between two runs of one commit. 1.4.5 is what "1.x" resolved to on CI last.
+          bun-version: "1.4.5"
 
       # The full lane assembles the release-like benchmark variant, which needs a complete
       # signing config. Generate a throwaway key so CI never depends on local.properties
@@ -209,7 +212,10 @@ jobs:
       - name: Set up bun
         uses: oven-sh/setup-bun@v2
         with:
-          bun-version: "1.x"
+          # Exact, not "1.x": :web runs `bun install --frozen-lockfile`, which migrates
+          # pnpm-lock.yaml into bun.lock, and a new bun release must not change that
+          # between two runs of one commit. 1.4.5 is what "1.x" resolved to on CI last.
+          bun-version: "1.4.5"
 
       - name: Enable KVM
         run: |
