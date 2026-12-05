@@ -7,8 +7,10 @@ name: verify-nightly
 
 on:
   schedule:
-    # Quiet hours UTC; the repo's maintainer timezone is Asia/Baku.
-    - cron: "0 2 * * *"
+    # Quiet hours UTC; the repo's maintainer timezone is Asia/Baku. Minute 37, not :00:
+    # GitHub delays scheduled runs most at the top of the hour, when load peaks, and can
+    # drop them under heavy load.
+    - cron: "37 2 * * *"
   workflow_dispatch:
   push:
     tags:
