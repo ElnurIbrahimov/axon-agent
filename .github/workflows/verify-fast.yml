@@ -112,7 +112,8 @@ jobs:
   # Audit 2026-10-18 P0.7.3 - the fast gate above proves tests/compile, but not that a
   # clean checkout can PACKAGE the app (resource merge, :web bundle, native lib merge,
   # R8/keep for the release-like benchmark variant with a throwaway keystore). Start from
-  # a fresh clone with no local.properties and assemble.
+  # a fresh clone and assemble. The job writes its own local.properties (sdk.dir and the
+  # throwaway signing key), so nothing comes from a maintainer's machine.
   clean-clone-assemble:
     name: Clean-clone assemble (debug + benchmark)
     runs-on: ubuntu-latest

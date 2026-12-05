@@ -82,8 +82,9 @@ jobs:
           bun-version: "1.4.5"
 
       # The full lane assembles the release-like benchmark variant, which needs a complete
-      # signing config. Generate a throwaway key so CI never depends on local.properties
-      # (P0.7.3) and never uses the maintainer's real keystore.
+      # signing config. Generate a throwaway key and write local.properties here (sdk.dir and
+      # that key), so CI never depends on a maintainer's local.properties (P0.7.3) and never
+      # uses the maintainer's real keystore.
       - name: Create throwaway signing config
         run: |
           keytool -genkeypair -v \
