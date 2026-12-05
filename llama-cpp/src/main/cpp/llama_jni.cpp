@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "llama.h"
+#include "ggml-backend.h"
 #include "jni_util.h"
 #include "json.h"
 #include "chat.h"
@@ -87,6 +88,68 @@ static int readPerLayerKvHeads(const std::string &path, int nLayers) {
     return result;
 }
 
+// llama.cpp is built with GGML_BACKEND_DL (llama-cpp/build.gradle.kts), so no compute backend
+// is linked into any library here: the CPU backend ships as one libggml-cpu-<tier>.so per
+// instruction-set tier, and nothing is registered until ggml_backend_load_* runs.
+// llama_backend_init() does not do that, and a model load with no backend registered fails.
+// ggml's default search path (the executable's directory and the working
+// directory) is /system/bin and / inside an app, so Kotlin passes the app's own
+// nativeLibraryDir in. Registration is process-wide and must happen once - a second
+// load_all would register the same backend again - so it and every read of the registry
+// here go through this lock.
+static std::mutex g_backendMutex;
+
+static bool backendsRegistered() {
+    std::lock_guard<std::mutex> lock(g_backendMutex);
+    return ggml_backend_reg_count() > 0;
+}
+
+// Names of the registered backends ("CPU" for the CPU backend) as a String[], or nullptr with a
+// Java exception pending if an allocation failed.
+static jobjectArray registeredBackendNames(JNIEnv *env) {
+    const size_t count = ggml_backend_reg_count();
+    jclass stringClass = env->FindClass("java/lang/String");
+    if (stringClass == nullptr) {
+        return nullptr;
+    }
+    jobjectArray names = env->NewObjectArray(static_cast<jsize>(count), stringClass, nullptr);
+    env->DeleteLocalRef(stringClass);
+    if (names == nullptr) {
+        return nullptr;
+    }
+    for (size_t i = 0; i < count; ++i) {
+        jstring name = env->NewStringUTF(ggml_backend_reg_name(ggml_backend_reg_get(i)));
+        if (name == nullptr) {
+            return nullptr;
+        }
+        env->SetObjectArrayElement(names, static_cast<jsize>(i), name);
+        env->DeleteLocalRef(name);
+    }
+    return names;
+}
+
+extern "C" JNIEXPORT jobjectArray JNICALL
+Java_me_rerere_llamacpp_LlamaCppJni_nativeLoadBackends(JNIEnv *env, jobject, jstring dirIn) {
+    JNI_GUARD(env, nullptr, {
+        std::lock_guard<std::mutex> lock(g_backendMutex);
+        if (ggml_backend_reg_count() == 0) {
+            const std::string dir = jstringToUtf8(env, dirIn);
+            ggml_backend_load_all_from_path(dir.c_str());
+            if (ggml_backend_reg_count() == 0) {
+                const std::string message =
+                    "no ggml backend could be loaded from " + dir +
+                    ": the CPU backend ships as libggml-cpu-*.so next to libllamajni.so, so"
+                    " those files must be packaged, extracted at install time"
+                    " (useLegacyPackaging = true) and include a variant this CPU supports";
+                throwJava(env, message.c_str());
+                return nullptr;
+            }
+            llama_backend_init();
+        }
+        return registeredBackendNames(env);
+    })
+}
+
 extern "C" JNIEXPORT jstring JNICALL
 Java_me_rerere_llamacpp_LlamaCppJni_nativeSystemInfo(JNIEnv *env, jobject) {
     JNI_GUARD(env, nullptr, {
@@ -99,6 +162,12 @@ Java_me_rerere_llamacpp_LlamaCppJni_nativeSystemInfo(JNIEnv *env, jobject) {
 extern "C" JNIEXPORT jlong JNICALL
 Java_me_rerere_llamacpp_LlamaCppJni_nativeLoadModel(JNIEnv *env, jobject, jstring pathIn) {
     JNI_GUARD(env, 0L, {
+        // Otherwise llama.cpp fails the load with a null model, which reads as a bad file.
+        if (!backendsRegistered()) {
+            throwJava(env, "no ggml backend is registered: call LlamaCppJni.loadBackends("
+                           "applicationInfo.nativeLibraryDir) before loading a model");
+            return 0L;
+        }
         llama_backend_init();
         const std::string path = jstringToUtf8(env, pathIn);
 

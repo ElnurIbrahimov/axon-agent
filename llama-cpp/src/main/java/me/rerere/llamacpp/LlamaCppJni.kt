@@ -10,7 +10,34 @@ object LlamaCppJni {
         System.loadLibrary("llamajni")
     }
 
-    /** Which CPU features the loaded build detected, for diagnostics and bug reports. */
+    /**
+     * Registers ggml's compute backends from [nativeLibDir], the app's
+     * `applicationInfo.nativeLibraryDir`, and returns the registered backends' names (the CPU
+     * backend is "CPU").
+     *
+     * llama.cpp is built with GGML_BACKEND_DL (see this module's build.gradle.kts), so the CPU
+     * backend is not linked into anything [System.loadLibrary] loads: it ships as one
+     * `libggml-cpu-<tier>.so` per instruction-set tier, and ggml opens the best one this
+     * device's cores support. Until this has run nothing is registered and [nativeLoadModel]
+     * refuses to run. ggml's own default search path (the executable's directory and the
+     * working directory) means /system/bin and / inside an app, hence the explicit directory,
+     * and why native libraries must be extracted at install time (`useLegacyPackaging = true`).
+     *
+     * Thread-safe and idempotent: only the first successful call registers anything, and
+     * later calls return the same names. Throws RuntimeException, naming [nativeLibDir], when
+     * no backend could be registered from it.
+     */
+    external fun nativeLoadBackends(nativeLibDir: String): Array<String>
+
+    fun loadBackends(nativeLibDir: String): List<String> {
+        require(nativeLibDir.isNotBlank()) { "nativeLibDir must be applicationInfo.nativeLibraryDir" }
+        return nativeLoadBackends(nativeLibDir).toList()
+    }
+
+    /**
+     * Which CPU features the loaded build detected, for diagnostics and bug reports. Read
+     * from the registered backends, so call [nativeLoadBackends] first.
+     */
     external fun nativeSystemInfo(): String
 
     fun systemInfo(): String = nativeSystemInfo()

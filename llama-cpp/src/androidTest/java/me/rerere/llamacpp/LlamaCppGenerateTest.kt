@@ -7,6 +7,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
+import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
@@ -22,6 +23,11 @@ import kotlin.system.measureTimeMillis
 class LlamaCppGenerateTest {
 
     private val fixture = File("/data/local/tmp/llamacpp-test.gguf")
+
+    @Before
+    fun registerBackends() {
+        loadBackendsForTest()
+    }
 
     /**
      * 512 tokens, not the 4096 a real deployment would plan. The KV cache is the dominant
