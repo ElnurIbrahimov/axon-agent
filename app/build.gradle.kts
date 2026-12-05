@@ -111,7 +111,7 @@ android {
             val localProperties = Properties()
             val localPropertiesFile = rootProject.file("local.properties")
             if (localPropertiesFile.exists()) {
-                localProperties.load(FileInputStream(localPropertiesFile))
+                localPropertiesFile.inputStream().use { localProperties.load(it) }
             }
 
             val storeFilePath = envStore ?: localProperties.getProperty("storeFile")
