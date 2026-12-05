@@ -1938,27 +1938,6 @@
     </issue>
 
     <issue
-        id="Aligned16KB"
-        message="The native library `arm64-v8a/libtermux.so` (from `com.termux.termux-app:terminal-emulator:0.118.0`) is not 16 KB aligned">
-        <location
-            file="C:/Users/asus/.gradle/caches/9.5.0/transforms/036da5cd620de12b2f8a31eb039a1b1b/transformed/terminal-emulator-0.118.0/jni/arm64-v8a/libtermux.so"/>
-    </issue>
-
-    <issue
-        id="Aligned16KB"
-        message="The native library `arm64-v8a/libtermux.so` (from `com.termux.termux-app:terminal-emulator:0.118.0`) is not 16 KB aligned">
-        <location
-            file="C:/Users/asus/.gradle/caches/9.5.0/transforms/036da5cd620de12b2f8a31eb039a1b1b/transformed/terminal-emulator-0.118.0/jni/arm64-v8a/libtermux.so"/>
-    </issue>
-
-    <issue
-        id="Aligned16KB"
-        message="The native library `arm64-v8a/libtermux.so` (from `com.termux.termux-app:terminal-emulator:0.118.0`) is not 16 KB aligned">
-        <location
-            file="C:/Users/asus/.gradle/caches/9.5.0/transforms/036da5cd620de12b2f8a31eb039a1b1b/transformed/terminal-emulator-0.118.0/jni/arm64-v8a/libtermux.so"/>
-    </issue>
-
-    <issue
         id="Typos"
         message="&quot;ok&quot; is usually capitalized as &quot;OK&quot;"
         errorLine1="  &lt;string name=&quot;stats_provider_health_row&quot;>%1$d calls · %2$d%% ok · p50 %3$s ms · p95 %4$s ms&lt;/string>"

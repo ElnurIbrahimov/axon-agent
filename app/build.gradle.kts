@@ -227,6 +227,9 @@ android {
         baseline = file("lint-baseline.xml")
         warningsAsErrors = true
         checkDependencies = true
+        // Rules a baseline cannot hold portably (an issue lint records at an absolute,
+        // machine-specific path): see lint.xml and docs/references/local-hardening-notes.md.
+        lintConfig = file("lint.xml")
         // FullBackupContent insists every <exclude> path lives under a previously
         // <include>'d root. Our backup_rules.xml + data_extraction_rules.xml use
         // include="upload/" + explicit excludes for databases / sharedpref /

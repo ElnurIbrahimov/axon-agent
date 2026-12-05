@@ -181,7 +181,7 @@ the block stays on the last user message and no paid run was needed.
 ## Lint policy
 
 `:app:lintFullDebug` is green against a committed baseline (`app/lint-baseline.xml`); new
-issues beyond the baseline fail the task. Two deliberate suppressions:
+issues beyond the baseline fail the task. Deliberate suppressions:
 
 - `MissingTranslation` is disabled: the maintained locales are `values` + `values-zh`
   (enforced key-for-key by `StringParityTest`); ja/ko/ru/ar/zh-rTW are upstream-carried
@@ -189,6 +189,13 @@ issues beyond the baseline fail the task. Two deliberate suppressions:
 - `LocalContextGetResourceValueCall` is downgraded to a warning: it flags
   `context.getString()` on a hoisted `LocalContext.current` inside callbacks, where
   activity recreation makes the stale-config case a non-issue.
+- `Aligned16KB` is ignored for one third-party artifact only,
+  `com.termux.termux-app:terminal-emulator:0.118.0` (`app/lint.xml`, matched by message): its
+  `libtermux.so` is not 16 KB aligned and no aligned release exists. It cannot live in the
+  baseline: lint records it at an absolute Gradle-cache path (`C:/Users/<user>/.gradle/...`),
+  so the entry only matched the machine that wrote it and failed on every other one, Linux CI
+  included. Revisit when Termux ships an aligned `.so`: delete the rule, and the issue must
+  then be gone (it is a real Play / 16 KB-page-device concern, not a false positive).
 
 Real error-class fixes from the first full pass: StrongBox API-28 guards
 (KeystoreTools), MediaMetadataRetriever AutoCloseable cast (API<29), PermissionInfo
