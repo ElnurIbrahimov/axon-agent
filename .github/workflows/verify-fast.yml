@@ -14,8 +14,13 @@ on:
   pull_request:
   workflow_dispatch:
 
+# A push to a branch with an open same-repo PR fires both `push` and `pull_request`. Keying
+# the group on the branch name (ref_name for a push, head_ref for a PR) puts both runs in one
+# group, so the later one cancels the other, as cancel-in-progress already did for repeated
+# pushes. The head repository is part of the key: a fork's PR from its own `main` must not
+# cancel this repository's `main` run.
 concurrency:
-  group: verify-fast-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.head.repo.full_name || github.repository }}-${{ github.head_ref || github.ref_name }}
   cancel-in-progress: true
 
 permissions:
