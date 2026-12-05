@@ -71,12 +71,17 @@ class TelegramOwnerOnlyTest {
     private val ownerLookup = TelegramOwnerChat.lookup
     private val marked = mutableListOf<Uuid>()
     private val secondModel = Model(modelId = "rig-model-2", displayName = "Second", abilities = listOf(ModelAbility.TOOL))
+    private val services = mutableListOf<org.robolectric.android.controller.ServiceController<TelegramBotService>>()
 
     @After
     fun tearDown() {
         TelegramOwnerChat.lookup = ownerLookup
         AgentPause.resume()
         marked.forEach(HeadlessConversations::unmark)
+        // onDestroy cancels the service's own scope. Without it, the jobs a turn launched there
+        // outlived the test, threw into later tests once the rig's database and Koin were gone,
+        // and kept the whole rig reachable.
+        services.forEach { runCatching { it.destroy() } }
         rig?.close()
         sharedInboxRootOverride?.deleteRecursively()
         sharedInboxRootOverride = null
@@ -106,7 +111,7 @@ class TelegramOwnerOnlyTest {
             allowOverride = true,
         )
         TelegramOwnerChat.lookup = { owner }
-        return Robolectric.buildService(TelegramBotService::class.java).get()
+        return Robolectric.buildService(TelegramBotService::class.java).also { services += it }.get()
     }
 
     /** The Bot API answered in place: every call is recorded, and a file is a few bytes of PNG. */

@@ -152,6 +152,9 @@ internal class ChatEngineRig(
 
     val koin: Koin
 
+    /** The rig's own HTTP client, shut in [close] so its threads and pool don't outlive the test. */
+    private val http = OkHttpClient()
+
     init {
         bootRestoreGate.complete(Unit)
         TestWorkManager.init(app)
@@ -161,7 +164,7 @@ internal class ChatEngineRig(
             single { scope }
             single { db }
             single { SettingsStore(app, scope, dataStore) }
-            single { ProviderManager(OkHttpClient(), app).apply { registerProvider("openai", provider) } }
+            single { ProviderManager(http, app).apply { registerProvider("openai", provider) } }
             single<LocalToolSource> { toolSource }
             single {
                 ChatService(
@@ -321,6 +324,10 @@ internal class ChatEngineRig(
         runCatching { service.cleanup() }
         stopKoin()
         db.close()
+        runCatching {
+            http.dispatcher.executorService.shutdown()
+            http.connectionPool.evictAll()
+        }
     }
 
     companion object {
