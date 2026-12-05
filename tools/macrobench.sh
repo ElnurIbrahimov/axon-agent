@@ -63,7 +63,8 @@ if [ -z "$SERIAL" ]; then
     exit 0
 fi
 
-LOG="$TMPDIR/macrobench-$(date +%s).log"
+# TMPDIR is unset on most Linux hosts, and under `set -u` a bare "$TMPDIR" ended the run here.
+LOG="${TMPDIR:-/tmp}/macrobench-$(date +%s).log"
 echo "macrobench: running $CLASS on $SERIAL (variant=$VARIANT)"
 set +e
 ANDROID_SERIAL="$SERIAL" ./gradlew ":benchmark:connected${VARIANT^}AndroidTest" \
