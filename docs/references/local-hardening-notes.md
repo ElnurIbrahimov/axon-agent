@@ -186,9 +186,11 @@ issues beyond the baseline fail the task. Deliberate suppressions:
 - `MissingTranslation` is disabled: the maintained locales are `values` + `values-zh`
   (enforced key-for-key by `StringParityTest`); ja/ko/ru/ar/zh-rTW are upstream-carried
   and intentionally partial (Android falls back at runtime).
-- `LocalContextGetResourceValueCall` is downgraded to a warning: it flags
+- `LocalContextGetResourceValueCall` is set to warning severity: it flags
   `context.getString()` on a hoisted `LocalContext.current` inside callbacks, where
-  activity recreation makes the stale-config case a non-issue.
+  activity recreation makes the stale-config case a non-issue. The existing occurrences are
+  in the baseline; `warningsAsErrors` still makes a NEW one fatal, so this documents the
+  baseline rather than letting new ones through.
 - `Aligned16KB` is ignored for one third-party artifact only,
   `com.termux.termux-app:terminal-emulator:0.118.0` (`app/lint.xml`, matched by message): its
   `libtermux.so` is not 16 KB aligned and no aligned release exists. It cannot live in the
