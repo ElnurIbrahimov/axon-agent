@@ -329,11 +329,15 @@ Screen readers are supported throughout: icon-only buttons, attachment chips, an
 
 Requires [bun](https://bun.sh) and [pnpm](https://pnpm.io) on your PATH — bun installs the web-ui dependencies, pnpm builds the bundle.
 
+llama.cpp and Material Color Utilities are git submodules and real build inputs, so clone recursively (in an existing clone, run `git submodule update --init --recursive` first).
+
 ```bash
-git clone https://github.com/ElnurIbrahimov/axon-agent.git
+git clone --recursive https://github.com/ElnurIbrahimov/axon-agent.git
 cd axon-agent
-./gradlew :app:installDebug
+./gradlew :app:installFullDebug
 ```
+
+`:app:installFossDebug` installs the `foss` flavor instead. What each submodule pins, and how to bump it, is in [docs/references/native-deps.md](docs/references/native-deps.md).
 
 ---
 
@@ -350,6 +354,12 @@ Stands on the shoulders of giants:
 | [Termux](https://github.com/termux/termux-app) | Shell + package manager |
 | [JSch (mwiede fork)](https://github.com/mwiede/jsch) | Native SSH client |
 | [FlorisBoard](https://github.com/florisboard/florisboard) | Base for the companion [agent-keyboard](https://github.com/ExTV/agent-keyboard) |
+| [llama.cpp and ggml](https://github.com/ggml-org/llama.cpp) | On-device GGUF inference (MIT; git submodule) |
+| [nlohmann/json](https://github.com/nlohmann/json), [cpp-httplib](https://github.com/yhirose/cpp-httplib) | Vendored by llama.cpp's common library (MIT) |
+| [Material Color Utilities](https://github.com/material-foundation/material-color-utilities) | Dynamic color schemes for the Material 3 theme (Apache-2.0; git submodule) |
+| [PRoot](https://github.com/proot-me/proot) | The in-app Linux workspace (GPL-2.0-or-later; a prebuilt Termux build) |
+
+The last four rows' licence notices ship in the APK under `assets/licenses/`: from `app/src/main/assets/licenses/`, plus llama.cpp's and Material Color Utilities' own LICENSE files, copied from the submodules at build time.
 
 This repository is unaffiliated with ExTV and with the RikkaHub maintainers. Credit for the underlying chat client, provider abstraction and original UI goes to the RikkaHub team, and for the original agent to ExTV.
 
