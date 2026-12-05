@@ -23,7 +23,7 @@ snippet are summaries of this file.
 | `tools/verify.sh --from-scratch` | any lane above, started cold: a `clean` row first and `--no-build-cache` on every Gradle call, so nothing is graded on an earlier run's outputs while later stages reuse what this run built (the `:app` suite runs once, not again for coverage); required before a release tag. Full lane also refuses to start with < 3584 MiB free RAM (Gradle 4 GB + Kotlin daemon 4 GB) | nightly |
 | `tools/release.sh` | release bump → full gate → signed APK → `apksigner` → annotated tag → history-row re-check | — (local only) |
 | `tools/release-smoke.sh [--upgrade-from OLD.apk]` | the minified release build installs and launches on the emulator with no FATAL; `--upgrade-from` first installs and launches the old build, so every schema migration runs through the real production open path. Emulator only (refuses any other serial). Run before every phone install | — (local only) |
-| `tools/verify-instrumented.sh [--boot <avd>] [--extended]` | reconciler + migration suite on a device/emulator; `--extended` adds the 11-class sweep | nightly (emulator job) |
+| `tools/verify-instrumented.sh [--boot <avd>] [--extended]` | reconciler + migration suite on a device/emulator (6 classes); `--extended` adds the other 14, so all 20 `:app` instrumented classes run (65 `@Test` methods), including `MessageRedoQueryTest` (the only check of the redo-count SQL) and `DocEngineDeviceTest` | nightly (emulator job) |
 
 ## Checks inside the lanes
 
