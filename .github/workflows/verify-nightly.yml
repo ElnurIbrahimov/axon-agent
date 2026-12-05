@@ -50,7 +50,7 @@ jobs:
       - name: Install required SDK packages
         run: |
           sdkmanager --install \
-            "platforms;android-37" \
+            "platforms;android-37.0" \
             "platform-tools" \
             "cmake;3.22.1"
 
@@ -152,7 +152,7 @@ jobs:
         run: yes | sdkmanager --licenses > /dev/null || true
 
       - name: Install required SDK packages
-        run: sdkmanager --install "platforms;android-37" "platform-tools"
+        run: sdkmanager --install "platforms;android-37.0" "platform-tools"
 
       - name: Set up Gradle (with cache)
         uses: gradle/actions/setup-gradle@v4
