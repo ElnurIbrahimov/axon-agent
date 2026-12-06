@@ -175,6 +175,12 @@ android {
             matchingFallbacks += listOf("release")
             isDebuggable = false
             isProfileable = true
+            // Its own package, excp.rikkahub.benchmark. On the release package a benchmark install
+            // replaced the owner's daily app (same id, same release key), and a connected
+            // :benchmark run uninstalls its target afterwards, taking that app's data and its
+            // Keystore-held keys with it. Profile rules name classes, not the package, so the
+            // baseline profile generated here still applies to the release build.
+            applicationIdSuffix = ".benchmark"
         }
         debug {
             applicationIdSuffix = ".debug"

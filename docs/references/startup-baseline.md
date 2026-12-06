@@ -46,7 +46,8 @@ an instrumented test, which is not run on the owner's phone.
 
 Release-like, profileable measurements live in the `:benchmark` module (`com.android.test`)
 and drive the `:app` **benchmark** build type (release-equivalent R8, non-debuggable,
-`profileable`). Debug-key-signed test APK; target app signed with the release key.
+`profileable`), installed as its own package `excp.rikkahub.benchmark` next to the release app
+rather than over it. Debug-key-signed test APK; target app signed with the release key.
 
 ```bash
 # cold + warm startup (5 iterations each)

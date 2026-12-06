@@ -26,8 +26,8 @@ android {
         targetSdk = 37
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // :app has a "distribution" dimension (full/foss) that this module does not declare, so
-        // without this the target variant is ambiguous. TARGET_PACKAGE ("excp.rikkahub") is the
-        // full flavor's package; foss installs as excp.rikkahub.foss.
+        // without this the target variant is ambiguous. TARGET_PACKAGE ("excp.rikkahub.benchmark")
+        // is the full flavor's benchmark package; foss would install as excp.rikkahub.foss.benchmark.
         missingDimensionStrategy("distribution", "full")
     }
 

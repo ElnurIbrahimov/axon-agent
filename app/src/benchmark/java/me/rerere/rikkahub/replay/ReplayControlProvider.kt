@@ -19,8 +19,8 @@ import kotlin.uuid.Uuid
 /**
  * The streaming frame benchmark's control surface. Benchmark build type only (src/benchmark).
  *
- *     adb shell content call --uri content://excp.rikkahub.replay --method seed --arg table
- *     adb shell content call --uri content://excp.rikkahub.replay --method reset
+ *     adb shell content call --uri content://excp.rikkahub.benchmark.replay --method seed --arg table
+ *     adb shell content call --uri content://excp.rikkahub.benchmark.replay --method reset
  *
  * `seed` starts [ReplayServer], adds a "Replay" provider whose base URL is that server, and
  * selects the scenario's model on the current assistant (scenarios: [ReplayServer.SCENARIOS]).
