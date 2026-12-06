@@ -33,5 +33,22 @@ subprojects {
             showCauses = true
             showStackTraces = true
         }
+        // FULL prints an exception's causes but never its suppressed exceptions, and that is where
+        // kotlinx-coroutines-test puts what "UncaughtExceptionsBeforeTest" is about: a coroutine
+        // an earlier test left running failed after that test ended. Print them (at most 5 per
+        // failure, 40 lines each) so the log names the leaking code, not just the test it hit.
+        addTestListener(object : TestListener {
+            override fun beforeSuite(suite: TestDescriptor) {}
+            override fun afterSuite(suite: TestDescriptor, result: TestResult) {}
+            override fun beforeTest(testDescriptor: TestDescriptor) {}
+            override fun afterTest(testDescriptor: TestDescriptor, result: TestResult) {
+                result.exceptions.flatMap { it.suppressed.asList() }.take(5).forEach { suppressed ->
+                    val lines = suppressed.stackTraceToString().trimEnd().lines()
+                    println("    ${testDescriptor.className} > ${testDescriptor.name}, suppressed:")
+                    lines.take(40).forEach { println("        $it") }
+                    if (lines.size > 40) println("        ... ${lines.size - 40} more lines")
+                }
+            }
+        })
     }
 }
