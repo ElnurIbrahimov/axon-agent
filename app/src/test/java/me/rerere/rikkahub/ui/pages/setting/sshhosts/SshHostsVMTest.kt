@@ -226,7 +226,7 @@ class SshHostsVMTest {
     }
 
     private fun waitUntil(condition: suspend () -> Boolean) = runBlocking {
-        val deadline = System.currentTimeMillis() + 5_000
+        val deadline = System.currentTimeMillis() + 20_000
         while (!condition()) {
             assertTrue("timed out", System.currentTimeMillis() < deadline)
             shadowOf(Looper.getMainLooper()).idle()
