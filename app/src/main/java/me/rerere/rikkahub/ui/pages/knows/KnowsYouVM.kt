@@ -9,6 +9,7 @@ import java.time.format.DateTimeParseException
 import java.time.temporal.TemporalAdjusters
 import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -162,6 +163,8 @@ class KnowsYouVM(
     private val beliefDao: BeliefDao,
     private val memories: MemoryRepository,
     private val selfModel: KnowsYouSelfModel,
+    /** Where loads and changes run: the IO pool in the app, the test's own threads in its tests. */
+    private val io: CoroutineDispatcher = Dispatchers.IO,
 ) : ViewModel() {
 
     private val _state = MutableStateFlow(KnowsYouState())
@@ -177,7 +180,7 @@ class KnowsYouVM(
     }
 
     fun load() {
-        viewModelScope.launch(Dispatchers.IO) {
+        viewModelScope.launch(io) {
             val now = System.currentTimeMillis()
             val today = LocalDate.now()
             val forecasts = section("forecasts") { withoutOpen(forecastDao.all()) }.orEmpty()
@@ -211,7 +214,7 @@ class KnowsYouVM(
      */
     fun deleteLesson(lesson: Lesson) {
         _state.update { state -> state.copy(lessons = state.lessons.filterNot { it.id == lesson.id }) }
-        viewModelScope.launch(Dispatchers.IO) {
+        viewModelScope.launch(io) {
             val deleted = section("lesson delete (${lesson.id})") { selfModel.deleteLesson(lesson.id) } != null
             if (deleted) section("self-model rebuild") { selfModel.rebuild() }
             // "" = no self-model yet; null = the read failed, and the shown text stays.
@@ -229,7 +232,7 @@ class KnowsYouVM(
     /** "True" / "Not true" on a habit: his word, as evidence. */
     fun answerHabit(row: HabitRow, answer: OwnerAnswer) {
         _noted.update { it + row.memoryId }
-        viewModelScope.launch(Dispatchers.IO) {
+        viewModelScope.launch(io) {
             section("habit answer (#${row.memoryId})") {
                 OwnerVerdict.record(ledger(), row.memoryId, answer, System.currentTimeMillis())
             }
@@ -243,7 +246,7 @@ class KnowsYouVM(
      */
     fun dontUseHabit(row: HabitRow) {
         _state.update { state -> state.copy(habits = state.habits.filterNot { it.memoryId == row.memoryId }) }
-        viewModelScope.launch(Dispatchers.IO) {
+        viewModelScope.launch(io) {
             val quiet = section("habit quiet (#${row.memoryId})") { ledger().setQuiet(row.memoryId, true) } != null
             if (quiet) section("self-model rebuild") { selfModel.rebuild() }
             // "" = no self-model yet; null = the read failed, and the shown text stays.

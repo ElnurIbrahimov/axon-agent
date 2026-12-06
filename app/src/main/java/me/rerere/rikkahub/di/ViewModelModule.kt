@@ -136,7 +136,17 @@ val viewModelModule = module {
     viewModelOf(::CommitmentsVM)
     viewModelOf(::TodayVM)
     viewModelOf(::MemoryReviewVM)
-    viewModelOf(::KnowsYouVM)
+    // Named, so the dispatcher keeps its default (viewModelOf would ask Koin for one).
+    viewModel<KnowsYouVM> {
+        KnowsYouVM(
+            forecastDao = get(),
+            phoneLogDao = get(),
+            messageNodeDao = get(),
+            beliefDao = get(),
+            memories = get(),
+            selfModel = get(),
+        )
+    }
     // The public constructor; the internal one takes a test source.
     viewModel<IdeasVM> { IdeasVM(ideaMemory = get(), ideaRevival = get()) }
     viewModelOf(::BackgroundHealthVM)
