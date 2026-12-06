@@ -1,0 +1,109 @@
+# TEMPORARY - runs only on claude/regen-baselines-* branches and never reaches main. It regenerates
+# app/lint-baseline.xml (Linux, relative paths) and the baseline profile (CI emulator), and prints
+# both into the log (gzip + base64) for the PRs that carry them.
+name: regen-baselines (temporary)
+
+on:
+  push:
+    branches: ["claude/regen-baselines-*"]
+
+jobs:
+  lint-baseline:
+    name: Regenerate lint baseline
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          submodules: recursive
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: android-actions/setup-android@v4
+      - run: yes | sdkmanager --licenses > /dev/null || true
+      - run: sdkmanager --install "platforms;android-37.0" "platform-tools" "ndk;28.2.13676358" "cmake;3.22.1" > /dev/null
+      - uses: gradle/actions/setup-gradle@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "22"
+      - uses: pnpm/action-setup@v5
+        with:
+          version: "9.15.4"
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.5"
+      - name: Gradle daemon heap
+        run: |
+          mkdir -p ~/.gradle
+          echo "org.gradle.jvmargs=-Xmx6g -Dfile.encoding=UTF-8" >> ~/.gradle/gradle.properties
+      - name: Baseline tasks AGP offers
+        run: ./gradlew :app:tasks --all --console=plain | grep -iE "baseline" || true
+      - name: Regenerate the baseline
+        run: |
+          before=$(grep -c "<issue" app/lint-baseline.xml)
+          if ./gradlew :app:tasks --all --console=plain | grep -q "^updateLintBaselineFullDebug"; then
+            ./gradlew :app:updateLintBaselineFullDebug --console=plain
+          else
+            rm app/lint-baseline.xml
+            ./gradlew :app:lintFullDebug -Dlint.baselines.continue=true --console=plain || true
+          fi
+          echo "issues before: $before, after: $(grep -c '<issue' app/lint-baseline.xml)"
+          grep -c '/home/runner' app/lint-baseline.xml || true
+      - name: Print it
+        run: |
+          echo "BASELINE-BEGIN"; gzip -9c app/lint-baseline.xml | base64 -w 120; echo "BASELINE-END"
+
+  baseline-profile:
+    name: Generate baseline profile (emulator)
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          submodules: recursive
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: android-actions/setup-android@v4
+      - run: yes | sdkmanager --licenses > /dev/null || true
+      - run: sdkmanager --install "platforms;android-37.0" "platform-tools" "ndk;28.2.13676358" "cmake;3.22.1" > /dev/null
+      - uses: gradle/actions/setup-gradle@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "22"
+      - uses: pnpm/action-setup@v5
+        with:
+          version: "9.15.4"
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.5"
+      - name: Throwaway signing config (the benchmark build type signs like release)
+        run: |
+          keytool -genkeypair -keystore rikkahub-release.jks -alias rikkahub -keyalg RSA -keysize 2048 \
+            -validity 10000 -storepass ci-regen -keypass ci-regen -dname "CN=CI, OU=RikkaHub, O=CI" > /dev/null 2>&1
+          {
+            echo "sdk.dir=$ANDROID_HOME"
+            echo "storeFile=$(pwd)/rikkahub-release.jks"
+            echo "storePassword=ci-regen"
+            echo "keyAlias=rikkahub"
+            echo "keyPassword=ci-regen"
+          } > local.properties
+      - name: Build the benchmark APKs
+        run: ./gradlew :app:assembleFullBenchmark :benchmark:assembleBenchmark --console=plain
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Generate the profile
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          profile: pixel_6
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot -no-metrics
+          script: bash .github/regen/profile.sh
