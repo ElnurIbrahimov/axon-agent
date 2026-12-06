@@ -91,6 +91,16 @@ jobs:
       # No local.properties on purpose: ANDROID_HOME from setup-android is enough for
       # debug/test tasks, and the run must not depend on a maintainer's machine state.
       # (Release signing is a different lane: see verify-nightly.yml.)
+      # Robolectric's Android framework jar (~150 MB under ~/.m2/repository/org/robolectric) is
+      # downloaded by the first test JVM that needs it; keeping it between runs means most runs
+      # download nothing (Robolectric uses a jar already in ~/.m2 as is).
+      - name: Cache Robolectric's Android jar
+        uses: actions/cache@v5
+        with:
+          path: ~/.m2/repository/org/robolectric
+          key: robolectric-${{ runner.os }}-${{ hashFiles('gradle/libs.versions.toml') }}
+          restore-keys: robolectric-${{ runner.os }}-
+
       - name: Fast gate
         env:
           # verify.sh stops any single Gradle call after this many minutes (default 60).
@@ -99,6 +109,10 @@ jobs:
           # fits this job's 90, so even a run where every call hangs still ends with
           # verify.sh's stage summary and the upload below.
           VERIFY_GRADLE_TIMEOUT_MIN: "20"
+          # Where Robolectric downloads that jar on a cache miss: Google's mirror of Maven Central.
+          # Maven Central answered it with 429 and a Retry-After of 14+ hours (verify-fast run
+          # 47588665382, every Robolectric class failed); the root build.gradle.kts passes this on.
+          ROBOLECTRIC_REPO_URL: https://maven-central.storage-download.googleapis.com/maven2
         run: bash tools/verify.sh --fast
 
       - name: Upload test reports

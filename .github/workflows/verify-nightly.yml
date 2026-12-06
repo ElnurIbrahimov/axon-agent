@@ -114,6 +114,16 @@ jobs:
             echo "keyPassword=$CI_RELEASE_KEYSTORE_PASSWORD"
           } > local.properties
 
+      # Robolectric's Android framework jar (~150 MB under ~/.m2/repository/org/robolectric) is
+      # downloaded by the first test JVM that needs it; keeping it between runs means most runs
+      # download nothing (Robolectric uses a jar already in ~/.m2 as is).
+      - name: Cache Robolectric's Android jar
+        uses: actions/cache@v5
+        with:
+          path: ~/.m2/repository/org/robolectric
+          key: robolectric-${{ runner.os }}-${{ hashFiles('gradle/libs.versions.toml') }}
+          restore-keys: robolectric-${{ runner.os }}-
+
       - name: Full gate (from scratch)
         env:
           # verify.sh stops any single Gradle call after this many minutes (default 60).
@@ -123,6 +133,10 @@ jobs:
           # job's 300, so even a run where every call hangs still ends with verify.sh's
           # stage summary, the checks and the evidence upload.
           VERIFY_GRADLE_TIMEOUT_MIN: "40"
+          # Where Robolectric downloads that jar on a cache miss: Google's mirror of Maven Central.
+          # Maven Central answered it with 429 and a Retry-After of 14+ hours (verify-fast run
+          # 47588665382, every Robolectric class failed); the root build.gradle.kts passes this on.
+          ROBOLECTRIC_REPO_URL: https://maven-central.storage-download.googleapis.com/maven2
         run: bash tools/verify.sh --from-scratch
 
       # The three checks below read sources, fixtures and git history only, never the

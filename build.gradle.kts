@@ -32,6 +32,15 @@ subprojects {
         // it whatever it is (:app runs ~16 JVMs instead of 2); it also keeps a leaked coroutine
         // from failing tests more than 100 classes later.
         forkEvery = 100
+        // Robolectric downloads its Android framework jar (android-all-instrumented, ~150 MB) itself
+        // when a test JVM first needs it, from robolectric.dependency.repo.url (Maven Central by
+        // default), and checks it against that repository's .sha512. Maven Central answered CI
+        // runners' requests for it with 429 Too Many Requests and a Retry-After of 14+ hours, which
+        // failed all 373 Robolectric test classes of verify-fast run 47588665382. CI points it at
+        // Google's mirror of Maven Central through ROBOLECTRIC_REPO_URL; unset, nothing changes.
+        providers.environmentVariable("ROBOLECTRIC_REPO_URL").orNull?.let { url ->
+            systemProperty("robolectric.dependency.repo.url", url)
+        }
         // Say WHY a test failed in the log itself (assertion message + stack trace), not only the
         // exception class and line: the JUnit XML lives in a CI artifact that is not always at hand.
         testLogging {
