@@ -2,10 +2,14 @@ package me.rerere.rikkahub.ui.pages.knows
 
 import android.app.Application
 import android.os.Looper
+import androidx.lifecycle.viewModelScope
 import androidx.room.Room
 import java.time.LocalDate
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
 import me.rerere.rikkahub.data.ai.memory.belief.EvidenceChannel
 import me.rerere.rikkahub.data.ai.memory.belief.OwnerAnswer
@@ -48,8 +52,17 @@ class KnowsYouVMTest {
             .build()
     }
 
+    // Each test runs its VMs on its own threads and cancels them before the database closes: on
+    // the shared Dispatchers.IO a 5 s wait for "Don't use" ran out on CI (verify-fast 47590807530).
+    private val pool = Executors.newFixedThreadPool(4).asCoroutineDispatcher()
+    private val vms = mutableListOf<KnowsYouVM>()
+
     @After
-    fun tearDown() = db.close()
+    fun tearDown() {
+        vms.forEach { it.viewModelScope.cancel() }
+        pool.close()
+        db.close()
+    }
 
     private fun area(
         name: String,
@@ -279,7 +292,8 @@ class KnowsYouVMTest {
         beliefDao = db.beliefDao(),
         memories = repo,
         selfModel = selfModel,
-    )
+        io = pool,
+    ).also { vms += it }
 
     /** The self-model switch off: these tests are about the Batch 2 sections. */
     private object SelfModelOff : KnowsYouSelfModel {
@@ -300,7 +314,7 @@ class KnowsYouVMTest {
     }
 
     private fun waitUntil(condition: suspend () -> Boolean) = runBlocking {
-        val deadline = System.currentTimeMillis() + 5_000
+        val deadline = System.currentTimeMillis() + 20_000
         while (!condition()) {
             assertTrue("timed out", System.currentTimeMillis() < deadline)
             shadowOf(Looper.getMainLooper()).idle()

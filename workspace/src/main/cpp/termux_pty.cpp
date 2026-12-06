@@ -1,10 +1,14 @@
 #include <jni.h>
 #include <android/log.h>
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <signal.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
+#include <sys/resource.h>
+#include <sys/syscall.h>
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <termios.h>
@@ -40,6 +44,61 @@ static void free_string_vector(std::vector<char *> &values) {
         free(value);
     }
     values.clear();
+}
+
+// The two helpers below run in the forked child, between fork() and execve(). The parent is a
+// multithreaded runtime, so another thread may have held a lock (malloc's included) at the
+// moment of fork: only async-signal-safe calls are allowed there, which is why /proc/self/fd is
+// read with the raw getdents64 syscall into a stack buffer rather than with opendir().
+
+// A blocked signal mask survives both fork() and execve(), and the runtime keeps SIGPIPE, SIGQUIT
+// and SIGUSR1 blocked in its threads; an ignored signal survives execve() too (only handlers are
+// reset), so anything the app process ignores would stay ignored in the shell. Give the new
+// program the default state instead, as Termux's own subprocess code does for the mask.
+static void reset_signals_in_child() {
+    struct sigaction default_action = {};
+    default_action.sa_handler = SIG_DFL;
+    sigemptyset(&default_action.sa_mask);
+    // 1..31 are Linux's standard signals; the real-time ones above include signals bionic
+    // reserves for itself, so they are left alone.
+    for (int sig = 1; sig < 32; sig++) {
+        if (sig != SIGKILL && sig != SIGSTOP) sigaction(sig, &default_action, nullptr);
+    }
+    sigset_t none;
+    sigemptyset(&none);
+    sigprocmask(SIG_SETMASK, &none, nullptr);
+}
+
+// Closes every descriptor above stderr, so the new program inherits only the terminal: the
+// runtime and its libraries may hold descriptors without O_CLOEXEC. If /proc is unreadable, every
+// number below the descriptor limit (capped) is closed instead.
+static void close_inherited_fds() {
+    const int dir = open("/proc/self/fd", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (dir < 0) {
+        int max_fd = 65536;
+        rlimit limit = {};
+        if (getrlimit(RLIMIT_NOFILE, &limit) == 0 && limit.rlim_cur < static_cast<rlim_t>(max_fd)) {
+            max_fd = static_cast<int>(limit.rlim_cur);
+        }
+        for (int fd = STDERR_FILENO + 1; fd < max_fd; fd++) close(fd);
+        return;
+    }
+    alignas(dirent64) char buffer[4096];
+    long length;
+    while ((length = syscall(SYS_getdents64, dir, buffer, sizeof(buffer))) > 0) {
+        for (long offset = 0; offset < length;) {
+            const auto *entry = reinterpret_cast<const dirent64 *>(buffer + offset);
+            offset += entry->d_reclen;
+            int fd = 0;
+            bool numeric = entry->d_name[0] != '\0';
+            for (const char *c = entry->d_name; *c != '\0' && numeric; c++) {
+                numeric = *c >= '0' && *c <= '9';
+                fd = fd * 10 + (*c - '0');
+            }
+            if (numeric && fd > STDERR_FILENO && fd != dir) close(fd);
+        }
+    }
+    close(dir);
 }
 
 static int open_pty_master(char *slave_name, size_t slave_name_size) {
@@ -97,6 +156,7 @@ Java_com_termux_terminal_JNI_createSubprocess(
     }
 
     if (pid == 0) {
+        reset_signals_in_child();
         setsid();
         const int slave = open(slave_name, O_RDWR);
         if (slave < 0) _exit(127);
@@ -112,6 +172,7 @@ Java_com_termux_terminal_JNI_createSubprocess(
         dup2(slave, STDERR_FILENO);
         if (slave > STDERR_FILENO) close(slave);
         close(master);
+        close_inherited_fds();
 
         if (working_dir != nullptr && working_dir[0] != '\0') {
             chdir(working_dir);

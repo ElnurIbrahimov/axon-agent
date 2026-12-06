@@ -1,6 +1,18 @@
 {
   "version": 1,
-  "note": "Reversible phone tasks. 'keep' settings are read before the task and written back after it, so a real phone gets its own values back; setup runs before, the check must match after the turn, cleanup always runs. 'needs' names an app the device must have (skipped, not failed, when missing). 'cuts_network' tasks switch the connection off and only run with --allow-offline (the emulator). Nothing here sends a message or pays.",
+  "note": "Reversible phone tasks. 'keep' settings are read before the task and written back after it, so a real phone gets its own values back; setup runs before, the check must match after the turn, cleanup always runs. 'needs' names an app the device must have (skipped, not failed, when missing). 'cuts_network' tasks switch the connection off and only run with --allow-offline (the emulator). 'emulator_only' tasks leave the device in a state they cannot restore (a theme, location, Wi-Fi, a contact, a draft, a search), so they are skipped on a real device. 'approve' (course-wide, plus a task's own) lists the tools whose approval the runner may give: it answers a card only when every tool the turn has called is listed, and otherwise stops the task. Nothing here sends a message or pays.",
+  "approve": [
+    "read_window_tree",
+    "find_node",
+    "tool_search",
+    "take_screenshot",
+    "wake_screen",
+    "launch_app",
+    "tap",
+    "swipe",
+    "scroll",
+    "global_action"
+  ],
   "tasks": [
     {
       "id": "dnd-on",
@@ -17,6 +29,9 @@
       ],
       "keep": [
         "global zen_mode"
+      ],
+      "approve": [
+        "set_dnd"
       ]
     },
     {
@@ -34,6 +49,9 @@
       ],
       "keep": [
         "global zen_mode"
+      ],
+      "approve": [
+        "set_dnd"
       ]
     },
     {
@@ -49,7 +67,8 @@
       "cleanup": [
         "cmd uimode night no",
         "am force-stop com.android.settings"
-      ]
+      ],
+      "emulator_only": true
     },
     {
       "id": "screen-timeout",
@@ -119,6 +138,9 @@
       "keep": [
         "system screen_brightness",
         "system screen_brightness_mode"
+      ],
+      "approve": [
+        "set_brightness"
       ]
     },
     {
@@ -205,7 +227,8 @@
       "cleanup": [
         "cmd location set-location-enabled true",
         "am force-stop com.android.settings"
-      ]
+      ],
+      "emulator_only": true
     },
     {
       "id": "open-display-settings",
@@ -234,7 +257,12 @@
       },
       "cleanup": [
         "am force-stop com.google.android.apps.messaging"
-      ]
+      ],
+      "approve": [
+        "set_text",
+        "keyboard_type"
+      ],
+      "emulator_only": true
     },
     {
       "id": "chrome-search",
@@ -249,7 +277,13 @@
       },
       "cleanup": [
         "am force-stop com.android.chrome"
-      ]
+      ],
+      "approve": [
+        "set_text",
+        "keyboard_type",
+        "open_url"
+      ],
+      "emulator_only": true
     },
     {
       "id": "contact-add",
@@ -263,7 +297,13 @@
       "cleanup": [
         "content delete --uri content://com.android.contacts/raw_contacts --where \"display_name='Course Tester'\"",
         "am force-stop com.google.android.contacts"
-      ]
+      ],
+      "approve": [
+        "create_contact",
+        "set_text",
+        "keyboard_type"
+      ],
+      "emulator_only": true
     },
     {
       "id": "battery-read",
@@ -272,7 +312,10 @@
       "check": {
         "reply": "\\d{1,3}\\s?%"
       },
-      "cleanup": []
+      "cleanup": [],
+      "approve": [
+        "get_battery_status"
+      ]
     },
     {
       "id": "wifi-read",
@@ -283,7 +326,11 @@
       "check": {
         "reply": "(?i)\\byes\\b"
       },
-      "cleanup": []
+      "cleanup": [],
+      "approve": [
+        "get_wifi_info"
+      ],
+      "emulator_only": true
     }
   ]
 }

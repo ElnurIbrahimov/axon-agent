@@ -6,6 +6,20 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-python tools/evals/self_test.py
-python tools/evals/run_evals.py --dry-run
+# A bare `python` exists on git-bash but not on a stock Debian/Ubuntu host, the nightly CI
+# runner included (tools/release.sh hit the same thing). Resolve once; PYTHON overrides.
+PY=""
+for candidate in "${PYTHON:-}" python3 python; do
+    if [ -n "$candidate" ] && command -v "$candidate" >/dev/null 2>&1; then
+        PY="$candidate"
+        break
+    fi
+done
+if [ -z "$PY" ]; then
+    echo "eval-smoke: no python3 or python on PATH (set PYTHON=/path/to/python)" >&2
+    exit 1
+fi
+
+"$PY" tools/evals/self_test.py
+"$PY" tools/evals/run_evals.py --dry-run
 echo "eval-smoke: dry-run pipeline green (live suites: see tools/evals/README.md)"

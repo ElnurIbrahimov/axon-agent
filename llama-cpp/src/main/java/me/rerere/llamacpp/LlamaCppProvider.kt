@@ -145,6 +145,9 @@ class LlamaCppProvider(
         // a Main-confined caller like ProviderConnectionTester's rememberCoroutineScope would
         // load the model on the UI thread and ANR.
         withContext(Dispatchers.IO) {
+            // The CPU backend is a separate library ggml must be pointed at before any model
+            // can load (see LlamaCppJni.nativeLoadBackends); a cheap no-op after the first call.
+            runtime.loadBackends(context.applicationInfo.nativeLibraryDir)
             ensureLoaded(
                 runtime = runtime,
                 loadedPath = loadedPath,

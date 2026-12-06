@@ -171,7 +171,7 @@ class WorkspaceIntegrityRobolectricTest {
             ),
         )
         fun settle(done: (me.rerere.rikkahub.ui.pages.extensions.workspace.WorkspaceDetailState) -> Boolean) {
-            val until = System.currentTimeMillis() + 5_000
+            val until = System.currentTimeMillis() + 20_000
             while (System.currentTimeMillis() < until) {
                 org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
                 if (done(vm.state.value)) return

@@ -11,7 +11,8 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 
-internal const val TARGET_PACKAGE = "excp.rikkahub"
+/** The :app benchmark build type's own package (applicationIdSuffix ".benchmark", full flavor). */
+internal const val TARGET_PACKAGE = "excp.rikkahub.benchmark"
 
 /**
  * I7.2 - startup benchmark mirroring the app's real entry (RouteActivity, singleTask).

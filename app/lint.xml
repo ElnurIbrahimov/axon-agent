@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+    Lint rules that a baseline entry cannot express. See docs/references/local-hardening-notes.md
+    ("Lint policy") for why each exists and when to remove it.
+-->
+<lint>
+    <!--
+        com.termux.termux-app:terminal-emulator:0.118.0 ships an arm64-v8a libtermux.so that is not
+        16 KB aligned, and no aligned release exists to move to. Lint reports it at an absolute
+        Gradle-cache path (e.g. C:/Users/<user>/.gradle/caches/...), so a baseline entry only ever
+        matched the machine that wrote it and failed on every other one, Linux CI included. Matched
+        by message (the artifact coordinate), which is the same everywhere. Remove this rule when
+        Termux publishes an aligned .so.
+    -->
+    <issue id="Aligned16KB">
+        <ignore regexp="terminal-emulator:0\.118\.0" />
+    </issue>
+</lint>

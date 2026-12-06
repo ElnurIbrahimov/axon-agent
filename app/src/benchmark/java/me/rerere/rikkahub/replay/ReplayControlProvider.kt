@@ -19,13 +19,14 @@ import kotlin.uuid.Uuid
 /**
  * The streaming frame benchmark's control surface. Benchmark build type only (src/benchmark).
  *
- *     adb shell content call --uri content://excp.rikkahub.replay --method seed --arg table
- *     adb shell content call --uri content://excp.rikkahub.replay --method reset
+ *     adb shell content call --uri content://excp.rikkahub.benchmark.replay --method seed --arg table
+ *     adb shell content call --uri content://excp.rikkahub.benchmark.replay --method reset
  *
  * `seed` starts [ReplayServer], adds a "Replay" provider whose base URL is that server, and
  * selects the scenario's model on the current assistant (scenarios: [ReplayServer.SCENARIOS]).
- * The first seed remembers the assistant's previous model; `reset` restores it and removes the
- * provider. Seeding changes the selected model: run the benchmark on an emulator, or reset after.
+ * The first seed remembers the assistant's previous model; `reset` restores it, removes the
+ * provider and stops the server. Seeding changes the selected model: run the benchmark on an
+ * emulator, or reset after.
  */
 class ReplayControlProvider : ContentProvider() {
 
@@ -46,7 +47,10 @@ class ReplayControlProvider : ContentProvider() {
                     ReplayServer.start(context.assets)
                     seed(context, store, scenario)
                 }
-                "reset" -> reset(context, store)
+                "reset" -> {
+                    reset(context, store)
+                    ReplayServer.stop()
+                }
                 else -> throw IllegalArgumentException("unknown method $method (seed | reset)")
             }
         }

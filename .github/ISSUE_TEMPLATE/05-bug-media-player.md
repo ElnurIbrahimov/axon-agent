@@ -2,7 +2,7 @@
 name: 🎵 Music or media player bug
 about: Report a problem with `play_media`, `pause_media`, `resume_media`, `stop_media`, lock-screen controls, or post-stop snapshot resume
 title: '[Media] '
-labels: bug, media
+labels: bug
 assignees: ''
 
 ---

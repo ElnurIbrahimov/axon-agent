@@ -12,7 +12,15 @@ APK="${1:?usage: tools/install-phone.sh <apk> [serial]}"
 SERIAL="${2:-}"
 ADB="${ADB:-adb}"
 if ! command -v "$ADB" >/dev/null 2>&1; then
-    ADB="${ANDROID_HOME:-$HOME/AppData/Local/Android/Sdk}/platform-tools/adb.exe"
+    # Not on PATH: look in the SDK. adb.exe exists only on Windows (Git Bash, MSYS, Cygwin); it
+    # used to be the fallback on every OS. The defaults are Android Studio's SDK locations.
+    SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+    case "$(uname -s)" in
+        MINGW*|MSYS*|CYGWIN*) ADB="${SDK:-${LOCALAPPDATA:-$HOME/AppData/Local}/Android/Sdk}/platform-tools/adb.exe" ;;
+        Darwin) ADB="${SDK:-$HOME/Library/Android/sdk}/platform-tools/adb" ;;
+        *) ADB="${SDK:-$HOME/Android/Sdk}/platform-tools/adb" ;;
+    esac
+    [ -x "$ADB" ] || { echo "adb not found on PATH or at $ADB (set ADB=... or ANDROID_HOME)" >&2; exit 2; }
 fi
 PKG="excp.rikkahub"
 args=()
@@ -20,15 +28,17 @@ args=()
 
 [ -f "$APK" ] || { echo "no such apk: $APK" >&2; exit 2; }
 
+# ${args[@]+"${args[@]}"}: bash before 4.4 (macOS's /bin/bash is 3.2) treats an empty array as
+# unbound under `set -u`, which ended the script whenever no serial was given.
 echo "== install $APK"
-"$ADB" "${args[@]}" install -r "$APK"
+"$ADB" ${args[@]+"${args[@]}"} install -r "$APK"
 
 echo "== write the baseline profile now (profileinstaller)"
-"$ADB" "${args[@]}" shell am broadcast \
+"$ADB" ${args[@]+"${args[@]}"} shell am broadcast \
     -a androidx.profileinstaller.action.INSTALL_PROFILE \
     "$PKG/androidx.profileinstaller.ProfileInstallReceiver" || echo "profile broadcast failed (continuing)"
 
 echo "== compile against it"
-"$ADB" "${args[@]}" shell cmd package compile -f -m speed-profile "$PKG"
+"$ADB" ${args[@]+"${args[@]}"} shell cmd package compile -f -m speed-profile "$PKG"
 
 echo "== done: launch the app once to check it opens"

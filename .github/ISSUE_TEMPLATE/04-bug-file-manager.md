@@ -2,7 +2,7 @@
 name: 📁 File manager bug
 about: Report a problem with the AI file manager tools (list / find / read / write / move / copy / delete) or workspace tilde (`~`)
 title: '[File Manager] '
-labels: bug, file-manager
+labels: bug
 assignees: ''
 
 ---

@@ -7,8 +7,10 @@ name: verify-nightly
 
 on:
   schedule:
-    # Quiet hours UTC; the repo's maintainer timezone is Asia/Baku.
-    - cron: "0 2 * * *"
+    # Quiet hours UTC; the repo's maintainer timezone is Asia/Baku. Minute 37, not :00:
+    # GitHub delays scheduled runs most at the top of the hour, when load peaks, and can
+    # drop them under heavy load.
+    - cron: "37 2 * * *"
   workflow_dispatch:
   push:
     tags:
@@ -25,56 +27,76 @@ jobs:
   full:
     name: Full gate (from scratch)
     runs-on: ubuntu-latest
-    timeout-minutes: 240
+    # Fits every Gradle call of the gate at its cap: see VERIFY_GRADLE_TIMEOUT_MIN below.
+    timeout-minutes: 300
     env:
       CI_RELEASE_KEYSTORE_PASSWORD: ci-throwaway-not-a-real-key
     steps:
       - name: Checkout (with submodules)
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
         with:
           submodules: recursive
           fetch-depth: 0
 
       - name: Set up JDK 21
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: "21"
 
       - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+        uses: android-actions/setup-android@v4
 
       - name: Accept Android SDK licenses
         run: yes | sdkmanager --licenses > /dev/null || true
 
+      # AGP's default NDK (no module sets ndkVersion) and the CMake that :llama-cpp and
+      # :workspace pin. Without the NDK here AGP downloads it while configuring the first
+      # Gradle call of the gate.
       - name: Install required SDK packages
         run: |
           sdkmanager --install \
-            "platforms;android-37" \
+            "platforms;android-37.0" \
             "platform-tools" \
+            "ndk;28.2.13676358" \
             "cmake;3.22.1"
 
       - name: Set up Gradle (with cache)
-        uses: gradle/actions/setup-gradle@v4
+        uses: gradle/actions/setup-gradle@v5
+
+      # The lint stage stalled after lintFullDebug had finished on two nightlies (47567947464,
+      # 47576483516). By then the gate's single Gradle daemon has also run every module's tests
+      # and both coverage reports, inside the project's 4 GB. On this 16 GB runner it gets 6 GB
+      # (org.gradle.jvmargs in the Gradle user home's gradle.properties wins over the project's);
+      # if a call still stalls, verify.sh dumps the daemon's heap and threads into the log first.
+      - name: Give the gate's Gradle daemon 6 GB
+        run: |
+          home="${GRADLE_USER_HOME:-$HOME/.gradle}"
+          mkdir -p "$home"
+          echo "org.gradle.jvmargs=-Xmx6g -Dfile.encoding=UTF-8" >> "$home/gradle.properties"
 
       - name: Set up Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v5
         with:
           node-version: "22"
 
       - name: Set up pnpm
-        uses: pnpm/action-setup@v4
+        uses: pnpm/action-setup@v5
         with:
           version: "9.15.4"
 
       - name: Set up bun
         uses: oven-sh/setup-bun@v2
         with:
-          bun-version: "1.x"
+          # Exact, not "1.x": :web runs `bun install --frozen-lockfile`, which migrates
+          # pnpm-lock.yaml into bun.lock, and a new bun release must not change that
+          # between two runs of one commit. 1.4.5 is what "1.x" resolved to on CI last.
+          bun-version: "1.4.5"
 
       # The full lane assembles the release-like benchmark variant, which needs a complete
-      # signing config. Generate a throwaway key so CI never depends on local.properties
-      # (P0.7.3) and never uses the maintainer's real keystore.
+      # signing config. Generate a throwaway key and write local.properties here (sdk.dir and
+      # that key), so CI never depends on a maintainer's local.properties (P0.7.3) and never
+      # uses the maintainer's real keystore.
       - name: Create throwaway signing config
         run: |
           keytool -genkeypair -v \
@@ -92,34 +114,80 @@ jobs:
             echo "keyPassword=$CI_RELEASE_KEYSTORE_PASSWORD"
           } > local.properties
 
+      # Robolectric's Android framework jar (~150 MB under ~/.m2/repository/org/robolectric) is
+      # downloaded by the first test JVM that needs it; keeping it between runs means most runs
+      # download nothing (Robolectric uses a jar already in ~/.m2 as is).
+      - name: Cache Robolectric's Android jar
+        uses: actions/cache@v5
+        with:
+          path: ~/.m2/repository/org/robolectric
+          key: robolectric-${{ runner.os }}-${{ hashFiles('gradle/libs.versions.toml') }}
+          restore-keys: robolectric-${{ runner.os }}-
+
       - name: Full gate (from scratch)
+        env:
+          # verify.sh stops any single Gradle call after this many minutes (default 60).
+          # The full lane makes 7 calls, and the slowest one measured on CI (assemble+lint
+          # from scratch) took about 20 minutes, so 40 leaves twice that. 7 x 40 = 280
+          # minutes, plus a few minutes of setup, the checks below and the upload, fits the
+          # job's 300, so even a run where every call hangs still ends with verify.sh's
+          # stage summary, the checks and the evidence upload.
+          VERIFY_GRADLE_TIMEOUT_MIN: "40"
+          # Where Robolectric downloads that jar on a cache miss: Google's mirror of Maven Central.
+          # Maven Central answered it with 429 and a Retry-After of 14+ hours (verify-fast run
+          # 47588665382, every Robolectric class failed); the root build.gradle.kts passes this on.
+          ROBOLECTRIC_REPO_URL: https://maven-central.storage-download.googleapis.com/maven2
         run: bash tools/verify.sh --from-scratch
+
+      # The three checks below read sources, fixtures and git history only, never the
+      # gate's build outputs, so each reports every night: `!cancelled()` runs them after a
+      # red gate too, and the job still fails because the gate step failed. Running them
+      # before the gate instead would let one failing cheap check skip the whole gate.
 
       # Baseline-profile freshness (warn-only; pass --strict to gate). It used to have no
       # caller, so a stale profile could sit unnoticed forever.
       - name: Baseline profile liveness
+        if: ${{ !cancelled() }}
         run: bash tools/check-profile-liveness.sh
 
       # Audit 2026-10-18 P2.4.6 - the offline eval pipeline runs on every nightly: it
       # proves the runner + fixtures end-to-end with no model access or keys. Live quality
       # suites stay manual (they need a provider); a failure here is a red nightly.
       - name: Eval smoke (offline, no keys)
+        if: ${{ !cancelled() }}
         run: bash tools/eval-smoke.sh
 
       - name: Audit release history
+        if: ${{ !cancelled() }}
         run: bash tools/audit-release-history.sh
 
+      # tools/verify.sh tees every run to .hermes/verify/<stamp>-<lane>.log, here
+      # <stamp>-full-scratch.log. .hermes/ is gitignored, so a log found here was written by
+      # this run; none means the gate never ran or died before it wrote any evidence.
+      # `!cancelled()`, not always(): a cancelled run is expected to have no log.
       - name: Assert gate log exists
-        if: always()
-        run: ls -la .hermes/verify/ || true
+        if: ${{ !cancelled() }}
+        run: |
+          ls -la .hermes/verify/ || true
+          for log in .hermes/verify/*-full-scratch.log; do
+            if [ -s "$log" ]; then
+              echo "gate log: $log"
+              exit 0
+            fi
+          done
+          echo "::error::no gate log: tools/verify.sh writes .hermes/verify/<stamp>-full-scratch.log on every run"
+          exit 1
 
       - name: Upload gate evidence
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: gate-nightly
           if-no-files-found: ignore
           retention-days: 30
+          # The gate log lives under .hermes/, and upload-artifact leaves out hidden files
+          # and directories unless this is set: without it the log never reached the artifact.
+          include-hidden-files: true
           path: |
             .hermes/verify/*.log
             **/build/test-results/**/*.xml
@@ -128,49 +196,61 @@ jobs:
 
   # Audit 2026-10-18 P0.7.6 - the instrumented reconciler/migration suite was compile-only
   # in the gate and its runner script could not even parse --allow-no-device. Run the real
-  # on-device sweep nightly on an emulator; red here means a migration/reconciler regression.
+  # on-device sweep nightly on an emulator; red here means a migration/reconciler regression,
+  # or a llama.cpp native library that no longer loads (the :llama-cpp androidTests).
   instrumented:
     name: Instrumented reconciler + migration sweep (emulator)
     runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:
       - name: Checkout (with submodules)
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
         with:
           submodules: recursive
 
       - name: Set up JDK 21
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: "21"
 
       - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+        uses: android-actions/setup-android@v4
 
       - name: Accept Android SDK licenses
         run: yes | sdkmanager --licenses > /dev/null || true
 
+      # AGP's default NDK (no module sets ndkVersion) and the CMake that :llama-cpp and
+      # :workspace pin. Without them here AGP downloads both in the middle of the build:
+      # the NDK while configuring, CMake when the native build starts.
       - name: Install required SDK packages
-        run: sdkmanager --install "platforms;android-37" "platform-tools"
+        run: |
+          sdkmanager --install \
+            "platforms;android-37.0" \
+            "platform-tools" \
+            "ndk;28.2.13676358" \
+            "cmake;3.22.1"
 
       - name: Set up Gradle (with cache)
-        uses: gradle/actions/setup-gradle@v4
+        uses: gradle/actions/setup-gradle@v5
 
       - name: Set up Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v5
         with:
           node-version: "22"
 
       - name: Set up pnpm
-        uses: pnpm/action-setup@v4
+        uses: pnpm/action-setup@v5
         with:
           version: "9.15.4"
 
       - name: Set up bun
         uses: oven-sh/setup-bun@v2
         with:
-          bun-version: "1.x"
+          # Exact, not "1.x": :web runs `bun install --frozen-lockfile`, which migrates
+          # pnpm-lock.yaml into bun.lock, and a new bun release must not change that
+          # between two runs of one commit. 1.4.5 is what "1.x" resolved to on CI last.
+          bun-version: "1.4.5"
 
       - name: Enable KVM
         run: |
@@ -179,19 +259,31 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
 
-      - name: Run instrumented suite (reconciler, migrations, backup, cron recovery)
+      - name: Run instrumented suites (reconciler, migrations, backup, cron recovery, llama.cpp)
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 35
           arch: x86_64
           profile: pixel_6
           disable-animations: true
-          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot
-          script: bash tools/verify-instrumented.sh --extended
+          # -no-metrics: the emulator warns that its metrics question will become a blocking
+          # prompt in a future release; answering it here keeps a headless boot unattended.
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot -no-metrics
+          # The action runs every script line as its own `sh -c` and stops at the first one
+          # that fails, so both suites share one line: the :llama-cpp androidTests still run
+          # when the reconciler sweep is red, and the step fails if either one failed.
+          # LlamaCppNativeSmokeTest asserts the native library loads and reports its CPU
+          # features; the model tests skip without /data/local/tmp/llamacpp-test.gguf, so only
+          # their fixture-free error paths run here.
+          script: >-
+            st=0;
+            bash tools/verify-instrumented.sh --extended || st=1;
+            ./gradlew :llama-cpp:connectedDebugAndroidTest --console=plain || st=1;
+            exit $st
 
       - name: Upload instrumented results
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: instrumented-results
           if-no-files-found: ignore
@@ -199,4 +291,6 @@ jobs:
           path: |
             app/build/outputs/androidTest-results/**
             app/build/reports/androidTests/**
+            llama-cpp/build/outputs/androidTest-results/**
+            llama-cpp/build/reports/androidTests/**
 

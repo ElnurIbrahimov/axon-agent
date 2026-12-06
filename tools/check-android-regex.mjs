@@ -9,8 +9,12 @@
 //   node tools/check-android-regex.mjs --self-test  # the matcher's own cases
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
+import { fileURLToPath } from "node:url";
 
-const ROOT = new URL("..", import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1");
+// fileURLToPath, not URL.pathname: the pathname stays percent-encoded (a checkout under
+// "My Projects" reads as "My%20Projects", which does not exist), and it keeps a leading "/" before
+// a Windows drive letter. fileURLToPath decodes both.
+const ROOT = fileURLToPath(new URL("..", import.meta.url));
 
 function* kotlinFiles(dir) {
   for (const name of readdirSync(dir)) {

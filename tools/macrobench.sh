@@ -38,9 +38,10 @@ fi
 
 if [ -n "$BOOT_AVD" ]; then ATTEMPTS=60; else ATTEMPTS=2; fi
 SERIAL=""
-# Emulators only. The benchmark installs over excp.rikkahub - the release package, i.e. the
-# owner's daily app - and a connected run uninstalls afterwards, which destroys its data and
-# Keystore-held API keys. A real phone is never picked, even when it is the only device.
+# Emulators only. The benchmark build now installs as its own package, excp.rikkahub.benchmark,
+# so a run no longer replaces (and then uninstalls) the owner's daily app; it still installs and
+# uninstalls APKs and seeds settings on whatever device it gets, so a real phone is never picked,
+# even when it is the only device.
 first_emulator() {
     for s in $("$ADB" devices 2>/dev/null | awk '$2=="device" {print $1}'); do
         case "$s" in emulator-*) echo "$s"; return ;; esac
@@ -63,7 +64,8 @@ if [ -z "$SERIAL" ]; then
     exit 0
 fi
 
-LOG="$TMPDIR/macrobench-$(date +%s).log"
+# TMPDIR is unset on most Linux hosts, and under `set -u` a bare "$TMPDIR" ended the run here.
+LOG="${TMPDIR:-/tmp}/macrobench-$(date +%s).log"
 echo "macrobench: running $CLASS on $SERIAL (variant=$VARIANT)"
 set +e
 ANDROID_SERIAL="$SERIAL" ./gradlew ":benchmark:connected${VARIANT^}AndroidTest" \

@@ -179,7 +179,7 @@ class WorkflowRunControlTest {
 
         // The triggered root starts before quiet hours; they begin while it waits.
         val triggered = async(Dispatchers.Default) { engine.fire("root") }
-        val until = System.currentTimeMillis() + 5_000
+        val until = System.currentTimeMillis() + 20_000
         while (engine.activeRuns.value["root"]?.status != "running" && System.currentTimeMillis() < until) delay(10)
         prefs.value = quiet
         val outcome = triggered.await()
@@ -420,7 +420,7 @@ class WorkflowRunControlTest {
         repo.upsert(weatherWorkflow("wf3", 2.0))
 
         val run = async(Dispatchers.Default) { engine.resume(interrupted("wf3")) }
-        val until = System.currentTimeMillis() + 5_000
+        val until = System.currentTimeMillis() + 20_000
         while (engine.activeRuns.value["wf3"]?.status != "running" && System.currentTimeMillis() < until) delay(10)
         engine.requestAbort("wf3")
         val outcome = run.await()

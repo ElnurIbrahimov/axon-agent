@@ -19,6 +19,8 @@ plugins {
 android {
     namespace = "me.rerere.rikkahub"
     compileSdk = 37
+    // Same pinned NDK as the library modules (rikkahub.ndkVersion in gradle.properties).
+    ndkVersion = providers.gradleProperty("rikkahub.ndkVersion").get()
 
     defaultConfig {
         applicationId = "excp.rikkahub"
@@ -111,7 +113,7 @@ android {
             val localProperties = Properties()
             val localPropertiesFile = rootProject.file("local.properties")
             if (localPropertiesFile.exists()) {
-                localProperties.load(FileInputStream(localPropertiesFile))
+                localPropertiesFile.inputStream().use { localProperties.load(it) }
             }
 
             val storeFilePath = envStore ?: localProperties.getProperty("storeFile")
@@ -173,6 +175,12 @@ android {
             matchingFallbacks += listOf("release")
             isDebuggable = false
             isProfileable = true
+            // Its own package, excp.rikkahub.benchmark. On the release package a benchmark install
+            // replaced the owner's daily app (same id, same release key), and a connected
+            // :benchmark run uninstalls its target afterwards, taking that app's data and its
+            // Keystore-held keys with it. Profile rules name classes, not the package, so the
+            // baseline profile generated here still applies to the release build.
+            applicationIdSuffix = ".benchmark"
         }
         debug {
             applicationIdSuffix = ".debug"
@@ -227,6 +235,9 @@ android {
         baseline = file("lint-baseline.xml")
         warningsAsErrors = true
         checkDependencies = true
+        // Rules a baseline cannot hold portably (an issue lint records at an absolute,
+        // machine-specific path): see lint.xml and docs/references/local-hardening-notes.md.
+        lintConfig = file("lint.xml")
         // FullBackupContent insists every <exclude> path lives under a previously
         // <include>'d root. Our backup_rules.xml + data_extraction_rules.xml use
         // include="upload/" + explicit excludes for databases / sharedpref /
@@ -254,8 +265,12 @@ android {
         // otherwise redden a green tree with zero code change. A periodic currency wave
         // bumps these deliberately (litertlm-style holds documented inline).
         informational.add("GradleDependency")
-        informational.add("NewerVersionAvailable")
         informational.add("AndroidGradlePluginVersion")
+        // NewerVersionAvailable is off by default for a reason: it asks the remote repositories
+        // about every dependency on every lint run (slow, and hangs on a stalled connection).
+        // Giving it a severity switched it ON. GradleDependency above keeps the offline currency
+        // hints, so the intent of this block holds without the network round-trips.
+        disable.add("NewerVersionAvailable")
     }
     tasks.withType<KotlinCompile>().configureEach {
         compilerOptions.optIn.add("androidx.compose.material3.ExperimentalMaterial3Api")
@@ -284,8 +299,28 @@ tasks.register("buildAll") {
     description = "Build both APK and AAB"
 }
 
+// Room reads the committed schemas in app/schemas for its AutoMigrations and exports the current
+// one there. As a plain string option the directory was no input of the KSP tasks (a changed
+// schema did not re-run them) and its absolute path sat in their cache key (another checkout
+// missed the build cache). The provider makes the files a nested input, fingerprinted relative to
+// the project.
+class RoomSchemaArgProvider(
+    @get:InputDirectory
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    val schemaDir: File,
+) : CommandLineArgumentProvider {
+    override fun asArguments(): Iterable<String> = listOf("room.schemaLocation=${schemaDir.path}")
+}
+
 ksp {
-    arg("room.schemaLocation", "$projectDir/schemas")
+    val roomSchemas = file("schemas")
+    // KSP 2.3.10 rejects a provider argument containing whitespace ("Processor arguments not in
+    // the format \S+=\S+"), so a checkout path with a space keeps the plain option.
+    if (roomSchemas.path.any { it.isWhitespace() }) {
+        arg("room.schemaLocation", roomSchemas.path)
+    } else {
+        arg(RoomSchemaArgProvider(roomSchemas))
+    }
 }
 
 kotlin {
@@ -491,6 +526,9 @@ dependencies {
 
     // tests
     testImplementation(libs.junit)
+    // runTest, advanceTimeBy, StandardTestDispatcher (10 JVM test files): declared rather than
+    // taken from whichever test library happens to pull it in, on the same version as the core.
+    testImplementation(libs.kotlinx.coroutines.test)
     // Audit 2026-10-18 P2.4.2 - Android runtime for Room DAO tests on the JVM.
     testImplementation(libs.robolectric)
     testImplementation(libs.koin.test)

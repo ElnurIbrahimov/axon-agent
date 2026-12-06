@@ -7,6 +7,7 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
+import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
@@ -22,6 +23,11 @@ class LlamaCppModelLoadTest {
      * is Qwen3 0.6B Q4_0.
      */
     private val fixture = File("/data/local/tmp/llamacpp-test.gguf")
+
+    @Before
+    fun registerBackends() {
+        loadBackendsForTest()
+    }
 
     @Test
     fun loadsAModelAndReportsUsableMetadata() {

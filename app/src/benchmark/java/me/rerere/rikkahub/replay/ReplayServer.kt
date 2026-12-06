@@ -53,6 +53,21 @@ internal object ReplayServer {
         }
     }
 
+    /**
+     * Stops listening, so a `reset` leaves nothing bound to [PORT]; an exchange in flight ends on
+     * its own. The next `seed` starts a new server.
+     */
+    @Synchronized
+    fun stop() {
+        val socket = server ?: return
+        server = null
+        try {
+            socket.close()
+        } catch (e: IOException) {
+            Log.w(TAG, "closing the replay server failed", e)
+        }
+    }
+
     private fun serve(assets: AssetManager, client: Socket) {
         try {
             client.use { socket ->
@@ -61,7 +76,10 @@ internal object ReplayServer {
                 val body = if (CHUNKED.containsMatchIn(head)) {
                     String(readChunked(input), Charsets.UTF_8)
                 } else {
-                    val length = CONTENT_LENGTH.find(head)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+                    // A length too long for an Int is over the limit too, not "no body".
+                    val length = CONTENT_LENGTH.find(head)?.groupValues?.get(1)
+                        ?.let { it.toIntOrNull() ?: Int.MAX_VALUE } ?: 0
+                    if (length > MAX_BODY_BYTES) throw IOException("request body of $length bytes is over the limit")
                     String(readExactly(input, length), Charsets.UTF_8)
                 }
                 val out = socket.getOutputStream()
@@ -162,6 +180,7 @@ internal object ReplayServer {
         val body = ByteArrayOutputStream()
         while (true) {
             val size = readLine(input).substringBefore(';').trim().toInt(16)
+            if (size < 0 || size > MAX_BODY_BYTES - body.size()) throw IOException("chunked request body is over the limit")
             if (size == 0) {
                 readLine(input)
                 return body.toByteArray()
@@ -178,11 +197,19 @@ internal object ReplayServer {
             if (b < 0) throw IOException("connection closed inside a chunked body")
             if (b == '\n'.code) return line.toString().trimEnd('\r')
             line.append(b.toChar())
+            if (line.length > MAX_HEAD_BYTES) throw IOException("chunked body line too long")
         }
     }
 
     private const val HEAD_END = "\r\n\r\n"
     private const val MAX_HEAD_BYTES = 64 * 1024
+
+    /**
+     * The largest request body read. The app's chat requests (history plus every tool's schema)
+     * are far smaller; without a bound a bogus Content-Length allocated that many bytes and could
+     * take the app down with an OutOfMemoryError.
+     */
+    private const val MAX_BODY_BYTES = 16 * 1024 * 1024
     private val CONTENT_LENGTH = Regex("""(?im)^content-length:\s*(\d+)""")
     private val CHUNKED = Regex("""(?im)^transfer-encoding:\s*chunked""")
     private val MODEL = Regex(""""model"\s*:\s*"([^"]+)"""")

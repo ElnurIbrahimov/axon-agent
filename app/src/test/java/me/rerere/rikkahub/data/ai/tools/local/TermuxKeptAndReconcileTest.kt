@@ -45,6 +45,8 @@ class TermuxKeptAndReconcileTest {
         File(base, "ex_dead").mkdirs(); File(base, "ex_dead/pgid").writeText("999999\n")
         val tmux = "$base/tmux"
         File(tmux).writeText("#!/bin/bash\nprintf 'rk_a\\nrk_b\\n'\n")
+        // The probe runs "$tmux" itself: Linux needs the execute bit (git-bash on Windows does not).
+        File(tmux).setExecutable(true)
 
         val snapshot = TermuxReconciler.parse(HostBash.run(TermuxReconciler.probeScript(base, tmux)).output)!!
 

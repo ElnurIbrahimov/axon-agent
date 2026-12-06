@@ -116,6 +116,11 @@ class ChatCompletionsFinishGraceTest {
         val chunks = withTimeout(1_500) { api.stream().toList() }
         assertEquals("stop", chunks.filterIsInstance<StreamChunk.Finish>().single().finishReason)
         keepAlive.interrupt()
+        keepAlive.join(1_000)
+        // The stream closed the pipe's source when it finished, and the writer may have left
+        // heartbeats nobody will read: okio's Pipe.sink.close() then throws "source is closed"
+        // (CI run 47588665382, twice). cancel() drops them first and fails any late write.
+        pipe.cancel()
         pipe.sink.close()
     }
 

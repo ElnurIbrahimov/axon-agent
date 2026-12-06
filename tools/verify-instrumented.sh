@@ -5,10 +5,13 @@
 #
 # Usage:  tools/verify-instrumented.sh [--boot <avd-name>] [--extended] [--allow-no-device]
 #   --boot: start that AVD headless and wait for it to boot (up to ~5 min) before running.
-#   --extended: also run the 11 remaining instrumented classes (migration hops 11/20/23/30,
-#            AgentRunDao, BackupManager, DatabaseBackup, MemoryMaintenancePrune,
-#            MessageNodeStats, CronBootRecovery, CronJobWorker) - the default list is the
-#            fast reconciler set; the extended set is the full on-device sweep.
+#   --extended: also run the 14 remaining instrumented classes (the migration chain, hops
+#            11/20/23/30, AgentRunDao, BackupManager, DatabaseBackup, MemoryMaintenancePrune,
+#            MessageNodeStats, MessageRedoQuery, DocEngineDevice, CronBootRecovery,
+#            CronJobWorker) - the default list is the fast reconciler set (6 classes); the
+#            extended set makes it the full on-device sweep of all 20 :app instrumented classes.
+#            MessageRedoQueryTest is the only check of getRedoCountsPerDay's SQL (JSON functions
+#            the JVM's SQLite lacks); one DocEngineDeviceTest case needs API 35+ (@SdkSuppress).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -97,7 +100,7 @@ fi
 
 CLASSES="me.rerere.rikkahub.data.db.ImportedDatabaseReconcilerLegacyPathTest,me.rerere.rikkahub.data.db.ImportedDatabaseReconcilerTest,me.rerere.rikkahub.data.db.dao.MemoryOrphanPruneTest,me.rerere.rikkahub.data.db.dao.MessageEmbeddingWindowTest,me.rerere.rikkahub.data.db.migrations.Migration_47_48_Test,me.rerere.rikkahub.data.sync.StagedWalMergeTest"
 if [ "$EXTENDED" = "1" ]; then
-    CLASSES="$CLASSES,me.rerere.rikkahub.data.db.migrations.MigrationChainTest,me.rerere.rikkahub.data.db.migrations.Migration_11_12_Test,me.rerere.rikkahub.data.db.migrations.Migration_20_21_Test,me.rerere.rikkahub.data.db.migrations.Migration_23_24_Test,me.rerere.rikkahub.data.db.migrations.Migration_30_31_Test,me.rerere.rikkahub.data.agentrun.AgentRunDaoTest,me.rerere.rikkahub.data.sync.BackupManagerTest,me.rerere.rikkahub.data.sync.DatabaseBackupTest,me.rerere.rikkahub.data.db.dao.MemoryMaintenancePruneTest,me.rerere.rikkahub.data.db.dao.MessageNodeStatsTest,me.rerere.rikkahub.service.CronBootRecoveryInstrumentedTest,me.rerere.rikkahub.service.CronJobWorkerInstrumentedTest"
+    CLASSES="$CLASSES,me.rerere.rikkahub.data.db.migrations.MigrationChainTest,me.rerere.rikkahub.data.db.migrations.Migration_11_12_Test,me.rerere.rikkahub.data.db.migrations.Migration_20_21_Test,me.rerere.rikkahub.data.db.migrations.Migration_23_24_Test,me.rerere.rikkahub.data.db.migrations.Migration_30_31_Test,me.rerere.rikkahub.data.agentrun.AgentRunDaoTest,me.rerere.rikkahub.data.sync.BackupManagerTest,me.rerere.rikkahub.data.sync.DatabaseBackupTest,me.rerere.rikkahub.data.db.dao.MemoryMaintenancePruneTest,me.rerere.rikkahub.data.db.dao.MessageNodeStatsTest,me.rerere.rikkahub.data.db.dao.MessageRedoQueryTest,me.rerere.rikkahub.data.documents.DocEngineDeviceTest,me.rerere.rikkahub.service.CronBootRecoveryInstrumentedTest,me.rerere.rikkahub.service.CronJobWorkerInstrumentedTest"
     echo "verify-instrumented: --extended - full instrumented sweep ($CLASSES)"
 fi
 echo "verify-instrumented: running instrumented suite on $SERIAL"

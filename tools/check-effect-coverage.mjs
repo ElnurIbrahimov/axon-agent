@@ -12,12 +12,15 @@
 //   `effect:` field through `withEffect(...)`, or is explicitly listed in the baseline as
 //   "no-readback" (the platform gives no way to observe the effect - SMS delivery, remote replies).
 //
-// The metric may only shrink: `--check` fails when a registered mutating tool has neither, and
-// fails when the accounted count drops below the frozen baseline (an entry disappeared, not fixed).
+// The metric may only shrink: `--check` fails when a registered mutating tool has neither, when a
+// tool the ledger lists as `accounted` no longer has a contract (it LOST it - `accounted` records
+// what had one, it does not excuse lacking one now), and when the accounted count drops below the
+// frozen floor (an entry disappeared, not fixed).
 //
 // Usage:
 //   node tools/check-effect-coverage.mjs --write <ledger.json>
 //   node tools/check-effect-coverage.mjs --check <ledger.json>
+//   node tools/check-effect-coverage.mjs --self-test
 
 import { readdirSync, readFileSync, writeFileSync, existsSync, statSync } from "node:fs";
 import { join, dirname } from "node:path";
@@ -163,13 +166,45 @@ function hasContract(sites) {
       // round 106 - binary writes go through writeBinaryFileContent(), which now sizes the document
       // back through the resolver instead of trusting the output stream.
       "writeBinaryFileContent(",
-      // round 112 - research_digest is base.copy(execute = base.execute) over deep_research, i.e. it
-      // runs the converted body verbatim; the verdict comes from that body, not from this block.
-      "execute = base.execute",
       // A raw effect field is still a verdict declaration (run_js's trailing part, manual payloads).
       'put("effect"',
     ].some((marker) => code.includes(marker));
   });
+}
+
+// A tool that is another tool with a narrower input - research_digest is
+// `base.copy(execute = { input -> ...; base.execute(narrowed) })` over `val base = deepResearchTool(...)`
+// - publishes the verdict of the delegate's body, so it is contracted exactly when that delegate is.
+// The match is deliberately narrow (it used to be the literal "execute = base.execute", which the
+// lambda form no longer contains, so research_digest silently lost its contract):
+//   - the block assigns `execute =` either `base.execute` itself or a lambda that calls
+//     `base.execute(` before any other `execute =`;
+//   - the file holds exactly one `val base = <factory>(`;
+//   - <factory> is a function that declares a tool (its first `name = "..."`), and that tool has a
+//     contract of its own (checked by the caller; delegation does not chain).
+const DELEGATES_TO_BASE =
+  /\bexecute\s*=\s*(?:base\.execute\b(?!\s*\()|\{(?:(?!\bexecute\s*=)[\s\S])*?\bbase\.execute\s*\()/;
+
+/** factory function name -> the tool it declares, from comment-stripped source texts. */
+function toolFactories(texts) {
+  const factories = new Map();
+  for (const text of texts) {
+    const decls = [...text.matchAll(/^(?:[a-z]+\s+)*fun\s+([A-Za-z_]\w*)\s*\(/gm)];
+    decls.forEach((decl, i) => {
+      const body = text.slice(decl.index, i + 1 < decls.length ? decls[i + 1].index : text.length);
+      const name = /^\s*name\s*=\s*"([a-z0-9_]+)"/m.exec(body);
+      if (name && !factories.has(decl[1])) factories.set(decl[1], name[1]);
+    });
+  }
+  return factories;
+}
+
+/** The tool a declaration block delegates its execution to, or undefined. `fileText` is a thunk. */
+function delegateOf(blockText, fileText, factories) {
+  if (!DELEGATES_TO_BASE.test(stripComments(blockText))) return undefined;
+  const bases = [...stripComments(fileText()).matchAll(/\bval\s+base\s*=\s*([A-Za-z_]\w*)\s*\(/g)];
+  if (bases.length !== 1) return undefined;
+  return factories.get(bases[0][1]);
 }
 
 /**
@@ -188,20 +223,45 @@ function unobservedVerified(sites) {
 function scan() {
   const classes = policyClasses();
   const corpus = toolCorpus();
+  const factories = toolFactories(
+    SCAN_ROOTS.flatMap((root) => sourceFiles(root)).map((file) => stripComments(readText(file))),
+  );
   const mutating = [];
   for (const [tool, cls] of classes) {
     if (!MUTATING_CLASSES.has(cls)) continue;
     const sites = corpus.get(tool) ?? [];
+    const delegate = sites
+      .map((site) => delegateOf(site.text, () => readText(site.file), factories))
+      .find((name) => name !== undefined && name !== tool);
     mutating.push({
       tool,
       cls,
-      contracted: hasContract(sites),
+      contracted: hasContract(sites) || (delegate !== undefined && hasContract(corpus.get(delegate) ?? [])),
       present: sites.length > 0,
       unobservedVerified: unobservedVerified(sites),
     });
   }
   mutating.sort((a, b) => a.tool.localeCompare(b.tool));
   return mutating;
+}
+
+/**
+ * Mutating tools without a contract that nothing excuses. Only `backlog` (frozen debt) and
+ * `noReadback` (no observation point) excuse one. `accounted` used to excuse it too - every name
+ * in it went into one `frozen` set - so a tool that LOST its contract was never reported, and
+ * research_digest sat there uncontracted while --check passed.
+ *   lost:        accounted in the ledger, no contract now (named with a note when not found at all).
+ *   unaccounted: never accounted, no contract, not excused.
+ */
+function uncontractedFindings(mutating, ledger) {
+  const accounted = new Set(ledger.accounted ?? []);
+  const excused = new Set([...(ledger.backlog ?? []), ...(ledger.noReadback ?? [])]);
+  const label = (t) => `${t.tool} (${t.cls})${t.present ? "" : " - no declaration found under the scan roots"}`;
+  const uncontracted = mutating.filter((t) => !t.contracted && !excused.has(t.tool));
+  return {
+    lost: uncontracted.filter((t) => accounted.has(t.tool)).map(label),
+    unaccounted: uncontracted.filter((t) => !accounted.has(t.tool)).map(label),
+  };
 }
 
 function reportUnobservedVerified(mutating) {
@@ -253,6 +313,60 @@ function runSelfTest() {
       console.error(
         `effect-coverage self-test FAILED: ${c.name} (contracted=${contracted}, flagged=${unobserved})`,
       );
+    } else {
+      console.log(`effect-coverage self-test ok: ${c.name}`);
+    }
+  }
+
+  // Delegation: the research_digest shape counts, near-misses do not.
+  const factory = 'fun deepResearchTool(\n    engine: Engine,\n): Tool = Tool(\n    name = "deep_research",\n)\n';
+  const factories = toolFactories([factory]);
+  const digestFile = (extra = "") =>
+    `fun researchDigestTool(): Tool {\n    val base = deepResearchTool(engine)\n${extra}    return base.copy(\n`;
+  const lambdaBlock =
+    'name = "research_digest",\n    execute = { input ->\n        val q = input.jsonObject["question"]\n' +
+    '        base.execute(buildJsonObject { put("question", q) })\n    },\n)\n';
+  const via = (block, file = digestFile()) => delegateOf(block, () => file, factories);
+  const delegation = [
+    { name: "factory deepResearchTool declares deep_research", got: factories.get("deepResearchTool"), want: "deep_research" },
+    { name: "execute = { input -> ... base.execute(narrowed) } delegates", got: via(lambdaBlock), want: "deep_research" },
+    { name: "execute = base.execute delegates", got: via('name = "d",\n    execute = base.execute,\n)'), want: "deep_research" },
+    { name: "base.execute( outside an execute = does not delegate", got: via('name = "x",\n    parameters = { base.execute(it) },\n)'), want: undefined },
+    {
+      name: "base.execute( after another execute = does not delegate",
+      got: via('name = "x",\n    execute = { input -> run(input) },\n    other = { execute = 1; base.execute(it) },\n)'),
+      want: undefined,
+    },
+    { name: "two `val base =` in the file is ambiguous", got: via(lambdaBlock, digestFile("    val base = otherTool()\n")), want: undefined },
+    { name: "an unknown factory resolves to nothing", got: via(lambdaBlock, "val base = mysteryTool()\n"), want: undefined },
+    { name: "a commented-out delegation does not count", got: via('name = "x",\n    // execute = { input -> base.execute(it) },\n)'), want: undefined },
+  ];
+  for (const c of delegation) {
+    if (c.got !== c.want) {
+      failed = true;
+      console.error(`effect-coverage self-test FAILED: ${c.name} (got ${c.got}, want ${c.want})`);
+    } else {
+      console.log(`effect-coverage self-test ok: ${c.name}`);
+    }
+  }
+
+  // The ledger: an accounted tool that lost its contract is reported; backlog/noReadback excuse.
+  const tool = (name, contracted, present = true) => ({ tool: name, cls: "WRITE_LOCAL", contracted, present });
+  const findings = uncontractedFindings(
+    [tool("kept", true), tool("dropped", false), tool("debt", false), tool("blind", false), tool("fresh", false), tool("moved", false, false)],
+    { accounted: ["kept", "dropped", "moved"], backlog: ["debt"], noReadback: ["blind"] },
+  );
+  const ledgerCases = [
+    { name: "an accounted tool without a contract is reported as lost", ok: findings.lost.some((l) => l.startsWith("dropped ")) },
+    { name: "an accounted tool the scanner cannot find is reported as lost, with a note", ok: findings.lost.some((l) => l.startsWith("moved ") && l.includes("no declaration found")) },
+    { name: "backlog and noReadback excuse a missing contract", ok: ![...findings.lost, ...findings.unaccounted].some((l) => /^(debt|blind) /.test(l)) },
+    { name: "a new uncontracted tool is unaccounted, not lost", ok: findings.unaccounted.length === 1 && findings.unaccounted[0].startsWith("fresh ") && !findings.lost.some((l) => l.startsWith("fresh ")) },
+    { name: "a contracted accounted tool is not reported", ok: ![...findings.lost, ...findings.unaccounted].some((l) => l.startsWith("kept ")) },
+  ];
+  for (const c of ledgerCases) {
+    if (!c.ok) {
+      failed = true;
+      console.error(`effect-coverage self-test FAILED: ${c.name} (${JSON.stringify(findings)})`);
     } else {
       console.log(`effect-coverage self-test ok: ${c.name}`);
     }
@@ -337,12 +451,10 @@ function main() {
   const priorAccounted = accountedSet;
   // audit-2026-10-25 round 3 - the tools the platform gives no observation point for.
   const noReadback = new Set(ledger.noReadback ?? []);
-  const frozen = new Set([...accountedSet, ...backlog, ...noReadback]);
 
-  // 1) a registered mutating tool must be accounted for: contracted, or explicitly no-readback.
-  const unaccounted = mutating
-    .filter((t) => !t.contracted && !frozen.has(t.tool))
-    .map((t) => `${t.tool} (${t.cls})`);
+  // 1) a registered mutating tool must be accounted for: contracted, or explicitly no-readback,
+  // and one that HAD a contract and lost it is reported as such.
+  const { lost, unaccounted } = uncontractedFindings(mutating, ledger);
 
   // 1b) a no-readback tool must NEVER gain a contract: that would claim proof the platform cannot
   // give. This is the rule that keeps the third bucket from becoming a lie in the other direction.
@@ -356,6 +468,17 @@ function main() {
   const gained = [...backlog].filter((name) => !present.has(name) || mutating.find((t) => t.tool === name)?.contracted);
 
   let failed = false;
+  if (lost.length > 0) {
+    failed = true;
+    console.error(
+      `effect-coverage: ${lost.length} tool(s) listed as accounted in the ledger no longer carry an effect contract:`,
+    );
+    for (const line of lost) console.error(`  - ${line}`);
+    console.error(
+      "  Restore the contract (withEffect(...) or a recognised helper), or - if the scanner stopped",
+    );
+    console.error("  seeing a form that is still there - teach it that form; do not drop the name from the ledger.");
+  }
   if (unaccounted.length > 0) {
     failed = true;
     console.error(

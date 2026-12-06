@@ -2,7 +2,7 @@
 name: ⚙️ Workflow or scheduled-job bug
 about: Report a problem with workflows (Tasker-style) or scheduled jobs (cron / one-shot timers)
 title: '[Workflow/Cron] '
-labels: bug, workflows, cron
+labels: bug
 assignees: ''
 
 ---

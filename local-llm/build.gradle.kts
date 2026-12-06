@@ -27,15 +27,8 @@ android {
         // code (e.g. LiteRtToolPrefix) calls android.util.Log which isn't available on JVM.
         unitTests.isReturnDefaultValues = true
     }
-    sourceSets {
-        getByName("main").jniLibs.setSrcDirs(listOf("src/main/jniLibs"))
-    }
-    packaging {
-        jniLibs {
-            // Avoid extracting native libs at install time so System.loadLibrary path stays cheap.
-            useLegacyPackaging = false
-        }
-    }
+    // How native libraries are stored in the APK (compressed, extracted at install) is set by
+    // :app's packaging.jniLibs; a packaging block here would only reach this module's test APK.
 }
 
 kotlin {

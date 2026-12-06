@@ -13,9 +13,8 @@
     ]
   },
   "posix": {
-    "unverified": true,
-    "tests": 0,
-    "skipped": 0,
-    "skippedSuites": []
+    "tests": 10297,
+    "skipped": 13,
+    "source": "First complete Linux run: verify-fast run 47567948154 (job 145823908029, ubuntu-26.04), which printed 'skipped-test budget UNVERIFIED (posix): skipped=13, tests=10297'. skippedSuites is not recorded: that run's test-results artifact could not be downloaded where this was pinned. The checker compares only 'skipped'; the next --write from a Linux run's results fills the suites in."
   }
 }

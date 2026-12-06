@@ -3,6 +3,17 @@
 This fork cuts its own releases on the `my-agent` branch. **Nothing here is pushed to
 upstream** (`ExTV/rikkahub-agent`); the tags exist only in the local clone.
 
+> **History re-root (documented deviation).** On 2026-12-06 (the committer date of the root
+> commit `262ed23`) this repository was restarted from a single root commit. The commits and
+> tags of every release in the history table below (v2.6.0 to v2.8.93, recorded 2026-09-29 to
+> 2026-10-29) predate that root: they do not exist here, so they can be neither checked out nor
+> tagged. `tools/audit-release-history.sh` therefore reports an untagged row as LEGACY when it
+> is dated before the re-root and no object in the repository has its commit hash; LEGACY rows
+> pass by default and fail under `--strict`. A tag that exists, and every release cut after the
+> re-root, is checked exactly as before. **Revisit** when the pre-re-root history is published
+> into this repository (its commits and tags fetched here) or when those rows move out of this
+> table into an archive; then drop the exception (`RELEASE_AUDIT_REROOT` in the script).
+
 ## How a release is cut
 
 1. Bump `versionCode` / `versionName` in `app/build.gradle.kts`
@@ -13,9 +24,10 @@ upstream** (`ExTV/rikkahub-agent`); the tags exist only in the local clone.
 3. Append the history row (`| v<versionName> | `<commit>` | ... |`) and commit it. The row
    must exist before the gate: `ReleasesTablePinTest` compares the last row against
    `app/build.gradle.kts`.
-4. Run `bash tools/verify.sh --from-scratch` (full lane, every task executed). Per-fix
-   commits may use `--fast`; the full lane is what gates a tag. `--from-scratch` exists
-   because a gate graded on `UP-TO-DATE` tasks proves nothing about the tree.
+4. Run `bash tools/verify.sh --from-scratch` (full lane, started cold: `clean` first and no
+   build cache, so every task it grades executes in this run). Per-fix commits may use
+   `--fast`; the full lane is what gates a tag. `--from-scratch` exists because a gate graded on
+   an earlier run's outputs proves nothing about the tree.
 5. Build the signed APK: `./gradlew :app:assembleFullRelease`. The signing config reads
    `local.properties` and the keystore at `~/.android/rikkahub-release.jks`
    (both outside the repo). A missing keystore degrades to an **unsigned** release build

@@ -14,8 +14,13 @@ on:
   pull_request:
   workflow_dispatch:
 
+# A push to a branch with an open same-repo PR fires both `push` and `pull_request`. Keying
+# the group on the branch name (ref_name for a push, head_ref for a PR) puts both runs in one
+# group, so the later one cancels the other, as cancel-in-progress already did for repeated
+# pushes. The head repository is part of the key: a fork's PR from its own `main` must not
+# cancel this repository's `main` run.
 concurrency:
-  group: verify-fast-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.head.repo.full_name || github.repository }}-${{ github.head_ref || github.ref_name }}
   cancel-in-progress: true
 
 permissions:
@@ -28,46 +33,56 @@ jobs:
     timeout-minutes: 90
     steps:
       - name: Checkout (with submodules)
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
         with:
           # material-color-utilities + llama.cpp are real build inputs.
           submodules: recursive
 
       - name: Set up JDK 21
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: "21"
 
       - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+        uses: android-actions/setup-android@v4
 
       - name: Accept Android SDK licenses
         run: yes | sdkmanager --licenses > /dev/null || true
 
+      # NDK 28.2.13676358 is AGP's default NDK (no module sets ndkVersion). Gradle needs it
+      # even here, where nothing native is compiled: AGP downloads it while configuring the
+      # first build otherwise. Installing it in this step keeps that download out of the gate.
       - name: Install required SDK packages
-        run: sdkmanager --install "platforms;android-37" "platform-tools"
+        run: |
+          sdkmanager --install \
+            "platforms;android-37.0" \
+            "platform-tools" \
+            "ndk;28.2.13676358"
 
       - name: Set up Gradle (with cache)
-        uses: gradle/actions/setup-gradle@v4
+        uses: gradle/actions/setup-gradle@v5
 
       - name: Set up Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v5
         with:
           node-version: "22"
 
       - name: Set up pnpm
-        uses: pnpm/action-setup@v4
+        uses: pnpm/action-setup@v5
         with:
           version: "9.15.4"
 
       - name: Set up bun
         uses: oven-sh/setup-bun@v2
         with:
-          bun-version: "1.x"
+          # Exact, not "1.x": :web runs `bun install --frozen-lockfile`, which migrates
+          # pnpm-lock.yaml into bun.lock, and a new bun release must not change that
+          # between two runs of one commit. 1.4.5 is what "1.x" resolved to on CI last.
+          bun-version: "1.4.5"
 
       - name: Cache bun store
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: ~/.bun/install/cache
           key: bun-${{ runner.os }}-${{ hashFiles('web-ui/pnpm-lock.yaml') }}
@@ -76,16 +91,40 @@ jobs:
       # No local.properties on purpose: ANDROID_HOME from setup-android is enough for
       # debug/test tasks, and the run must not depend on a maintainer's machine state.
       # (Release signing is a different lane: see verify-nightly.yml.)
+      # Robolectric's Android framework jar (~150 MB under ~/.m2/repository/org/robolectric) is
+      # downloaded by the first test JVM that needs it; keeping it between runs means most runs
+      # download nothing (Robolectric uses a jar already in ~/.m2 as is).
+      - name: Cache Robolectric's Android jar
+        uses: actions/cache@v5
+        with:
+          path: ~/.m2/repository/org/robolectric
+          key: robolectric-${{ runner.os }}-${{ hashFiles('gradle/libs.versions.toml') }}
+          restore-keys: robolectric-${{ runner.os }}-
+
       - name: Fast gate
+        env:
+          # verify.sh stops any single Gradle call after this many minutes (default 60).
+          # The fast lane makes 4 calls, and the slowest one measured on CI (tests) took
+          # about 12 minutes. 4 x 20 = 80 minutes, plus about a minute of setup and upload,
+          # fits this job's 90, so even a run where every call hangs still ends with
+          # verify.sh's stage summary and the upload below.
+          VERIFY_GRADLE_TIMEOUT_MIN: "20"
+          # Where Robolectric downloads that jar on a cache miss: Google's mirror of Maven Central.
+          # Maven Central answered it with 429 and a Retry-After of 14+ hours (verify-fast run
+          # 47588665382, every Robolectric class failed); the root build.gradle.kts passes this on.
+          ROBOLECTRIC_REPO_URL: https://maven-central.storage-download.googleapis.com/maven2
         run: bash tools/verify.sh --fast
 
       - name: Upload test reports
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: test-reports-fast
           if-no-files-found: ignore
           retention-days: 14
+          # The gate log lives under .hermes/, and upload-artifact leaves out hidden files
+          # and directories unless this is set: without it the log never reached the artifact.
+          include-hidden-files: true
           path: |
             **/build/test-results/**/*.xml
             **/build/reports/tests/**
@@ -94,49 +133,61 @@ jobs:
   # Audit 2026-10-18 P0.7.3 - the fast gate above proves tests/compile, but not that a
   # clean checkout can PACKAGE the app (resource merge, :web bundle, native lib merge,
   # R8/keep for the release-like benchmark variant with a throwaway keystore). Start from
-  # a fresh clone with no local.properties and assemble.
+  # a fresh clone and assemble. The job writes its own local.properties (sdk.dir and the
+  # throwaway signing key), so nothing comes from a maintainer's machine.
   clean-clone-assemble:
     name: Clean-clone assemble (debug + benchmark)
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
       - name: Checkout (with submodules)
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
         with:
           submodules: recursive
 
       - name: Set up JDK 21
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: "21"
 
       - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+        uses: android-actions/setup-android@v4
 
       - name: Accept Android SDK licenses
         run: yes | sdkmanager --licenses > /dev/null || true
 
+      # AGP's default NDK (no module sets ndkVersion) and the CMake that :llama-cpp and
+      # :workspace pin. Without them here AGP downloads both in the middle of the assemble:
+      # the NDK while configuring, CMake when the native build starts.
       - name: Install required SDK packages
-        run: sdkmanager --install "platforms;android-37" "platform-tools"
+        run: |
+          sdkmanager --install \
+            "platforms;android-37.0" \
+            "platform-tools" \
+            "ndk;28.2.13676358" \
+            "cmake;3.22.1"
 
       - name: Set up Gradle (with cache)
-        uses: gradle/actions/setup-gradle@v4
+        uses: gradle/actions/setup-gradle@v5
 
       - name: Set up Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v5
         with:
           node-version: "22"
 
       - name: Set up pnpm
-        uses: pnpm/action-setup@v4
+        uses: pnpm/action-setup@v5
         with:
           version: "9.15.4"
 
       - name: Set up bun
         uses: oven-sh/setup-bun@v2
         with:
-          bun-version: "1.x"
+          # Exact, not "1.x": :web runs `bun install --frozen-lockfile`, which migrates
+          # pnpm-lock.yaml into bun.lock, and a new bun release must not change that
+          # between two runs of one commit. 1.4.5 is what "1.x" resolved to on CI last.
+          bun-version: "1.4.5"
 
       - name: Throwaway signing config (benchmark variant needs a complete config)
         run: |
@@ -170,6 +221,30 @@ jobs:
         run: |
           ls -l app/build/outputs/apk/full/debug/*.apk app/build/outputs/apk/full/benchmark/*.apk || true
 
+      # Two libtermux.so reach :app: the one :workspace builds from termux_pty.cpp (the in-app
+      # terminal's pty, with its own fixes) and the one inside Termux's terminal-emulator
+      # library. packaging.jniLibs.pickFirsts keeps one per ABI without saying which, so check
+      # that the shipped copy carries :workspace's log tag, RikkaTermuxJni.
+      - name: The APKs ship the libtermux.so :workspace builds
+        run: |
+          found=0
+          for apk in app/build/outputs/apk/full/debug/*.apk app/build/outputs/apk/full/benchmark/*.apk; do
+            for lib in $(unzip -Z1 "$apk" | grep -E '^lib/[^/]+/libtermux\.so$' || true); do
+              found=$((found + 1))
+              hits=$(unzip -p "$apk" "$lib" | grep -ac "RikkaTermuxJni" || true)
+              if [ "${hits:-0}" -gt 0 ]; then
+                echo "ok: $(basename "$apk") $lib is the one :workspace builds"
+              else
+                echo "::error::$(basename "$apk") ships a $lib without RikkaTermuxJni: pickFirsts kept Termux's copy, not :workspace's"
+                exit 1
+              fi
+            done
+          done
+          if [ "$found" -eq 0 ]; then
+            echo "::error::no lib/*/libtermux.so in the debug or benchmark APKs"
+            exit 1
+          fi
+
 
   web-ui:
     name: Web UI typecheck + mutation guard
@@ -177,15 +252,15 @@ jobs:
     timeout-minutes: 20
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Set up Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v5
         with:
           node-version: 22
 
       - name: Set up pnpm
-        uses: pnpm/action-setup@v4
+        uses: pnpm/action-setup@v5
         with:
           version: 9.15.4
 

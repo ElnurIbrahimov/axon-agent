@@ -152,6 +152,9 @@ internal class ChatEngineRig(
 
     val koin: Koin
 
+    /** The rig's own HTTP client, shut in [close] so its threads and pool don't outlive the test. */
+    private val http = OkHttpClient()
+
     init {
         bootRestoreGate.complete(Unit)
         TestWorkManager.init(app)
@@ -161,7 +164,7 @@ internal class ChatEngineRig(
             single { scope }
             single { db }
             single { SettingsStore(app, scope, dataStore) }
-            single { ProviderManager(OkHttpClient(), app).apply { registerProvider("openai", provider) } }
+            single { ProviderManager(http, app).apply { registerProvider("openai", provider) } }
             single<LocalToolSource> { toolSource }
             single {
                 ChatService(
@@ -262,9 +265,13 @@ internal class ChatEngineRig(
     }
 
     /** Waits until [read] gives a value, and returns it. */
-    fun <T : Any> awaitValue(timeoutMs: Long = 10_000, read: () -> T?): T {
+    fun <T : Any> awaitValue(
+        timeoutMs: Long = 10_000,
+        what: () -> String = { "the value never came" },
+        read: () -> T?,
+    ): T {
         var value: T? = null
-        waitUntil(timeoutMs, "the value never came") { read()?.also { value = it } != null }
+        waitUntil(timeoutMs, what) { read()?.also { value = it } != null }
         return value!!
     }
 
@@ -321,6 +328,10 @@ internal class ChatEngineRig(
         runCatching { service.cleanup() }
         stopKoin()
         db.close()
+        runCatching {
+            http.dispatcher.executorService.shutdown()
+            http.connectionPool.evictAll()
+        }
     }
 
     companion object {

@@ -48,9 +48,17 @@ internal data class DownloadedAttachment(
     val skipReason: String?,
 )
 
+/**
+ * Null in the app. A JVM test that drives a real download points it at a temp folder: on a
+ * desktop host `/sdcard` is a folder at the filesystem root, which Windows lets a user create
+ * (C:\sdcard) and Linux does not, so there the download failed quietly and the file never arrived.
+ */
+internal var sharedInboxRootOverride: File? = null
+
 /** The per-chat inbound-attachment inbox on shared storage. Termux / file tools can reach it. */
 internal fun inboxDirFor(chatId: Long): File =
-    File("/sdcard/Download/telegram_inbox/$chatId").apply { mkdirs() }
+    (sharedInboxRootOverride?.let { File(it, "$chatId") } ?: File("/sdcard/Download/telegram_inbox/$chatId"))
+        .apply { mkdirs() }
 
 /**
  * Where a file sent in [chatId] is kept: from his own chat, the shared-storage inbox

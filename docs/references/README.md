@@ -30,6 +30,7 @@ index (or a link points at a file that no longer exists), so add the line with t
 - [provider-probes-2026-10-13.md](provider-probes-2026-10-13.md) — dated provider capability probe snapshot.
 - [codex-subscription.md](codex-subscription.md) — Codex subscription provider.
 - [local-embeddings-spike.md](local-embeddings-spike.md) — on-device embeddings spike.
+- [native-deps.md](native-deps.md) — the llama.cpp and Material Color Utilities submodule pins, how to bump them, the ggml backend-loading contract, and the prebuilt PRoot binaries.
 - [media-generation.md](media-generation.md) — image/video generation surfaces.
 - [artifacts.md](artifacts.md) — artifact storage and gallery.
 - [evals.md](evals.md) — the eval pipeline and what stays manual.

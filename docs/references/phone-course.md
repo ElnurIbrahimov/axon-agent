@@ -23,9 +23,11 @@ again when it finishes.
 2. In Axon: Local tools page -> set the automation token. Make a "Course" assistant (deepseek-flash,
    memory and recent chats off) and make it the current one.
 3. Turn on Axon's accessibility service.
-4. `python tools/phone-course/run_course.py --serial emulator-5554 --token <token>`
+4. `AXON_AUTOMATION_TOKEN=<token> python3 tools/phone-course/run_course.py --serial emulator-5554`
    (`--only id1,id2` for a subset, `--package excp.rikkahub` for a release build; the
-   activity class keeps the `me.rerere.rikkahub` namespace).
+   activity class keeps the `me.rerere.rikkahub` namespace). The token is read from the
+   environment: `--token` still works but puts it in the process list. A device that is not an
+   emulator is refused unless `--allow-real-device` is given.
 
 Results go to `tools/phone-course/results.json`.
 
@@ -34,6 +36,11 @@ Results go to `tools/phone-course/results.json`.
 - The prompt goes in through `RUN_CHAT`, which only fills Quick ask; the script taps Send.
 - The script answers a plain "Allow" and never a "Hold to allow" card, so nothing is sent, paid or
   deleted. The SMS task asks for a draft and its check reads the draft on screen.
+- It answers "Allow" only when every tool the turn's `AxonTurnStats` line names is on the
+  allow-list: `course.json`'s `approve` plus the task's own. Any other tool, a line that names no
+  tool, or one naming so many tools that it may be cut short stops the task (`stopped`) instead.
+- Emulators only by default. With `--allow-real-device` the tasks marked `emulator_only` (the ones
+  that cannot give a phone its own state back) are skipped.
 - Settings a task touches are read first and written back after it (`keep`), so a real phone gets
   its own values back; every task also has a cleanup, and the app is force-stopped after each one.
 - Tasks that switch the connection off (airplane mode, Wi-Fi) run only with `--allow-offline`,

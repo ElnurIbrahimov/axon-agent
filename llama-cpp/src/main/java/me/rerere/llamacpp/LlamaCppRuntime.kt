@@ -12,6 +12,10 @@ import org.json.JSONObject
  * in the runtime, so it is not mirrored here.
  */
 interface LlamaCppNative {
+    /** Mirrors [LlamaCppJni.loadBackends]: registers ggml's backends from the app's native
+     *  library directory, once per process. Must run before [loadModel]. */
+    fun loadBackends(nativeLibDir: String) {}
+
     fun loadModel(path: String): Long
     fun freeModel(handle: Long)
     fun modelInfo(handle: Long): String
@@ -54,6 +58,10 @@ interface LlamaCppNative {
 
 /** Delegates straight to [LlamaCppJni]'s String-in/String-out wrappers. */
 object RealLlamaCppNative : LlamaCppNative {
+    override fun loadBackends(nativeLibDir: String) {
+        LlamaCppJni.loadBackends(nativeLibDir)
+    }
+
     override fun loadModel(path: String) = LlamaCppJni.nativeLoadModel(path)
     override fun freeModel(handle: Long) = LlamaCppJni.nativeFreeModel(handle)
     override fun modelInfo(handle: Long): String = LlamaCppJni.nativeModelInfo(handle)
@@ -139,9 +147,18 @@ class LlamaCppRuntime(private val native: LlamaCppNative = RealLlamaCppNative) {
     private val cancelFreeLock = Any()
 
     /**
+     * Registers ggml's compute backends from [nativeLibDir], the app's
+     * `applicationInfo.nativeLibraryDir` (see [LlamaCppJni.nativeLoadBackends]). Must have
+     * succeeded before [load]. Process-wide and idempotent, so a caller may simply call it
+     * before every load; it does not touch the model or context, so it takes no lock here.
+     */
+    fun loadBackends(nativeLibDir: String) = native.loadBackends(nativeLibDir)
+
+    /**
      * Loads [path], plans a context size for it against [availableRamBytes] via
      * [ContextPlanner], and creates the engine with exactly that size. Any previously
-     * loaded model is released first.
+     * loaded model is released first. [loadBackends] must have run: the native load refuses
+     * otherwise.
      */
     suspend fun load(
         path: String,
