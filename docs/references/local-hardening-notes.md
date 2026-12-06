@@ -182,7 +182,10 @@ the block stays on the last user message and no paid run was needed.
 
 `:app:lintFullDebug` runs against a committed baseline (`app/lint-baseline.xml`); new issues
 beyond the baseline fail the task. Its first Linux run with no error outside the baseline was
-nightly 47576483516 (2026-12-05); [gates.md](gates.md) has the lane's current CI status.
+nightly 47576483516 (2026-12-05); [gates.md](gates.md) has the lane's current CI status. The
+baseline was refreshed on Linux on 2026-12-06 (`:app:updateLintBaselineFullDebug`, then only the
+entries that were already baselined kept): 604 entries with current line numbers, without the 78
+that no longer matched anything. Refresh it the same way, on Linux, so its paths stay relative.
 Deliberate suppressions:
 
 - `MissingTranslation` is disabled: the maintained locales are `values` + `values-zh`
