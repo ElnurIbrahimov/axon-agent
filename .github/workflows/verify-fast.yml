@@ -207,6 +207,30 @@ jobs:
         run: |
           ls -l app/build/outputs/apk/full/debug/*.apk app/build/outputs/apk/full/benchmark/*.apk || true
 
+      # Two libtermux.so reach :app: the one :workspace builds from termux_pty.cpp (the in-app
+      # terminal's pty, with its own fixes) and the one inside Termux's terminal-emulator
+      # library. packaging.jniLibs.pickFirsts keeps one per ABI without saying which, so check
+      # that the shipped copy carries :workspace's log tag, RikkaTermuxJni.
+      - name: The APKs ship the libtermux.so :workspace builds
+        run: |
+          found=0
+          for apk in app/build/outputs/apk/full/debug/*.apk app/build/outputs/apk/full/benchmark/*.apk; do
+            for lib in $(unzip -Z1 "$apk" | grep -E '^lib/[^/]+/libtermux\.so$' || true); do
+              found=$((found + 1))
+              hits=$(unzip -p "$apk" "$lib" | grep -ac "RikkaTermuxJni" || true)
+              if [ "${hits:-0}" -gt 0 ]; then
+                echo "ok: $(basename "$apk") $lib is the one :workspace builds"
+              else
+                echo "::error::$(basename "$apk") ships a $lib without RikkaTermuxJni: pickFirsts kept Termux's copy, not :workspace's"
+                exit 1
+              fi
+            done
+          done
+          if [ "$found" -eq 0 ]; then
+            echo "::error::no lib/*/libtermux.so in the debug or benchmark APKs"
+            exit 1
+          fi
+
 
   web-ui:
     name: Web UI typecheck + mutation guard
