@@ -76,15 +76,18 @@ absolute values as directional - re-measure on an idle machine before drawing co
 
 ## Baseline profile (I7.2)
 
-- Shipped at `app/src/main/baselineProfiles/baseline-prof.txt` (HSPL text, ~19k lines).
-  `BaselineProfileGenerator` covers cold start + first frame, the reopened chat scrolled both
-  ways, the drawer, Today and the drawer's chat list - but **the shipped file has not been
-  regenerated since the Application class became `AxonApp`**: it still names `RikkaHubApp`
-  (43 lines, 0 for `AxonApp`), and `tools/check-profile-liveness.sh` reports 12 of its
-  classes declared nowhere. Run the refresh ritual below before trusting startup numbers.
-  Seed the AVD with a long chat first (restore a backup, leave that chat open) or the chat
-  journey scrolls an empty list. `androidx.profileinstaller` is an `:app` dependency so the
-  packaged profile is applied on devices that don't compile it at install.
+- Shipped at `app/src/main/baselineProfiles/baseline-prof.txt` (HSPL text, ~25k rules), refreshed
+  on 2026-12-06: `BaselineProfileGenerator` ran on a CI emulator (API 35, x86_64; temporary
+  regen run 47619203474) against the benchmark build of `da83d8f`, covering cold start into
+  `AxonApp` and `RouteActivity` (123 `AxonApp` rules; none left for the old `RikkaHubApp`), the
+  drawer, Today and the drawer's chat list. That emulator had no long chat to scroll, so the
+  previous profile's rules the run did not produce were kept where their classes and files still
+  exist (3,187, mostly the chat screen), the 70 that name deleted classes or files were dropped,
+  and where both had a rule the fresh run's flags were kept. `tools/check-profile-liveness.sh
+  --strict` passes (697 app classes, 0 stale). For a complete refresh run the ritual below on an
+  AVD seeded with a long chat (restore a backup, leave that chat open), or the chat journey
+  scrolls an empty list. `androidx.profileinstaller` is an `:app` dependency so the packaged
+  profile is applied on devices that don't compile it at install.
 - Packaging is auto by AGP: the raw file merges with R8's generated profile
   (`app/build/intermediates/merged_art_profile/<variant>/`) and compiles to
   `assets/dexopt/baseline.prof` in the APK. Verify after any change:
