@@ -99,14 +99,16 @@ abstract class SubmoduleNoticeTask : DefaultTask() {
         val licenses = outputDir.get().dir("licenses").asFile
         licenses.deleteRecursively()
         licenses.mkdirs()
-        val text = java.io.ByteArrayOutputStream()
-        text.write("${header.get()}\n\n".toByteArray(Charsets.UTF_8))
-        text.write(licenseFile.get().asFile.readBytes())
-        noticeFiles.files.filter { it.isFile }.forEach { notice ->
-            text.write("\n\n---- ${notice.name} ----\n\n".toByteArray(Charsets.UTF_8))
-            text.write(notice.readBytes())
+        // Written straight to the file: a qualified java.io name would not compile here, because
+        // in a build script `java` is the project's java extension, not the package.
+        licenses.resolve(assetName.get()).outputStream().use { out ->
+            out.write("${header.get()}\n\n".toByteArray(Charsets.UTF_8))
+            out.write(licenseFile.get().asFile.readBytes())
+            noticeFiles.files.filter { it.isFile }.forEach { notice ->
+                out.write("\n\n---- ${notice.name} ----\n\n".toByteArray(Charsets.UTF_8))
+                out.write(notice.readBytes())
+            }
         }
-        licenses.resolve(assetName.get()).writeBytes(text.toByteArray())
     }
 }
 
