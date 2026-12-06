@@ -12,7 +12,6 @@ import me.rerere.rikkahub.data.db.dao.CommitmentDao
 import me.rerere.rikkahub.testsupport.chat.ChatEngineRig
 import org.junit.After
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -65,7 +64,12 @@ class CommitmentSnoozeActionTest {
             rig.drive { rig.koin.get<CommitmentDao>().get(id) }?.takeIf { it.status == CommitmentStatus.SNOOZED }
         }
         assertEquals("snoozed to the next 08:00, not 00:30", morning, row.dueAt)
-        val alarms = shadowOf(rig.app.getSystemService(AlarmManager::class.java)).scheduledAlarms
-        assertTrue(alarms.map { it.triggerAtMs }.toString(), alarms.any { it.triggerAtMs == morning })
+        // CommitmentStore.snooze writes the row, then re-arms the alarm, in the receiver's coroutine:
+        // the row can read snoozed before arm() has run (verify-fast 47590807530 saw only the 21:30
+        // alarm here), so wait for the alarm as well.
+        val alarmManager = shadowOf(rig.app.getSystemService(AlarmManager::class.java))
+        rig.awaitValue(what = { "no alarm at $morning: ${alarmManager.scheduledAlarms.map { it.triggerAtMs }}" }) {
+            alarmManager.scheduledAlarms.firstOrNull { it.triggerAtMs == morning }
+        }
     }
 }

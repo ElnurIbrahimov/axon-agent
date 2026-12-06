@@ -265,9 +265,13 @@ internal class ChatEngineRig(
     }
 
     /** Waits until [read] gives a value, and returns it. */
-    fun <T : Any> awaitValue(timeoutMs: Long = 10_000, read: () -> T?): T {
+    fun <T : Any> awaitValue(
+        timeoutMs: Long = 10_000,
+        what: () -> String = { "the value never came" },
+        read: () -> T?,
+    ): T {
         var value: T? = null
-        waitUntil(timeoutMs, "the value never came") { read()?.also { value = it } != null }
+        waitUntil(timeoutMs, what) { read()?.also { value = it } != null }
         return value!!
     }
 
