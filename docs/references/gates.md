@@ -4,13 +4,26 @@
 script proves what, and whether CI runs it. The older README table and the CONTRIBUTING
 snippet are summaries of this file.
 
-> **CI column vs reality (audit-2026-10-27 4.2).** The workflow files under
-> `.github/workflows` are checked in, but on this fork they have never executed: `my-agent`
-> has no upstream, and the only remote (`ExTV/rikkahub-agent`) carries no workflows on
-> `master`. Read the CI column as "the workflow that would run this once the branch is
-> pushed somewhere with a runner". Until then, every gate below is a manual one, and the
-> skipped-test baseline carried no `posix` entry, so both lanes would have failed at their
-> last step on a Linux runner.
+> **CI status (as of 2026-12-05).** The workflows run on GitHub Actions: `verify-fast.yml` on
+> every push, pull request and manual dispatch; `verify-nightly.yml` on its schedule, on manual
+> dispatch and on `v*-myagent` tag pushes. Scheduled runs take the workflow from the default
+> branch, and `main` still had the old Android SDK setup on 2026-12-05, so the scheduled nightlies
+> failed at "Set up Android SDK". **No gate lane is green end to end yet:**
+>
+> - Fast lane, run 47576484610 (`aebc00f`): red. The `tests` stage reported
+>   `8438 tests completed, 4 failed, 14 skipped` (one test JVM also died of `OutOfMemoryError`),
+>   and the `coverage` stage's re-run of the `:app` suite had 4 failures too. The skipped-test
+>   ratchet passed (`skipped=13/13, tests=10297`), and the clean-clone assembly (debug and the R8
+>   benchmark build) passed for the first time.
+> - Nightly on `b8039d6` (before the lint and OOM fixes): the instrumented emulator job passed
+>   (job 145823910718, 59/59 on API 35). The full gate of run 47567947464 was red: `tests` and
+>   `coverage` failed on failing tests, and `assemble+lint` failed on 3 `Aligned16KB` lint errors
+>   and then hung until the 60-minute limit; `benchmark` (R8) and `androidTest-compile` passed. The
+>   steps after the gate (profile liveness, eval smoke, release-history audit) did not run: they
+>   run only after a green gate.
+>
+> Read the CI column as "the workflow that runs this". A check is enforced by CI only from the
+> first green run of that workflow; until then, `tools/verify.sh` run locally is the gate.
 
 ## Lanes
 
