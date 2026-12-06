@@ -4,23 +4,28 @@
 script proves what, and whether CI runs it. The older README table and the CONTRIBUTING
 snippet are summaries of this file.
 
-> **CI status (as of 2026-12-05).** The workflows run on GitHub Actions: `verify-fast.yml` on
+> **CI status (as of 2026-12-06).** The workflows run on GitHub Actions: `verify-fast.yml` on
 > every push, pull request and manual dispatch; `verify-nightly.yml` on its schedule, on manual
 > dispatch and on `v*-myagent` tag pushes. Scheduled runs take the workflow from the default
 > branch, and `main` still had the old Android SDK setup on 2026-12-05, so the scheduled nightlies
 > failed at "Set up Android SDK". **No gate lane is green end to end yet:**
 >
-> - Fast lane, run 47576484610 (`aebc00f`): red. The `tests` stage reported
->   `8438 tests completed, 4 failed, 14 skipped` (one test JVM also died of `OutOfMemoryError`),
->   and the `coverage` stage's re-run of the `:app` suite had 4 failures too. The skipped-test
->   ratchet passed (`skipped=13/13, tests=10297`), and the clean-clone assembly (debug and the R8
->   benchmark build) passed for the first time.
-> - Nightly on `b8039d6` (before the lint and OOM fixes): the instrumented emulator job passed
->   (job 145823910718, 59/59 on API 35). The full gate of run 47567947464 was red: `tests` and
->   `coverage` failed on failing tests, and `assemble+lint` failed on 3 `Aligned16KB` lint errors
->   and then hung until the 60-minute limit; `benchmark` (R8) and `androidTest-compile` passed. The
->   steps after the gate (profile liveness, eval smoke, release-history audit) did not run: they
->   run only after a green gate.
+> - Fast lane, run 47583097200 (`5e7d2fc`): red. The `tests` stage reported
+>   `9015 tests completed, 2 failed, 13 skipped` (an `IdeasVMTest` wait timed out, and
+>   `ConnectProviderKeyMaskTest` failed on an exception an earlier test's coroutine leaked), and
+>   the `coverage` stage's re-run of the `:app` suite failed once more, then a test JVM exited on
+>   `OutOfMemoryError` after 8442 tests. The clean-clone assembly (debug and the R8 benchmark
+>   build) and the web UI checks passed. Changes aimed at all three follow it on the branch: the
+>   test's own dispatcher, a fresh test JVM every 100 classes, and the leaked exception printed.
+> - Nightly run 47576483516 (`aebc00f`): the instrumented emulator job passed (job
+>   145852420818). In the full gate, `tests` and `coverage` were red (`TelegramOwnerOnlyTest`,
+>   `WorkspaceDownloadMountTest` and `OthersTurnPromptTest` passed in the later fast run above;
+>   `IdeasVMTest` and `ConnectProviderKeyMaskTest` failed there again), and lint passed with no error outside `app/lint-baseline.xml` (`Lint found 41 hints
+>   (and 594 errors and 10 hints filtered by baseline lint-baseline.xml)`), but the
+>   `assemble+lint` call then stalled after `lintFullDebug` until its 60-minute limit, as it did in
+>   run 47567947464 after lint's 3 `Aligned16KB` errors there. `benchmark` (R8) passed. The steps
+>   after the gate (profile liveness, eval smoke, release-history audit) ran only after a green
+>   gate then; they now run every night (`!cancelled()`).
 >
 > Read the CI column as "the workflow that runs this". A check is enforced by CI only from the
 > first green run of that workflow; until then, `tools/verify.sh` run locally is the gate.
