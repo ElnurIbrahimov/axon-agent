@@ -7,28 +7,24 @@ snippet are summaries of this file.
 > **CI status (as of 2026-12-06).** The workflows run on GitHub Actions: `verify-fast.yml` on
 > every push, pull request and manual dispatch; `verify-nightly.yml` on its schedule, on manual
 > dispatch and on `v*-myagent` tag pushes. Scheduled runs take the workflow from the default
-> branch, and `main` still had the old Android SDK setup on 2026-12-05, so the scheduled nightlies
-> failed at "Set up Android SDK". **No gate lane is green end to end yet:**
+> branch, so until the branch with these fixes is merged, the scheduled nightlies still run the old
+> workflow and fail at "Set up Android SDK".
 >
-> - Fast lane, run 47583097200 (`5e7d2fc`): red. The `tests` stage reported
->   `9015 tests completed, 2 failed, 13 skipped` (an `IdeasVMTest` wait timed out, and
->   `ConnectProviderKeyMaskTest` failed on an exception an earlier test's coroutine leaked), and
->   the `coverage` stage's re-run of the `:app` suite failed once more, then a test JVM exited on
->   `OutOfMemoryError` after 8442 tests. The clean-clone assembly (debug and the R8 benchmark
->   build) and the web UI checks passed. Changes aimed at all three follow it on the branch: the
->   test's own dispatcher, a fresh test JVM every 100 classes, and the leaked exception printed.
-> - Nightly run 47576483516 (`aebc00f`): the instrumented emulator job passed (job
->   145852420818). In the full gate, `tests` and `coverage` were red (`TelegramOwnerOnlyTest`,
->   `WorkspaceDownloadMountTest` and `OthersTurnPromptTest` passed in the later fast run above;
->   `IdeasVMTest` and `ConnectProviderKeyMaskTest` failed there again), and lint passed with no error outside `app/lint-baseline.xml` (`Lint found 41 hints
->   (and 594 errors and 10 hints filtered by baseline lint-baseline.xml)`), but the
->   `assemble+lint` call then stalled after `lintFullDebug` until its 60-minute limit, as it did in
->   run 47567947464 after lint's 3 `Aligned16KB` errors there. `benchmark` (R8) passed. The steps
->   after the gate (profile liveness, eval smoke, release-history audit) ran only after a green
->   gate then; they now run every night (`!cancelled()`).
+> **Both lanes have been green end to end on `f112b7e`** (branch `ccr-0c0b1dfe-81q2n1`):
 >
-> Read the CI column as "the workflow that runs this". A check is enforced by CI only from the
-> first green run of that workflow; until then, `tools/verify.sh` run locally is the gate.
+> - Fast lane, run 47593298413: `verify.sh: all gates green (0 test failures)` - 10,298 tests,
+>   skipped 13/13, coverage ratchets ok (`:ai` 70.77 % lines, `:app` 21.1 %); the clean-clone job
+>   built the debug and R8 benchmark APKs, and each ships `:workspace`'s `libtermux.so`; web UI
+>   typecheck and mutation guard ok.
+> - Nightly run 47593792995: the full gate from scratch, all ten stages green (`assemble+lint` in
+>   1177 s with no error outside `app/lint-baseline.xml`, benchmark including `:benchmark`,
+>   androidTest compile); the emulator job ran the 65 `:app` instrumented tests and
+>   `:llama-cpp:connectedDebugAndroidTest`; eval smoke, the release-history audit and profile
+>   liveness (warn-only: 12 stale profile classes) ran after the gate.
+>
+> Read the CI column as "the workflow that runs this". A green lane blocks a merge only once `main`
+> requires its checks (it has no branch protection yet); until then, `tools/verify.sh` run locally
+> before a merge or tag is the gate.
 
 ## Lanes
 
