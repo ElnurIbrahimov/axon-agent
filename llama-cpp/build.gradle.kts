@@ -112,9 +112,69 @@ abstract class SubmoduleNoticeTask : DefaultTask() {
     }
 }
 
+/**
+ * Writes the notice for code llama.cpp vendors, as licenses/<assetName>: a header naming it, every
+ * copyright line the vendored file itself states (so they belong to the exact copy compiled in,
+ * read from the pinned submodule at build time), then the licence text. A vendored file without a
+ * copyright line fails the build rather than shipping a notice that lacks one.
+ */
+abstract class VendoredCopyrightNoticeTask : DefaultTask() {
+    @get:InputFile
+    @get:PathSensitive(PathSensitivity.NONE)
+    abstract val sourceFile: RegularFileProperty
+
+    @get:InputFile
+    @get:PathSensitive(PathSensitivity.NONE)
+    abstract val licenseText: RegularFileProperty
+
+    @get:Input
+    abstract val header: Property<String>
+
+    @get:Input
+    abstract val assetName: Property<String>
+
+    @get:OutputDirectory
+    abstract val outputDir: DirectoryProperty
+
+    @TaskAction
+    fun write() {
+        val source = sourceFile.get().asFile
+        // A holder line reads "Copyright (c) ..." or carries an SPDX-FileCopyrightText tag; only
+        // lines that start with one count, so licence prose ("The above copyright notice ...") and
+        // code never do. An amalgamated header repeats its own holder per part: kept once each.
+        val stated = source.useLines { lines ->
+            lines.map { it.trim().trimStart('/', '*', '#').trim() }
+                .filter { line ->
+                    line.startsWith("Copyright", ignoreCase = true) ||
+                        line.startsWith("SPDX-FileCopyrightText:") ||
+                        line.startsWith("SPDX-License-Identifier:")
+                }
+                .distinct()
+                .toList()
+        }
+        val holders = stated.filterNot { it.startsWith("SPDX-License-Identifier:") }
+        check(holders.isNotEmpty()) { "no copyright line in $source: the notice would ship without one" }
+        val licences = stated.filter { it.startsWith("SPDX-License-Identifier:") }
+            .map { it.removePrefix("SPDX-License-Identifier:").trim() }
+            .distinct()
+        val licenses = outputDir.get().dir("licenses").asFile
+        licenses.deleteRecursively()
+        licenses.mkdirs()
+        licenses.resolve(assetName.get()).outputStream().use { out ->
+            out.write("${header.get()}\n\n".toByteArray(Charsets.UTF_8))
+            out.write("Copyright, as the vendored ${source.name} states it:\n".toByteArray(Charsets.UTF_8))
+            out.write((holders.joinToString("\n") + "\n").toByteArray(Charsets.UTF_8))
+            if (licences.isNotEmpty()) {
+                out.write("Licences the file declares (SPDX): ${licences.joinToString(", ")}\n".toByteArray(Charsets.UTF_8))
+            }
+            out.write("\n".toByteArray(Charsets.UTF_8))
+            out.write(licenseText.get().asFile.readBytes())
+        }
+    }
+}
+
 // llama.cpp's own licence ships in the APK next to the app's other notices (assets/licenses/),
-// merged in from this library's assets. The code it vendors has separate notices in
-// app/src/main/assets/licenses/.
+// merged in from this library's assets, and so do the notices of the code it vendors.
 androidComponents {
     onVariants { variant ->
         val notice = tasks.register<SubmoduleNoticeTask>(
@@ -131,6 +191,38 @@ androidComponents {
             )
         }
         variant.sources.assets?.addGeneratedSourceDirectory(notice, SubmoduleNoticeTask::outputDir)
+
+        // nlohmann/json and cpp-httplib, as llama.cpp vendors them (compiled into its common
+        // library): their copyright lines are copied from the vendored files themselves.
+        val vendored = listOf(
+            Triple(
+                "NlohmannJson",
+                "nlohmann-json-MIT.txt" to "native/llama.cpp/vendor/nlohmann/json.hpp",
+                "JSON for Modern C++ (nlohmann/json, https://github.com/nlohmann/json), built into this " +
+                    "app's native libraries as part of llama.cpp's common library, from the copy " +
+                    "llama.cpp vendors (vendor/nlohmann/json.hpp) at the commit the " +
+                    "llama-cpp/native/llama.cpp submodule pins. Licence: MIT.",
+            ),
+            Triple(
+                "CppHttplib",
+                "cpp-httplib-MIT.txt" to "native/llama.cpp/vendor/cpp-httplib/httplib.h",
+                "cpp-httplib (https://github.com/yhirose/cpp-httplib), built into this app's native " +
+                    "libraries as part of llama.cpp's common library, from the copy llama.cpp vendors " +
+                    "(vendor/cpp-httplib/) at the commit the llama-cpp/native/llama.cpp submodule " +
+                    "pins. Licence: MIT.",
+            ),
+        )
+        vendored.forEach { (name, files, text) ->
+            val vendoredNotice = tasks.register<VendoredCopyrightNoticeTask>(
+                "generate${variant.name.replaceFirstChar { it.uppercaseChar() }}${name}Notice",
+            ) {
+                sourceFile.set(layout.projectDirectory.file(files.second))
+                licenseText.set(layout.projectDirectory.file("notices/MIT.txt"))
+                assetName.set(files.first)
+                header.set(text)
+            }
+            variant.sources.assets?.addGeneratedSourceDirectory(vendoredNotice, VendoredCopyrightNoticeTask::outputDir)
+        }
     }
 }
 
