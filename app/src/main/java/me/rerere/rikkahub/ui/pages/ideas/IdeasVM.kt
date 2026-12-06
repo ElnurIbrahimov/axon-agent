@@ -4,6 +4,7 @@ import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -110,7 +111,11 @@ data class IdeasState(
  * he came back to sits under its first time, and the whole line lives in the tab of its newest
  * turn. Park asks why and what would make it viable; Drop asks why.
  */
-class IdeasVM internal constructor(private val source: IdeaSource) : ViewModel() {
+class IdeasVM internal constructor(
+    private val source: IdeaSource,
+    /** Where loads and changes run: the IO pool in the app, the test's own threads in IdeasVMTest. */
+    private val io: CoroutineDispatcher = Dispatchers.IO,
+) : ViewModel() {
 
     constructor(ideaMemory: IdeaMemory, ideaRevival: IdeaRevival) : this(AppIdeaSource(ideaMemory, ideaRevival))
 
@@ -122,7 +127,7 @@ class IdeasVM internal constructor(private val source: IdeaSource) : ViewModel()
     }
 
     fun load() {
-        viewModelScope.launch(Dispatchers.IO) { reload() }
+        viewModelScope.launch(io) { reload() }
     }
 
     /**
@@ -152,7 +157,7 @@ class IdeasVM internal constructor(private val source: IdeaSource) : ViewModel()
      * weekly watch inside IdeaMemory.setStatus, so the page only sets the status.
      */
     private fun change(memoryId: Int, status: String, reason: String?, reviveIf: String?) {
-        viewModelScope.launch(Dispatchers.IO) {
+        viewModelScope.launch(io) {
             quietly("status $status (#$memoryId)") { source.setStatus(memoryId, status, reason, reviveIf) }
             reload()
         }
@@ -167,7 +172,7 @@ class IdeasVM internal constructor(private val source: IdeaSource) : ViewModel()
                 },
             )
         }
-        viewModelScope.launch(Dispatchers.IO) {
+        viewModelScope.launch(io) {
             quietly("${if (on) "watch" else "unwatch"} (#$memoryId)") {
                 if (on) source.watch(memoryId) else source.unwatch(memoryId)
             }

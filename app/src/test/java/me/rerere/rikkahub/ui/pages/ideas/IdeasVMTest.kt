@@ -4,11 +4,15 @@ import android.app.Application
 import android.os.Looper
 import androidx.lifecycle.viewModelScope
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.Executors
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
 import me.rerere.rikkahub.data.ai.memory.ideas.IdeaOrigins
 import me.rerere.rikkahub.data.ai.memory.ideas.IdeaStatus
 import me.rerere.rikkahub.data.ai.memory.ideas.IdeaView
 import me.rerere.rikkahub.data.ai.memory.ideas.RevivalHit
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -102,6 +106,21 @@ class IdeasVMTest {
         }
     }
 
+    // Each test runs its VMs on its own threads and cancels them afterwards. On the shared
+    // Dispatchers.IO the first load twice missed the old 5 s wait on CI (verify-fast run
+    // 47583097200, nightly 47576483516): that pool also carries whatever earlier tests in the same
+    // JVM left running, and these VMs were never cleared, so their own work could outlive a test.
+    private val pool = Executors.newFixedThreadPool(4).asCoroutineDispatcher()
+    private val vms = mutableListOf<IdeasVM>()
+
+    private fun ideasVm(source: IdeaSource) = IdeasVM(source, pool).also { vms += it }
+
+    @After
+    fun stopVms() {
+        vms.forEach { it.viewModelScope.cancel() }
+        pool.close()
+    }
+
     private fun IdeaGroup.ids() = rows.map { it.idea.memoryId }
 
     private fun List<IdeaGroup>.of(tab: IdeaTab) = single { it.tab == tab }
@@ -169,7 +188,7 @@ class IdeasVMTest {
         val parked = idea(1, IdeaStatus.PARKED, reviveIf = "a cheaper GPU")
         val active = idea(2, IdeaStatus.ACTIVE)
         val source = FakeSource(listOf(parked, active))
-        val vm = IdeasVM(source)
+        val vm = ideasVm(source)
         waitUntil { !vm.state.value.loading }
 
         vm.park(active, "  no time this month ", " after the paper is out ")
@@ -204,7 +223,7 @@ class IdeasVMTest {
                 idea(4, IdeaStatus.ACTIVE, watchQuestion = "older watch"),
             ),
         )
-        val vm = IdeasVM(source)
+        val vm = ideasVm(source)
         waitUntil { !vm.state.value.loading }
         assertTrue("a revival condition can be watched", vm.row(IdeaTab.PARKED, 1).canWatch)
         assertFalse("no condition, nothing to watch", vm.row(IdeaTab.PARKED, 2).canWatch)
@@ -231,7 +250,7 @@ class IdeasVMTest {
         val realized = idea(3, IdeaStatus.PARKED, reviveIf = "a new paper", watchQuestion = "new paper")
         val unwatched = idea(4, IdeaStatus.PARKED, reviveIf = "never watched")
         val source = FakeSource(listOf(revived, dropped, realized, unwatched))
-        val vm = IdeasVM(source)
+        val vm = ideasVm(source)
         waitUntil { !vm.state.value.loading }
 
         vm.revive(revived)
@@ -252,7 +271,7 @@ class IdeasVMTest {
         val first = idea(1, IdeaStatus.PARKED, reviveIf = "a cheaper GPU", watchQuestion = "cheaper GPU")
         val second = idea(2, IdeaStatus.PARKED, reviveIf = "more data", watchQuestion = "more data")
         val source = FakeSource(listOf(first, second))
-        val vm = IdeasVM(source)
+        val vm = ideasVm(source)
         waitUntil { !vm.state.value.loading }
 
         val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
@@ -272,7 +291,7 @@ class IdeasVMTest {
     @Test
     fun `a failed load is an error with retry, not an empty page`() {
         val source = FakeSource(listOf(idea(1)), failIdeas = true)
-        val vm = IdeasVM(source)
+        val vm = ideasVm(source)
         waitUntil { !vm.state.value.loading }
         assertTrue(vm.state.value.error)
 
@@ -282,8 +301,10 @@ class IdeasVMTest {
         assertEquals(listOf(1), vm.state.value.groups.of(IdeaTab.ACTIVE).ids())
     }
 
+    // Returns as soon as the condition holds; the deadline only bounds a real failure, so it can
+    // be generous for a loaded CI host.
     private fun waitUntil(condition: suspend () -> Boolean) = runBlocking {
-        val deadline = System.currentTimeMillis() + 5_000
+        val deadline = System.currentTimeMillis() + 20_000
         while (!condition()) {
             assertTrue("timed out", System.currentTimeMillis() < deadline)
             shadowOf(Looper.getMainLooper()).idle()
