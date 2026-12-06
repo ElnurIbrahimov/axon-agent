@@ -32,7 +32,10 @@ grep -rhoE '(class|object|interface) [A-Za-z0-9_]+' --include='*.kt' $SRC_DIRS \
 # HSPL<class>-><method> and L<class>; strip flags + inner-class/lambda suffixes; app classes;
 # drop file-facade / generated names that never exist as declarations (XxxKt, Room _Impl,
 # Hilt _Factory/_GeneratedInjector/_HiltModules, Compose singletons, WhenMappings).
+# me/rerere/hugeicons is the icon library the app depends on (not in these sources), so its
+# classes are left out: a profile generated from the running app names them.
 grep -oE '(HSPL|L)me/rerere/[A-Za-z0-9/$_]+' "$PROFILE" \
+    | grep -vE '^(HSPL|L)me/rerere/hugeicons/' \
     | sed -E 's/^HSPL//; s/^L//' \
     | sed -E 's/\$.*$//' \
     | sed -E 's#^.*/##' \
