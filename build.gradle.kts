@@ -25,6 +25,13 @@ subprojects {
         // into an immediate, attributable failure. Only a JVM-raised OOM triggers it; tests that
         // construct or throw OutOfMemoryError themselves are unaffected.
         jvmArgs("-XX:+ExitOnOutOfMemoryError")
+        // A fresh JVM every 100 test classes. That OOM exit fired in verify-fast run 47583097200's
+        // coverage re-run after 8442 of the ~9015 :app tests, near the end of what that fork had
+        // to run, which points at state that piles up across test classes in one JVM (static
+        // caches in the Robolectric sandbox, work tests leave running). Capping each JVM bounds
+        // it whatever it is (:app runs ~16 JVMs instead of 2); it also keeps a leaked coroutine
+        // from failing tests more than 100 classes later.
+        forkEvery = 100
         // Say WHY a test failed in the log itself (assertion message + stack trace), not only the
         // exception class and line: the JUnit XML lives in a CI artifact that is not always at hand.
         testLogging {
