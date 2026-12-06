@@ -71,10 +71,72 @@ if [ "$FROM_SCRATCH" -eq 1 ]; then GRADLE+=(--no-build-cache); fi
 # only once the limit has actually elapsed. 130/137/143 before that are Ctrl-C, the OOM killer
 # or a cancelled job, and are reported as such.
 GRADLE_TIMEOUT_MIN="${VERIFY_GRADLE_TIMEOUT_MIN:-60}"
+
+# A stopped build leaves no trace of what it was waiting on. The lint stage hung twice on CI
+# for 40+ minutes after lintFullDebug had already finished (nightlies 47567947464 and
+# 47576483516) and the kill erased the only evidence. So STALL_DUMP_LEAD seconds before a
+# call's limit, every Gradle-related JVM (daemon, workers, Kotlin daemon) writes its heap
+# summary and thread stacks into the log. The dump goes through jcmd from the JDK; without it
+# the stall is only named.
+STALL_DUMP_LEAD=120
+dump_gradle_jvms() {
+    local jcmd_bin="" listed
+    if command -v jcmd >/dev/null 2>&1; then
+        jcmd_bin=jcmd
+    elif [ -n "${JAVA_HOME:-}" ] && [ -x "$JAVA_HOME/bin/jcmd" ]; then
+        jcmd_bin="$JAVA_HOME/bin/jcmd"
+    fi
+    echo "verify.sh: STALL - './gradlew $*' is ${STALL_DUMP_LEAD} s from its ${GRADLE_TIMEOUT_MIN}-min limit; dumping the Gradle JVMs" >&2
+    if [ -z "$jcmd_bin" ]; then
+        echo "verify.sh: no jcmd (JDK) found - nothing to dump" >&2
+        return 0
+    fi
+    listed=$("$jcmd_bin" -l 2>/dev/null | grep -E "GradleDaemon|GradleWorkerMain|KotlinCompileDaemon|GradleWrapperMain" || true)
+    if [ -z "$listed" ]; then
+        echo "verify.sh: jcmd lists no Gradle JVM" >&2
+        return 0
+    fi
+    echo "$listed" | while read -r pid main _; do
+        echo "===== verify.sh: JVM $pid $main" >&2
+        "$jcmd_bin" "$pid" GC.heap_info 1>&2 2>/dev/null || true
+        "$jcmd_bin" "$pid" Thread.print -l 1>&2 2>/dev/null || true
+    done
+    echo "===== verify.sh: end of JVM dump" >&2
+}
+
+# Starts the dump as a background job of this shell for a call whose limit leaves room for the
+# lead (STALL_DUMPER holds its pid). It polls every 5 s, so stopping it leaves no long sleep behind.
+STALL_DUMPER=""
+start_stall_dump() {
+    local limit=$1
+    shift
+    STALL_DUMPER=""
+    if [ "$limit" -le $((STALL_DUMP_LEAD * 2)) ]; then
+        return 0
+    fi
+    (
+        start=$SECONDS
+        while [ $((SECONDS - start)) -lt $((limit - STALL_DUMP_LEAD)) ]; do
+            sleep 5
+        done
+        dump_gradle_jvms "$@"
+    ) &
+    STALL_DUMPER=$!
+}
+
+stop_stall_dump() {
+    if [ -n "$STALL_DUMPER" ]; then
+        kill "$STALL_DUMPER" 2>/dev/null || true
+        wait "$STALL_DUMPER" 2>/dev/null || true
+        STALL_DUMPER=""
+    fi
+}
+
 gradle_run() {
     local st=0 fired=0
     local limit=$((GRADLE_TIMEOUT_MIN * 60))
     local t0=$SECONDS
+    start_stall_dump "$limit" "$@"
     if timeout --version >/dev/null 2>&1; then
         timeout --foreground --kill-after=60 "$limit" "${GRADLE[@]}" "$@" </dev/null || st=$?
         if { [ "$st" -eq 124 ] || [ "$st" -eq 137 ]; } && [ "$limit" -gt 0 ] && [ $((SECONDS - t0)) -ge "$limit" ]; then
@@ -118,6 +180,7 @@ gradle_run() {
         if [ -e "$marker" ]; then fired=1; fi
         rm -f "$marker"
     fi
+    stop_stall_dump
     if [ "$fired" -eq 1 ]; then
         echo "verify.sh: TIMEOUT - './gradlew $*' was stopped after the ${GRADLE_TIMEOUT_MIN}-min limit (exit $st); stopping Gradle daemons" >&2
         ./gradlew --stop >/dev/null 2>&1 || true
