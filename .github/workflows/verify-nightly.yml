@@ -64,6 +64,17 @@ jobs:
       - name: Set up Gradle (with cache)
         uses: gradle/actions/setup-gradle@v5
 
+      # The lint stage stalled after lintFullDebug had finished on two nightlies (47567947464,
+      # 47576483516). By then the gate's single Gradle daemon has also run every module's tests
+      # and both coverage reports, inside the project's 4 GB. On this 16 GB runner it gets 6 GB
+      # (org.gradle.jvmargs in the Gradle user home's gradle.properties wins over the project's);
+      # if a call still stalls, verify.sh dumps the daemon's heap and threads into the log first.
+      - name: Give the gate's Gradle daemon 6 GB
+        run: |
+          home="${GRADLE_USER_HOME:-$HOME/.gradle}"
+          mkdir -p "$home"
+          echo "org.gradle.jvmargs=-Xmx6g -Dfile.encoding=UTF-8" >> "$home/gradle.properties"
+
       - name: Set up Node
         uses: actions/setup-node@v5
         with:
