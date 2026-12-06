@@ -26,9 +26,10 @@ handling, safety refusals).
 
 ## CI
 
-`tools/eval-smoke.sh` (self-test + `run_evals.py --dry-run`) runs in the **nightly full
-lane** (`verify-nightly.yml`), so a broken runner/fixture pipeline turns the nightly red
-without needing a provider key. Live quality suites are still run manually before a release
+`tools/eval-smoke.sh` (self-test + `run_evals.py --dry-run`) is a step of the **nightly full
+lane** (`verify-nightly.yml`) that runs after the gate whatever its result, so a broken
+runner/fixture pipeline turns the nightly red without needing a provider key
+([gates.md](gates.md) has that lane's CI status). Live quality suites are still run manually before a release
 (they cost tokens and need a model); the weekly full/safety cadence is tracked in the
 remediation plan rather than promised here.
 

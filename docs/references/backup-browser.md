@@ -168,7 +168,8 @@ that layout.
 `ImportedDatabaseReconciler.reconcileDatabaseFile` repairs the staged copy *before* Room
 opens it: it adds the fork-only tables/columns (all DDL is hand-written; `ReconcilerStampedRestoreTest`
 runs the reconciler on a database built from every exported schema since v27 and compares the
-result with the newest export, so a new schema column fails CI until the reconciler adds it),
+result with the newest export, so a new schema column fails that `:app` unit test, and with it
+`tools/verify.sh` and CI's fast lane, until the reconciler adds it),
 then **stamps the fork's
 current `user_version` and Room identity row** onto the file. That "trust the hash" jump is
 deliberate: the reconciler is the migration for imported databases, so Room must open the

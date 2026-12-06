@@ -2,7 +2,9 @@
 
 **Audit reference:** 2026-10-18 P2.1.7. This is the human-facing contract for the model's
 tool registry. The machine-enforced parts live in `ToolSurfaceBudget.kt` and
-`ToolPolicyMetadataTest`; a tool that is not classified there fails CI.
+`ToolPolicyMetadataTest`; a tool that is not classified there fails the `:app` unit tests, which
+`tools/verify.sh` runs (and CI's `verify-fast.yml` on every push; see [gates.md](gates.md) for
+whether that lane is green yet).
 
 ## Naming scheme
 

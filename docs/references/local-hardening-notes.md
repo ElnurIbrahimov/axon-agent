@@ -180,8 +180,10 @@ the block stays on the last user message and no paid run was needed.
 
 ## Lint policy
 
-`:app:lintFullDebug` is green against a committed baseline (`app/lint-baseline.xml`); new
-issues beyond the baseline fail the task. Deliberate suppressions:
+`:app:lintFullDebug` runs against a committed baseline (`app/lint-baseline.xml`); new issues
+beyond the baseline fail the task. Its first Linux run with no error outside the baseline was
+nightly 47576483516 (2026-12-05); [gates.md](gates.md) has the lane's current CI status.
+Deliberate suppressions:
 
 - `MissingTranslation` is disabled: the maintained locales are `values` + `values-zh`
   (enforced key-for-key by `StringParityTest`); ja/ko/ru/ar/zh-rTW are upstream-carried
