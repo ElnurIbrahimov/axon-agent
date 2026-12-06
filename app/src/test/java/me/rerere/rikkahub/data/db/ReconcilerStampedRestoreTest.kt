@@ -3,14 +3,22 @@ package me.rerere.rikkahub.data.db
 import android.app.Application
 import android.content.ContentValues
 import android.database.sqlite.SQLiteDatabase
+import androidx.room.Room
+import kotlin.uuid.Uuid
+import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.boolean
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import me.rerere.ai.core.MessageRole
+import me.rerere.ai.ui.UIMessage
+import me.rerere.ai.ui.UIMessagePart
+import me.rerere.rikkahub.utils.JsonInstant
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -28,6 +36,9 @@ import org.robolectric.annotation.Config
  * schema check does: column affinity, NOT NULL, primary key and declared default, and index
  * columns and uniqueness. Room skips that check when the identity hash matches, which the
  * reconciler stamps, so a gap would surface later as a missing column or a failed migration.
+ *
+ * A file older than v25 is the exception: it is not stamped, and Room's chain upgrades it on the
+ * tables the reconciler added. One case opens such a file with Room and the app's migrations.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], application = Application::class)
@@ -41,7 +52,7 @@ class ReconcilerStampedRestoreTest {
     }
 
     @Test
-    fun `a backup from any fork version since 27 ends at the current schema`() {
+    fun `a backup from any fork version since 25 ends at the current schema`() {
         val current = shapeOf(schema(ImportedDatabaseReconciler.EXPECTED_VERSION))
         val problems = mutableListOf<String>()
         for (version in FIRST_STAMPED_VERSION..ImportedDatabaseReconciler.EXPECTED_VERSION) {
@@ -109,6 +120,62 @@ class ReconcilerStampedRestoreTest {
             val chainKey = db.rawQuery("SELECT chain_key FROM artifacts WHERE id = 'artifact-1'", null)
                 .use { it.moveToFirst(); it.getString(0) }
             assertEquals("an old artifact starts its own revision chain", "Budget sheet", chainKey)
+        }
+    }
+
+    @Test
+    fun `a pre-v25 backup is left to the migration chain, which brings its rows to the current schema`() {
+        // A file without the v25 sentinel columns is not stamped. The reconciler only adds the
+        // fork tables in their first shape; Room's own chain then walks 24 -> current, including
+        // the plain ADD COLUMN steps of the later hops, on the tables the reconciler made. The
+        // message is written in today's format.
+        val messages = JsonInstant.encodeToString(listOf(PRE_V25_QUESTION))
+        createDatabase(24) {
+            insert(
+                "ConversationEntity",
+                "id" to PRE_V25_CONVERSATION, "title" to "Leonie's reading list", "nodes" to "[]",
+                "create_at" to 1_000L, "update_at" to 2_000L,
+            )
+            insert(
+                "message_node",
+                "id" to PRE_V25_NODE, "conversation_id" to PRE_V25_CONVERSATION, "node_index" to 0,
+                "messages" to messages, "select_index" to 0,
+            )
+            insert("MemoryEntity", "assistant_id" to PRE_V25_ASSISTANT, "content" to "Sam reads before breakfast")
+        }
+
+        ImportedDatabaseReconciler.reconcileDatabaseFile(context.getDatabasePath(NAME))
+
+        open { db ->
+            assertEquals("not stamped: the migration chain owns this upgrade", 24, db.version)
+            val shape = shapeOf(db)
+            assertTrue("the reconciler added the fork tables", "ResearchRunEntity" in shape && "commitment" in shape)
+            assertFalse("a later column is left for its own hop", "stage" in shape.getValue("ResearchRunEntity").columns)
+            assertFalse("a later column is left for its own hop", "nudged_at" in shape.getValue("commitment").columns)
+        }
+
+        // Room walks the chain and then checks every table against the compiled entities, so a
+        // hop that failed or left a wrong shape throws here.
+        val room = Room.databaseBuilder(context, AppDatabase::class.java, NAME)
+            .addMigrations(*MANUAL_MIGRATIONS.toTypedArray())
+            .allowMainThreadQueries()
+            .build()
+        try {
+            assertEquals(ImportedDatabaseReconciler.EXPECTED_VERSION, room.openHelper.writableDatabase.version)
+            runBlocking {
+                assertEquals("Leonie's reading list", room.conversationDao().getConversationById(PRE_V25_CONVERSATION)!!.title)
+                val node = room.messageNodeDao().getNodesOfConversation(PRE_V25_CONVERSATION).single()
+                assertEquals(PRE_V25_NODE, node.id)
+                val read = JsonInstant.decodeFromString<List<UIMessage>>(node.messages)
+                assertEquals(listOf(PRE_V25_QUESTION.id), read.map { it.id })
+                assertEquals(listOf(PRE_V25_QUESTION.toText()), read.map { it.toText() })
+                assertEquals(
+                    listOf("Sam reads before breakfast"),
+                    room.memoryDao().getMemoriesOfAssistant(PRE_V25_ASSISTANT).map { it.content },
+                )
+            }
+        } finally {
+            room.close()
         }
     }
 
@@ -270,10 +337,23 @@ class ReconcilerStampedRestoreTest {
     private companion object {
         const val NAME = "reconciler-restore"
 
-        /** The fork's shared tables at v27 equal upstream 2.4.1's; from here on the reconciler stamps instead of migrating. */
-        const val FIRST_STAMPED_VERSION = 27
+        /**
+         * From v25 on a file carries at least one of the sentinel columns, so the reconciler stamps
+         * it instead of leaving it to the migration chain (v25 and v26 fill in the rest of the
+         * 2.2.6 -> 2.4 window on the way).
+         */
+        const val FIRST_STAMPED_VERSION = 25
 
         const val UPSTREAM_IDENTITY = "0ea1aaebfa031c7995c45a1e35822e1a"
+
+        const val PRE_V25_CONVERSATION = "9b2e4f61-3c8a-4d17-8f05-a6c1d0e7b294"
+        const val PRE_V25_NODE = "1d7c5a93-e2b4-4f68-9a30-58f4c6b1e0d2"
+        const val PRE_V25_ASSISTANT = "e4a8c217-5f3d-4b92-b6e1-0c9d7f2a3b58"
+        val PRE_V25_QUESTION = UIMessage(
+            id = Uuid.parse("6f0b3d82-9a4e-4c15-8d27-b1e5a0c9f473"),
+            role = MessageRole.USER,
+            parts = listOf(UIMessagePart.Text("Leonie, which book should Sam start next?")),
+        )
 
         /** Tables upstream RikkaHub never had. */
         val FORK_ONLY_TABLES = listOf(

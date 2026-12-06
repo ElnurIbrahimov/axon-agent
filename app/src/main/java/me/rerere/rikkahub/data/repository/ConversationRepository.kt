@@ -459,12 +459,14 @@ class ConversationRepository(
             // re-indexes whatever ids are left.
             FtsSyncGuard.markPending(conversation.id.toString())
         }
-        database.withTransaction {
+        val synced = database.withTransaction {
             conversationDAO.insert(
                 conversationToConversationEntity(conversation)
             )
             saveMessageNodes(conversation.id.toString(), conversation.messageNodes)
         }
+        // Remembered only once the rows are committed: a rolled-back write must not be trusted.
+        rememberSynced(conversation.id.toString(), synced)
         if (updateSearchIndex) {
             refreshSearchIndexes(conversation)
             FtsSyncGuard.clearPending(conversation.id.toString())
@@ -478,7 +480,7 @@ class ConversationRepository(
         if (updateSearchIndex) {
             FtsSyncGuard.markPending(conversation.id.toString())
         }
-        database.withTransaction {
+        val synced = database.withTransaction {
             // The unread marks are written on their own (reply done, chat opened): keep them.
             conversationDAO.update(
                 conversationToConversationEntity(conversation)
@@ -489,6 +491,10 @@ class ConversationRepository(
             // changed rows instead of every node in the conversation.
             syncMessageNodes(conversation.id.toString(), conversation.messageNodes)
         }
+        // Only a committed save is remembered. A failed one (full storage, a write error at
+        // commit) left no entry, so the next save compares every row with the database and
+        // writes what this one could not.
+        rememberSynced(conversation.id.toString(), synced)
         if (updateSearchIndex) {
             refreshSearchIndexes(conversation)
             FtsSyncGuard.clearPending(conversation.id.toString())
@@ -1032,13 +1038,17 @@ class ConversationRepository(
      * message list on every streaming snapshot (twice per second) just to byte-compare
      * against the persisted rows. Message lists are replaced via copy() (verified: no
      * in-place mutation anywhere), so a node whose list is still the exact instance we
-     * encoded last sync - and whose DB row still equals that encoding - needs no encode
-     * and no write. The DB equality check makes external writers self-heal; the map is
-     * small-bounded and evicted on delete.
+     * encoded last sync needs no encode, no read and no write: that fast path trusts this
+     * map and never looks at the database. So an entry is stored only after the save's
+     * transaction has committed (see [rememberSynced]), and [syncMessageNodes] takes the
+     * entry out before it starts: a failed save leaves none, and the next one compares every
+     * row with the database. Rows whose list changed are still compared with the stored text.
+     * The map is small-bounded and evicted on delete.
      */
     private val lastSyncNodes = ConcurrentHashMap<String, Map<String, SyncedNode>>()
 
-    private suspend fun saveMessageNodes(conversationId: String, nodes: List<MessageNode>) {
+    /** Writes every row of a fresh chat and returns what was written, for [rememberSynced]. */
+    private suspend fun saveMessageNodes(conversationId: String, nodes: List<MessageNode>): Map<String, SyncedNode> {
         val placed = nodes.flattenBranches()
         val entities = placed.map { row ->
             MessageNodeEntity(
@@ -1052,8 +1062,8 @@ class ConversationRepository(
             )
         }
         messageNodeDAO.insertAll(entities)
-        // Seed the encode-skip cache from what we just wrote.
-        lastSyncNodes[conversationId] = placed.mapIndexed { i, row ->
+        // The seed for the encode-skip cache: what we just wrote.
+        return placed.mapIndexed { i, row ->
             row.node.id.toString() to SyncedNode(
                 row.index, row.node.selectIndex, row.node.messages, entities[i].messages,
                 owner = row.owner?.toString(), branched = row.node.branched,
@@ -1065,11 +1075,14 @@ class ConversationRepository(
      * 2026-10-03 perf round - diff-sync message_node rows against [nodes]: delete rows whose
      * id vanished, insert new ids, update changed rows. Unlike [saveMessageNodes] (kept for
      * the fresh-insert path), an unchanged node costs a read-compare but no write, and a
-     * streaming tail-grow costs exactly one UPDATE.
+     * streaming tail-grow costs exactly one UPDATE. Returns what the rows hold afterwards, for
+     * [rememberSynced] once the transaction has committed.
      */
-    private suspend fun syncMessageNodes(conversationId: String, nodes: List<MessageNode>) {
+    private suspend fun syncMessageNodes(conversationId: String, nodes: List<MessageNode>): Map<String, SyncedNode> {
+        // Taken out, not just read: if this save fails, no entry is left to vouch for rows
+        // that were never written.
+        val cache = lastSyncNodes.remove(conversationId)
         val existing = messageNodeDAO.nodeFingerprints(conversationId)
-        val cache = lastSyncNodes[conversationId]
         // Fetch row content only where identity cannot decide the
         // diff: cold cache, identity mismatch, or a different message-list instance.
         // The hot streaming path (warm cache, unchanged siblings) now loads no content
@@ -1091,12 +1104,6 @@ class ConversationRepository(
                 .associate { it.id to it.messages }
         }
         val plan = computeNodeSyncPlan(conversationId, existing, nodes, cache, contentById)
-        if (lastSyncNodes.size > 8) {
-            // Bounded hygiene: conversations rarely all stay hot; the DB-equality check
-            // means a dropped entry costs one re-encode, never correctness.
-            lastSyncNodes.keys.firstOrNull()?.let(lastSyncNodes::remove)
-        }
-        lastSyncNodes[conversationId] = plan.nextCache
         if (plan.deleteIds.isNotEmpty() && conversationId in partiallyLoaded) {
             Log.w(TAG, "syncMessageNodes: $conversationId was loaded with rows left out; keeping ${plan.deleteIds.size} stored nodes")
         } else if (plan.deleteIds.isNotEmpty()) {
@@ -1110,6 +1117,17 @@ class ConversationRepository(
             messageNodeDAO.insertAll(plan.insert)
         }
         plan.update.forEach { entity -> messageNodeDAO.update(entity) }
+        return plan.nextCache
+    }
+
+    /** Stores what a save wrote; the caller runs this only after its transaction committed. */
+    private fun rememberSynced(conversationId: String, synced: Map<String, SyncedNode>) {
+        if (lastSyncNodes.size > 8) {
+            // Bounded hygiene: conversations rarely all stay hot; a dropped entry costs one
+            // read-compare of each row on that chat's next save, never correctness.
+            lastSyncNodes.keys.firstOrNull()?.let(lastSyncNodes::remove)
+        }
+        lastSyncNodes[conversationId] = synced
     }
 }
 

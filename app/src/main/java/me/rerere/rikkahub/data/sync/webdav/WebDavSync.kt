@@ -7,7 +7,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import me.rerere.rikkahub.data.sync.BackupManager
 import me.rerere.rikkahub.data.sync.MAX_REMOTE_BACKUPS
+import me.rerere.rikkahub.data.sync.RemoteSafeBackupFolder
 import me.rerere.rikkahub.data.sync.RestoreContents
+import me.rerere.rikkahub.data.sync.copySafeBackupTo
 import me.rerere.rikkahub.data.sync.validateSyncEndpoint
 import me.rerere.rikkahub.data.datastore.WebDavConfig
 import me.rerere.rikkahub.utils.fileSizeToString
@@ -60,6 +62,34 @@ class WebDavSync(
             }
         }
         pruneOldBackups(config)
+    }
+
+    /**
+     * Copies the daily safe backup, already encrypted and checked, to the share as [name] as it
+     * is, and rotates the older safe backups there like the phone folder ([copySafeBackupTo];
+     * [rotate] false after a shrunk run). The in-app list shows plain exports only, so these are
+     * downloaded by hand and restored through Import with the passphrase.
+     */
+    suspend fun uploadSafeBackup(config: WebDavConfig, file: File, name: String, keep: Int, rotate: Boolean) {
+        withContext(Dispatchers.IO) {
+            validateSyncEndpoint(config.url)?.let { throw IllegalArgumentException(it) }
+            val client = getClient(config)
+            client.ensureCollectionExists().getOrThrow()
+            val folder = object : RemoteSafeBackupFolder {
+                override suspend fun sizes(): Map<String, Long> =
+                    client.list().getOrThrow().filter { !it.isCollection }.associate { it.displayName to it.contentLength }
+
+                override suspend fun upload(name: String, file: File) {
+                    client.put(path = name, file = file, contentType = "application/octet-stream").getOrThrow()
+                }
+
+                override suspend fun delete(name: String) {
+                    client.delete(name).getOrThrow()
+                }
+            }
+            copySafeBackupTo(folder, file, name, keep, rotate)
+            Log.i(TAG, "uploadSafeBackup: uploaded $name (${file.length().fileSizeToString()})")
+        }
     }
 
     /**

@@ -309,8 +309,11 @@ fun ChainOfThoughtScope.ChatMessageToolStep(
                         // C1: a read of one host offers "Allow <host> for this task" instead.
                         val hostGrant = remember(tool) { me.rerere.rikkahub.data.ai.tools.ToolApprovalDefaults.hostGrantOffered(tool) }
                         // F8 - a tap on Send / Pay / Delete / Accept / Allow names the button and the
-                        // app, needs a hold, and is never covered by a chat grant.
+                        // app, needs a hold, and is never covered by a chat grant. An OK / Confirm (or a
+                        // control with no label) asked about because of outside text in the chat says so
+                        // and takes a plain Allow.
                         val sensitive = remember(tool) { me.rerere.rikkahub.data.ai.tools.SensitiveTargets.of(tool) }
+                        val cautiousPress = sensitive?.kind?.cautious == true
                         val packages = androidx.compose.ui.platform.LocalContext.current.packageManager
                         val sensitiveApp = sensitive?.packageName?.let { pkg ->
                             remember(pkg) {
@@ -332,6 +335,7 @@ fun ChainOfThoughtScope.ChatMessageToolStep(
                                 else -> stringResource(R.string.tool_approval_sentence, sentence.text)
                             },
                             detail = when {
+                                cautiousPress -> stringResource(R.string.tool_approval_press_caution_detail)
                                 sensitive != null -> stringResource(R.string.tool_approval_sensitive_detail)
                                 ownTitle != null -> renderer.approvalDetail(context) ?: tool.toolName
                                 else -> sentence.keyArgs
@@ -351,7 +355,7 @@ fun ChainOfThoughtScope.ChatMessageToolStep(
                                 (review?.suspendsGrant != true || hostGrant != null) && sensitive == null,
                             // A flagged call, or one the intent check says does not match the
                             // request, needs a deliberate hold.
-                            holdToAllow = sensitive != null || review?.flags?.isNotEmpty() == true ||
+                            holdToAllow = (sensitive != null && !cautiousPress) || review?.flags?.isNotEmpty() == true ||
                                 me.rerere.rikkahub.data.ai.tools.TermuxIntentCheck.results[tool.toolCallId]?.match ==
                                 me.rerere.rikkahub.data.ai.tools.TermuxIntentCheck.Match.NO,
                             // C1: the host grant answers this flagged call too, so it is a hold as well.

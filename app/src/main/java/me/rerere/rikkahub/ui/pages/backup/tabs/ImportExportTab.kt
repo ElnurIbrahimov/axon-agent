@@ -12,6 +12,7 @@ import me.rerere.hugeicons.stroke.Search01
 import me.rerere.hugeicons.stroke.Shield01
 import me.rerere.hugeicons.stroke.ShieldCheck
 import me.rerere.hugeicons.stroke.Tick02
+import me.rerere.hugeicons.stroke.Upload02
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
@@ -66,6 +67,8 @@ import me.rerere.rikkahub.data.sync.AutoSnapshotRunner
 import me.rerere.rikkahub.data.sync.BackupCipher
 import me.rerere.rikkahub.data.sync.NoSafetyCopyException
 import me.rerere.rikkahub.data.sync.RestorePreview
+import me.rerere.rikkahub.data.sync.safeBackupHealthy
+import me.rerere.rikkahub.data.sync.safeBackupOffPhoneStale
 import me.rerere.rikkahub.ui.components.ui.AppBottomSheet
 import me.rerere.rikkahub.ui.components.ui.AppCard
 import me.rerere.rikkahub.ui.components.ui.AppCardGroup
@@ -99,6 +102,10 @@ private const val TAG = "BackupHome"
 // restore/browse copies used to stream a user-picked archive into the
 // cache unbounded: a crafted multi-GB "backup" filled the disk before any validation.
 private const val MAX_RESTORE_ARCHIVE_BYTES = 2L * 1024 * 1024 * 1024
+
+// What the picker offers for one of this app's backups. A backup saved from Telegram or a
+// server download can be labelled as plain bytes rather than a zip; the restore opens it either way.
+private val BACKUP_PICKER_TYPES = arrayOf("application/zip", "application/octet-stream")
 
 // Runs on IO: the copy of a backup of up to 2 GiB ran on the main thread and froze the app.
 // Returns the picked file's own name (the copy is a temp file), null when the picker gives none.
@@ -157,6 +164,13 @@ internal fun backupFreshness(lastMs: Long, nowMs: Long, zone: ZoneId, staleDays:
         else -> BackupFreshness.RECENT
     }
 }
+
+/**
+ * Whether the status card shows "backed up": the same rule as Today ([safeBackupHealthy]), from
+ * the daily backup alone. A manual export or a cloud upload never makes a stale daily one look fine.
+ */
+internal fun backupCardGood(dailyOn: Boolean, dailyError: String, dailyLastSuccessMs: Long, nowMs: Long): Boolean =
+    safeBackupHealthy(dailyOn, dailyError, dailyLastSuccessMs, nowMs)
 
 /** What made a copy kept on this phone, read from its file name. */
 internal enum class PhoneCopyKind { BEFORE_UPDATE, BEFORE_RESTORE, WEEKLY }
@@ -404,6 +418,7 @@ fun BackupHome(
                 lastBackupMs = lastBackupMs,
                 dailyOn = settings.safeBackupEnabled,
                 dailyError = settings.safeBackupLastError,
+                dailyLastSuccessMs = settings.safeBackupLastSuccessAt,
                 busy = isExporting || safeRunning,
                 dailyReady = safeReady,
                 onBackUpNow = { if (safeReady) vm.safeBackupNow() else showExportSheet = true },
@@ -451,7 +466,7 @@ fun BackupHome(
                 )
                 item(
                     onClick = if (!isRestoring) {
-                        { browseLauncher.launch(arrayOf("application/zip")) }
+                        { browseLauncher.launch(BACKUP_PICKER_TYPES) }
                     } else null,
                     headlineContent = { Text(stringResource(R.string.backup_browse_entry)) },
                     supportingContent = { Text(stringResource(R.string.backup_browse_entry_desc)) },
@@ -631,7 +646,7 @@ fun BackupHome(
                     onClick = {
                         showImportConfirmDialog = false
                         importType = "local"
-                        openDocumentLauncher.launch(arrayOf("application/zip"))
+                        openDocumentLauncher.launch(BACKUP_PICKER_TYPES)
                     }
                 ) {
                     Text(stringResource(R.string.confirm))
@@ -753,6 +768,7 @@ private fun BackupStatusCard(
     lastBackupMs: Long,
     dailyOn: Boolean,
     dailyError: String,
+    dailyLastSuccessMs: Long,
     busy: Boolean,
     dailyReady: Boolean,
     onBackUpNow: () -> Unit,
@@ -761,7 +777,8 @@ private fun BackupStatusCard(
     // NonObservableLocale: the locale must come from the composition, not Locale.getDefault().
     val locale = LocalConfiguration.current.locales[0]
     val zone = ZoneId.systemDefault()
-    val freshness = backupFreshness(lastBackupMs, System.currentTimeMillis(), zone)
+    val now = System.currentTimeMillis()
+    val freshness = backupFreshness(lastBackupMs, now, zone)
     val at = Instant.ofEpochMilli(lastBackupMs).atZone(zone)
     val title = when (freshness) {
         BackupFreshness.NEVER -> stringResource(R.string.backup_status_never)
@@ -778,10 +795,16 @@ private fun BackupStatusCard(
             at.format(DateTimeFormatter.ofPattern("d MMM", locale)),
         )
     }
-    val good = freshness == BackupFreshness.TODAY || freshness == BackupFreshness.RECENT
+    val good = backupCardGood(dailyOn, dailyError, dailyLastSuccessMs, now)
     val detail = when {
         dailyError.isNotBlank() -> stringResource(R.string.safe_backup_last_error, dailyError)
-        dailyOn -> stringResource(R.string.backup_status_daily_on)
+        dailyOn && good -> stringResource(R.string.backup_status_daily_on)
+        // On, not failing, but no success for three days: the card says how long.
+        dailyOn && dailyLastSuccessMs <= 0L -> stringResource(R.string.safe_backup_never)
+        dailyOn -> {
+            val days = ((now - dailyLastSuccessMs) / 86_400_000L).toInt()
+            pluralStringResource(R.plurals.safe_backup_notification_stale, days, days)
+        }
         else -> stringResource(R.string.backup_status_daily_off)
     }
     AppCard(
@@ -804,7 +827,7 @@ private fun BackupStatusCard(
                 Text(
                     text = detail,
                     style = MaterialTheme.typography.bodySmall,
-                    color = if (dailyError.isNotBlank()) {
+                    color = if (dailyError.isNotBlank() || (dailyOn && !good)) {
                         MaterialTheme.colorScheme.error
                     } else {
                         MaterialTheme.colorScheme.onSurfaceVariant
@@ -921,6 +944,26 @@ private fun AutomaticSection(vm: BackupVM, settings: Settings, snapshots: List<F
         if (passphraseSet) R.string.safe_backup_passphrase_set else R.string.safe_backup_passphrase_not_set
     )
     val passphraseTestTitle = stringResource(R.string.safe_backup_passphrase_test)
+    // Whether each daily backup also leaves the phone, and what the last try did.
+    val offPhoneTitle = stringResource(R.string.offphone_row_title)
+    val offPhoneLast = when {
+        settings.safeBackupOffPhoneAt > 0L -> stringResource(
+            R.string.offphone_row_last,
+            android.text.format.DateUtils.getRelativeTimeSpanString(
+                settings.safeBackupOffPhoneAt, now, android.text.format.DateUtils.MINUTE_IN_MILLIS,
+            ).toString(),
+        )
+        settings.safeBackupOffPhoneSince > 0L -> stringResource(R.string.offphone_row_never)
+        else -> null
+    }
+    val offPhoneSubtitle = listOfNotNull(
+        stringResource(R.string.offphone_row_desc),
+        offPhoneLast,
+        settings.safeBackupOffPhoneNote.ifBlank { null },
+    ).joinToString("\n")
+    val offPhoneStale = safeBackupOffPhoneStale(
+        settings.safeBackupEnabled, settings.safeBackupOffPhoneAt, settings.safeBackupOffPhoneSince, now,
+    )
     val weeklyTitle = stringResource(R.string.backup_auto_snapshot)
     val reminderTitle = stringResource(R.string.backup_reminder_title)
     val reminderSubtitle = pluralStringResource(R.plurals.backup_reminder_desc, reminder.intervalDays, reminder.intervalDays)
@@ -954,6 +997,12 @@ private fun AutomaticSection(vm: BackupVM, settings: Settings, snapshots: List<F
                 onClick = { showPassphraseTest = true },
             )
         }
+        row(
+            title = offPhoneTitle,
+            subtitle = offPhoneSubtitle,
+            icon = HugeIcons.Upload02,
+            alert = offPhoneStale,
+        )
         row(
             title = weeklyTitle,
             subtitle = weeklySubtitle,
@@ -1006,6 +1055,7 @@ private fun AutomaticSection(vm: BackupVM, settings: Settings, snapshots: List<F
     if (showPassphraseTest) {
         val okMessage = stringResource(R.string.safe_backup_passphrase_test_ok)
         val wrongMessage = stringResource(R.string.safe_backup_passphrase_test_wrong)
+        val unreadableMessage = stringResource(R.string.safe_backup_check_unreadable)
         SafeBackupPassphraseTestDialog(
             onDismiss = { showPassphraseTest = false },
             onCheck = { candidate ->
@@ -1014,7 +1064,8 @@ private fun AutomaticSection(vm: BackupVM, settings: Settings, snapshots: List<F
                     when (vm.checkSafeBackupPassphrase(candidate)) {
                         true -> toaster.show(okMessage, type = ToastType.Success)
                         false -> toaster.show(wrongMessage, type = ToastType.Error)
-                        null -> toaster.show(passphraseFailedMessage, type = ToastType.Error)
+                        // The saved passphrase cannot be opened right now; nothing was saved or lost.
+                        null -> toaster.show(unreadableMessage, type = ToastType.Error)
                     }
                 }
             },
@@ -1153,8 +1204,9 @@ private fun PhoneCopyMenu(onBrowse: () -> Unit, onRestore: () -> Unit, onDelete:
 }
 
 /** Type the daily-backup passphrase from memory and hear whether it is the right one. */
+/** "Test my passphrase": here and as the monthly check on Today. */
 @Composable
-private fun SafeBackupPassphraseTestDialog(onDismiss: () -> Unit, onCheck: (CharArray) -> Unit) {
+internal fun SafeBackupPassphraseTestDialog(onDismiss: () -> Unit, onCheck: (CharArray) -> Unit) {
     var typed by remember { mutableStateOf("") }
     AlertDialog(
         onDismissRequest = onDismiss,

@@ -30,6 +30,7 @@ import me.rerere.ai.core.Tool
 import me.rerere.ai.provider.Modality
 import me.rerere.ai.provider.Model
 import me.rerere.ai.ui.ToolApprovalState
+import me.rerere.ai.ui.UIMessageAnnotation
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.ui.finishUnresumableTools
 import me.rerere.ai.ui.effectiveSource
@@ -135,7 +136,49 @@ internal fun recordChatScopeGrant(conversationId: Uuid, part: UIMessagePart.Tool
     }
 }
 
+/**
+ * [conversation] with his "I trust this chat" at [atMs]: the newest message with no unfinished
+ * tool call (never a reply parked on an approval, whose place a room member's view moves) gets
+ * [UIMessageAnnotation.OutsideTextCleared], replacing an older mark on it. Null when no message
+ * qualifies.
+ */
+internal fun withOutsideTextCleared(conversation: Conversation, atMs: Long): Conversation? {
+    val nodes = conversation.messageNodes
+    val index = nodes.indexOfLast { node ->
+        node.currentMessage.parts.none { part ->
+            part is UIMessagePart.Tool && !part.isExecuted || part is UIMessagePart.ServerTool && !part.isFinished
+        }
+    }
+    if (index < 0) return null
+    val node = nodes[index]
+    val message = node.currentMessage
+    val marked = message.copy(
+        annotations = message.annotations.filterNot { it is UIMessageAnnotation.OutsideTextCleared } +
+            UIMessageAnnotation.OutsideTextCleared(atMs),
+    )
+    val updated = nodes.toMutableList()
+    updated[index] = node.copy(messages = node.messages.map { if (it.id == message.id) marked else it })
+    return conversation.copy(messageNodes = updated)
+}
+
 internal class ChatApprovalController(private val service: ChatService) {
+    /**
+     * His "I trust this chat": outside text read in it so far no longer makes risky actions ask
+     * (ShellRisk.untrustedSourceInChat). The mark is saved with the chat ([withOutsideTextCleared]).
+     * Not while a reply is being written: the loop's next save would write over it. True when saved.
+     */
+    suspend fun trustOutsideText(conversationId: Uuid): Boolean =
+        service.mutexFor(conversationId).withLock {
+            // Hydrate first: a blank post-restart session saved back would overwrite the chat.
+            service.ensureHydrated(conversationId)
+            val session = service.getOrCreateSession(conversationId)
+            if (session.isGenerating) return@withLock false
+            val updated = withOutsideTextCleared(session.state.value, System.currentTimeMillis())
+                ?: return@withLock false
+            service.saveConversation(conversationId, updated)
+            true
+        }
+
     // ---- 处理工具调用审批 ----
 
     /** Scope of an "approve" decision. Once = this single tool call only. ChatScope =
@@ -512,7 +555,18 @@ internal class ChatApprovalController(private val service: ChatService) {
             }
             val rerunTimeoutMs = rerunTimeoutMsFor(toolPart.toolName)
             val output = try {
-                withTimeoutOrNull(rerunTimeoutMs) { tool.execute(toolPart.inputAsJson()) }
+                withTimeoutOrNull(rerunTimeoutMs) {
+                    // He tapped Re-run on a press he had approved: the press may land on the
+                    // same Send / Pay / Delete control again without a second card.
+                    val approvedTarget = me.rerere.rikkahub.data.ai.tools.SensitiveTargets.of(toolPart)
+                    kotlinx.coroutines.withContext(
+                        me.rerere.rikkahub.data.ai.tools.ToolCallScope(
+                            toolCallId,
+                            approvedTarget = approvedTarget,
+                            pressCautious = approvedTarget?.kind?.cautious == true,
+                        ),
+                    ) { tool.execute(toolPart.inputAsJson()) }
+                }
                     ?: return ChatService.RerunToolResult.Failure("timed out after ${rerunTimeoutMs / 1000}s")
             } catch (c: CancellationException) {
                 throw c

@@ -37,18 +37,54 @@ allowlist, `ShellRisk.isPureRead`) and every Termux file write asks, even under 
 text only literal start-up targets ask. Wave 7 made the allowlist strict: a command counts only by
 its first word as typed (no assignment, wrapper or path in front), `less`/`more` are off it, and only
 plain `$NAME` expansions pass; a start-up name in an unknowable target holds even with no outside
-text. Residual, accepted: an oddly spelled start-up write the model makes on its own, with no outside
-text in the turn, runs under YOLO; outside text counts per turn; a hostile `.git/config` already on
-disk is a known limit ([termux.md](termux.md)).
+text. Residual, accepted: an oddly spelled start-up write the model makes on its own, with no
+uncleared outside text in the chat, runs under YOLO; a hostile `.git/config` already on disk is a
+known limit ([termux.md](termux.md)).
 
-Outside text pauses grants. Once a page, an SMS, a notification, a sub-agent's report, screen text
-from the quick tile (staged between `[Screen context — App (package)]` and `[End of screen context]`),
-a forwarded Telegram message (`[Forwarded from Name]`), the output of a workspace background job
-that reached the network, or another outside source reached the turn, chat and Always grants on
-tools that send (`WRITE_REMOTE`), spend (`SPEND`), fetch a URL, go to an MCP server, or act outward
-or last (`OutwardActions`, below) ask again for the rest of that turn
-(`ToolApprovalDefaults.asksAfterOutsideText`). Shell and workspace commands get the same effect
-through their review (`ShellRisk`). YOLO keeps running
+Outside text pauses grants for the whole chat, not only the turn that read it. Once a page, an SMS,
+a notification, a sub-agent's report, screen text from the quick tile (staged between
+`[Screen context — App (package)]` and `[End of screen context]`), a forwarded Telegram message
+(`[Forwarded from Name]`), a document, photo or video he attached, the provider's own web search (a
+tool the provider ran itself, or a page it cited, on a reply), a listing, search or description of
+his shared storage (`list_files`, `find_files`, `file_info` there; Axon's own `Documents/Axon` and
+`Pictures/Axon` stay quiet), the output of a workspace background job that reached the network, or
+another outside source reached the chat (`ShellRisk.untrustedSourceInChat`), chat and Always grants
+on tools that send (`WRITE_REMOTE`), spend (`SPEND`), fetch a URL, go to an MCP server, or act
+outward or last (`OutwardActions`, below) ask again (`ToolApprovalDefaults.asksAfterOutsideText`), in
+that message and every later one, until he clears it. A refused call never counts (its output is
+the app's own refusal).
+
+He clears it with "I trust this chat" on the chip above the composer ("Outside text in this chat:
+risky actions ask"); the tap is offered only while no reply is being written. On Telegram an approval
+card in such a chat also offers "Allow + trust chat" (only from his own private chat with the bot,
+like every Allow), and `/new` starts a clean chat. The tap saves `OutsideTextCleared(atMs)` on the
+newest message with no unfinished tool call (never a reply parked on an approval): a tool call
+counts again when it started after the tap (a re-run included), a part with no start time and the
+outside text in a message of his count when their message comes after the marked one, or when the
+marked reply is continued after the tap. A sub-agent's report or any new read after the tap brings
+the chip back. A compaction summary carries the newest mark of the messages it stands for when they
+held no uncleared outside text, and otherwise counts as outside text itself, so compacting (at the
+start of a turn or in the middle of one) never drops the caution. The mark is saved with the chat
+(no schema change): a restored backup brings it back with that chat. Rooms share one chip; unattended
+runs are unchanged. The web remote has no clear button: its turns never run auto-approved
+(`WebCompanionTurns`), so there a flagged or outward call asks anyway, and every workspace command
+asks while the chat holds uncleared outside text.
+
+While the chip shows, auto-approve and grants still ask for: shell commands that are not plain
+reads, Termux file writes and SSH; SMS, email and Telegram sends and notification replies;
+recordings and photos; memory writes (his own "remember ..." included), jobs, workflows, sub-agent
+dispatch (his own "@Name" included), MCP calls, skill installs and calendar changes; notification
+buttons, page scripts, form submits and share; deletes with no undo, payments and posts; web writes
+(POST, PUT, PATCH, DELETE) and requests that send headers; and anything aimed at one of his own
+servers (My servers). They never ask for search, reading pages, browsing, file reads, taps (a tap on
+Send, Pay or Delete asks as it always does; OK, Confirm and the like ask too, see "Screen presses
+after outside text" below) or chat. Links: when the outside text came in an earlier
+message and this turn read neither outside text nor his personal data, any link opens or loads
+unasked (`ShellRisk.linksSeenInChat`), so a link the agent builds itself with data in it does too
+(accepted residual); otherwise the turn's own link rule below applies, and a secret or his location
+read now, then a fetch of a link nobody showed, still asks.
+
+Shell and workspace commands get the same effect through their review (`ShellRisk`). YOLO keeps running
 everything else, with one tripwire (`YoloTripwire`): after outside text it asks once for a
 high-risk call. That is a send (`WRITE_REMOTE`, `notification_reply`), an outward or lasting call
 (`OutwardActions`, below), or a shell command whose review (`ShellRisk`) finds that it:
@@ -183,7 +219,10 @@ clipboard, an SMS) vouch for nothing. Then:
   `browser_press_key`.
 
 So "search, then open the result" and "read a page, follow its plain link" keep running. The turn starts at his last message, or earlier while that is only
-a go-ahead such as "ok, go on", "davam et" or "давай" (`ShellRisk.turnStart`).
+a go-ahead such as "ok, go on", "davam et" or "давай" (`ShellRisk.turnStart`). This rule is used
+while this turn itself read outside text or his personal data; when the uncleared outside text came
+only in an earlier message, every link counts as vouched for (`OutwardActions.Seen.allLinks`), and
+writes and headers still ask.
 
 File deletes (`delete_file`, `batch_delete`) refuse shared storage and its main folders, chat
 attachments and the trash bins (`PathSafetyGuard.checkDeleteFloor`, also applied to move sources
@@ -480,7 +519,7 @@ From the 2026-11-06 deep review (plan Phases 0, 1, 4 and 7). Each fix has a beha
   reads beside a private read. `@Name` of his own roster agent in his own latest message is his
   consent to that one dispatch (`ToolApprovalDefaults.OWNER_REQUEST_CONSENT`): not a room peer, an
   app-made turn or a sub-agent's report; not the shared library or `@everyone`; not a call that
-  passes its own tool list; cancelled by outside text this turn; the grant scope stays chat-only and
+  passes its own tool list; cancelled by outside text in the chat he has not cleared; the grant scope stays chat-only and
   the dispatch never runs unattended. A child chat's scopes (headless with no approval channel,
   unattended-only, tool scope, step cap, persona) live in memory, so anything that sends into an
   existing child must go through `SubAgentChildGate.resume`, which re-applies them all and refuses
@@ -865,3 +904,33 @@ other people's words, and the app password opens the whole mailbox.
   without the app-only client. The chat HTML export renders Markdown with raw HTML shown as text,
   pictures as their alt text (an exported file loads nothing) and safe links; formulas are KaTeX
   MathML from the engine.
+
+## Screen presses after outside text (2026-12)
+
+What a press would hit is read from the live screen (`SensitiveTargetProbe`) by one function,
+`pressTarget`, for tap, long_press, click_node and swipe: the pressed control's own text and its
+own description, each; with neither, the first labelled non-clickable node inside it (three levels);
+with none, its view id after the "/" (`com.example:id/send_button` reads "send button"). A tap and
+the probe share one tap point (`tapPointPx`), a click_node is judged on the control it really clicks
+(`selectedNode`: node_id, or by/value with match and nth, then the clickable ancestor), and only
+controls under the point count toward the probe's 600-node cap. Send, Pay, Delete, Accept, Allow
+and Call ask with a hold every time, as before.
+
+While outside text from anywhere but his phone's own screen is in the chat and not cleared
+(`SensitiveTargets.cautiousFor`: `ShellRisk.untrustedSourceInChat` with `skipOwnScreen`), a tap,
+long press, click or a swipe that does not move also asks on OK, Confirm, Yes, Continue, Proceed,
+Approve and Authorize (with their Azerbaijani and Russian words; labels of up to four words, so
+"Yes, it's me" counts), and on a control with no text, description, labelled child or id. Those
+cards take a plain Allow, not a hold. "His own screen" means what the screen tools and the quick
+tile read, which includes a Chrome page or a WhatsApp message open on it: a chat that only looked
+at the screen does not get the wider list. Scrolling, moving swipes, back and home, launch_app and
+set_text stay free.
+
+The press is read again at resume, right before the call runs, and inside the tool on the point or
+node it resolved itself (`pressRefusal`, with `ToolCallScope.approvedTarget` and `pressCautious`);
+a different button, or a commitment nobody approved, is refused. A call approved as OK / Confirm
+or an unlabelled control stays judged with the wider list, so "I trust this chat" tapped while its
+card waits does not turn the approved press into a refusal. A press run outside the agent loop (a
+saved workflow, Re-run) carries no approval and is refused when it would land on one. scroll's
+sideways fallback swipe is refused where it would cross a row of the phone, contacts or messages
+app (`row_swipe_refused`).

@@ -124,6 +124,38 @@ class PreferencesStoreTest {
         assertTrue(decoded.cronNotifyOnSuccess)
     }
 
+    /**
+     * A settings document from before the weekly-copy marker and the off-phone record (an older
+     * backup, an older install) decodes with the marker unset, so the weekly copy is switched on
+     * once, and with no off-phone history, so Today waits for the first try before it says anything.
+     */
+    @Test
+    fun `an older settings document decodes with no weekly-copy marker and no off-phone history`() {
+        val newer = Settings(
+            autoSnapshotDefaultApplied = true,
+            safeBackupOffPhoneAt = 1_700_000_000_000L,
+            safeBackupOffPhoneNote = "Sent to WebDAV.",
+            safeBackupOffPhoneSince = 1_690_000_000_000L,
+        )
+        val older = JsonObject(
+            JsonInstant.parseToJsonElement(JsonInstant.encodeToString(newer)).jsonObject.filterKeys {
+                it !in setOf("autoSnapshotDefaultApplied", "safeBackupOffPhoneAt", "safeBackupOffPhoneNote", "safeBackupOffPhoneSince")
+            },
+        )
+
+        val decoded = JsonInstant.decodeFromString<Settings>(older.toString())
+
+        assertFalse(decoded.autoSnapshotDefaultApplied)
+        assertEquals(0L, decoded.safeBackupOffPhoneAt)
+        assertEquals("", decoded.safeBackupOffPhoneNote)
+        assertEquals(0L, decoded.safeBackupOffPhoneSince)
+        // And a newer one carries them through a restore.
+        val restored = JsonInstant.decodeFromString<Settings>(JsonInstant.encodeToString(newer))
+        assertTrue(restored.autoSnapshotDefaultApplied)
+        assertEquals(newer.safeBackupOffPhoneAt, restored.safeBackupOffPhoneAt)
+        assertEquals(newer.safeBackupOffPhoneNote, restored.safeBackupOffPhoneNote)
+    }
+
     @Test
     fun `cron notify off round-trips through settings serialization`() {
         val decoded = JsonInstant.decodeFromString<Settings>(

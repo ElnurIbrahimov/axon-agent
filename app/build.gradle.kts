@@ -248,11 +248,10 @@ android {
         // pattern as redundant; the runtime accepts it. Keep the rules; mute
         // the check.
         disable.add("FullBackupContent")
-        // MissingTranslation: the maintained locales are `values` + `values-zh` (kept
-        // key-for-key by StringParityTest); ja/ko/ru/ar/zh-rTW are upstream-carried and
-        // intentionally partial - Android falls back to the default at runtime, and the
-        // 1,000+ lint entries drown every real finding. The en<->zh invariant that
-        // actually matters is enforced by the test, not by this check.
+        // MissingTranslation: `values` (English) is the one maintained locale. zh/ja/ko/ru/ar/
+        // zh-rTW are carried as they are and intentionally partial - Android falls back to
+        // the default at runtime, and the 1,000+ lint entries drown every real finding. New
+        // text is written in English only (the en<->zh key-for-key rule ended 2026-12-06).
         disable.add("MissingTranslation")
         // LocalContextGetResourceValueCall (x91): flags `context.getString()` on a hoisted
         // `LocalContext.current` inside callbacks. The reset only matters if the locale/

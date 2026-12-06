@@ -2584,6 +2584,10 @@ class ChatService(
     suspend fun repairOrphanedPendingToolsOnBoot()
         = approval.repairOrphanedPendingToolsOnBoot()
 
+    /** His "I trust this chat" (ChatApprovalController.trustOutsideText); true when the mark was saved. */
+    suspend fun trustOutsideText(conversationId: Uuid): Boolean
+        = approval.trustOutsideText(conversationId)
+
     // ---- 处理消息补全 ----
 
     /**

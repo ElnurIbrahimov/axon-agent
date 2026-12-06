@@ -149,4 +149,47 @@ class BootRestoreGateCoverageTest {
             route.contains("RestoreGate {"),
         )
     }
+
+    /**
+     * The database provider used to open Room after 10 seconds whatever the restore was doing, so
+     * a big restore or the pre-update safety copy could lose that session's writes or damage the
+     * chats file. It now waits for the gate itself; AxonApp completes it on every outcome. The
+     * main-thread callers that reach the database are gated, so the open wait cannot freeze them.
+     */
+    @Test
+    fun `the database waits for the gate without a time limit and main-thread callers are gated`() {
+        val di = src("app/src/main/java/me/rerere/rikkahub/di/DataSourceModule.kt")
+        val create = di.indexOf("AppDatabaseFactory.create")
+        val providerBlock = di.substring(di.lastIndexOf("single {", create), create)
+        assertTrue(providerBlock.contains("bootRestoreGate.await()"))
+        assertTrue("no time limit on the wait:\n$providerBlock", !providerBlock.contains("withTimeout"))
+        assertTrue("the old 10-second cap is gone", !di.contains("DB_RESTORE_GATE_WAIT_MS"))
+
+        // The overlay screens that read chats compose inside the gate.
+        for (relative in listOf(
+            "app/src/main/java/me/rerere/rikkahub/ui/activity/AssistActivity.kt",
+            "app/src/main/java/me/rerere/rikkahub/ui/activity/QuickAskActivity.kt",
+        )) {
+            assertTrue(relative, src(relative).contains("RestoreGate {"))
+        }
+
+        // The Stop tile reads the chat service on the main thread: it does nothing before the gate.
+        val tile = src("app/src/main/java/me/rerere/rikkahub/service/StopAgentTileService.kt")
+        val onClick = tile.substringAfter("override fun onClick() {").substringBefore("scope.launch {")
+        assertTrue("onClick returns before the gate:\n$onClick", onClick.contains("if (!bootRestoreGate.isCompleted) return"))
+        val refresh = tile.substringAfter("private fun refreshState() {").substringBefore("workflowEngine.")
+        assertTrue("refreshState returns before the gate:\n$refresh", refresh.contains("if (!bootRestoreGate.isCompleted) return"))
+
+        // The widget draws without its live rows until the gate opens, then draws again.
+        val widget = src("app/src/main/java/me/rerere/rikkahub/widget/QuickAskWidgetProvider.kt")
+        val snapshot = widget.substringAfter("private suspend fun widgetSnapshot(context: Context): WidgetSnapshot? {")
+            .substringBefore("get<ChatService>()")
+        assertTrue("no database read before the gate:\n$snapshot", snapshot.contains("if (!bootRestoreGate.isCompleted) return null"))
+        val update = widget.substringAfter("override fun onUpdate(").substringBefore("Dispatchers.IO")
+        assertTrue("redrawn once the gate opens:\n$update", update.contains("bootRestoreGate.await()") && update.contains("notifyStateChanged("))
+
+        // A long wait says what is happening.
+        val gate = src("app/src/main/java/me/rerere/rikkahub/ui/components/RestoreGate.kt")
+        assertTrue(gate.contains("R.string.restore_gate_getting_ready"))
+    }
 }

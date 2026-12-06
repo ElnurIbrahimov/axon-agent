@@ -429,6 +429,7 @@ class SettingsStore(
         val AUTO_SNAPSHOT_INTERVAL_DAYS = intPreferencesKey("auto_snapshot_interval_days")
         val AUTO_SNAPSHOT_KEEP = intPreferencesKey("auto_snapshot_keep")
         val AUTO_SNAPSHOT_LAST_RUN_AT = longPreferencesKey("auto_snapshot_last_run_at")
+        val AUTO_SNAPSHOT_DEFAULT_APPLIED = booleanPreferencesKey("auto_snapshot_default_applied")
 
         // Daily safe backup to a folder the owner picked (the passphrase is never stored here)
         val SAFE_BACKUP_ENABLED = booleanPreferencesKey("safe_backup_enabled")
@@ -439,6 +440,9 @@ class SettingsStore(
         val SAFE_BACKUP_LAST_CHATS = intPreferencesKey("safe_backup_last_chats")
         val SAFE_BACKUP_LAST_BYTES = longPreferencesKey("safe_backup_last_bytes")
         val SAFE_BACKUP_LAST_GOOD = stringPreferencesKey("safe_backup_last_good")
+        val SAFE_BACKUP_OFF_PHONE_AT = longPreferencesKey("safe_backup_off_phone_at")
+        val SAFE_BACKUP_OFF_PHONE_NOTE = stringPreferencesKey("safe_backup_off_phone_note")
+        val SAFE_BACKUP_OFF_PHONE_SINCE = longPreferencesKey("safe_backup_off_phone_since")
 
         // 统计
         val LAUNCH_COUNT = intPreferencesKey("launch_count")
@@ -585,6 +589,7 @@ class SettingsStore(
                 preferences[AUTO_SNAPSHOT_INTERVAL_DAYS] = settings.autoSnapshotIntervalDays
                 preferences[AUTO_SNAPSHOT_KEEP] = settings.autoSnapshotKeep
                 preferences[AUTO_SNAPSHOT_LAST_RUN_AT] = settings.autoSnapshotLastRunAt
+                preferences[AUTO_SNAPSHOT_DEFAULT_APPLIED] = settings.autoSnapshotDefaultApplied
                 preferences[SAFE_BACKUP_ENABLED] = settings.safeBackupEnabled
                 preferences[SAFE_BACKUP_TREE_URI] = settings.safeBackupTreeUri
                 preferences[SAFE_BACKUP_KEEP] = settings.safeBackupKeep
@@ -593,6 +598,9 @@ class SettingsStore(
                 preferences[SAFE_BACKUP_LAST_CHATS] = settings.safeBackupLastChats
                 preferences[SAFE_BACKUP_LAST_BYTES] = settings.safeBackupLastBytes
                 preferences[SAFE_BACKUP_LAST_GOOD] = settings.safeBackupLastGoodName
+                preferences[SAFE_BACKUP_OFF_PHONE_AT] = settings.safeBackupOffPhoneAt
+                preferences[SAFE_BACKUP_OFF_PHONE_NOTE] = settings.safeBackupOffPhoneNote
+                preferences[SAFE_BACKUP_OFF_PHONE_SINCE] = settings.safeBackupOffPhoneSince
                 preferences[LAUNCH_COUNT] = settings.launchCount
                 preferences[SPONSOR_ALERT_DISMISSED_AT] = settings.sponsorAlertDismissedAt
             }
@@ -838,6 +846,7 @@ class SettingsStore(
                 autoSnapshotIntervalDays = preferences[AUTO_SNAPSHOT_INTERVAL_DAYS] ?: 7,
                 autoSnapshotKeep = preferences[AUTO_SNAPSHOT_KEEP] ?: 3,
                 autoSnapshotLastRunAt = preferences[AUTO_SNAPSHOT_LAST_RUN_AT] ?: 0L,
+                autoSnapshotDefaultApplied = preferences[AUTO_SNAPSHOT_DEFAULT_APPLIED] == true,
                 safeBackupEnabled = preferences[SAFE_BACKUP_ENABLED] == true,
                 safeBackupTreeUri = preferences[SAFE_BACKUP_TREE_URI].orEmpty(),
                 safeBackupKeep = preferences[SAFE_BACKUP_KEEP] ?: 3,
@@ -846,6 +855,9 @@ class SettingsStore(
                 safeBackupLastChats = preferences[SAFE_BACKUP_LAST_CHATS] ?: 0,
                 safeBackupLastBytes = preferences[SAFE_BACKUP_LAST_BYTES] ?: 0L,
                 safeBackupLastGoodName = preferences[SAFE_BACKUP_LAST_GOOD] ?: "",
+                safeBackupOffPhoneAt = preferences[SAFE_BACKUP_OFF_PHONE_AT] ?: 0L,
+                safeBackupOffPhoneNote = preferences[SAFE_BACKUP_OFF_PHONE_NOTE].orEmpty(),
+                safeBackupOffPhoneSince = preferences[SAFE_BACKUP_OFF_PHONE_SINCE] ?: 0L,
                 sponsorAlertDismissedAt = preferences[SPONSOR_ALERT_DISMISSED_AT] ?: 0,
             )
         }
@@ -1462,6 +1474,8 @@ data class Settings(
     val autoSnapshotIntervalDays: Int = 7,
     val autoSnapshotKeep: Int = 3,
     val autoSnapshotLastRunAt: Long = 0L,
+    /** One-time marker - the weekly copy on this phone was switched on once for this install. */
+    val autoSnapshotDefaultApplied: Boolean = false,
     /**
      * Daily safe backup: a full backup with API keys, encrypted with the owner's passphrase and
      * written to a phone folder they picked, so it survives an uninstall. The tree URI is not a
@@ -1477,6 +1491,12 @@ data class Settings(
     val safeBackupLastBytes: Long = 0L,
     /** The name of the last safe backup that did not shrink sharply; rotation never goes past it while shrunk. */
     val safeBackupLastGoodName: String = "",
+    /** When a safe backup last left the phone (WebDAV, S3 or his Telegram chat took it); 0 when none has. */
+    val safeBackupOffPhoneAt: Long = 0L,
+    /** What the last try to send it off the phone did, shown as-is on the Backup page. */
+    val safeBackupOffPhoneNote: String = "",
+    /** When sending it off the phone was first tried; Today counts from here while none has left. */
+    val safeBackupOffPhoneSince: Long = 0L,
     val sponsorAlertDismissedAt: Int = 0,
 ) {
     companion object {

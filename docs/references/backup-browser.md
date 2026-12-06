@@ -10,7 +10,8 @@ Import/Export -> **Daily safe backup** (off until set up). Pick a folder on the 
 Once a day, while the phone is charging and the battery is not low, the app writes
 `axon_safe_<yyyyMMdd_HHmmss>.zip` there (copies named `rikkahub_safe_` from before the rename
 still rotate and restore): database, files and credentials (provider API keys, Telegram and
-video settings, SSH passwords and keys), the whole archive encrypted with the passphrase
+video settings, SSH passwords and keys, Settings › Keys, the email account and skill secrets),
+the whole archive encrypted with the passphrase
 (`BackupCipher`). The run asks to go foreground; a run the phone stops records "Stopped by the
 phone before it finished; it runs again tonight."
 
@@ -26,7 +27,18 @@ still written, but the older copies are kept.
 - On the same phone an encrypted archive opens with the stored passphrase: Browse and the
   restore preview try the sealed safe-backup passphrase when none is typed, and say so when it
   does not open the file.
-- Codex/Gemini/Grok sign-ins and skill secrets are device-bound and need re-entry.
+- Because the same phone never asks for it, Today asks once a month (while the daily backup is
+  on) to type the passphrase into the same test as "Test my passphrase", as its own item near
+  the top, after "Waiting on you" (`safeBackupPassphraseCheckDue`, 30 days). The time of the last
+  right answer, or of setting a passphrase, is kept beside the sealed one
+  (`safe_backup_pass.enc.checked`, a plain time). A right answer hides it for 30 days; a wrong
+  one says so and opens the Backup page, where a new passphrase can be set; a stored passphrase
+  that cannot be opened right now counts as neither. No notification.
+- Setting a passphrase while the daily backup is on queues one ordinary run at once (not
+  "Back up now", so the shrink guard still applies): copies already in the folder keep the old
+  passphrase, and this way one under the new passphrase exists the same day.
+- Codex/Gemini/Grok sign-ins are device-bound and need signing in again. Skill secrets come
+  back with a backup made with credentials and files (see `backup-secrets-portability.md`).
 - The private day logs (app usage, place visits, known places, coverage) are emptied in every
   archive but the on-phone pre-restore copy; an archive that carries the keys, like the safe
   backup, keeps the places he named, with their name and coordinates only.
@@ -76,6 +88,13 @@ updated-at, search) - and merges only the selected items:
   `videos/`, `tool_outputs/`).
 - **Assistants**: decoded from the archive `settings.json` and appended when their id
   is not present. Nothing existing is touched.
+- **Leaving mid-merge**: a merge that has started finishes even when he leaves the page. The
+  `temp_browse_` copy is deleted when the merge ends, and until then the page says a merge is
+  still finishing. Merges run one at a time, so a page opened during an earlier merge waits for it.
+- **Off-phone copies**: each daily safe backup also goes to WebDAV/S3 when set up
+  (`axon_safe_*.zip`, not listed in the app; download it by hand) and to his own Telegram chat
+  (`axon_core_*.zip`, a smaller copy, when the full file is over 50 MB). These restore through
+  Restore from a file plus the passphrase; that picker also accepts `application/octet-stream`.
 
 New exports carry `manifest.json` with a conversation index so the list appears without
 extracting the database; older archives simply have no manifest and the browser reads

@@ -297,6 +297,8 @@ class BackupManager(
     private val httpKeyStore: me.rerere.rikkahub.data.datastore.secure.HttpKeyStore? = null,
     // Settings › Email: the same, for the one IMAP account and its app password.
     private val emailAccountStore: me.rerere.rikkahub.data.email.EmailAccountStore? = null,
+    // Skill secrets (keys typed on a skill's page): the same, re-sealed per skill on the next launch.
+    private val skillSecretsStore: me.rerere.rikkahub.skills.js.SkillSecretsStore? = null,
 ) {
     private val restoreMutex = Mutex()
 
@@ -309,7 +311,15 @@ class BackupManager(
         keepIncognito: Boolean = false,
         /** Past this many bytes, workspace files are left out (named in the manifest). */
         workspaceCapBytes: Long? = null,
+        /** The files/ folders [includeFiles] carries; the smaller off-phone copy takes only some. */
+        fileFolders: List<String> = ARCHIVED_FILE_FOLDERS,
+        /**
+         * Leaves the rebuildable search caches out of the database copy (keyword index, meaning-search
+         * vectors): only for the copy that leaves the phone, where every megabyte counts.
+         */
+        dropDerivedCaches: Boolean = false,
     ): File = withContext(Dispatchers.IO) {
+        require(ARCHIVED_FILE_FOLDERS.containsAll(fileFolders)) { "not a backed-up folder: ${fileFolders - ARCHIVED_FILE_FOLDERS.toSet()}" }
         val timestamp = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd_HHmmss"))
         val archive = File.createTempFile("backup_${timestamp}_", ".zip", context.cacheDir)
         val staging = Files.createTempDirectory(context.cacheDir.toPath(), "backup-").toFile()
@@ -381,6 +391,14 @@ class BackupManager(
                             json.encodeToString(PortableCredentials.EmailAccountSecret.serializer(), account).toByteArray(Charsets.UTF_8),
                         )
                     }
+                    skillSecretsStore?.let(PortableCredentials::skillSecretsSnapshot)
+                        ?.takeIf { it.secrets.isNotEmpty() }
+                        ?.let { secrets ->
+                            putEntry(
+                                PortableCredentials.SKILL_SECRETS_ENTRY,
+                                json.encodeToString(PortableCredentials.SkillSecretsSnapshot.serializer(), secrets).toByteArray(Charsets.UTF_8),
+                            )
+                        }
                 }
                 // Config stores ride every export; the credential-gated stores only with
                 // the credentials toggle, matching the secrets.json rule.
@@ -406,6 +424,8 @@ class BackupManager(
                     // nonexistent `message_embeddings` DELETE) silently shipped incognito
                     // content. No archive is better than a leaking archive.
                     if (!keepIncognito) DatabaseBackup.stripEphemeral(context, snapshot)
+                    // A restore rebuilds the keyword index and re-embeds recent messages on its own.
+                    if (dropDerivedCaches) DatabaseBackup.stripDerivedCaches(context, snapshot)
                     // Both scrubs zero what they delete; the VACUUM drops the freed pages too, so
                     // no deleted text rides the archive as bytes.
                     if (!keepIncognito) DatabaseBackup.vacuumSnapshot(context, snapshot)
@@ -418,7 +438,7 @@ class BackupManager(
                 }
                 if (includeFiles) {
                     val incognitoFiles = if (keepIncognito) emptySet() else incognitoFilePaths()
-                    for (folder in ARCHIVED_FILE_FOLDERS) {
+                    for (folder in fileFolders) {
                         val directory = File(context.filesDir, folder)
                         // SKILLS uses a link-safe walk: the old
                         // walkTopDown() descended through symlinked directories, so a loop
@@ -509,6 +529,7 @@ class BackupManager(
     suspend fun applyPortableCredentials(): Int = withContext(Dispatchers.IO) {
         PortableCredentials.applyPending(
             context, telegramPreferences, videoGenPreferences, json, database.sshHostDao(), httpKeyStore, emailAccountStore,
+            skillSecretsStore,
         )
     }
 
@@ -1181,7 +1202,7 @@ internal fun isCredentialStoreEntry(relative: String): Boolean =
 internal fun isPortableCredentialEntry(name: String): Boolean =
     name == PortableCredentials.TELEGRAM_ENTRY || name == PortableCredentials.VIDEO_ENTRY ||
         name == PortableCredentials.SSH_ENTRY || name == PortableCredentials.HTTP_KEYS_ENTRY ||
-        name == PortableCredentials.EMAIL_ENTRY
+        name == PortableCredentials.EMAIL_ENTRY || name == PortableCredentials.SKILL_SECRETS_ENTRY
 
 /** Wire-up round - the workspace area archived by the workspace toggle (see FileFolders.WORKSPACES). */
 internal const val BACKUP_WORKSPACE_FILES_AREA = "files"

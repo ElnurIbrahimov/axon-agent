@@ -39,6 +39,9 @@ import java.io.File
 
 private const val TAG = "BackupVM"
 
+/** The safe-backup run queued after the passphrase changes (see BackupVM.setSafeBackupPassphrase). */
+private const val SAFE_BACKUP_NEW_PASSPHRASE_WORK = "safe_backup_new_passphrase"
+
 /**
  * Security round - the local-export checklist starts from every item EXCEPT credentials.
  * A plaintext secrets.json appears in the exported zip only when the user explicitly
@@ -104,11 +107,16 @@ class BackupVM(
         }
     }
 
-    /** Seals the passphrase on this phone; false when the keystore refused. */
+    /**
+     * Seals the passphrase on this phone; false when the keystore refused. With the daily backup
+     * on, one ordinary run is queued at once: copies already in the folder keep the passphrase they
+     * were made with, so until a copy under the new one exists, only the old one opens his backups.
+     */
     suspend fun setSafeBackupPassphrase(passphrase: CharArray): Boolean = withContext(Dispatchers.IO) {
         try {
             safeBackupPassphrase.write(passphrase)
             safeBackupPassphraseSet.value = true
+            if (settings.value.safeBackupEnabled) queueSafeBackupUnderNewPassphrase()
             true
         } catch (e: Exception) {
             Log.e(TAG, "could not store the safe backup passphrase", e)
@@ -126,6 +134,22 @@ class BackupVM(
     }
 
     fun safeBackupNow() = SafeBackupWorker.enqueueNow(context)
+
+    /**
+     * One ordinary daily-backup run, now and without the charger: not "Back up now", so the
+     * shrink guard still keeps the older copies if this one comes out much smaller. Queued after
+     * a run already going, which may have read the old passphrase.
+     */
+    private fun queueSafeBackupUnderNewPassphrase() {
+        val request = androidx.work.OneTimeWorkRequestBuilder<SafeBackupWorker>()
+            .setInputData(androidx.work.workDataOf(SafeBackupWorker.KEY_FORCE to true))
+            .build()
+        androidx.work.WorkManager.getInstance(context).enqueueUniqueWork(
+            SAFE_BACKUP_NEW_PASSPHRASE_WORK,
+            androidx.work.ExistingWorkPolicy.APPEND_OR_REPLACE,
+            request,
+        )
+    }
 
     fun updateSettings(settings: Settings) {
         viewModelScope.launch {

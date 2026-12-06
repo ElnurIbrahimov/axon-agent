@@ -167,7 +167,7 @@ private fun ApprovalItem(item: WaitingOnOwner, onOpen: (Uuid) -> Unit) {
             allowAlways = false,
             allowChat = false,
             enabled = !inFlight,
-            holdToAllow = sensitive != null || review?.flags?.isNotEmpty() == true ||
+            holdToAllow = (sensitive != null && !sensitive.kind.cautious) || review?.flags?.isNotEmpty() == true ||
                 TermuxIntentCheck.results[tool.toolCallId]?.match == TermuxIntentCheck.Match.NO,
             onAllow = { answer(true) },
             onAllowChat = {},

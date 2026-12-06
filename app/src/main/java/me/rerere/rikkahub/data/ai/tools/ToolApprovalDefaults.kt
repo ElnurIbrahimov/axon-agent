@@ -927,8 +927,8 @@ object ToolApprovalDefaults {
     /**
      * The only calls the owner's own latest message consents to, so they run without a second
      * card, and why each is safe. The consent covers that one call only: the hardline floor, the
-     * unattended refusal and the grant scope (chat at most) are unchanged, outside text this turn
-     * cancels it, and it never applies to a message he did not type.
+     * unattended refusal and the grant scope (chat at most) are unchanged, outside text in the chat
+     * he has not cleared cancels it, and it never applies to a message he did not type.
      */
     val OWNER_REQUEST_CONSENT: Map<String, String> = mapOf(
         "memory_tool" to "\"Remember X\" in his own message: create only; edit and delete still ask",
@@ -937,13 +937,14 @@ object ToolApprovalDefaults {
     )
 
     /**
-     * Tools whose grants pause once outside text (a page, an SMS, a sub-agent's report) reached
-     * the turn: sending, spending, fetching a URL (which can carry data out), MCP calls, and every
+     * Tools whose grants pause while outside text (a page, an SMS, a sub-agent's report) that
+     * reached the chat is not cleared by his "I trust this chat" ([ShellRisk.untrustedSourceInChat]):
+     * sending, spending, fetching a URL (which can carry data out), MCP calls, and every
      * call that acts outward or lasts ([OutwardActions]: a sub-agent dispatch, a job, a workflow,
      * a memory write, a delete with no undo, a link the turn did not show), and a recording, a
      * dictation or a photo ([OutwardActions.CAPTURE], a shell's [ShellRisk.Flag.CAPTURE]). The
      * text may have been written to steer exactly this call; a grant given before it came in must
-     * not cover it. [seen] is what the turn showed ([ShellRisk.seenThisTurn]). Shell tools have
+     * not cover it. [seen] is what vouches for a link ([ShellRisk.linksSeenInChat]). Shell tools have
      * their own review (ShellRisk) with the same effect.
      */
     internal fun asksAfterOutsideText(
@@ -1027,7 +1028,7 @@ object ToolApprovalDefaults {
 
     /**
      * C1: the host the card for [tool] offers "Allow <host> for this task" for, or null: a call
-     * whose one flag is the network one, proposed with no outside text in the turn, reading one
+     * whose one flag is the network one, proposed with no uncleared outside text in the chat, reading one
      * host ([ShellRisk.hostGrantTarget]).
      */
     internal fun hostGrantOffered(tool: me.rerere.ai.ui.UIMessagePart.Tool): String? {

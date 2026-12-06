@@ -319,7 +319,7 @@ the Keystore-backed store, and no update is installed silently.
 
 ## Languages
 
-The interface ships in **English, 简体中文, 繁體中文, 日本語, 한국어, Русский, and العربية**. The app follows your system language and falls back to English. RTL languages (Arabic, Persian, Urdu) render correctly in chat — code blocks stay LTR. Arabic covers the bulk of the interface; English is the default locale and 简体中文 is maintained key-for-key with it (enforced by `StringParityTest`), while the other locales fall back to English for keys they do not carry yet.
+The interface ships in **English, 简体中文, 繁體中文, 日本語, 한국어, Русский, and العربية**. The app follows your system language and falls back to English. RTL languages (Arabic, Persian, Urdu) render correctly in chat — code blocks stay LTR. Arabic covers the bulk of the interface; English is the default locale; every other locale falls back to English for keys it does not carry yet (new text is written in English first).
 
 Screen readers are supported throughout: icon-only buttons, attachment chips, and the media and speech controls carry spoken labels, so the app is navigable with TalkBack.
 

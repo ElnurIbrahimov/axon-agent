@@ -1877,6 +1877,10 @@ class GenerationLoop(
         // For a stop left out of [wrapUpStopReasons]: true when the summary is still wanted (the
         // reflection gave no guidance). Asked once, only when the reply has no closing words.
         decideWrapUp: (suspend (stopReason: String, messages: List<UIMessage>) -> Boolean)? = null,
+        // What a screen call would press, read from the live screen (probeSensitiveTarget), judged with
+        // the wider list when [cautious]: the proposal, resume and run-time checks all read it here.
+        probeTarget: (toolName: String, input: JsonElement, cautious: Boolean) -> me.rerere.rikkahub.data.ai.tools.SensitiveTargets.Target? =
+            { name, input, cautious -> me.rerere.rikkahub.data.ai.tools.local.probeSensitiveTarget(name, input, cautious) },
     ): Flow<GenerationChunk> = flow {
         val provider = model.findProvider(settings.providers) ?: error("Provider not found")
         val providerImpl = providerManager.getProviderByType(provider)
@@ -2458,6 +2462,10 @@ class GenerationLoop(
                 var hasPendingApproval = false
                 val updatedTools = ArrayList<UIMessagePart.Tool>(toolCalls.size)
                 val approvalPoints = ArrayList<Pair<String, me.rerere.rikkahub.data.ai.tools.ApprovalPoint>>()
+                // Whether a press proposed in this step is judged with the wider list (OK, Confirm, ...):
+                // outside text from anywhere but his own screen is in the chat and not cleared.
+                val pressCautious = toolCalls.any { it.toolName in me.rerere.rikkahub.data.ai.tools.local.PROBED_TOOLS } &&
+                    me.rerere.rikkahub.data.ai.tools.SensitiveTargets.cautiousFor(null, messages)
                 for (proposed in toolCalls) {
                     // Almost-JSON arguments (trailing commas, single quotes) are repaired HERE,
                     // before any check, and the repaired text is what is stored and run: the
@@ -2502,9 +2510,10 @@ class GenerationLoop(
                         review?.flags?.contains(me.rerere.rikkahub.data.ai.tools.ShellRisk.Flag.STARTUP_FILE) == true
                     // F8 - a tap on Send, Pay, Delete, Accept or Allow commits something the owner
                     // cannot take back: it asks every time, past YOLO and past a chat grant, and the
-                    // card names the button. Read from the live screen, so only proposals look.
+                    // card names the button. Read from the live screen, so only proposals look. While
+                    // the chat is cautious, OK / Confirm / ... and a control with no label ask too.
                     val sensitive = if (tool.approvalState is ToolApprovalState.Auto) {
-                        me.rerere.rikkahub.data.ai.tools.local.probeSensitiveTarget(tool.toolName, tool.inputAsJson())
+                        probeTarget(tool.toolName, tool.inputAsJson(), pressCautious)
                     } else {
                         null
                     }
@@ -2530,11 +2539,13 @@ class GenerationLoop(
                             // text came in, asks even where the workspace runs commands unasked.
                             (tool.toolName in me.rerere.rikkahub.data.ai.tools.ShellRisk.WORKSPACE_SHELLS && review?.suspendsGrant == true),
                         isAutoApproved = {
-                            // Outside text this turn pauses send / spend / fetch / outward-or-lasting
-                            // grants for the rest of it; a link the turn already showed does not.
-                            val untrusted = me.rerere.rikkahub.data.ai.tools.ShellRisk.untrustedSourceThisTurn(messages)
+                            // Outside text anywhere in this chat, until he taps "I trust this chat",
+                            // pauses send / spend / fetch / outward-or-lasting grants; a link the turn
+                            // already showed does not (any link, when this turn read neither outside
+                            // text nor his personal data: ShellRisk.linksSeenInChat).
+                            val untrusted = me.rerere.rikkahub.data.ai.tools.ShellRisk.untrustedSourceInChat(messages)
                             val seen = if (untrusted != null) {
-                                me.rerere.rikkahub.data.ai.tools.ShellRisk.seenThisTurn(messages)
+                                me.rerere.rikkahub.data.ai.tools.ShellRisk.linksSeenInChat(messages)
                             } else {
                                 me.rerere.rikkahub.data.ai.tools.OutwardActions.Seen()
                             }
@@ -2785,8 +2796,14 @@ class GenerationLoop(
                         // F8 - the owner approved pressing a named button in a named app. The
                         // screen may have moved on while the card waited: the target is read again
                         // and must still be the same button in the same app, or the call is refused.
+                        // An approved OK / Confirm stays judged with the wider list (cautiousFor), so
+                        // his "I trust this chat" while the card waited does not refuse it.
                         me.rerere.rikkahub.data.ai.tools.SensitiveTargets.of(tool)?.let { approved ->
-                            val now = me.rerere.rikkahub.data.ai.tools.local.probeSensitiveTarget(tool.toolName, tool.inputAsJson())
+                            val now = probeTarget(
+                                tool.toolName,
+                                tool.inputAsJson(),
+                                me.rerere.rikkahub.data.ai.tools.SensitiveTargets.cautiousFor(approved, messages),
+                            )
                             if (now == null || now.label != approved.label || now.packageName != approved.packageName) {
                                 Log.w(TAG, "generateText: ${tool.toolName} target changed while waiting for approval")
                                 executedById[tool.toolCallId] = tool.copy(
@@ -3071,10 +3088,14 @@ class GenerationLoop(
                         return@forEach
                     }
                     // F8 - what this call presses is read again right before it runs: an earlier call
-                    // in this step (typing, a tap) may have turned the spot into Send.
+                    // in this step (typing, a tap, a page read) may have turned the spot into Send, or
+                    // made the chat cautious. The screen tool checks once more inside its own action
+                    // (ToolCallScope carries the approved target and this flag there).
                     val approvedTarget = me.rerere.rikkahub.data.ai.tools.SensitiveTargets.of(exec.tool)
-                    if (approvedTarget != null || exec.tool.toolName in me.rerere.rikkahub.data.ai.tools.local.PROBED_TOOLS) {
-                        val targetNow = me.rerere.rikkahub.data.ai.tools.local.probeSensitiveTarget(exec.tool.toolName, exec.args)
+                    val probed = approvedTarget != null || exec.tool.toolName in me.rerere.rikkahub.data.ai.tools.local.PROBED_TOOLS
+                    val pressCautious = probed && me.rerere.rikkahub.data.ai.tools.SensitiveTargets.cautiousFor(approvedTarget, messages)
+                    if (probed) {
+                        val targetNow = probeTarget(exec.tool.toolName, exec.args, pressCautious)
                         val refusal = sensitiveRecheckRefusal(approvedTarget, targetNow)
                         if (refusal != null) {
                             Log.w(TAG, "generateText: ${exec.tool.toolName} target changed before it ran")
@@ -3105,6 +3126,8 @@ class GenerationLoop(
                             batchMode = "sequential",
                             phoneHolder = phoneHolderFor(conversationId, room, assistant),
                             hostGrant = hostGrantOf(exec.tool),
+                            approvedTarget = approvedTarget,
+                            pressCautious = pressCautious,
                         )
                     }.onFailure { failure ->
                         if (failure is CancellationException) throw failure
@@ -4021,6 +4044,10 @@ class GenerationLoop(
         phoneHolder: me.rerere.rikkahub.data.ai.tools.DeviceLock.Holder? = null,
         /** Fix round 2: the host when his host grant covered this call (ToolCallScope.hostGrant). */
         hostGrant: String? = null,
+        /** The press the owner approved on this call's card (ToolCallScope.approvedTarget). */
+        approvedTarget: me.rerere.rikkahub.data.ai.tools.SensitiveTargets.Target? = null,
+        /** Whether this call's press is judged with the wider list (ToolCallScope.pressCautious). */
+        pressCautious: Boolean = false,
     ): List<UIMessagePart> {
         if (Logging.isDebugLoggingEnabled()) {
             Log.i(TAG, "generateText: executing tool ${toolDef.name} with args: ${redactSecrets(args)}")
@@ -4045,7 +4072,9 @@ class GenerationLoop(
         // The call id travels with the tool's coroutine, so a tool can tie live state to its card,
         // and so does the envelope's end, so a tool waiting on others can answer before it.
         val envelopeEndsAtElapsedMs = envelopeMs.takeIf { it > 0L }?.let { android.os.SystemClock.elapsedRealtime() + it }
-        val result = kotlinx.coroutines.withContext(me.rerere.rikkahub.data.ai.tools.ToolCallScope(toolCallId, envelopeEndsAtElapsedMs, hostGrant)) {
+        val result = kotlinx.coroutines.withContext(
+            me.rerere.rikkahub.data.ai.tools.ToolCallScope(toolCallId, envelopeEndsAtElapsedMs, hostGrant, approvedTarget, pressCautious),
+        ) {
         if (envelopeMs <= 0L) {
             outcomeKind = "skipped_budget"
             Log.w(TAG, "generateText: ${toolDef.name} skipped — wall-clock budget already exceeded")

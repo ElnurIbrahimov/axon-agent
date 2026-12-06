@@ -27,12 +27,14 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -44,7 +46,9 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import com.dokar.sonner.ToastType
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import me.rerere.hugeicons.HugeIcons
 import me.rerere.hugeicons.stroke.Alert01
 import me.rerere.hugeicons.stroke.ArrowRight01
@@ -69,6 +73,8 @@ import me.rerere.rikkahub.ui.components.ui.appItemMotion
 import me.rerere.rikkahub.ui.components.ui.humanDay
 import me.rerere.rikkahub.ui.context.LocalNavController
 import me.rerere.rikkahub.ui.context.LocalSettings
+import me.rerere.rikkahub.ui.context.LocalToaster
+import me.rerere.rikkahub.ui.pages.backup.tabs.SafeBackupPassphraseTestDialog
 import me.rerere.rikkahub.ui.pages.commitments.dueLabel
 import me.rerere.rikkahub.ui.pages.runs.agentRunDestination
 import me.rerere.rikkahub.ui.pages.runs.agentRunKindLabel
@@ -92,8 +98,8 @@ private const val NOTED_MS = 1800L
 
 /**
  * Today as a front page: the date and a serif greeting, three status chips (due, running,
- * learned today) instead of empty sections, the memory cards right under them, then what waits,
- * what is due and running, today so far, and the backup only when something is wrong. "Running"
+ * learned today) instead of empty sections, the backup right under them only when something is
+ * wrong, then what waits, the memory cards, what is due and running, and today so far. "Running"
  * and "Today so far" open the hub's other tabs ([onTab]); Due and Calls open their own pages.
  */
 @Composable
@@ -114,8 +120,15 @@ internal fun TodayBody(padding: PaddingValues, onTab: (HubTab) -> Unit, vm: Toda
     val waiting by vm.waiting.collectAsStateWithLifecycle()
     val cards by vm.cards.collectAsStateWithLifecycle()
     val idea by vm.idea.collectAsStateWithLifecycle()
+    val passphraseCheckDue by vm.passphraseCheckDue.collectAsStateWithLifecycle()
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { vm.refresh() }
     val nav = LocalNavController.current
+    val toaster = LocalToaster.current
+    val scope = rememberCoroutineScope()
+    var showPassphraseCheck by remember { mutableStateOf(false) }
+    val passphraseRight = stringResource(R.string.safe_backup_passphrase_test_ok)
+    val passphraseWrong = stringResource(R.string.safe_backup_passphrase_test_wrong)
+    val passphraseUnreadable = stringResource(R.string.safe_backup_check_unreadable)
     val settings = LocalSettings.current
     val assistantId = settings.getCurrentAssistant().id.toString()
     val name = settings.displaySetting.userNickname.ifBlank { stringResource(R.string.user_default_name) }
@@ -169,6 +182,21 @@ internal fun TodayBody(padding: PaddingValues, onTab: (HubTab) -> Unit, vm: Toda
             )
         }
 
+        // A backup that needs a word comes right under the chips: a lost phone with no good
+        // copy loses everything, so it must not sit below the rest of the day.
+        backup?.let { state ->
+            backupIssue(state, System.currentTimeMillis())?.let { issue ->
+                item(key = "backup-warning") {
+                    BackupWarning(
+                        issue = issue,
+                        state = state,
+                        onOpen = { nav.navigate(Screen.Backup) },
+                        modifier = appItemMotion(),
+                    )
+                }
+            }
+        }
+
         // U1 - what waits on the owner comes first, answerable here.
         if (waiting.isNotEmpty()) {
             item(key = "h-waiting") {
@@ -180,6 +208,14 @@ internal fun TodayBody(padding: PaddingValues, onTab: (HubTab) -> Unit, vm: Toda
                     onOpen = { id -> me.rerere.rikkahub.utils.navigateToChatPage(nav, id) },
                     modifier = appItemMotion(),
                 )
+            }
+        }
+
+        // Once a month: does he still know the backup passphrase? A forgotten one shows up here,
+        // while this phone can still make a copy under a new one, not after a reinstall.
+        if (passphraseCheckDue) {
+            item(key = "passphrase-check") {
+                PassphraseCheckRow(onCheck = { showPassphraseCheck = true }, modifier = appItemMotion())
             }
         }
 
@@ -390,16 +426,39 @@ internal fun TodayBody(padding: PaddingValues, onTab: (HubTab) -> Unit, vm: Toda
                 )
             }
         }
+    }
 
-        backup?.let { state ->
-            backupIssue(state)?.let { issue ->
-                item(key = "backup-warning") {
-                    BackupWarning(
-                        issue = issue,
-                        state = state,
-                        onOpen = { nav.navigate(Screen.Backup) },
-                        modifier = appItemMotion(),
-                    )
+    if (showPassphraseCheck) {
+        SafeBackupPassphraseTestDialog(
+            onDismiss = { showPassphraseCheck = false },
+            onCheck = { candidate ->
+                showPassphraseCheck = false
+                scope.launch {
+                    when (vm.checkSafeBackupPassphrase(candidate)) {
+                        true -> toaster.show(passphraseRight, type = ToastType.Success)
+                        // Wrong: the Backup page is where a new passphrase is set.
+                        false -> {
+                            toaster.show(passphraseWrong, type = ToastType.Error)
+                            nav.navigate(Screen.Backup)
+                        }
+                        // The saved passphrase cannot be opened right now: neither right nor wrong.
+                        null -> toaster.show(passphraseUnreadable, type = ToastType.Error)
+                    }
+                }
+            },
+        )
+    }
+}
+
+/** The monthly passphrase check: one line and the same test the Backup page offers. */
+@Composable
+private fun PassphraseCheckRow(onCheck: () -> Unit, modifier: Modifier = Modifier) {
+    AppCard(modifier = modifier.fillMaxWidth(), contentPadding = PaddingValues(start = 16.dp, end = 8.dp, top = 14.dp, bottom = 6.dp)) {
+        Column {
+            Text(stringResource(R.string.safe_backup_check_today), style = MaterialTheme.typography.bodyLarge)
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.End)) {
+                AppSecondaryButton(onClick = onCheck) {
+                    Text(stringResource(R.string.safe_backup_passphrase_test))
                 }
             }
         }
@@ -693,6 +752,18 @@ private fun BackupWarning(issue: BackupIssue, state: TodayBackup, onOpen: () -> 
     val text = when (issue) {
         BackupIssue.SAFE_OFF -> stringResource(R.string.today_backup_safe_off)
         BackupIssue.SAFE_FAILED -> stringResource(R.string.today_backup_safe_error, state.safeBackupError)
+        BackupIssue.SAFE_STALE -> if (state.safeBackupLastMs <= 0L) {
+            stringResource(R.string.safe_backup_never)
+        } else {
+            val days = ((now - state.safeBackupLastMs) / DateUtils.DAY_IN_MILLIS).toInt()
+            pluralStringResource(R.plurals.safe_backup_notification_stale, days, days)
+        }
+        BackupIssue.OFF_PHONE_STALE -> if (state.offPhoneLastMs <= 0L) {
+            stringResource(R.string.offphone_today_never)
+        } else {
+            val days = ((now - state.offPhoneLastMs) / DateUtils.DAY_IN_MILLIS).toInt()
+            pluralStringResource(R.plurals.offphone_today_stale, days, days)
+        }
         BackupIssue.RESTORE_FAILED -> {
             val test = state.restoreTest
             stringResource(

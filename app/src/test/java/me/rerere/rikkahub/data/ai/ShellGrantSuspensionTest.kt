@@ -96,6 +96,26 @@ class ShellGrantSuspensionTest {
     private fun runInput(command: String) =
         kotlinx.serialization.json.buildJsonObject { put("command", kotlinx.serialization.json.JsonPrimitive(command)) }.toString()
 
+    @Test
+    fun `a text message sent from Termux asks despite the grant and says so`() = runBlocking {
+        val calls = mutableListOf<String>()
+        val harness = GenerationLoopHarness(
+            context,
+            listOf(toolCall("c1", "termux_run_command", runInput("termux-sms-send -n +15550100 'on my way'")), text("done")),
+        )
+
+        val result = harness.run(
+            listOf(UIMessage.user("tell Sam I'm on my way")),
+            listOf(recordingTool("termux_run_command", needsApproval = true, calls = calls)),
+            autoApprove = grantForAll,
+        )
+
+        val termux = result.tool("termux_run_command")
+        assertEquals(ToolApprovalState.Pending, termux.approvalState)
+        assertTrue(ShellRisk.Flag.SMS_OR_CALL in ShellRisk.Review.of(termux)!!.flags)
+        assertTrue(calls.isEmpty())
+    }
+
     /** The call that made the grant (he held "Allow api.example.com for this task" on it), already run. */
     private val originCurl = UIMessage(
         role = me.rerere.ai.core.MessageRole.ASSISTANT,

@@ -15,6 +15,12 @@ import java.time.Instant
 
 private const val TAG = "S3Sync"
 
+/** The bucket folder every backup goes to, plain exports and safe backups alike. */
+private const val S3_BACKUP_FOLDER = "rikkahub_backups/"
+
+/** Safe backups in that folder; the listing of plain exports never shows them. */
+private const val SAFE_BACKUP_KEY_PREFIX = S3_BACKUP_FOLDER + SAFE_BACKUP_PREFIX
+
 class S3Sync(
     private val backupManager: BackupManager,
     private val context: Context,
@@ -56,6 +62,45 @@ class S3Sync(
             }
         }
         pruneOldBackups(config)
+    }
+
+    /**
+     * Copies the daily safe backup, already encrypted and checked, to the bucket as [name] as it
+     * is, and rotates the older safe backups there like the phone folder ([copySafeBackupTo];
+     * [rotate] false after a shrunk run). The in-app list shows plain exports only, so these are
+     * downloaded by hand and restored through Import with the passphrase.
+     */
+    suspend fun uploadSafeBackup(config: S3Config, file: File, name: String, keep: Int, rotate: Boolean) {
+        withContext(Dispatchers.IO) {
+            validateSyncEndpoint(config.endpoint)?.let { throw IllegalArgumentException(it) }
+            val client = getS3Client(config)
+            val folder = object : RemoteSafeBackupFolder {
+                override suspend fun sizes(): Map<String, Long> {
+                    val sizes = mutableMapOf<String, Long>()
+                    var token: String? = null
+                    do {
+                        val page = client.listObjects(
+                            prefix = SAFE_BACKUP_KEY_PREFIX,
+                            maxKeys = 1000,
+                            continuationToken = token,
+                        ).getOrThrow()
+                        page.objects.forEach { sizes[it.key.substringAfterLast("/")] = it.size }
+                        token = if (page.isTruncated) page.nextContinuationToken else null
+                    } while (token != null)
+                    return sizes
+                }
+
+                override suspend fun upload(name: String, file: File) {
+                    client.putObject(key = "$S3_BACKUP_FOLDER$name", file = file, contentType = "application/octet-stream").getOrThrow()
+                }
+
+                override suspend fun delete(name: String) {
+                    client.deleteObject("$S3_BACKUP_FOLDER$name").getOrThrow()
+                }
+            }
+            copySafeBackupTo(folder, file, name, keep, rotate)
+            Log.i(TAG, "uploadSafeBackup: uploaded $name (${file.length().fileSizeToString()})")
+        }
     }
 
     /**

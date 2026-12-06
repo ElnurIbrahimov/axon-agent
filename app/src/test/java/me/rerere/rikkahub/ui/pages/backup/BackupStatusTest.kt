@@ -2,10 +2,13 @@ package me.rerere.rikkahub.ui.pages.backup
 
 import me.rerere.rikkahub.ui.pages.backup.tabs.BackupFreshness
 import me.rerere.rikkahub.ui.pages.backup.tabs.PhoneCopyKind
+import me.rerere.rikkahub.ui.pages.backup.tabs.backupCardGood
 import me.rerere.rikkahub.ui.pages.backup.tabs.backupFreshness
 import me.rerere.rikkahub.ui.pages.backup.tabs.phoneCopyKindOf
 import me.rerere.rikkahub.ui.pages.backup.tabs.restoreConfirmName
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.time.LocalDateTime
 import java.time.ZoneId
@@ -24,6 +27,23 @@ class BackupStatusTest {
         assertEquals(BackupFreshness.RECENT, backupFreshness(at("2026-11-20T23:59:00"), now, zone))
         assertEquals(BackupFreshness.RECENT, backupFreshness(at("2026-11-15T22:41:00"), now, zone))
         assertEquals(BackupFreshness.STALE, backupFreshness(at("2026-11-14T22:39:00"), now, zone))
+    }
+
+    @Test
+    fun `the card shows backed up only for a daily backup that is on, working and fresh`() {
+        val now = at("2026-11-21T22:40:00")
+        val hour = 60L * 60 * 1000
+        assertTrue(backupCardGood(dailyOn = true, dailyError = "", dailyLastSuccessMs = now - hour, nowMs = now))
+        assertFalse("daily off", backupCardGood(dailyOn = false, dailyError = "", dailyLastSuccessMs = now - hour, nowMs = now))
+        assertFalse("last run failed", backupCardGood(dailyOn = true, dailyError = "Lost access to the backup folder.", dailyLastSuccessMs = now - hour, nowMs = now))
+        assertFalse("never ran", backupCardGood(dailyOn = true, dailyError = "", dailyLastSuccessMs = 0L, nowMs = now))
+        // Today's three-day clock, not the seven-day line of the title.
+        assertFalse("three days without a success", backupCardGood(dailyOn = true, dailyError = "", dailyLastSuccessMs = now - 72 * hour, nowMs = now))
+        assertTrue(backupCardGood(dailyOn = true, dailyError = "", dailyLastSuccessMs = now - 71 * hour, nowMs = now))
+        // A manual export this morning does not make a stale daily backup look fine: only the
+        // daily one's time goes in, whatever the title says about the newest copy of any kind.
+        assertEquals(BackupFreshness.TODAY, backupFreshness(at("2026-11-21T09:00:00"), now, zone))
+        assertFalse(backupCardGood(dailyOn = true, dailyError = "", dailyLastSuccessMs = at("2026-11-10T03:00:00"), nowMs = now))
     }
 
     @Test

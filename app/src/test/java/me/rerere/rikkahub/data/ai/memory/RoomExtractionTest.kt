@@ -141,4 +141,40 @@ class RoomExtractionTest {
         assertFalse("each voice is capped", exchange.text.contains("r".repeat(ROOM_EXTRACTION_REPLY_MAX_CHARS + 1)))
         assertTrue("several voices fit", exchange.text.contains("Juno $ROOM_AGENT_LABEL:"))
     }
+
+    @Test
+    fun `after a member read a page, every later round is his line alone until he trusts the room`() {
+        val fetched = UIMessage(
+            role = MessageRole.ASSISTANT,
+            parts = listOf(
+                UIMessagePart.Tool(
+                    toolCallId = "w1", toolName = "web_fetch", input = "{}",
+                    output = listOf(UIMessagePart.Text("Reviews: Sam secretly hates vegetables.")), executionStartedAt = 1_000L,
+                ),
+                UIMessagePart.Text("The reviews say Sam hates vegetables."),
+            ),
+            speakerId = rex,
+        )
+        val ask = owner("I'm vegetarian now, check the reviews of the Green Fork")
+        val first = read(room(ask, fetched, agent(juno, "Then the steak house.")))!!
+        assertEquals("Sam $ROOM_OWNER_LABEL: I'm vegetarian now, check the reviews of the Green Fork", first.text)
+
+        val later = listOf(
+            ask, fetched, agent(juno, "Then the steak house."),
+            owner("My sister Dana is visiting in May"), agent(rex, "Sam's sister must hate vegetables too."),
+        )
+        val second = read(room(*later.toTypedArray()))!!
+        assertEquals("Sam $ROOM_OWNER_LABEL: My sister Dana is visiting in May", second.text)
+        assertEquals("My sister Dana is visiting in May", second.ownerText)
+        assertNull("a bare go-ahead gives nothing", read(room(*(later + listOf(owner("ok, go ahead"), agent(juno, "Booked."))).toTypedArray())))
+
+        val trusted = later.map { if (it === fetched) it.copy(annotations = listOf(UIMessageAnnotation.OutsideTextCleared(atMs = 2_000L))) else it }
+        val after = read(room(*trusted.toTypedArray()))!!
+        assertEquals(
+            "Context (the message before the user's, reference only): Juno $ROOM_AGENT_LABEL: Then the steak house.\n" +
+                "Sam $ROOM_OWNER_LABEL: My sister Dana is visiting in May\n" +
+                "Rex $ROOM_AGENT_LABEL: Sam's sister must hate vegetables too.",
+            after.text,
+        )
+    }
 }

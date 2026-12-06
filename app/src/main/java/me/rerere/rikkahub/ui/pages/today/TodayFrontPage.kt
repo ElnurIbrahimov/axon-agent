@@ -11,6 +11,8 @@ import me.rerere.rikkahub.data.ai.memory.saydo.SayDoChoice
 import me.rerere.rikkahub.data.ai.memory.saydo.SayDoQuestion
 import me.rerere.rikkahub.data.db.entity.CommitmentEntity
 import me.rerere.rikkahub.data.sync.RestoreTest
+import me.rerere.rikkahub.data.sync.safeBackupHealthy
+import me.rerere.rikkahub.data.sync.safeBackupOffPhoneStale
 import me.rerere.rikkahub.data.timeline.TimelineEvent
 import me.rerere.rikkahub.data.timeline.TimelineKind
 import me.rerere.rikkahub.ui.components.ui.DeckSwipe
@@ -85,15 +87,22 @@ internal fun sayDoChoiceFor(swipe: DeckSwipe): SayDoChoice? = when (swipe) {
     DeckSwipe.Up -> null
 }
 
-/** What is wrong with the backups, worst first; null when they are fine and Today says nothing. */
-internal enum class BackupIssue { SAFE_OFF, SAFE_FAILED, RESTORE_FAILED }
+/**
+ * What is wrong with the backups, worst first; null when they are fine and Today says nothing.
+ * SAFE_STALE: on and not failing, but no success for three days (or none yet). OFF_PHONE_STALE:
+ * the phone copy is fine, but no copy has left the phone for three days.
+ */
+internal enum class BackupIssue { SAFE_OFF, SAFE_FAILED, SAFE_STALE, RESTORE_FAILED, OFF_PHONE_STALE }
 
-internal fun backupIssue(state: TodayBackup): BackupIssue? {
+/** The same "backed up" rule as the Backup page's status card ([safeBackupHealthy]). */
+internal fun backupIssue(state: TodayBackup, nowMs: Long): BackupIssue? {
     val test = state.restoreTest
     return when {
         !state.safeBackupOn -> BackupIssue.SAFE_OFF
         state.safeBackupError.isNotBlank() -> BackupIssue.SAFE_FAILED
+        !safeBackupHealthy(state.safeBackupOn, state.safeBackupError, state.safeBackupLastMs, nowMs) -> BackupIssue.SAFE_STALE
         test != null && !test.ok && test.detail != RestoreTest.SKIPPED_NO_ROOM -> BackupIssue.RESTORE_FAILED
+        safeBackupOffPhoneStale(state.safeBackupOn, state.offPhoneLastMs, state.offPhoneSinceMs, nowMs) -> BackupIssue.OFF_PHONE_STALE
         else -> null
     }
 }

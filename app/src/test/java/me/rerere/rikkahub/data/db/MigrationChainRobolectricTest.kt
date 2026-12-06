@@ -10,6 +10,11 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlin.uuid.Uuid
+import me.rerere.ai.core.MessageRole
+import me.rerere.ai.ui.UIMessage
+import me.rerere.ai.ui.UIMessagePart
+import me.rerere.rikkahub.utils.JsonInstant
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -125,6 +130,46 @@ class MigrationChainRobolectricTest {
                 assertEquals(3, job.runsSoFar)
                 assertEquals(true, job.enabled)
                 assertNull("no daily cap unless the user sets one", job.maxRunsPerDay)
+            }
+        }
+    }
+
+    @Test
+    fun `a v1 chat is still readable after all 64 hops`() {
+        // The seed is written in today's message format (the app's own encoder, real UUID ids),
+        // not in the shape an early build wrote. So this case proves the 64 hops carry a chat to
+        // the current schema in a form the app can still read; it does not prove that every old
+        // JSON shape survives the 6 -> 7 rewrite.
+        val messages = JsonInstant.encodeToString(listOf(V1_QUESTION, V1_ANSWER))
+        createDatabase(1) {
+            insert(
+                "ConversationEntity",
+                "id" to V1_CONVERSATION,
+                "title" to "Seeds for Dana's garden",
+                "messages" to messages,
+                "create_at" to 1_700_000_000_000L,
+                "update_at" to 1_700_000_360_000L,
+            )
+        }
+
+        openWithRoom().use { db ->
+            val sql = db.openHelper.writableDatabase
+            assertEquals("migrated to the current version", LATEST_SCHEMA_VERSION, sql.version)
+            runBlocking {
+                val conversation = db.conversationDao().getConversationById(V1_CONVERSATION)!!
+                assertEquals("Seeds for Dana's garden", conversation.title)
+                assertEquals(1_700_000_000_000L, conversation.createAt)
+                assertEquals(1_700_000_360_000L, conversation.updateAt)
+
+                // Hop 11 -> 12 moved each message into its own message_node row.
+                val nodes = db.messageNodeDao().getNodesOfConversation(V1_CONVERSATION)
+                assertEquals(listOf(0, 1), nodes.map { it.nodeIndex })
+                val read = nodes.map { JsonInstant.decodeFromString<List<UIMessage>>(it.messages) }
+                assertEquals(listOf(listOf(V1_QUESTION.id), listOf(V1_ANSWER.id)), read.map { node -> node.map { it.id } })
+                assertEquals(
+                    listOf(listOf(V1_QUESTION.toText()), listOf(V1_ANSWER.toText())),
+                    read.map { node -> node.map { it.toText() } },
+                )
             }
         }
     }
@@ -356,5 +401,16 @@ class MigrationChainRobolectricTest {
         const val QUESTION = """[{"id":"u1","role":"user","parts":[{"type":"text","text":"Where should I stay?"}]}]"""
         const val ANSWERS = """[{"id":"a1","role":"assistant","parts":[{"type":"text","text":"Old town."}]},""" +
             """{"id":"a2","role":"assistant","parts":[{"type":"text","text":"Near the boulevard."}]}]"""
+        const val V1_CONVERSATION = "3e9b7a14-6c2d-4f80-b1a5-0d4c8e2f7b36"
+        val V1_QUESTION = UIMessage(
+            id = Uuid.parse("5a1f0c3e-8d27-4b64-9e10-7c3b2a9d4e51"),
+            role = MessageRole.USER,
+            parts = listOf(UIMessagePart.Text("Sam, which seeds should Dana sow first?")),
+        )
+        val V1_ANSWER = UIMessage(
+            id = Uuid.parse("c8d24e7b-1f9a-4c35-a6e2-5b0d3f81c97a"),
+            role = MessageRole.ASSISTANT,
+            parts = listOf(UIMessagePart.Text("Peas first, then Leonie's beans a week later.")),
+        )
     }
 }

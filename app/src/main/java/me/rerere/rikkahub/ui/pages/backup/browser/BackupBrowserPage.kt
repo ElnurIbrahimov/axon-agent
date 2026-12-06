@@ -60,6 +60,7 @@ fun BackupBrowserPage(
     val selectedConversations by vm.selectedConversations.collectAsStateWithLifecycle()
     val selectedAssistants by vm.selectedAssistants.collectAsStateWithLifecycle()
     val importing by vm.importing.collectAsStateWithLifecycle()
+    val mergeFinishing by vm.mergeFinishing.collectAsStateWithLifecycle()
     val result by vm.result.collectAsStateWithLifecycle()
 
     AppPage(title = stringResource(R.string.backup_browse_title)) { padding ->
@@ -88,6 +89,7 @@ fun BackupBrowserPage(
                 selectedConversations = selectedConversations,
                 selectedAssistants = selectedAssistants,
                 importing = importing,
+                mergeFinishing = importing || mergeFinishing,
                 onToggleConversation = vm::toggleConversation,
                 onToggleAssistant = vm::toggleAssistant,
                 onSelectAll = vm::selectAllConversations,
@@ -111,6 +113,8 @@ private fun BrowserContent(
     selectedConversations: Set<String>,
     selectedAssistants: Set<String>,
     importing: Boolean,
+    /** A merge, this page's or one a page closed mid-merge left running, has not ended yet. */
+    mergeFinishing: Boolean,
     onToggleConversation: (String) -> Unit,
     onToggleAssistant: (String) -> Unit,
     onSelectAll: () -> Unit,
@@ -265,6 +269,16 @@ private fun BrowserContent(
                 } else {
                     Text(stringResource(R.string.backup_browse_import, selectedCount))
                 }
+            }
+        }
+
+        if (mergeFinishing) {
+            item {
+                Text(
+                    text = stringResource(R.string.backup_browse_merge_finishing),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
         }
     }

@@ -4040,7 +4040,6 @@ mDNS 地址：使用 .local 主机名，同一网络中的其他设备可通过�
   <string name="today_running_none">没有正在运行的智能体</string>
   <string name="today_events">今天到目前为止</string>
   <string name="today_backup">备份</string>
-  <string name="today_backup_safe_off">安全备份已关闭</string>
   <string name="today_backup_safe_error">安全备份失败：%1$s</string>
   <string name="timeline_yesterday">昨天</string>
   <string name="timeline_empty">这里还没有内容。你的对话、记忆与活动会出现在这里。</string>
@@ -4757,7 +4756,6 @@ mDNS 地址：使用 .local 主机名，同一网络中的其他设备可通过�
   <string name="safe_backup_running_notice">正在备份你的对话</string>
   <string name="safe_backup_never">还没有安全备份</string>
   <string name="safe_backup_last_error">上次尝试失败：%1$s</string>
-  <string name="safe_backup_device_bound_note">Codex、Gemini 和 Grok 登录以及技能密钥只保存在本机，从不备份。重装后请重新登录。</string>
   <string name="safe_backup_channel">安全备份</string>
   <string name="safe_backup_notification_title">每日安全备份需要处理</string>
   <string name="safe_backup_shrank_title">备份比上一次小很多</string>

@@ -116,21 +116,28 @@ fun scrollTool(
                 var scrolls = 0
                 var found = screenTextOf(svc).contains(untilText, ignoreCase = true)
                 var stuck = false
+                var rowSwipe = false
                 while (!found && scrolls < most && !stuck) {
                     val step = withActionEnvelope(svc, guarded = false) { _ ->
                         val root = svc.rootInActiveWindow ?: return@withActionEnvelope buildJsonObject { put("error", "no_active_window") }
                         val target = findFirstScrollable(root)
-                        val ok = target?.let { scrollNode(it, direction) } ?: dispatchFallbackSwipe(svc, root, direction)
+                        val ok = target?.let { scrollNode(it, direction) }
+                            ?: dispatchFallbackSwipe(svc, root, direction)
+                            ?: return@withActionEnvelope rowSwipeRefused()
                         buildJsonObject { put("success", ok) }
                     }
                     scrolls++
-                    if (step.containsKey("error")) break
+                    if (step.containsKey("error")) {
+                        rowSwipe = (step["error"] as? JsonPrimitive)?.contentOrNull == ROW_SWIPE_REFUSED
+                        break
+                    }
                     stuck = ((step["after"] as? JsonObject)?.get("screen_changed") as? JsonPrimitive)?.booleanOrNull == false
                     found = screenTextOf(svc).contains(untilText, ignoreCase = true)
                 }
                 buildJsonObject {
                     put("found", found)
                     put("scrolls", scrolls)
+                    if (rowSwipe) put("note", ROW_SWIPE_HINT)
                     if (stuck && !found) put("note", "the list stopped moving: its end, and the text is not on it")
                     put("after", screenStateJson(svc, screenChanged = scrolls > 0))
                 }
@@ -163,11 +170,11 @@ fun scrollTool(
                     } else {
                         // Container does not support this axis; fall back to a direction-true swipe.
                         usedFallback = true
-                        dispatchFallbackSwipe(svc, root, direction)
+                        dispatchFallbackSwipe(svc, root, direction) ?: return@withActionEnvelope rowSwipeRefused()
                     }
                 } else {
                     usedFallback = true
-                    dispatchFallbackSwipe(svc, root, direction)
+                    dispatchFallbackSwipe(svc, root, direction) ?: return@withActionEnvelope rowSwipeRefused()
                 }
                 svc.appendLog(
                     ActionLogEntry(
@@ -201,16 +208,29 @@ fun scrollTool(
     }
 )
 
+/** The error a scroll gets instead of a sideways swipe across a row of a phone, contacts or messages app. */
+private const val ROW_SWIPE_REFUSED = "row_swipe_refused"
+private const val ROW_SWIPE_HINT =
+    "Here a sideways swipe across the middle of the screen lands on a row of the phone, contacts or messages " +
+        "app, which calls, messages or deletes, so it was not made. Read the screen and tap what you need instead."
+
+private fun rowSwipeRefused(): JsonObject = buildJsonObject {
+    put("error", ROW_SWIPE_REFUSED)
+    put("hint", ROW_SWIPE_HINT)
+}
+
 /**
  * Swipe-based fallback when no scrollable node was found (or the node doesn't support the
  * requested axis). Shared by both the node and no-node paths so left/right and up/down
- * behave identically whichever way scroll() reaches them.
+ * behave identically whichever way scroll() reaches them. Null, with nothing dispatched, when the
+ * swipe would cross a row in a phone, contacts or messages app ([isRowSwipe]): One UI calls,
+ * messages or deletes on that swipe.
  */
 private suspend fun dispatchFallbackSwipe(
     svc: RikkaAccessibilityService,
     root: AccessibilityNodeInfo,
     direction: String,
-): Boolean {
+): Boolean? {
     val rect = Rect()
     root.getBoundsInScreen(rect)
     val cx = (rect.left + rect.right) / 2f
@@ -223,6 +243,10 @@ private suspend fun dispatchFallbackSwipe(
         "right" -> floatArrayOf(cx + w, cy, cx - w, cy)
         else /* left */ -> floatArrayOf(cx - w, cy, cx + w, cy)
     }.let { arr -> Quadruple(arr[0], arr[1], arr[2], arr[3]) }
+    if (isRowSwipe(root.packageName?.toString(), (ex - sx).toInt(), (ey - sy).toInt())) {
+        android.util.Log.w("ScrollTool", "refused a $direction fallback swipe across a row in ${root.packageName}")
+        return null
+    }
     val path = Path().apply { moveTo(sx, sy); lineTo(ex, ey) }
     return svc.dispatchGestureAsync(
         GestureDescription.Builder()

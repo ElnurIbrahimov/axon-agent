@@ -12,6 +12,8 @@ import kotlinx.serialization.json.jsonPrimitive
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.ui.UIMessageAnnotation
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.rikkahub.data.ai.tools.ShellRisk
+import me.rerere.rikkahub.data.ai.tools.TermuxIntentCheck
 import me.rerere.rikkahub.data.model.AssistantMemory
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.repository.memoryQueryTokens
@@ -643,14 +645,14 @@ internal fun buildSummaryDistillationPrompt(
 }
 
 /**
- * Build the extraction input from the last exchange: the newest USER message plus every
- * ASSISTANT text part after it, led by a context line with the end of the assistant message
- * before it, capped at [EXTRACTION_INPUT_MAX_CHARS]. Null when either
- * side is missing or empty (nothing to extract from).
+ * His own words in a message's text: a screen block the app added and a forward are someone
+ * else's ([TermuxIntentCheck.stripOutsideBlocks]). Trimmed; empty when nothing of his is left.
  */
+private fun ownWords(text: String): String = TermuxIntentCheck.stripOutsideBlocks(text).trim()
+
 /**
  * The extraction probe: the last USER message embeds far closer to the record
- * a correction targets than the whole user+assistant exchange.
+ * a correction targets than the whole user+assistant exchange. His own words only ([ownWords]).
  */
 internal fun lastUserText(conversation: Conversation): String? =
     conversation.currentMessages
@@ -658,9 +660,23 @@ internal fun lastUserText(conversation: Conversation): String? =
         ?.parts
         ?.filterIsInstance<UIMessagePart.Text>()
         ?.joinToString("\n") { it.text }
-        ?.trim()
+        ?.let(::ownWords)
         ?.takeIf { it.isNotEmpty() }
 
+/**
+ * Build the extraction input from the last exchange: the newest USER message plus every
+ * ASSISTANT text part after it, led by a context line with the end of the assistant message
+ * before it, capped at [EXTRACTION_INPUT_MAX_CHARS]. Null when either
+ * side is missing or empty (nothing to extract from). His message counts by his own words
+ * ([ownWords]).
+ *
+ * While the chat holds outside text he has not cleared with "I trust this chat"
+ * ([ShellRisk.untrustedSourceInChat]: a page, an SMS, a forward, his screen, a photo...), the
+ * input is his line alone: what the assistant read steers every later reply and question, so
+ * the replies and the context line stay out for the rest of the chat, and a bare go-ahead
+ * ("ok, go ahead", a reply with no words) gives nothing. The "Learn from tool results" block
+ * he switched on still rides along.
+ */
 internal fun lastExchangeText(
     conversation: Conversation,
     includeToolResults: Boolean = false,
@@ -668,28 +684,34 @@ internal fun lastExchangeText(
     val messages = conversation.currentMessages
     val lastUserIndex = messages.indexOfLast { it.role == MessageRole.USER }
     if (lastUserIndex < 0) return null
-    val userText = messages[lastUserIndex].parts
-        .filterIsInstance<UIMessagePart.Text>()
-        .joinToString("\n") { it.text }
-        .trim()
+    val userText = ownWords(
+        messages[lastUserIndex].parts
+            .filterIsInstance<UIMessagePart.Text>()
+            .joinToString("\n") { it.text },
+    )
     val assistantText = messages.drop(lastUserIndex + 1)
         .filter { it.role == MessageRole.ASSISTANT }
         .flatMap { msg -> msg.parts.filterIsInstance<UIMessagePart.Text>() }
         .joinToString("\n") { it.text }
         .trim()
     if (userText.isEmpty() || assistantText.isEmpty()) return null
-    // The question the owner is answering ("What's your sister's name?" before "Nigar, she's 31"):
-    // without it a short answer had no subject. Its end, where the question usually is.
-    val previousText = messages.take(lastUserIndex)
-        .lastOrNull { it.role == MessageRole.ASSISTANT }
-        ?.parts
-        ?.filterIsInstance<UIMessagePart.Text>()
-        ?.joinToString("\n") { it.text }
-        ?.trim()
-        ?.takeLast(EXTRACTION_CONTEXT_MAX_CHARS)
-        .orEmpty()
-    val context = if (previousText.isEmpty()) "" else "Context (the assistant's previous message, reference only): $previousText\n"
-    var combined = "${context}User: $userText\nAssistant: $assistantText"
+    var combined = if (ShellRisk.untrustedSourceInChat(messages) != null) {
+        if (ShellRisk.isBareGoAhead(userText)) return null
+        "User: $userText"
+    } else {
+        // The question the owner is answering ("What's your sister's name?" before "Nigar, she's 31"):
+        // without it a short answer had no subject. Its end, where the question usually is.
+        val previousText = messages.take(lastUserIndex)
+            .lastOrNull { it.role == MessageRole.ASSISTANT }
+            ?.parts
+            ?.filterIsInstance<UIMessagePart.Text>()
+            ?.joinToString("\n") { it.text }
+            ?.trim()
+            ?.takeLast(EXTRACTION_CONTEXT_MAX_CHARS)
+            .orEmpty()
+        val context = if (previousText.isEmpty()) "" else "Context (the assistant's previous message, reference only): $previousText\n"
+        "${context}User: $userText\nAssistant: $assistantText"
+    }
     // Memory SOTA program - opt-in: user-data tool results (calendar, contacts, calls,
     // messages) can carry durable facts ("dentist appointment May 3", "sister is Nigar").
     if (includeToolResults) {
@@ -724,6 +746,10 @@ internal data class RoomExchange(val text: String, val ownerText: String)
  *
  * Null when the newest user message is not his own (a standup, a worker's result), is a whisper,
  * says nothing, or nobody answered it in public.
+ *
+ * His line is his own words ([ownWords]). While the room holds outside text he has not cleared
+ * (a member read a page, an SMS...; see [lastExchangeText]), the round is his line alone, and
+ * nothing on a bare go-ahead.
  */
 internal fun roomExchangeText(
     conversation: Conversation,
@@ -737,7 +763,7 @@ internal fun roomExchangeText(
     if (anchorIndex < 0) return null
     val anchor = messages[anchorIndex]
     if (!me.rerere.rikkahub.room.RoomProjection.isOwnerTurn(anchor) || anchor.isRoomWhisper()) return null
-    val ownerText = anchor.roomText()
+    val ownerText = ownWords(anchor.roomText())
     if (ownerText.isEmpty()) return null
     val owner = ownerName.trim().ifBlank { "Owner" }
     fun speaker(message: me.rerere.ai.ui.UIMessage): String {
@@ -753,13 +779,16 @@ internal fun roomExchangeText(
             message.roomText().takeIf { it.isNotEmpty() }?.let { "${speaker(message)}: ${it.take(ROOM_EXTRACTION_REPLY_MAX_CHARS)}" }
         }
     if (replies.isEmpty()) return null
+    val outsideText = ShellRisk.untrustedSourceInChat(messages) != null
+    if (outsideText && ShellRisk.isBareGoAhead(ownerText)) return null
     // The message he answered, as in a 1:1 chat, but never a whispered one.
-    val previous = messages.take(anchorIndex).lastOrNull { isPublicReply(it) && it.roomText().isNotEmpty() }
+    val previous = if (outsideText) null else messages.take(anchorIndex).lastOrNull { isPublicReply(it) && it.roomText().isNotEmpty() }
     val context = previous?.let {
         "Context (the message before the user's, reference only): ${speaker(it)}: ${it.roomText().takeLast(EXTRACTION_CONTEXT_MAX_CHARS)}\n"
     }.orEmpty()
     // His line goes first, so the cap only ever cuts the assistants' end.
-    var combined = "$context$owner $ROOM_OWNER_LABEL: $ownerText\n" + replies.joinToString("\n")
+    var combined = "$context$owner $ROOM_OWNER_LABEL: $ownerText"
+    if (!outsideText) combined += "\n" + replies.joinToString("\n")
     if (includeToolResults) {
         val toolText = userDataToolResults(conversation, anchorIndex)
         if (toolText.isNotEmpty()) combined += "\nTool results:\n$toolText"

@@ -40,6 +40,7 @@ import me.rerere.rikkahub.data.files.FilesManager
 import me.rerere.rikkahub.data.ai.metadata.ModelMetadataStore
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.datastore.withAutoCompactionOnce
+import me.rerere.rikkahub.data.datastore.withAutoSnapshotOnce
 import me.rerere.rikkahub.data.datastore.withClaySwitch
 import me.rerere.rikkahub.data.datastore.withLeanContext
 import me.rerere.rikkahub.data.datastore.withoutLegacyUpstreamProvider
@@ -1090,8 +1091,18 @@ class AxonApp : Application() {
     }
 
     private suspend fun applyAutoCompactionOnce(store: SettingsStore) {
-        if (store.settingsFlowRaw.first().autoCompactionDefaultApplied) return
-        store.update { it.withAutoCompactionOnce() }
+        val current = store.settingsFlowRaw.first()
+        if (current.autoCompactionDefaultApplied && current.autoSnapshotDefaultApplied) return
+        // The weekly copy on this phone is switched on once the same way.
+        store.update { it.withAutoCompactionOnce().withAutoSnapshotOnce() }
+        // Arm the weekly copy now: the launch check may have read the old setting and left it off.
+        val fresh = store.settingsFlowRaw.first()
+        me.rerere.rikkahub.data.sync.AutoSnapshotRunner.scheduleNext(
+            context = this,
+            enabled = fresh.autoSnapshotEnabled,
+            lastRunAtEpochMs = fresh.autoSnapshotLastRunAt,
+            intervalDays = fresh.autoSnapshotIntervalDays,
+        )
     }
 
     /** One-time settings moves of the 2026-11-05 owner round (lean context, retired provider). */

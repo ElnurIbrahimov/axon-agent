@@ -12,8 +12,11 @@ import me.rerere.rikkahub.data.datastore.secure.PrefsFileCipher
 import me.rerere.rikkahub.data.datastore.secure.SecretKeyProvider
 import me.rerere.rikkahub.data.datastore.secure.StoreUnavailableException
 import me.rerere.rikkahub.data.datastore.secure.UndecryptableStoreException
+import me.rerere.rikkahub.data.files.FileFolders
+import me.rerere.rikkahub.data.files.SkillPaths
 import me.rerere.rikkahub.data.telegram.TelegramBotConfig
 import me.rerere.rikkahub.data.telegram.TelegramBotPreferences
+import me.rerere.rikkahub.skills.js.SkillSecretsStore
 import me.rerere.rikkahub.videogen.VideoGenConfig
 import me.rerere.rikkahub.videogen.VideoGenPreferences
 import me.rerere.rikkahub.videogen.VideoGenProvider
@@ -154,6 +157,64 @@ internal object PortableCredentials {
         return save(snapshot.host, snapshot.port, security, snapshot.user, snapshot.password) != me.rerere.rikkahub.data.email.EmailSaveResult.STORE_UNAVAILABLE
     }
 
+    /**
+     * Skill secrets: the API keys typed on a skill's page. The skill_secrets prefs file is sealed
+     * with this phone's Keystore key and is never archived, so the credentials toggle carries them
+     * opened (same trust level as secrets.json); the next launch re-seals them through
+     * [SkillSecretsStore]. Plain archives never carry them, and an untrusted (WebDAV/S3) restore
+     * drops the entry.
+     */
+    const val SKILL_SECRETS_ENTRY = "portable-datastore/skill_secrets.json"
+
+    @Serializable
+    internal data class SkillSecret(val skill: String, val name: String, val value: String) {
+        override fun toString(): String = "SkillSecret(skill=$skill, name=$name)"
+    }
+
+    @Serializable
+    internal data class SkillSecretsSnapshot(val secrets: List<SkillSecret> = emptyList())
+
+    /** Every secret [store] can open; one this phone cannot open is left out, with a log line. */
+    internal fun skillSecretsSnapshot(store: SkillSecretsStore): SkillSecretsSnapshot {
+        val pairs = store.list()
+        val opened = pairs.mapNotNull { (skill, name) -> store.get(skill, name)?.let { SkillSecret(skill, name, it) } }
+        if (opened.size < pairs.size) {
+            Log.w(TAG, "${pairs.size - opened.size} skill secret(s) could not be opened and are not in this backup")
+        }
+        return SkillSecretsSnapshot(opened)
+    }
+
+    /**
+     * What [applySkillSecrets] did. [refused]: the Keystore would not seal at least one secret, so
+     * the snapshot is kept for the next launch. [missingSkill]: "skill/secret" names (never
+     * values) left out because that skill is not installed.
+     */
+    internal data class SkillSecretsApplied(val refused: Boolean, val missingSkill: List<String>)
+
+    /**
+     * Re-saves [snapshot] through [store], which seals each value under the local key. A secret
+     * the store can already open is left as it is: on the same phone that is the newer key, and
+     * after a reinstall nothing opens, so everything comes back. A secret whose skill folder is
+     * missing ([skillInstalled] false) is left out: a later install of a skill with that name
+     * would otherwise inherit it.
+     */
+    internal fun applySkillSecrets(
+        snapshot: SkillSecretsSnapshot,
+        store: SkillSecretsStore,
+        skillInstalled: (String) -> Boolean,
+    ): SkillSecretsApplied {
+        var refused = false
+        val missing = mutableListOf<String>()
+        for (secret in snapshot.secrets) {
+            when {
+                store.get(secret.skill, secret.name) != null -> Unit
+                !skillInstalled(secret.skill) -> missing += "${secret.skill}/${secret.name}"
+                !store.set(secret.skill, secret.name, secret.value) -> refused = true
+            }
+        }
+        return SkillSecretsApplied(refused, missing)
+    }
+
     const val DIRECTORY = "portable-datastore"
 
     private const val TAG = "PortableCredentials"
@@ -274,6 +335,7 @@ internal object PortableCredentials {
         sshHosts: me.rerere.rikkahub.data.db.dao.SshHostDao? = null,
         httpKeys: HttpKeyStore? = null,
         emailAccounts: me.rerere.rikkahub.data.email.EmailAccountStore? = null,
+        skillSecrets: SkillSecretsStore? = null,
     ): Int {
         val dir = File(context.filesDir, DIRECTORY)
         if (!dir.isDirectory) return 0
@@ -325,6 +387,26 @@ internal object PortableCredentials {
                 applied++
             } else {
                 Log.w(TAG, "Email snapshot not applied: the keystore refused; will retry")
+            }
+        }
+        // Last: the skill folders the restore installed are checked here, and a folder that
+        // cannot be read must not keep the snapshots above from applying.
+        if (skillSecrets != null) File(dir, "skill_secrets.json").takeIf { it.isFile }?.let { file ->
+            val snapshot = decodeSnapshot(file) {
+                json.decodeFromString(SkillSecretsSnapshot.serializer(), it.decodeToString())
+            } ?: return@let
+            val skillsRoot = File(context.filesDir, FileFolders.SKILLS)
+            val result = applySkillSecrets(snapshot, skillSecrets) { skill ->
+                SkillPaths.resolveSkillDir(skillsRoot, skill)?.isDirectory == true
+            }
+            if (result.refused) {
+                Log.w(TAG, "Skill secrets snapshot not applied: the keystore refused; will retry")
+            } else {
+                if (result.missingSkill.isNotEmpty()) {
+                    Log.w(TAG, "Skill secrets left out, their skill is not installed: ${result.missingSkill}")
+                }
+                file.delete()
+                applied++
             }
         }
         runCatching { dir.delete() }

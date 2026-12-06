@@ -64,13 +64,6 @@ import java.util.Locale
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 
-/**
- * How long the database provider waits for a staged restore install
- * before opening anyway. A restore is a handful of renames; the bound exists only so a crashed
- * restore cannot hang dependency injection.
- */
-private const val DB_RESTORE_GATE_WAIT_MS = 10_000L
-
 val dataSourceModule = module {
     // The generation loop's resource strings come through
     // a port; this binding keeps :app's R lookups out of the loop.
@@ -107,11 +100,11 @@ val dataSourceModule = module {
                         "Await bootRestoreGate before touching a repository from main."
                 }
             }
-            // Bounded: a restore that died before completing the gate must not hang DI forever.
+            // No time limit: opening while a big restore or the pre-update safety copy is still
+            // running could lose that session's writes or damage his chats file. AxonApp completes
+            // the gate in a finally on every outcome, so the wait always ends.
             kotlinx.coroutines.runBlocking {
-                kotlinx.coroutines.withTimeoutOrNull(DB_RESTORE_GATE_WAIT_MS) {
-                    me.rerere.rikkahub.bootRestoreGate.await()
-                }
+                me.rerere.rikkahub.bootRestoreGate.await()
             }
         }
         AppDatabaseFactory.create(context)
@@ -752,17 +745,31 @@ val dataSourceModule = module {
             videoGenPreferences = get(),
             httpKeyStore = get(),
             emailAccountStore = get(),
+            skillSecretsStore = get(),
         )
     }
 
     // Daily safe backup to a phone folder; the passphrase is sealed outside Settings.
     single { me.rerere.rikkahub.data.sync.SafeBackupPassphraseStore(context = get()) }
+    // Each daily backup also leaves the phone: WebDAV, S3 and his own Telegram chat.
+    single {
+        me.rerere.rikkahub.data.sync.SafeBackupOffPhone(
+            context = get(),
+            settingsStore = get(),
+            backupManager = get(),
+            webDavSync = get(),
+            s3Sync = get(),
+            telegramPreferences = get(),
+            telegramClient = get(),
+        )
+    }
     single {
         me.rerere.rikkahub.data.sync.SafeBackupRunner(
             context = get(),
             backupManager = get(),
             settingsStore = get(),
             passphraseStore = get(),
+            offPhone = get(),
         )
     }
 

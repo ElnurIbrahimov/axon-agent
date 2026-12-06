@@ -5,6 +5,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.put
+import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 
 /**
@@ -12,10 +13,18 @@ import me.rerere.ai.ui.UIMessagePart
  * paying, deleting, accepting terms, granting a permission. Such a tap asks every time, past
  * YOLO and past a chat grant, and the card names the button. Labels are matched in English,
  * Azerbaijani and Russian (the app's languages), as whole words so "Sil" is not "Silver".
+ *
+ * While outside text from anywhere but his phone's own screen is in the chat and not cleared
+ * ([cautiousFor]), a press also asks on a wider list (OK, Confirm, Yes, Continue, ...: [Kind.CONFIRM])
+ * and on a control with no words and no id at all ([Kind.UNREADABLE]); those cards take a plain Allow.
  */
 object SensitiveTargets {
 
-    enum class Kind(val wire: String) { SEND("send"), PAY("pay"), DELETE("delete"), ACCEPT("accept"), GRANT("grant"), CALL("call") }
+    /** [cautious]: a kind only the wider check finds; its card asks with a plain Allow, not a hold. */
+    enum class Kind(val wire: String, val cautious: Boolean = false) {
+        SEND("send"), PAY("pay"), DELETE("delete"), ACCEPT("accept"), GRANT("grant"), CALL("call"),
+        CONFIRM("confirm", cautious = true), UNREADABLE("unreadable", cautious = true),
+    }
 
     /** What the action would press: [label] as read from the screen, in [packageName]. */
     data class Target(val kind: Kind, val label: String, val packageName: String?) {
@@ -75,28 +84,59 @@ object SensitiveTargets {
         ),
     )
 
+    /** The wider list: a go-ahead that is harmless alone but can finish what outside text set up. */
+    private val CONFIRM_PHRASES: List<String> = listOf(
+        "ok", "okay", "confirm", "yes", "continue", "proceed", "approve", "authorize", "authorise",
+        "təsdiq", "təsdiqlə", "təsdiqləyin", "bəli", "davam", "tamam",
+        "ок", "хорошо", "подтвердить", "подтверждаю", "да", "продолжить", "одобрить", "утвердить", "авторизовать",
+    )
+
+    /** The label of a press on a control with no text, no description, no labelled child and no id. */
+    const val UNREADABLE_LABEL = "a control with no label"
+
     // "İ".lowercase() is "i" plus a combining dot (U+0307): dropped, so "İcazə ver" reads as "icazə ver".
     private fun words(text: String): List<String> =
         text.lowercase().replace("\u0307", "").split(Regex("[^\\p{L}\\p{M}\\p{N}]+")).filter { it.isNotEmpty() }
+
+    private fun List<String>.holds(phrase: String): Boolean {
+        val p = words(phrase)
+        return p.isNotEmpty() && windowed(p.size).any { it == p }
+    }
 
     /**
      * The kind of commitment a button label names, or null. A label is checked as words: a
      * phrase must appear as consecutive whole words. Cookie banners ("Accept all cookies") are
      * not a commitment worth a prompt on every page.
      */
-    fun classify(label: String?): Kind? {
+    fun classify(label: String?): Kind? = classify(label, cautious = false)
+
+    /** [classify], plus with [cautious] the wider list ([Kind.CONFIRM]) on labels of up to four words. */
+    fun classify(label: String?, cautious: Boolean): Kind? {
         val tokens = words(label ?: return null)
-        if (tokens.isEmpty() || tokens.size > MAX_LABEL_WORDS) return null
+        if (tokens.isEmpty()) return null
         if ("cookies" in tokens || "cookie" in tokens) return null
-        for ((kind, phrases) in PHRASES) {
-            for (phrase in phrases) {
-                val p = words(phrase)
-                if (p.isNotEmpty() && tokens.windowed(p.size).any { it == p }) return kind
+        if (tokens.size <= MAX_LABEL_WORDS) {
+            for ((kind, phrases) in PHRASES) {
+                if (phrases.any { tokens.holds(it) }) return kind
             }
         }
+        if (cautious && tokens.size <= MAX_CONFIRM_WORDS && CONFIRM_PHRASES.any { tokens.holds(it) }) return Kind.CONFIRM
         return null
     }
 
+    /**
+     * Whether a press is judged with the wider list: outside text from anywhere but his phone's own
+     * screen is in this chat and not cleared ([ShellRisk.untrustedSourceInChat] leaving the screen
+     * out; the screen is what the press acts on). A call the owner approved as one of the wider kinds
+     * ([approved]) stays judged that way at resume, at run time and in the tool, so his "I trust this
+     * chat" while its card waits cannot turn that approved press into a refusal.
+     */
+    fun cautiousFor(approved: Target?, messages: List<UIMessage>): Boolean =
+        approved?.kind?.cautious == true || ShellRisk.untrustedSourceInChat(messages, skipOwnScreen = true) != null
+
     /** Longer text than a button's is a paragraph that happens to contain "send", not a button. */
     private const val MAX_LABEL_WORDS = 6
+
+    /** "Yes, it's me" is four words; a longer line holding "ok" is a sentence, not the button. */
+    private const val MAX_CONFIRM_WORDS = 4
 }

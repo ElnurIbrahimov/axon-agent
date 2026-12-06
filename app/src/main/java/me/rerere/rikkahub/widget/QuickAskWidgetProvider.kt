@@ -26,6 +26,7 @@ import me.rerere.rikkahub.ACTION_OPEN_RUNS
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.QuickActionGatewayActivity
 import me.rerere.rikkahub.RouteActivity
+import me.rerere.rikkahub.bootRestoreGate
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.db.dao.CommitmentDao
 import me.rerere.rikkahub.data.repository.ConversationRepository
@@ -51,6 +52,16 @@ class QuickAskWidgetProvider : AppWidgetProvider(), KoinComponent {
 
     override fun onUpdate(context: Context, appWidgetManager: AppWidgetManager, appWidgetIds: IntArray) {
         val pending = goAsync()
+        // While a staged restore or the pre-update copy runs, the widget is drawn without its
+        // live rows ([widgetSnapshot] is null), so this broadcast is not held open for the whole
+        // copy; it is drawn again once the gate opens.
+        if (!bootRestoreGate.isCompleted) {
+            val appContext = context.applicationContext
+            CoroutineScope(SupervisorJob() + Dispatchers.Default).launch {
+                bootRestoreGate.await()
+                notifyStateChanged(appContext)
+            }
+        }
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
             try {
                 val snapshot = runCatching { widgetSnapshot(context) }.onFailure { me.rerere.rikkahub.data.ai.tools.logReadbackFailure(it) }.getOrNull()
@@ -115,7 +126,9 @@ class QuickAskWidgetProvider : AppWidgetProvider(), KoinComponent {
         val recentConversationId: String?,
     )
 
-    private suspend fun widgetSnapshot(context: Context): WidgetSnapshot {
+    /** Null until the restore gate opens: reading the chat service before then would open the database early. */
+    private suspend fun widgetSnapshot(context: Context): WidgetSnapshot? {
+        if (!bootRestoreGate.isCompleted) return null
         // Load-guarded read: the placeholder settings matched no
         // conversations and blanked the widget's recent-chat row on cold widget updates.
         val settings = get<SettingsStore>().settingsFlowRaw.first()

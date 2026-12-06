@@ -368,8 +368,9 @@ private val REMEMBER_REQUEST = Regex(
  * memory_tool's create runs without asking him a second time. Only create (edit and delete still
  * ask), only when his latest message (typed by him, not a room peer or an app-made turn) says so,
  * and only while nothing from outside (a page, an SMS, a sub-agent's report, his screen) entered
- * the turn: text the model read cannot ask for a memory on his behalf. Unattended runs never get
- * here (memory_tool is refused there), and every other approval rule is unchanged.
+ * the chat since his last "I trust this chat" ([ShellRisk.untrustedSourceInChat]): text the model
+ * read cannot ask for a memory on his behalf. Unattended runs never get here (memory_tool is
+ * refused there), and every other approval rule is unchanged.
  */
 internal fun ownerAskedToRemember(
     toolName: String,
@@ -383,5 +384,5 @@ internal fun ownerAskedToRemember(
     if (owner.isSynthetic || owner.appOrigin != null) return false
     val text = owner.parts.filterIsInstance<UIMessagePart.Text>().joinToString("\n") { it.text }
     if (!REMEMBER_REQUEST.containsMatchIn(foldForMatch(text))) return false
-    return ShellRisk.untrustedSourceThisTurn(messages) == null
+    return ShellRisk.untrustedSourceInChat(messages) == null
 }

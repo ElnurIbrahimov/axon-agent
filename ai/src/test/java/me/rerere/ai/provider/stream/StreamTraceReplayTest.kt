@@ -503,6 +503,10 @@ class StreamTraceReplayTest {
                         put("type", "sender")
                         put("name", annotation.name)
                     })
+                    is UIMessageAnnotation.OutsideTextCleared -> add(buildJsonObject {
+                        put("type", "outside_text_cleared")
+                        put("atMs", annotation.atMs)
+                    })
                 }
             }
         }

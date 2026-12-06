@@ -4112,7 +4112,7 @@
   <string name="today_running_none">No agents running</string>
   <string name="today_events">Today so far</string>
   <string name="today_backup">Backup</string>
-  <string name="today_backup_safe_off">Safe backup is off</string>
+  <string name="today_backup_safe_off">Daily backup is off: if this phone is lost or breaks, your chats, memories and keys go with it</string>
   <string name="today_backup_safe_error">Safe backup failed: %1$s</string>
   <string name="timeline_yesterday">Yesterday</string>
   <string name="timeline_empty">Nothing here yet. Your chats, memories and activity will show up here.</string>
@@ -4842,7 +4842,7 @@
   <string name="safe_backup_running_notice">Backing up your chats</string>
   <string name="safe_backup_never">No safe backup yet</string>
   <string name="safe_backup_last_error">Last attempt failed: %1$s</string>
-  <string name="safe_backup_device_bound_note">Codex, Gemini and Grok sign-ins and skill secrets stay on this phone and are never backed up. Sign in again after a reinstall.</string>
+  <string name="safe_backup_device_bound_note">Codex, Gemini and Grok sign-ins stay on this phone and are never backed up: sign in again after a reinstall. Skill secrets come back with a backup that includes Credentials and Files.</string>
   <string name="safe_backup_channel">Safe backup</string>
   <string name="safe_backup_notification_title">Daily safe backup needs attention</string>
   <string name="safe_backup_shrank_title">Backup much smaller than the last one</string>
@@ -5286,4 +5286,32 @@
   <string name="save_as_pdf">Save as PDF</string>
   <string name="saved_pdf_to">Saved to Documents/Axon/%1$s</string>
   <string name="save_pdf_failed">The PDF could not be made.</string>
+  <!-- Safety and backup fixes (December 2026) -->
+  <string name="outside_text_chip">Outside text in this chat: risky actions ask</string>
+  <string name="outside_text_trust">I trust this chat</string>
+  <string name="shell_flag_sms_or_call">Sends a text message or makes a phone call</string>
+  <string name="safe_backup_check_today">Once a month: check you still know your backup passphrase. Without it, your safe backups cannot be opened after a reinstall.</string>
+  <string name="safe_backup_check_unreadable">The passphrase saved on this phone can\'t be opened right now. Nothing was changed; try again later.</string>
+  <string name="restore_gate_getting_ready">Getting your data ready</string>
+  <string name="tool_approval_press_caution_detail">Text from outside this chat (a web page, a message, a file) came in earlier and could be asking for this press. Allow only if you meant it.</string>
+  <string name="offphone_row_title">Copy off the phone</string>
+  <string name="offphone_row_desc">After each daily backup the same locked file goes to your own Telegram chat, and to WebDAV or S3 when set up. At night it waits for Wi-Fi; Back up now sends it on any network.</string>
+  <string name="offphone_row_last">Last copy left the phone %1$s</string>
+  <string name="offphone_row_never">No copy has left the phone yet</string>
+  <string name="offphone_today_never">No backup copy has left this phone yet</string>
+  <string name="offphone_sent">Sent to %1$s.</string>
+  <string name="offphone_place_telegram_core">Telegram (smaller copy without pictures, videos and files)</string>
+  <string name="offphone_failed">%1$s failed: %2$s</string>
+  <string name="offphone_too_big">Too big for Telegram even without pictures, videos and files (%1$s; Telegram takes up to 50 MB), so nothing went there. Set up WebDAV or S3 to keep a copy off the phone.</string>
+  <string name="offphone_not_encrypted">Not sent: the file was not encrypted.</string>
+  <string name="offphone_waiting_wifi">Waiting for Wi-Fi: the nightly copy leaves the phone only on a network without data limits. Back up now sends it on any network.</string>
+  <string name="offphone_nowhere">Nowhere to send it: turn on the Telegram bot with your own chat, or set up WebDAV or S3.</string>
+  <string name="offphone_telegram_caption">Axon backup, %1$s. Locked with your backup passphrase. To restore: save this file, then in Axon open Backup, tap Restore from a file and type the passphrase.</string>
+  <string name="offphone_telegram_caption_core">Axon backup, %1$s, without pictures, videos and files (Telegram takes up to 50 MB). Locked with your backup passphrase. To restore: save this file, then in Axon open Backup, tap Restore from a file and type the passphrase.</string>
+  <string name="offphone_stopped">Stopped by the phone before the copy left; the next daily backup tries again.</string>
+  <string name="backup_browse_merge_finishing">A merge is still finishing. Leaving this page will not stop it.</string>
+  <plurals name="offphone_today_stale">
+    <item quantity="one">No backup copy has left this phone for %1$d day</item>
+    <item quantity="other">No backup copy has left this phone for %1$d days</item>
+  </plurals>
 </resources>

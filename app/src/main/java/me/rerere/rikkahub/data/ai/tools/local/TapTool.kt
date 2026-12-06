@@ -2,7 +2,6 @@ package me.rerere.rikkahub.data.ai.tools.local
 
 import android.accessibilityservice.GestureDescription
 import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
@@ -17,21 +16,14 @@ import me.rerere.rikkahub.service.ActionLogEntry
 
 private const val DEFAULT_LONG_PRESS_MS = 600L
 
-private fun coordOrError(jsonObj: kotlinx.serialization.json.JsonElement, key: String): Double? {
-    val v = jsonObj.jsonObject[key]?.jsonPrimitive?.doubleOrNull
-    return if (v != null && v.isFinite() && v >= 0.0) v else null
-}
-
-/** x/y in pixels, or nx/ny on the 0-999 grid turned into pixels of the whole screen. */
-private fun tapPoint(input: kotlinx.serialization.json.JsonElement): Pair<Double?, Double?> {
-    val x = coordOrError(input, "x")
-    val y = coordOrError(input, "y")
-    if (x != null && y != null) return x to y
-    val nx = coordOrError(input, "nx") ?: return x to y
-    val ny = coordOrError(input, "ny") ?: return x to y
-    val svc = me.rerere.rikkahub.service.RikkaAccessibilityService.instance ?: return null to null
-    val (w, h) = realScreenSize(svc)
-    return normalizedToPixels(nx, ny, w, h)
+/**
+ * x/y in pixels, or nx/ny on the 0-999 grid turned into pixels of the whole screen ([tapPointPx],
+ * the same reading the approval probe judges). Null when neither pair is usable.
+ */
+private fun tapPoint(input: kotlinx.serialization.json.JsonElement): Pair<Double, Double>? {
+    val svc = me.rerere.rikkahub.service.RikkaAccessibilityService.instance
+    val (w, h) = svc?.let { realScreenSize(it) } ?: (0 to 0)
+    return tapPointPx(input as? kotlinx.serialization.json.JsonObject, w, h)
 }
 
 fun tapTool(
@@ -76,12 +68,12 @@ fun tapTool(
         val wakeOk = me.rerere.rikkahub.service.RikkaAccessibilityService.instance
             ?.let { wakeScreenIfNeeded(it) } ?: true
         // P2 - nx/ny (0-999 across the screen) when the model read the spot off a screenshot.
-        val (x, y) = tapPoint(input)
+        val point = tapPoint(input)
         // Optional expectation, evaluated after the gesture settles.
         val expect = me.rerere.rikkahub.data.ai.tools.parseExpect(
             (input as? kotlinx.serialization.json.JsonObject)?.get("expect") as? kotlinx.serialization.json.JsonObject,
         )
-        if (x == null || y == null) {
+        if (point == null) {
             return@Tool listOf(
                 UIMessagePart.Text(
                     buildJsonObject {
@@ -90,6 +82,7 @@ fun tapTool(
                 )
             )
         }
+        val (x, y) = point
         val payload = AccessibilityServiceHandle.withService { svc ->
             withActionEnvelope(svc, expect, point = x.toInt() to y.toInt()) { _ ->
                 val dm = svc.resources.displayMetrics
@@ -103,6 +96,9 @@ fun tapTool(
                         })
                     }
                 }
+                // What is under this very point, read right before the tap, against what the owner approved.
+                pressRefusal { cautious -> pointTarget(svc, x.toInt(), y.toInt(), cautious) }
+                    ?.let { return@withActionEnvelope it }
                 val path = svc.buildTapPath(x.toFloat(), y.toFloat())
                 val gesture = GestureDescription.Builder()
                     .addStroke(GestureDescription.StrokeDescription(path, 0L, 50L))
@@ -172,12 +168,12 @@ fun longPressTool(
         val wakeOk = me.rerere.rikkahub.service.RikkaAccessibilityService.instance
             ?.let { wakeScreenIfNeeded(it) } ?: true
         // P2 - nx/ny (0-999 across the screen) when the model read the spot off a screenshot.
-        val (x, y) = tapPoint(input)
+        val point = tapPoint(input)
         // Optional expectation, evaluated after the gesture settles.
         val expect = me.rerere.rikkahub.data.ai.tools.parseExpect(
             (input as? kotlinx.serialization.json.JsonObject)?.get("expect") as? kotlinx.serialization.json.JsonObject,
         )
-        if (x == null || y == null) {
+        if (point == null) {
             return@Tool listOf(
                 UIMessagePart.Text(
                     buildJsonObject {
@@ -186,6 +182,7 @@ fun longPressTool(
                 )
             )
         }
+        val (x, y) = point
         val durationRaw = input.jsonObject["duration_ms"]?.jsonPrimitive?.longOrNull
             ?: DEFAULT_LONG_PRESS_MS
         if (durationRaw < 100L || durationRaw > 5000L) {
@@ -210,6 +207,9 @@ fun longPressTool(
                         })
                     }
                 }
+                // A long press commits like a tap: the same check, on the same point.
+                pressRefusal { cautious -> pointTarget(svc, x.toInt(), y.toInt(), cautious) }
+                    ?.let { return@withActionEnvelope it }
                 val path = svc.buildTapPath(x.toFloat(), y.toFloat())
                 val gesture = GestureDescription.Builder()
                     .addStroke(GestureDescription.StrokeDescription(path, 0L, durationRaw))

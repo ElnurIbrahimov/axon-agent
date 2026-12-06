@@ -157,6 +157,8 @@ internal class GenerationLoopHarness(
         refusesPersonalRead: suspend (String, String) -> Boolean = { _, _ -> false },
         /** Wave 2 (W m1): the turn's shared clock, as ChatService passes it across retries. */
         turnClock: TurnClock? = null,
+        /** What a screen call would press (name, input, cautious); the real probe reads no screen on the JVM. */
+        probeTarget: (String, JsonElement, Boolean) -> me.rerere.rikkahub.data.ai.tools.SensitiveTargets.Target? = { _, _, _ -> null },
     ): List<UIMessage> = loop.generateText(
         settings = settings,
         model = model,
@@ -177,6 +179,7 @@ internal class GenerationLoopHarness(
         room = room,
         onAfterToolExecution = onAfterToolExecution,
         turnClock = turnClock,
+        probeTarget = probeTarget,
     ).toList().filterIsInstance<GenerationChunk.Messages>().last().messages
 
     companion object {

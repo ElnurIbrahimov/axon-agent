@@ -168,6 +168,7 @@ private fun ReviewLines(review: me.rerere.rikkahub.data.ai.tools.ShellRisk.Revie
             me.rerere.rikkahub.data.ai.tools.ShellRisk.Flag.CREDENTIAL_PATH -> R.string.shell_flag_credential_path
             me.rerere.rikkahub.data.ai.tools.ShellRisk.Flag.RUNS_AGENT_FILE -> R.string.shell_flag_runs_agent_file
             me.rerere.rikkahub.data.ai.tools.ShellRisk.Flag.CAPTURE -> R.string.shell_flag_capture
+            me.rerere.rikkahub.data.ai.tools.ShellRisk.Flag.SMS_OR_CALL -> R.string.shell_flag_sms_or_call
         }
         Text("• " + stringResource(res), style = MaterialTheme.typography.labelMedium, color = error)
     }

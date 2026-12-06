@@ -19,13 +19,17 @@ import kotlinx.serialization.json.jsonPrimitive
  * they should run it themselves in a terminal, not through the agent.
  *
  * The list is deliberately tiny: only commands with no recovery path.
- *   - filesystem destruction rooted at /, $HOME, /etc, /usr, /var, etc. (incl. descendants)
+ *   - deleting /, $HOME, /home or /root, or a system folder (/etc, /usr, /var, /bin, /sbin,
+ *     /boot, /lib) itself or everything in it
+ *   - inside a system folder, a recursive delete or a target the shell expands (* ? [ { $ or a
+ *     backtick); a plain rm of named files there goes to the approval card
  *   - the phone's shared storage (/sdcard, /storage/emulated/0 and their standard folders)
  *   - wiping an app's data: pm clear, pm uninstall without -k
  *   - raw block device overwrites (dd of=/dev/sd*, > /dev/sd*)
  *   - kernel shutdown / reboot / halt
  *   - fork bomb
- *   - kill -1 / pkill the world
+ *   - kill with -1 as the target, which signals every process (`kill -9 -1`, bare `kill -1`);
+ *     `kill -1 <pid>` only sends SIGHUP to that process and runs
  *   - encoded-payload-piped-to-shell (base64 -d | sh, printf '\xNN' | sh, eval $(…))
  *
  * Threat model: this is the lazy-mistake floor, NOT an adversarial-payload floor.
@@ -34,8 +38,8 @@ import kotlinx.serialization.json.jsonPrimitive
  * actively trying to circumvent the user, the protection is per-tool approval and the
  * user noticing the prompt — not a regex floor.
  *
- * Recoverable-but-costly things (git reset --hard, rm -rf /tmp/x, chmod -R 777)
- * stay in the regular approval-required flow — the user can choose to allow them.
+ * Recoverable-but-costly things (git reset --hard, rm -rf /tmp/x, rm /var/log/old.log,
+ * chmod -R 777) stay in the regular approval-required flow — the user can choose to allow them.
  *
  * Inspired by the same shape Hermes Agent uses for its hardline floor.
  */
@@ -89,11 +93,30 @@ object HardlineCommandGuard {
         "(?:/data/(?:data|user/0)/com\\.termux/files(?:/home|/usr)?|\\\$prefix|\\\$\\{prefix\\})"
 
     /**
+     * The rm command word. The lookbehind skips the `--rm` flag of `docker run --rm` and
+     * `podman run --rm`, which deletes nothing on the host.
+     */
+    private const val RM_WORD = "(?<!--)\\brm"
+
+    /**
      * Any arguments before the target: `rm -rf build ~` deletes home as surely as `rm -rf ~`. The
      * arguments stop at a command separator or a newline, so a later command's path is not this
      * rm's target.
      */
-    private const val RM_ARGS = "\\brm[ \\t]+(?:[^\\s;&|]+[ \\t]+)*"
+    private const val RM_TAIL = "[ \\t]+(?:[^\\s;&|]+[ \\t]+)*"
+
+    private const val RM_ARGS = RM_WORD + RM_TAIL
+
+    /**
+     * [RM_ARGS] for an rm that deletes recursively: -r or -R (the input is lowercased) in any
+     * short-option cluster, or --recursive and its shortened forms, anywhere before the next
+     * command separator or newline. Options may follow the target: `rm /etc/x -rf` is recursive.
+     */
+    private const val RECURSIVE_RM_ARGS =
+        RM_WORD + "(?=[^\\n;&|]*[ \\t]-(?:[a-z]*r[a-z]*|-r[a-z]*)\\b)" + RM_TAIL
+
+    /** System folders: a recursive or wildcard delete inside them takes the system with it. */
+    private const val SYSTEM_DIRS = "(?:/etc|/usr|/var|/bin|/sbin|/boot|/lib)"
 
     /** Interpreters a decoded payload must not be piped into, with or without a path. */
     private const val INTERPRETER =
@@ -103,8 +126,8 @@ object HardlineCommandGuard {
 
     /** (regex, human-readable reason) pairs. Reason is surfaced in the block envelope. */
     private val PATTERNS: List<Pair<Regex, String>> = listOf(
-        // rm -rf the root filesystem, system dirs (incl. descendants), or HOME. The root may be
-        // quoted: `rm -rf "/"` is the same command.
+        // rm -rf the root filesystem or everything in it. The root may be quoted: `rm -rf "/"` is
+        // the same command.
         Regex(RM_ARGS + "[\"']?(/|/\\*|/\\s*\\*)" + PATH_END, IGNORE_CASE) to
             "recursive delete of root filesystem",
         // Shared storage, its root or a standard folder (quoted or not). Files and folders INSIDE
@@ -124,11 +147,19 @@ object HardlineCommandGuard {
         // reasons to nuke a folder under /home/user, but never to nuke /home as a whole.
         Regex(RM_ARGS + "(/home|/root)(/\\*?)?" + PATH_END, IGNORE_CASE) to
             "recursive delete of home root",
-        // /etc, /usr, /var, /bin, /sbin, /boot, /lib: descendants too. `rm -rf /etc/passwd`
-        // is just as fatal as `rm -rf /etc` and there's no legitimate reason to drive
-        // either through an LLM agent — if you actually need to do this, use a terminal.
-        Regex(RM_ARGS + "(/etc|/usr|/var|/bin|/sbin|/boot|/lib)(/\\S*)?" + PATH_END, IGNORE_CASE) to
-            "recursive delete of system directory",
+        // /etc, /usr, /var, /bin, /sbin, /boot, /lib: the folder itself or everything directly in
+        // it, with or without -r. No chore deletes /etc or /usr/* through an agent.
+        Regex(RM_ARGS + "[\"']?" + SYSTEM_DIRS + "(?:/\\*?)?[\"']?" + PATH_END, IGNORE_CASE) to
+            "delete of a system directory",
+        // Inside a system folder, a recursive delete takes a whole tree: `rm -rf /var/lib/mysql`,
+        // `rm -rf /etc/nginx`. A plain rm of named files (`rm /var/log/old.log`, an apt list or a
+        // stale config) is an ordinary server chore and goes to the approval card instead.
+        Regex(RECURSIVE_RM_ARGS + "[\"']?" + SYSTEM_DIRS + "(?:/\\S*)?" + PATH_END, IGNORE_CASE) to
+            "recursive delete inside a system directory (a plain rm of named files there asks for approval instead)",
+        // A target the shell expands (* ? [ { $ or a backtick) names no file the user can check
+        // on the card: `rm -f /usr/bin/*` empties the folder without -r.
+        Regex(RM_ARGS + "[\"']?" + SYSTEM_DIRS + "/[^\\s;&|]*[*?\\[{\$`]", IGNORE_CASE) to
+            "wildcard or variable delete inside a system directory (a plain rm of named files there asks for approval instead)",
         // ~ OR \$HOME OR \${HOME} — IGNORE_CASE handles \$home etc.
         Regex(RM_ARGS + "(~|\\\$HOME|\\\$\\{HOME\\})(/?|/\\*)?" + PATH_END, IGNORE_CASE) to
             "recursive delete of home directory",
@@ -141,8 +172,14 @@ object HardlineCommandGuard {
             "redirect to raw block device",
         // Fork bomb
         Regex(":\\(\\)\\s*\\{\\s*:\\s*\\|\\s*:\\s*&\\s*\\}\\s*;\\s*:") to "fork bomb",
-        // Kill every process
-        Regex("\\bkill\\s+(-[^\\s]+\\s+)*-1\\b", IGNORE_CASE) to "kill all processes",
+        // Kill every process: -1 as a target. After the signal (`kill -9 -1`, `kill -s KILL -1`,
+        // `kill -- -1`, also later in the pid list) it means every process; bare `kill -1` stays
+        // refused too. `kill -1 <pid>` sends SIGHUP to that one process, the usual way to make a
+        // service reload, and runs.
+        Regex(
+            "\\bkill\\s+(?:-1(?=[ \\t]*(?:\$|[;&|\\n)`\"']))|-[^\\s;&|]+(?:[ \\t]+[^\\s;&|]+)*?[ \\t]+-1\\b)",
+            IGNORE_CASE,
+        ) to "kill all processes",
         // System shutdown / reboot — at command position OR inside a shell-eval `-c "…"`
         Regex(CMD_POS + "(shutdown|reboot|halt|poweroff)\\b", IGNORE_CASE) to "system shutdown/reboot",
         Regex(CMD_POS + "init\\s+[06]\\b", IGNORE_CASE) to "init 0/6 (shutdown/reboot)",

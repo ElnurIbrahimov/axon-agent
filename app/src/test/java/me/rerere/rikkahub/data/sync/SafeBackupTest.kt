@@ -261,6 +261,34 @@ class SafeBackupTest {
     }
 
     @Test
+    fun `kept for sending, the checked ciphertext stays and a failed write still removes it`() {
+        val folder = folder()
+        val archive = archiveWithKey()
+
+        val result = writeSafeBackup(
+            archive, passphrase.toCharArray(), folder, keep = 3, now = LocalDateTime.of(2026, 11, 3, 3, 0, 0), keepEncrypted = true,
+        )
+
+        val kept = result.encrypted!!
+        assertTrue(BackupCipher.isEncrypted(kept))
+        assertEquals("the kept file is the copy that was checked and written", File(folder.dir, result.name).length(), kept.length())
+        assertFalse("no key readable in it", String(kept.readBytes(), Charsets.ISO_8859_1).contains(apiKey))
+        assertTrue(kept.delete())
+
+        val full = object : SafeBackupFolder by folder {
+            override fun write(name: String, source: File) = throw java.io.IOException("no space left")
+        }
+        val failing = archiveWithKey()
+        assertThrows(java.io.IOException::class.java) {
+            writeSafeBackup(failing, passphrase.toCharArray(), full, keep = 3, now = LocalDateTime.of(2026, 11, 4, 3, 0, 0), keepEncrypted = true)
+        }
+        assertFalse("a failed run never keeps a copy, plain or encrypted", failing.exists())
+
+        val plain = writeSafeBackup(archiveWithKey(), passphrase.toCharArray(), folder, keep = 3, now = LocalDateTime.of(2026, 11, 5, 3, 0, 0))
+        assertNull("not asked to keep it: nothing is kept", plain.encrypted)
+    }
+
+    @Test
     fun `an archive that does not open is never written`() {
         val folder = folder()
         val archive = temporary.newFile("broken.zip").apply { writeText("not a zip") }
@@ -294,6 +322,65 @@ class SafeBackupTest {
         store.write(passphrase.toCharArray())
         assertEquals(true, store.matches(passphrase.toCharArray()))
         assertEquals(false, store.matches("$passphrase!".toCharArray()))
+    }
+
+    @Test
+    fun `the monthly passphrase check is due after 30 days and only a right answer or a new passphrase resets it`() {
+        val day = 24L * 60 * 60 * 1000
+        val key = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
+        val file = File(temporary.root, "checked.enc")
+        var now = 100L * day
+        val store = SafeBackupPassphraseStore(file, SecretKeyProvider { key }) { now }
+        fun due() = safeBackupPassphraseCheckDue(enabled = true, passphraseSet = store.isSet(), lastTypedAt = store.lastTypedCorrectlyAt(), now = now)
+        assertEquals("never recorded", 0L, store.lastTypedCorrectlyAt())
+
+        store.write(passphrase.toCharArray())
+        assertEquals("setting it means he just typed it", now, store.lastTypedCorrectlyAt())
+        assertFalse(due())
+
+        now += SAFE_BACKUP_PASSPHRASE_CHECK_EVERY_MS - 1
+        assertFalse(due())
+        now += 1
+        assertTrue("30 days on, Today asks", due())
+
+        assertEquals(false, store.matches("$passphrase?".toCharArray()))
+        assertTrue("a wrong answer does not reset it", due())
+
+        assertEquals(true, store.matches(passphrase.toCharArray()))
+        assertFalse("a right answer hides it for another 30 days", due())
+        assertEquals(
+            "kept on disk, so a restart does not ask again",
+            now,
+            SafeBackupPassphraseStore(file, SecretKeyProvider { key }).lastTypedCorrectlyAt(),
+        )
+
+        now += 40 * day
+        assertTrue(due())
+        store.write("a new passphrase for Leonie".toCharArray())
+        assertFalse("a new passphrase counts as typed", due())
+    }
+
+    @Test
+    fun `the passphrase check never shows while the daily backup is off or no passphrase is set`() {
+        val day = 24L * 60 * 60 * 1000
+        val now = 400L * day
+        assertFalse(safeBackupPassphraseCheckDue(enabled = false, passphraseSet = true, lastTypedAt = 0L, now = now))
+        assertFalse(safeBackupPassphraseCheckDue(enabled = true, passphraseSet = false, lastTypedAt = 0L, now = now))
+        assertTrue("one set before the check existed is asked at once", safeBackupPassphraseCheckDue(enabled = true, passphraseSet = true, lastTypedAt = 0L, now = now))
+        assertTrue("a clock set back does not hide it for ever", safeBackupPassphraseCheckDue(enabled = true, passphraseSet = true, lastTypedAt = now + day, now = now))
+    }
+
+    @Test
+    fun `a stored passphrase that cannot be opened is neither right nor wrong`() {
+        val file = File(temporary.root, "lost-key.enc")
+        val sealingKey = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
+        SafeBackupPassphraseStore(file, SecretKeyProvider { sealingKey }).write(passphrase.toCharArray())
+        val otherKey = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
+        val keyGone = SafeBackupPassphraseStore(file, SecretKeyProvider { otherKey }) { Long.MAX_VALUE }
+        val before = keyGone.lastTypedCorrectlyAt()
+
+        assertNull(keyGone.matches(passphrase.toCharArray()))
+        assertEquals("nothing is recorded", before, keyGone.lastTypedCorrectlyAt())
     }
 
     @Test
@@ -383,5 +470,16 @@ class SafeBackupTest {
         assertNull(safeBackupFailureMessage(kotlinx.coroutines.CancellationException("stopped")))
         assertEquals("Could not write the backup: disk full", safeBackupFailureMessage(java.io.IOException("disk full")))
         assertEquals("Backup failed: boom", safeBackupFailureMessage(IllegalStateException("boom")))
+    }
+
+    @Test
+    fun `a daily run the system restarts the same night does not write and rotate again`() {
+        val hour = 60L * 60 * 1000
+        val now = 100L * 24 * hour
+        val recently = { last: Long, at: Long -> me.rerere.rikkahub.service.safeBackupRanRecently(last, at) }
+        assertTrue("written an hour ago", recently(now - hour, now))
+        assertFalse("yesterday's run", recently(now - 24 * hour, now))
+        assertFalse("never ran", recently(0L, now))
+        assertFalse("a clock set back does not stop it for ever", recently(now + hour, now))
     }
 }

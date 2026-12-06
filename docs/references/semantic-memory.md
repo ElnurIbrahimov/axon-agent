@@ -118,6 +118,12 @@ switching embedding models simply re-embeds (old vectors are ignored rather than
   durable facts from it (same ops contract + gates as post-turn extraction).
 - "Learn from tool results" (default OFF) folds bounded calendar/contacts/calls/SMS results
   from the last exchange into extraction input.
+- Outside text: post-turn extraction (memories and commitments) reads only the owner's own words
+  in his message, never a screen block or a forward. While the chat holds outside text he has not
+  cleared with "I trust this chat" (`ShellRisk.untrustedSourceInChat`: a page, an SMS, a forward,
+  his screen, a photo, a sub-agent's report), the input is his line alone: no replies, no context
+  line, and nothing on a bare go-ahead; the "Learn from tool results" block still rides along when
+  on. Such a chat's compaction summary is not distilled.
 
 ## Changes that keep notes current (W4, 2026-11-20)
 

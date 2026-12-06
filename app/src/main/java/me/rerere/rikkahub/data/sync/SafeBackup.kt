@@ -108,6 +108,14 @@ internal fun safeBackupAttentionDue(lastPostedAt: Long, now: Long): Boolean =
 
 private const val SAFE_BACKUP_ATTENTION_EVERY_MS = 24L * 60 * 60 * 1000
 
+/**
+ * The one rule Today and the Backup page share for "backed up": the daily backup is on, its last
+ * run worked, and it last succeeded within [SAFE_BACKUP_STALE_MS]. A manual export does not count:
+ * it leaves no copy behind on its own the next day.
+ */
+internal fun safeBackupHealthy(enabled: Boolean, lastError: String, lastSuccessAt: Long, now: Long): Boolean =
+    enabled && lastError.isBlank() && lastSuccessAt > 0L && now - lastSuccessAt < SAFE_BACKUP_STALE_MS
+
 /** The last run failed, or nothing has succeeded for three days, while the backup is on. */
 internal fun safeBackupNeedsAttention(settings: Settings, now: Long): Boolean =
     settings.safeBackupEnabled &&
@@ -132,19 +140,56 @@ internal fun safeBackupUnstartedSince(settings: Settings, stored: Long, now: Lon
 internal fun safeBackupLaunchWarns(settings: Settings, unstartedSince: Long, now: Long): Boolean =
     safeBackupNeedsAttention(settings, now) && (unstartedSince == 0L || now - unstartedSince >= SAFE_BACKUP_STALE_MS)
 
+/** How long Today waits before asking him to type the safe-backup passphrase once more. */
+internal const val SAFE_BACKUP_PASSPHRASE_CHECK_EVERY_MS = 30L * 24 * 60 * 60 * 1000
+
+/**
+ * Whether Today asks him to type the safe-backup passphrase, so a forgotten one shows up while
+ * this phone still opens his backups rather than after a reinstall: the daily backup is on, a
+ * passphrase is set, and it has not been typed correctly for [SAFE_BACKUP_PASSPHRASE_CHECK_EVERY_MS]
+ * ([lastTypedAt] 0, never recorded, is due at once). A clock set back does not hide it for ever.
+ */
+internal fun safeBackupPassphraseCheckDue(enabled: Boolean, passphraseSet: Boolean, lastTypedAt: Long, now: Long): Boolean =
+    enabled && passphraseSet && (now - lastTypedAt >= SAFE_BACKUP_PASSPHRASE_CHECK_EVERY_MS || now < lastTypedAt)
+
 /**
  * The safe-backup passphrase, sealed with the device key in no_backup/safe_backup_pass.enc.
  * It is never part of [Settings], so no backup or settings export can carry it.
+ * Beside it, `safe_backup_pass.enc.checked` holds when it was last typed correctly (set, or a
+ * right answer to the check): a plain time, nothing secret.
  */
 class SafeBackupPassphraseStore internal constructor(
     private val file: File,
     private val keys: SecretKeyProvider,
+    private val clock: () -> Long = System::currentTimeMillis,
 ) {
     constructor(context: Context) : this(File(context.noBackupFilesDir, "safe_backup_pass.enc"), AndroidKeystoreSecretKeyProvider)
 
     private val credential = CredentialFile(file)
 
+    private val checkedFile = File(file.path + ".checked")
+
     fun isSet(): Boolean = file.isFile
+
+    /** When the passphrase was last typed correctly; 0 when never recorded or unreadable. */
+    fun lastTypedCorrectlyAt(): Long {
+        if (!checkedFile.isFile) return 0L
+        return try {
+            checkedFile.readText().trim().toLongOrNull() ?: 0L
+        } catch (e: IOException) {
+            Log.w(TAG, "the passphrase check time could not be read", e)
+            0L
+        }
+    }
+
+    private fun markTypedCorrectly() {
+        try {
+            checkedFile.writeText(clock().toString())
+        } catch (e: IOException) {
+            // Only the reminder is affected: Today asks again sooner than it needed to.
+            Log.w(TAG, "the passphrase check time could not be saved", e)
+        }
+    }
 
     /** The passphrase; null when none is set or it can't be opened right now. */
     fun read(): CharArray? = credential.read(
@@ -152,24 +197,31 @@ class SafeBackupPassphraseStore internal constructor(
         empty = { null },
     )
 
-    /** Whether [candidate] is the stored passphrase; null when none can be read right now. */
+    /**
+     * Whether [candidate] is the stored passphrase; null when none can be read right now. A right
+     * answer is recorded as the last time it was typed correctly; a wrong one changes nothing.
+     */
     fun matches(candidate: CharArray): Boolean? {
         val stored = read() ?: return null
         val a = String(stored).toByteArray(Charsets.UTF_8)
         val b = String(candidate).toByteArray(Charsets.UTF_8)
-        return try {
+        val same = try {
             java.security.MessageDigest.isEqual(a, b)
         } finally {
             stored.fill('\u0000')
             a.fill(0)
             b.fill(0)
         }
+        if (same) markTypedCorrectly()
+        return same
     }
 
+    /** Seals [passphrase]; he has just typed it twice, so that counts as typed correctly. */
     fun write(passphrase: CharArray) {
         val plain = String(passphrase).toByteArray(Charsets.UTF_8)
         try {
             credential.write(PrefsFileCipher.wrap(plain, keys))
+            markTypedCorrectly()
         } finally {
             plain.fill(0)
         }
@@ -213,8 +265,16 @@ internal class DocumentTreeFolder(private val context: Context, treeUri: Uri) : 
 /**
  * A written safe backup: its file name, the chats it holds and its size, all checked.
  * [keptOlder] is true when it shrank sharply against the baseline and no old copy was deleted.
+ * [encrypted] is the checked encrypted file itself when the caller asked to keep it (to send it
+ * off the phone); the caller deletes it.
  */
-internal data class SafeBackupResult(val name: String, val chats: Int, val bytes: Long, val keptOlder: Boolean = false)
+internal data class SafeBackupResult(
+    val name: String,
+    val chats: Int,
+    val bytes: Long,
+    val keptOlder: Boolean = false,
+    val encrypted: File? = null,
+)
 
 /**
  * Opens an encrypted backup with [passphrase] and reads every entry to the end, so a bad
@@ -251,8 +311,9 @@ internal fun verifySafeBackup(encrypted: File, passphrase: CharArray): Int {
  * Encrypts [archive] in place with [passphrase], opens it back up to check it, writes it to
  * [folder], checks the stored copy is complete and then rotates old backups
  * ([safeBackupsToDelete]). A check that fails leaves the older backups alone, and so does a
- * backup that shrank sharply against [previous] ([safeBackupShrank]). [archive] is always
- * deleted, so no plaintext copy of the keys outlives the call.
+ * backup that shrank sharply against [previous] ([safeBackupShrank]). [archive] is deleted, so
+ * no plaintext copy of the keys outlives the call; only with [keepEncrypted], and only once
+ * every check passed, it stays as the encrypted copy ([SafeBackupResult.encrypted]).
  */
 internal fun writeSafeBackup(
     archive: File,
@@ -262,7 +323,9 @@ internal fun writeSafeBackup(
     now: LocalDateTime,
     previous: SafeBackupBaseline? = null,
     lastGoodName: String? = null,
+    keepEncrypted: Boolean = false,
 ): SafeBackupResult {
+    var kept = false
     try {
         BackupCipher.encrypt(archive, passphrase)
         val chats = verifySafeBackup(archive, passphrase)
@@ -286,9 +349,10 @@ internal fun writeSafeBackup(
         safeBackupsToDelete(rotating, keep).filter { it != name }.forEach { stale ->
             if (!folder.delete(stale)) Log.w(TAG, "could not delete the old safe backup $stale")
         }
-        return SafeBackupResult(name, chats, stored, keptOlder = shrank)
+        kept = keepEncrypted
+        return SafeBackupResult(name, chats, stored, keptOlder = shrank, encrypted = archive.takeIf { keepEncrypted })
     } finally {
-        archive.delete()
+        if (!kept) archive.delete()
     }
 }
 
@@ -316,12 +380,15 @@ internal fun safeBackupFailureMessage(e: Throwable): String? = when (e) {
  * owner's passphrase and written to a phone folder they picked, so it survives an uninstall.
  * Restoring is the normal Import -> file -> passphrase path. Each outcome lands in
  * [Settings.safeBackupLastSuccessAt] / [Settings.safeBackupLastError] as a short message.
+ * Once the phone copy is written and recorded, the same encrypted file is sent off the phone
+ * ([SafeBackupOffPhone]), so a lost or broken phone does not take every copy with it.
  */
 class SafeBackupRunner(
     private val context: Context,
     private val backupManager: BackupManager,
     private val settingsStore: SettingsStore,
     private val passphraseStore: SafeBackupPassphraseStore,
+    private val offPhone: SafeBackupOffPhone? = null,
 ) {
     // The daily run and "Back up now" must not write and prune the folder at the same time.
     private val mutex = Mutex()
@@ -331,9 +398,13 @@ class SafeBackupRunner(
      * A backup that shrank sharply keeps the older copies and leaves the baseline as it was, so
      * the next daily run compares against the last good one too; [acceptShrink] (the owner's
      * own "Back up now") takes the new size as normal instead. [onKeptOlder] hears of a shrink.
+     * [offPhoneAnyNetwork] ("Back up now") sends the copy off the phone on mobile data too; the
+     * nightly run waits for a network without data limits. A copy that does not leave the phone
+     * is recorded on its own and never turns the run into a failed one.
      */
     internal suspend fun run(
         acceptShrink: Boolean = false,
+        offPhoneAnyNetwork: Boolean = false,
         onKeptOlder: (previous: SafeBackupBaseline, written: SafeBackupResult) -> Unit = { _, _ -> },
     ): String? = mutex.withLock {
         withContext(Dispatchers.IO) {
@@ -359,26 +430,63 @@ class SafeBackupRunner(
                 safeBackupFailureMessage(e) ?: throw e
             }
             if (error != null) Log.w(TAG, "safe backup failed: $error")
-            val keptOlder = written?.keptOlder == true
-            val now = System.currentTimeMillis()
-            settingsStore.update {
-                if (error == null) {
-                    it.copy(
-                        safeBackupLastSuccessAt = now,
-                        safeBackupLastError = "",
-                        // A shrunken backup does not become the new normal on its own.
-                        safeBackupLastChats = if (keptOlder) it.safeBackupLastChats else written?.chats ?: it.safeBackupLastChats,
-                        safeBackupLastBytes = if (keptOlder) it.safeBackupLastBytes else written?.bytes ?: it.safeBackupLastBytes,
-                        safeBackupLastGoodName = if (keptOlder) it.safeBackupLastGoodName else written?.name ?: it.safeBackupLastGoodName,
-                        // A backup that survives a reinstall is what the reminder asks for.
-                        backupReminderConfig = it.backupReminderConfig.copy(lastBackupTime = now),
-                    )
-                } else {
-                    it.copy(safeBackupLastError = error)
+            val result = written
+            val keptOlder = result?.keptOlder == true
+            val encrypted = result?.encrypted
+            try {
+                val now = System.currentTimeMillis()
+                settingsStore.update {
+                    if (error == null) {
+                        it.copy(
+                            safeBackupLastSuccessAt = now,
+                            safeBackupLastError = "",
+                            // A shrunken backup does not become the new normal on its own.
+                            safeBackupLastChats = if (keptOlder) it.safeBackupLastChats else result?.chats ?: it.safeBackupLastChats,
+                            safeBackupLastBytes = if (keptOlder) it.safeBackupLastBytes else result?.bytes ?: it.safeBackupLastBytes,
+                            safeBackupLastGoodName = if (keptOlder) it.safeBackupLastGoodName else result?.name ?: it.safeBackupLastGoodName,
+                            // A backup that survives a reinstall is what the reminder asks for.
+                            backupReminderConfig = it.backupReminderConfig.copy(lastBackupTime = now),
+                        )
+                    } else {
+                        it.copy(safeBackupLastError = error)
+                    }
+                }
+                if (keptOlder) result?.let { onKeptOlder(SafeBackupBaseline(settings.safeBackupLastChats, settings.safeBackupLastBytes), it) }
+                if (result != null && encrypted != null) sendOffPhone(encrypted, result, settings, offPhoneAnyNetwork)
+            } finally {
+                // The encrypted copy kept for sending never outlives the run.
+                if (encrypted != null && encrypted.exists() && !encrypted.delete()) {
+                    Log.w(TAG, "could not delete the sent copy ${encrypted.name}")
                 }
             }
-            if (keptOlder) written?.let { onKeptOlder(SafeBackupBaseline(settings.safeBackupLastChats, settings.safeBackupLastBytes), it) }
             error
+        }
+    }
+
+    /**
+     * Sends the backup just written ([encrypted], already checked) off the phone. A shrunk run
+     * ([SafeBackupResult.keptOlder]) rotates nothing there either. Failures are recorded by
+     * [SafeBackupOffPhone]; anything else it throws is logged here, never the run's error.
+     */
+    private suspend fun sendOffPhone(encrypted: File, result: SafeBackupResult, settings: Settings, anyNetwork: Boolean) {
+        val sender = offPhone ?: return
+        // Only a copy too big for Telegram needs it: the smaller copy is locked the same way.
+        val passphrase = passphraseStore.read()
+        try {
+            sender.send(
+                encrypted = encrypted,
+                name = result.name,
+                passphrase = passphrase,
+                settings = settings,
+                rotate = !result.keptOlder,
+                anyNetwork = anyNetwork,
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "the copy off the phone failed", e)
+        } finally {
+            passphrase?.fill('\u0000')
         }
     }
 
@@ -410,7 +518,11 @@ class SafeBackupRunner(
                     includeCredentials = true,
                 )
             }
-            val result = writeSafeBackup(archive, passphrase, folder, settings.safeBackupKeep, LocalDateTime.now(), baseline, lastGoodName)
+            val result = writeSafeBackup(
+                archive, passphrase, folder, settings.safeBackupKeep, LocalDateTime.now(), baseline, lastGoodName,
+                // Kept only to be sent off the phone; the run deletes it once sent.
+                keepEncrypted = offPhone != null,
+            )
             Log.i(TAG, "safe backup written and checked: ${result.name}, ${result.chats} chats")
             return result
         } finally {

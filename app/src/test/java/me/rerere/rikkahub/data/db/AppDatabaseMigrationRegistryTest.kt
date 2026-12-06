@@ -9,7 +9,7 @@ import org.junit.Test
  * Audit 2026-10-18 P1.1.2 - the wiring around the migration chain that running it cannot show: the
  * shared spec list must match AppDatabase's annotation, the production factory must consume the
  * shared migration list, and the instrumented v1 chain test must stay in the nightly sweep. The
- * chain itself (v31 -> latest, with real rows) runs on the JVM in MigrationChainRobolectricTest,
+ * chain itself (v1 -> latest, with real rows) runs on the JVM in MigrationChainRobolectricTest,
  * which also checks the version constants.
  */
 class AppDatabaseMigrationRegistryTest {

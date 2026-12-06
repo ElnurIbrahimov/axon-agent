@@ -49,6 +49,7 @@ import me.rerere.rikkahub.EXTRA_QUICK_ASK_PREFILL
 import me.rerere.rikkahub.EXTRA_QUICK_ASK_TEXT
 import me.rerere.rikkahub.QuickActionHandoff
 import me.rerere.rikkahub.RouteActivity
+import me.rerere.rikkahub.ui.components.RestoreGate
 import me.rerere.rikkahub.ui.components.ui.AppCard
 import me.rerere.rikkahub.ui.components.ui.AppPrimaryButton
 import me.rerere.rikkahub.ui.components.ui.AppQuietButton
@@ -71,7 +72,9 @@ class QuickAskActivity : ComponentActivity() {
             AxonTheme {
                 // Opened from the floating reply bubble: that chat's reply, and a box to answer it.
                 if (replyTo != null) {
-                    ReplyFromBubble(conversationId = replyTo, onClose = { finish() })
+                    // The reply reads the chat database: wait for a staged restore or the
+                    // pre-update copy to finish instead of opening it on the main thread.
+                    RestoreGate { ReplyFromBubble(conversationId = replyTo, onClose = { finish() }) }
                     return@AxonTheme
                 }
                 QuickAskDialog(

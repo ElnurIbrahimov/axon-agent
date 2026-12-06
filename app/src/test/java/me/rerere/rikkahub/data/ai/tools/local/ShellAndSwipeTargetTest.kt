@@ -38,6 +38,7 @@ class ShellAndSwipeTargetTest {
         assertFalse(isRowSwipe("com.samsung.android.dialer", dx = 20, dy = -900))
         assertFalse(isRowSwipe("com.samsung.android.dialer", dx = 40, dy = 0))
         assertFalse(isRowSwipe("com.google.android.youtube", dx = 700, dy = 0))
-        assertTrue(PROBED_TOOLS.containsAll(listOf("swipe", "shizuku_exec", "tap", "click_node")))
+        // A long press commits like a tap, so it is read again right before it runs too.
+        assertTrue(PROBED_TOOLS.containsAll(listOf("swipe", "shizuku_exec", "tap", "long_press", "click_node")))
     }
 }

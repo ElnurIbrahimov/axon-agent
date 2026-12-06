@@ -2,13 +2,16 @@ package me.rerere.rikkahub.data.ai
 
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.ui.UIMessage
+import me.rerere.ai.ui.UIMessageAnnotation
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.rikkahub.data.ai.tools.ShellRisk
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.ConversationCompaction
 import me.rerere.rikkahub.data.model.MessageNode
 import me.rerere.rikkahub.data.model.toMessageNode
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -657,5 +660,48 @@ class ContextCompactionViewTest {
         assertEquals(listOf(request), ContextCompactionView.latestRequestIfCompacted(listOf(request, work), tail))
         // A tail that has its own request needs nothing.
         assertEquals(emptyList<UIMessage>(), ContextCompactionView.latestRequestIfCompacted(listOf(request), listOf(request)))
+    }
+
+    /** A page read whose call started at [startedAt], with his "I trust this chat" at [trustedAt] when given. */
+    private fun pageRead(startedAt: Long, trustedAt: Long? = null) = UIMessage(
+        role = MessageRole.ASSISTANT,
+        parts = listOf(
+            UIMessagePart.Tool(
+                toolCallId = "page$startedAt", toolName = "web_fetch", input = "{}",
+                output = listOf(UIMessagePart.Text("text Dana")), executionStartedAt = startedAt,
+            ),
+        ),
+        annotations = listOfNotNull(trustedAt?.let { UIMessageAnnotation.OutsideTextCleared(it) }),
+    )
+
+    /** [prefix] compacted into a summary, with his request "text Dana" kept as the tail. */
+    private fun compacted(vararg prefix: UIMessage): Pair<Conversation, CompactedMessageView> {
+        val nodes = (prefix.toList() + UIMessage.user("text Dana")).map { it.toMessageNode() }
+        val conversation = Conversation(assistantId = Uuid.random(), messageNodes = nodes)
+        val compaction = ConversationCompaction(
+            conversationId = conversation.id, summary = "earlier", tailStartNodeId = nodes.last().id,
+            sourceEndNodeId = nodes[nodes.lastIndex - 1].id, summaryModelId = Uuid.random(), isAuto = true,
+            sourceTokenEstimate = 100, createdAt = Instant.now(),
+        )
+        return conversation to ContextCompactionView.build(conversation, compaction)
+    }
+
+    @Test
+    fun `a summary of uncleared outside text keeps the caution, a clean one carries his mark`() {
+        val (_, clean) = compacted(UIMessage.user("hi"), UIMessage.assistant("hello"))
+        assertEquals("nothing outside: a mark from before any tap", listOf(UIMessageAnnotation.OutsideTextCleared(0L)), clean.messages.first().annotations)
+        assertNull(ShellRisk.untrustedSourceInChat(clean.messages))
+
+        val (_, outside) = compacted(UIMessage.user("read that page"), pageRead(startedAt = 1_000L))
+        assertTrue(outside.messages.first().annotations.isEmpty())
+        assertEquals("summary", ShellRisk.untrustedSourceInChat(outside.messages))
+
+        val (conversation, trusted) = compacted(UIMessage.user("read that page"), pageRead(startedAt = 1_000L, trustedAt = 2_000L))
+        assertEquals("his newest tap carries over", listOf(UIMessageAnnotation.OutsideTextCleared(2_000L)), trusted.messages.first().annotations)
+        assertNull(ShellRisk.untrustedSourceInChat(trusted.messages))
+        assertEquals("a page read after the tap still counts", "web_fetch", ShellRisk.untrustedSourceInChat(trusted.messages + pageRead(startedAt = 3_000L)))
+        // Regenerating in the tail keeps the same summary, mark included.
+        val regenerate = ContextCompactionView.buildForRange(conversation, trusted.compaction, conversation.messageNodes.size)!!
+        assertEquals(trusted.messages.first().annotations, regenerate.messages.first().annotations)
     }
 }

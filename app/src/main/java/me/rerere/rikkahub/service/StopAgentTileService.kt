@@ -8,6 +8,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import me.rerere.rikkahub.bootRestoreGate
 import me.rerere.rikkahub.data.ai.tools.local.AgentPause
 import me.rerere.rikkahub.workflow.execution.WorkflowEngine
 import org.koin.core.component.KoinComponent
@@ -32,6 +33,9 @@ class StopAgentTileService : TileService(), KoinComponent {
 
     override fun onClick() {
         super.onClick()
+        // Before a staged restore or the pre-update copy has finished nothing can be running, and
+        // reaching the chat service would open the database on the main thread and wait for it.
+        if (!bootRestoreGate.isCompleted) return
         scope.launch {
             // A paused screen step would otherwise sit waiting on Resume after the stop.
             AgentPause.resume()
@@ -47,6 +51,8 @@ class StopAgentTileService : TileService(), KoinComponent {
 
     private fun refreshState() {
         val tile = qsTile ?: return
+        // Same reason as in onClick: the tile keeps its last state until the gate opens.
+        if (!bootRestoreGate.isCompleted) return
         val runs = workflowEngine.activeRuns.value.values.map { it.status }
         val busy = stopTileBusy(chatService.generatingConversationIds().size, runs)
         tile.state = if (busy) Tile.STATE_ACTIVE else Tile.STATE_INACTIVE

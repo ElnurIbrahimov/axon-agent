@@ -588,24 +588,26 @@ internal class ChatAuxJobController(private val service: ChatService) {
     /**
      * What a post-turn extraction reads, and his own words in it (the recall probe and the hedge
      * source). A room round labels every speaker and never reads a whisper (roomExchangeText).
+     * Memories and commitments both read it, so a chat that read outside text gives either only
+     * his own line. Built off the main thread: that check walks the whole chat.
      */
-    private fun extractionInput(
+    private suspend fun extractionInput(
         conversation: Conversation,
         includeToolResults: Boolean,
         room: RoomExtractionView?,
-    ): ExtractionInput? {
+    ): ExtractionInput? = withContext(Dispatchers.Default) {
         if (room != null) {
-            return me.rerere.rikkahub.data.ai.memory.roomExchangeText(
+            me.rerere.rikkahub.data.ai.memory.roomExchangeText(
                 conversation,
                 hostId = room.hostId,
                 names = room.names,
                 ownerName = room.ownerName,
                 includeToolResults = includeToolResults,
             )?.let { ExtractionInput(it.text, it.ownerText) }
+        } else {
+            me.rerere.rikkahub.data.ai.memory.lastExchangeText(conversation, includeToolResults = includeToolResults)
+                ?.let { ExtractionInput(it, me.rerere.rikkahub.data.ai.memory.lastUserText(conversation)) }
         }
-        val exchange = me.rerere.rikkahub.data.ai.memory.lastExchangeText(conversation, includeToolResults = includeToolResults)
-            ?: return null
-        return ExtractionInput(exchange, me.rerere.rikkahub.data.ai.memory.lastUserText(conversation))
     }
 
     private class ExtractionInput(val exchange: String, val ownerText: String?)
@@ -707,6 +709,17 @@ internal class ChatAuxJobController(private val service: ChatService) {
         if (service.getConversationFlow(conversationId).value.isEphemeral) return
         // Nothing from a locked chat is drawn into memories or commitments.
         if (me.rerere.rikkahub.data.lock.LockedChats.isLocked(conversationId.toString())) return
+        // A chat that read outside text he has not cleared ("I trust this chat") is not distilled:
+        // its summary retells that text as the chat's own, and post-turn extraction there reads
+        // only his own words. The walk over the whole chat runs off the main thread.
+        val messages = service.getConversationFlow(conversationId).value.currentMessages
+        val outside = withContext(Dispatchers.Default) {
+            me.rerere.rikkahub.data.ai.tools.ShellRisk.untrustedSourceInChat(messages)
+        }
+        if (outside != null) {
+            Log.i(TAG, "compaction distillation skipped: the chat read outside text ($outside)")
+            return
+        }
         runCatching {
             val trimmed = summary.trim()
             if (trimmed.length < 80) return

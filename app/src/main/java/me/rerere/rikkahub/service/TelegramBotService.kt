@@ -1661,6 +1661,21 @@ class TelegramBotService : Service() {
         return pending.size
     }
 
+    /**
+     * Whether the conversation bound to [chatId] holds outside text he has not cleared
+     * (ShellRisk.untrustedSourceInChat): its approval card then offers "Allow + trust chat".
+     */
+    private suspend fun chatHasOutsideText(chatId: Long): Boolean {
+        val conversationId = chatRepo.getByChatId(chatId)?.conversationId ?: return false
+        return try {
+            val messages = chatService.getConversationFlow(Uuid.parse(conversationId)).value.currentMessages
+            me.rerere.rikkahub.data.ai.tools.ShellRisk.untrustedSourceInChat(messages) != null
+        } catch (e: IllegalArgumentException) {
+            android.util.Log.w(TAG, "approval card: bad conversation id for chat $chatId", e)
+            false
+        }
+    }
+
     private suspend fun sendApprovalPrompt(
         chatId: Long,
         tool: UIMessagePart.Tool,
@@ -1724,6 +1739,7 @@ class TelegramBotService : Service() {
             tool.toolCallId,
             tool.toolName,
             hostGrant = me.rerere.rikkahub.data.ai.tools.ToolApprovalDefaults.hostGrantOffered(tool),
+            outsideText = chatHasOutsideText(chatId),
         )
         val res = try {
             client.sendMessage(
@@ -2020,7 +2036,9 @@ class TelegramBotService : Service() {
                 )
                 return@withLock
             }
-            val label = decision.label
+            // What the tap was answered with: the decision's label, or what "Allow + trust chat"
+            // actually did when the chat could not be trusted. The card is edited to say the same.
+            var label = decision.label
 
             // Ack the tap FIRST so Telegram's button spinner clears immediately. If we
             // ack only after handleToolApproval (which cancels prior generation, mutates
@@ -2032,6 +2050,7 @@ class TelegramBotService : Service() {
             val applied = applyTelegramApprovalTap(
                 chatService, convId, toolCallId, toolName, decision, fromChatId = cq.chatId, ownerChatId = cfg.ownerChatId(),
             ) { answer ->
+                label = answer
                 client.answerCallbackQuery(cq.callbackQueryId, answer)
                 android.util.Log.i(TAG, "cb:${cq.callbackQueryId} ACKED in ${System.currentTimeMillis() - ackStart} ms (total ${System.currentTimeMillis() - cbStartMs} ms since START)")
             }

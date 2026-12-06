@@ -1,5 +1,7 @@
 package me.rerere.rikkahub.data.ai.tools
 
+import kotlinx.datetime.TimeZone
+import kotlinx.datetime.toInstant
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -11,7 +13,10 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
+import me.rerere.ai.ui.ServerToolStatus
+import me.rerere.ai.ui.ToolApprovalState
 import me.rerere.ai.ui.UIMessage
+import me.rerere.ai.ui.UIMessageAnnotation
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.core.MessageRole
 import me.rerere.rikkahub.data.ai.tools.local.TermuxFiles
@@ -36,6 +41,8 @@ object ShellRisk {
         RUNS_AGENT_FILE("runs_agent_file"),
         /** Records sound, takes a photo or captures the screen (wave 1, A2): spying when outside text asked for it. */
         CAPTURE("capture"),
+        /** Sends a text message or places a phone call ([SMS_CALL_COMMANDS]): it reaches another person. */
+        SMS_OR_CALL("sms_or_call"),
         ;
 
         companion object {
@@ -79,6 +86,8 @@ object ShellRisk {
     private val NETWORK_COMMANDS = setOf(
         "curl", "wget", "nc", "ncat", "netcat", "scp", "rsync", "sftp", "ftp", "telnet", "aria2c", "socat",
         "ssh", "mosh", "lftp", "w3m", "lynx", "gh", "yt-dlp", "youtube-dl",
+        // Opens a link in the browser: the link itself can carry data out.
+        "termux-open-url",
     )
     private val GIT_NETWORK = setOf("push", "clone", "pull", "fetch", "ls-remote", "submodule")
     private val DELETE_COMMANDS = setOf("rm", "rmdir", "unlink", "shred", "wipe", "srm")
@@ -91,6 +100,12 @@ object ShellRisk {
 
     /** The termux-api binary's own names for a recording, a photo and a dictation (lower case). */
     private val TERMUX_API_CAPTURES = listOf("micrecorder", "cameraphoto", "speechtotext")
+
+    /** Commands that send a text message or place a phone call from his phone. */
+    private val SMS_CALL_COMMANDS = setOf("termux-sms-send", "termux-telephony-call")
+
+    /** The termux-api binary's own names for sending a text message and placing a call (lower case). */
+    private val TERMUX_API_SMS_CALL = listOf("smssend", "telephonycall")
 
     /** `am start` actions that open the camera to take a picture or a video. */
     private val CAPTURE_INTENTS = Regex("""(?i)(?:IMAGE_CAPTURE|VIDEO_CAPTURE|STILL_IMAGE_CAMERA|VIDEO_CAMERA)""")
@@ -804,6 +819,13 @@ object ShellRisk {
             ) {
                 flags += Flag.CAPTURE
             }
+            // A text message or a call, named the same way: the command, a word in a script, or
+            // the termux-api binary (or its receiver) asked for SmsSend or TelephonyCall.
+            if (name in SMS_CALL_COMMANDS || SMS_CALL_COMMANDS.any { it in said } ||
+                ("termux-api" in said || "com.termux.api" in said) && TERMUX_API_SMS_CALL.any { it in said }
+            ) {
+                flags += Flag.SMS_OR_CALL
+            }
             // A write command naming a start-up place, or writing to one by any spelling (wave 3, N1).
             if ((name in WRITE_COMMANDS || name == "sed" && args.any { it.startsWith("-i") }) &&
                 (segment.words.any { namesStartupPlace(it) } || writeTargets(name, args).any { startupTarget(it, home, strict = strict) })
@@ -1340,13 +1362,13 @@ object ShellRisk {
         }
         .toSet()
 
-    /** A pending call's review: its flags and where untrusted text entered this turn, if it did. */
     /** The proot workspace's command tools. */
     val WORKSPACE_SHELLS: Set<String> = setOf("workspace_shell", "workspace_run_background")
 
     /** Every tool whose call gets a review: the shell tools and the workspace's command tools. */
     private val REVIEWED: Set<String> get() = ShellApprovalText.TOOLS + WORKSPACE_SHELLS
 
+    /** A pending call's review: its flags, and where uncleared outside text entered the chat, if it did. */
     data class Review(val flags: Set<Flag>, val untrustedSource: String?) {
         /** A shell call reviewed this way does not ride an "Allow for this task" grant. */
         val suspendsGrant: Boolean get() = flags.isNotEmpty() || untrustedSource != null
@@ -1370,7 +1392,8 @@ object ShellRisk {
 
     /**
      * Tools whose results carry text someone else wrote. Reading the agent's own notes or
-     * history does not count; a page, a notification, a message or a file does.
+     * history does not count; a page, a notification, a message or a file does. A listing, search
+     * or description of his shared storage counts all the same ([listsHisStorage]).
      */
     private val SELF_AUTHORED = setOf(
         // Not workflow_dry_run: a dry run runs a workflow's read steps for real (a web fetch
@@ -1378,6 +1401,20 @@ object ShellRisk {
         "memory_search", "conversation_search", "recent_chats", "get_job_history", "list_files",
         "find_files", "file_info", "calendar_query",
     )
+
+    /**
+     * list_files or file_info of a path, or find_files under a root, in his shared storage and
+     * not in Axon's own output folders ([appPathIsPersonal]): the file names there are whatever
+     * the people who sent him files, or the sites he downloaded from, chose.
+     */
+    private fun listsHisStorage(tool: UIMessagePart.Tool): Boolean = when (tool.toolName) {
+        "list_files", "file_info" -> argOf(tool, "path")?.let(::appPathIsPersonal) == true
+        "find_files" -> argOf(tool, "root")?.let(::appPathIsPersonal) == true
+        else -> false
+    }
+
+    /** The screen tools: what they return is what his phone's own screen shows. */
+    private val SCREEN_READS = setOf("read_window_tree", "find_node", "keyboard_read_field", "take_screenshot")
 
     private fun userText(message: UIMessage): String =
         message.parts.filterIsInstance<UIMessagePart.Text>().joinToString("\n") { it.text }
@@ -1933,44 +1970,148 @@ object ShellRisk {
     }
 
     /**
-     * The first source this turn ([turnStart]) that brought in outside text: "screen" or
-     * "forwarded" when a message of his carried what was on screen or a forward, a sub-agent's
-     * report, a document he attached ("document", wave 1 A3), or a tool. Shell output counts as
+     * The first source this turn ([turnStart]) that brought in outside text he has not cleared
+     * ([UIMessageAnnotation.OutsideTextCleared]): "screen" or "forwarded" when a message of his
+     * carried what was on screen or a forward, a sub-agent's report, a document, photo or video he
+     * attached ("document", "image", "video"), a compaction summary of uncleared outside text
+     * ("summary"), the provider's own web search, or a tool. Shell output counts as
      * [shellOutputIsOutside] says (ssh always; a phone or workspace command when it reached the
-     * network or his data). Calls [ignore] names are skipped (a host grant's own reads, fix round 1 I1).
+     * network or his data). Calls [ignore] names are skipped (a host grant's own reads).
      */
     fun untrustedSourceThisTurn(messages: List<UIMessage>, ignore: (UIMessagePart.Tool) -> Boolean = { false }): String? {
         val start = turnStart(messages)
         if (start < 0) return null
-        return untrustedSourceFrom(messages, start, ignore)
+        return untrustedSourceFrom(messages, start, ignore, clearedIn(messages))
     }
 
-    /** [untrustedSourceThisTurn] from message [start] on, his later messages included. */
-    private fun untrustedSourceFrom(messages: List<UIMessage>, start: Int, ignore: (UIMessagePart.Tool) -> Boolean): String? {
-        for (message in messages.drop(start)) {
-            if (message.role == MessageRole.USER) {
-                val text = userText(message)
-                if ("[Screen context" in text) return "screen"
-                if (text.lineSequence().any { it.trimStart().startsWith("[Forwarded from ") }) return "forwarded"
-                // A sub-agent's report starts the parent's turn as a user message: its text came
-                // from whatever the child read.
-                if (message.parts.any { it is UIMessagePart.SubAgentResult }) return "subagent_dispatch"
-                // Wave 1, A3: a document he attached (the composer or Telegram) is text someone else
-                // wrote, read into the turn as read_file would read it. Images are not counted (ruling).
-                if (message.parts.any { it is UIMessagePart.Document }) return "document"
+    /**
+     * The first outside text anywhere in this chat that he has not cleared with "I trust this chat"
+     * ([UIMessageAnnotation.OutsideTextCleared]), or null. The same sources as
+     * [untrustedSourceThisTurn], read from the first message on, a compaction summary included.
+     * While this is not null, risky actions ask whichever message brought the text in: the grant
+     * pause, YOLO's tripwire, a shell call's review, his own "remember" and "@Name".
+     *
+     * [skipOwnScreen] true leaves out his phone's own screen as a source: the screen tools' results
+     * ([SCREEN_READS]: read_window_tree, find_node, keyboard_read_field, take_screenshot) and a
+     * message of his carrying "[Screen context" from the quick tile or the assist overlay, with the
+     * screenshot sent in that same message. A caller deciding whether a tap on the screen (OK,
+     * Confirm) should ask passes true: what the screen showed is what the tap acts on, so only
+     * outside text from anywhere else should make it ask. Every other caller keeps the default.
+     */
+    fun untrustedSourceInChat(
+        messages: List<UIMessage>,
+        skipOwnScreen: Boolean = false,
+        ignore: (UIMessagePart.Tool) -> Boolean = { false },
+    ): String? = untrustedSourceFrom(messages, 0, ignore, clearedIn(messages), skipOwnScreen)
+
+    /**
+     * What vouches for a link while outside text in the chat is not cleared: what this turn showed
+     * ([seenThisTurn]) when this turn itself read outside text or any of his personal data, so a
+     * secret or his location read now still cannot leave by an unseen link; otherwise every link
+     * ([OutwardActions.Seen.allLinks]), since the text came in an earlier message. Writes, headers
+     * and every other rule still ask.
+     */
+    internal fun linksSeenInChat(messages: List<UIMessage>): OutwardActions.Seen {
+        val turn = seenThisTurn(messages)
+        return if (turn.personalRead || untrustedSourceThisTurn(messages) != null) turn else OutwardActions.Seen(allLinks = true)
+    }
+
+    /** His newest "I trust this chat": the index of the message holding it, and when he tapped. */
+    private data class Cleared(val index: Int, val atMs: Long)
+
+    /** The mark with the latest tap in [messages] (the later message on a tie), or null when he never tapped. */
+    private fun clearedIn(messages: List<UIMessage>): Cleared? {
+        var found: Cleared? = null
+        for (index in messages.indices) {
+            for (mark in messages[index].annotations) {
+                if (mark !is UIMessageAnnotation.OutsideTextCleared) continue
+                val current = found
+                if (current == null || mark.atMs >= current.atMs) found = Cleared(index, mark.atMs)
             }
+        }
+        return found
+    }
+
+    /**
+     * [untrustedSourceThisTurn] from message [start] on, his later messages included. With a mark
+     * ([cleared]) a tool call counts only when it started after the tap; a part with no start time,
+     * and what a message of his carries, count only when their message sits after the marked one,
+     * or is the marked reply and was written to again after the tap (a Continue).
+     */
+    private fun untrustedSourceFrom(
+        messages: List<UIMessage>,
+        start: Int,
+        ignore: (UIMessagePart.Tool) -> Boolean,
+        cleared: Cleared? = null,
+        skipOwnScreen: Boolean = false,
+    ): String? {
+        for (index in start.coerceAtLeast(0) until messages.size) {
+            val message = messages[index]
+            val afterMark = cleared == null || index > cleared.index ||
+                index == cleared.index && writtenAfter(message, cleared.atMs)
+            if (afterMark && message.role == MessageRole.USER) ownMessageSource(message, skipOwnScreen)?.let { return it }
+            if (afterMark && message.role == MessageRole.ASSISTANT) providerSearchIn(message)?.let { return it }
             for (tool in message.parts.filterIsInstance<UIMessagePart.Tool>()) {
                 if (!tool.isExecuted || ignore(tool)) continue
+                // A refused call that never ran holds only the app's own refusal. One he re-ran
+                // later (Re-run keeps the refused state) holds what the tool really read.
+                if (tool.approvalState is ToolApprovalState.Denied && tool.executionStartedAt == null) continue
+                if (cleared != null) {
+                    val started = tool.executionStartedAt
+                    if (!(if (started != null) started > cleared.atMs else afterMark)) continue
+                }
+                if (skipOwnScreen && tool.toolName in SCREEN_READS) continue
                 if (ToolResultProvenance.isImportedSkillResult(tool)) return tool.toolName
                 val source = ToolResultProvenance.sourceOf(tool.toolName) ?: continue
                 when {
                     source == "shell" -> if (shellOutputIsOutside(tool, messages)) return tool.toolName
-                    source == "local" && tool.toolName in SELF_AUTHORED -> Unit
+                    source == "local" && tool.toolName in SELF_AUTHORED && !listsHisStorage(tool) -> Unit
                     else -> return tool.toolName
                 }
             }
         }
         return null
+    }
+
+    /**
+     * What a message of his brought in from outside, or null: a compaction summary that carries no
+     * mark (it stands for messages the model no longer sees; ContextCompactionView marks a summary
+     * whose messages were clean), the screen, a forward, a sub-agent's report, an attachment.
+     */
+    private fun ownMessageSource(message: UIMessage, skipOwnScreen: Boolean): String? {
+        val text = userText(message)
+        if (text.startsWith(me.rerere.rikkahub.data.ai.ContextCompactionView.SUMMARY_HEADER)) return "summary"
+        val screen = "[Screen context" in text
+        if (screen && !skipOwnScreen) return "screen"
+        if (text.lineSequence().any { it.trimStart().startsWith("[Forwarded from ") }) return "forwarded"
+        // A sub-agent's report starts the parent's turn as a user message: its text came from
+        // whatever the child read.
+        if (message.parts.any { it is UIMessagePart.SubAgentResult }) return "subagent_dispatch"
+        // A document, photo or video he attached (the composer, the share sheet or Telegram) holds
+        // other people's words, read into the turn as read_file would read them. The screenshot
+        // sent with a screen block is that same screen.
+        if (message.parts.any { it is UIMessagePart.Document }) return "document"
+        if (!screen && message.parts.any { it is UIMessagePart.Image }) return "image"
+        if (message.parts.any { it is UIMessagePart.Video }) return "video"
+        return null
+    }
+
+    /**
+     * The provider's own web search on a reply: a tool the provider ran itself (search, page
+     * reading) or a page it cited. Neither goes through the app's tools, so neither has a start time.
+     */
+    private fun providerSearchIn(message: UIMessage): String? {
+        val serverTool = message.parts.firstOrNull {
+            it is UIMessagePart.ServerTool && it.status != ServerToolStatus.FAILED
+        } as? UIMessagePart.ServerTool
+        if (serverTool != null) return serverTool.toolName.ifBlank { "provider_search" }
+        return if (message.annotations.any { it is UIMessageAnnotation.UrlCitation }) "provider_search" else null
+    }
+
+    /** Whether [message] was finished again after [atMs]: a reply continued after his tap. */
+    private fun writtenAfter(message: UIMessage, atMs: Long): Boolean {
+        val finished = message.finishedAt ?: return false
+        return finished.toInstant(TimeZone.currentSystemDefault()).toEpochMilliseconds() > atMs
     }
 
     private fun argOf(tool: UIMessagePart.Tool, key: String): String? = argOf(tool.toolName, tool.input, key)
@@ -2090,10 +2231,11 @@ object ShellRisk {
         if (tool.toolName in WORKSPACE_FILE_WRITERS) {
             // Wave 1, B5: a workspace file write is reviewed only for a start-up file, so its card holds.
             val flags = assess(tool.toolName, tool.input)
-            return if (flags.isEmpty()) null else Review(flags, untrustedSourceThisTurn(messages))
+            return if (flags.isEmpty()) null else Review(flags, untrustedSourceInChat(messages))
         }
         if (tool.toolName !in REVIEWED) return null
-        val untrusted = untrustedSourceThisTurn(messages)
+        // Outside text anywhere in the chat that he has not cleared, not only this turn's.
+        val untrusted = untrustedSourceInChat(messages)
         return Review(
             flags = assess(
                 tool.toolName, tool.input, writtenPaths(messages), pending = true, startsInStartupFolder(tool, messages),

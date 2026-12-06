@@ -155,6 +155,17 @@ sealed class UIMessageAnnotation {
     @Serializable
     @SerialName("steer")
     data class Steer(val text: String, val partIndex: Int, val atMs: Long = 0) : UIMessageAnnotation()
+
+    /**
+     * His "I trust this chat", tapped at [atMs] (epoch milliseconds). Outside text read before it no
+     * longer makes risky actions ask in this chat: a tool call counts again only when it started
+     * after [atMs]; a part with no start time, and the outside text a message of his carries, count
+     * only when their message sits after the one holding this mark. It goes on the newest message
+     * with no unfinished tool call and rides the persisted annotations list (no schema change).
+     */
+    @Serializable
+    @SerialName("outside_text_cleared")
+    data class OutsideTextCleared(val atMs: Long) : UIMessageAnnotation()
 }
 
 @Serializable

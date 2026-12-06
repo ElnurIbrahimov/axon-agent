@@ -2,11 +2,11 @@
   "generatedBy": "tools/classify-source-pins.mjs",
   "notes": "Frozen baseline for P2.4.1. Counts may only go DOWN; raising one is a reviewed diff. Target: pinFiles < 60.",
   "targetPinFiles": 60,
-  "totalTestFiles": 1612,
-  "pinFiles": 256,
+  "totalTestFiles": 1766,
+  "pinFiles": 255,
   "categories": {
-    "behavior": 1353,
-    "mixed": 182,
+    "behavior": 1508,
+    "mixed": 181,
     "source": 66,
     "other-pin": 5,
     "build": 2,
@@ -744,10 +744,6 @@
     },
     {
       "path": "app/src/test/java/me/rerere/rikkahub/StartupRestoreGateTest.kt",
-      "category": "mixed"
-    },
-    {
-      "path": "app/src/test/java/me/rerere/rikkahub/StringParityTest.kt",
       "category": "mixed"
     },
     {

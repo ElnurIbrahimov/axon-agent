@@ -22,7 +22,8 @@ import me.rerere.rikkahub.room.RoomMention
  *  - only names on the calling assistant's own roster count (not the shared library, not
  *    `@everyone`), and every member the call starts must be one he named;
  *  - a call that passes its own `tools` list asks: that is more than he set the agent up for;
- *  - outside text this turn (a page, an SMS, a report) cancels it: it may have written the call.
+ *  - outside text in this chat (a page, an SMS, a report) cancels it until he taps "I trust this
+ *    chat" ([ShellRisk.untrustedSourceInChat]): it may have written the call.
  *
  * Everything else is unchanged: the hardline floor, the unattended refusal and the chat-scope-only
  * grant (ToolApprovalDefaults.OWNER_REQUEST_CONSENT records the exemption and why).
@@ -44,7 +45,7 @@ internal fun ownerAskedToDelegate(
     val text = owner.parts.filterIsInstance<UIMessagePart.Text>().joinToString("\n") { it.text }
     val named = mentionedRosterNames(text, roster)
     if (!named.containsAll(asked)) return false
-    return ShellRisk.untrustedSourceThisTurn(messages) == null
+    return ShellRisk.untrustedSourceInChat(messages) == null
 }
 
 /**

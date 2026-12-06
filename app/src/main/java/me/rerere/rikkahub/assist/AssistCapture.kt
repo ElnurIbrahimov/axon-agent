@@ -70,7 +70,7 @@ fun dedupeScreenTexts(texts: List<String>, maxChars: Int = ASSIST_CONTEXT_MAX_CH
 fun renderScreenContext(context: AssistContext, maxChars: Int = ASSIST_CONTEXT_MAX_CHARS): String {
     val header = buildString {
         append("[Screen context")
-        context.appLabel?.let { append(" — ").append(it) }
+        context.appLabel?.let { append(" — ").append(it.replace('[', '(').replace(']', ')')) }
         context.packageName?.let { append(" (").append(it).append(')') }
         append(']')
     }
@@ -85,7 +85,11 @@ fun renderScreenContext(context: AssistContext, maxChars: Int = ASSIST_CONTEXT_M
         context.focusedText?.let { append("\nCurrently editing: ").append(it) }
     }
     val budget = (maxChars - header.length - 1).coerceAtLeast(64)
-    return header + "\n" + body.take(budget)
+    // Screen text may not close or open a screen-context block, or the rest of it would read
+    // as the owner's own words once the block is stripped.
+    val defused = body.replace(ScreenContextCapture.SCREEN_CONTEXT_END, "(End of screen context)")
+        .replace("[Screen context", "(Screen context")
+    return header + "\n" + defused.take(budget)
 }
 
 /**

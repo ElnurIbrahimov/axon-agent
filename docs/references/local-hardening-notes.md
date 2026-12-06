@@ -188,9 +188,9 @@ entries that were already baselined kept): 604 entries with current line numbers
 that no longer matched anything. Refresh it the same way, on Linux, so its paths stay relative.
 Deliberate suppressions:
 
-- `MissingTranslation` is disabled: the maintained locales are `values` + `values-zh`
-  (enforced key-for-key by `StringParityTest`); ja/ko/ru/ar/zh-rTW are upstream-carried
-  and intentionally partial (Android falls back at runtime).
+- `MissingTranslation` is disabled: `values` (English) is the one maintained locale;
+  zh/ja/ko/ru/ar/zh-rTW are carried as they are and intentionally partial (Android falls
+  back at runtime). The en/zh key-for-key rule ended on 2026-12-06: new text is English only.
 - `LocalContextGetResourceValueCall` is set to warning severity: it flags
   `context.getString()` on a hoisted `LocalContext.current` inside callbacks, where
   activity recreation makes the stale-config case a non-issue. The existing occurrences are

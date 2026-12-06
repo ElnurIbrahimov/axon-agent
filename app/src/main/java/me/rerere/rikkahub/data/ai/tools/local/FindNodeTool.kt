@@ -60,6 +60,26 @@ private fun findMatchesUnified(
 }
 
 /**
+ * The node a click_node or set_text call names, found on [root] as the tool finds it: its node_id,
+ * else the nth match (default the first) of by/value under its match mode. Null when it names
+ * nothing there. The approval probe uses this so the card judges and shows the element the tool
+ * will really act on.
+ */
+internal fun selectedNode(svc: RikkaAccessibilityService, root: AccessibilityNodeInfo, input: JsonObject): AccessibilityNodeInfo? {
+    fun str(key: String) = (input[key] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull
+    val rawNodeId = str("node_id")
+    if (rawNodeId != null) {
+        val (windowId, index) = parseNodeId(rawNodeId) ?: return null
+        return resolveByNodeId(svc, root, windowId, index).first
+    }
+    val by = str("by")?.takeIf { it in ALLOWED_BY } ?: return null
+    val value = str("value") ?: return null
+    val nth = (input["nth"] as? kotlinx.serialization.json.JsonPrimitive)?.intOrNull ?: 0
+    if (nth < 0) return null
+    return findMatchesUnified(svc, root, by, value, str("match")).first.getOrNull(nth)?.node
+}
+
+/**
  * Resolves a read_window_tree node_id back to a live node. Returns the node or null with
  * a reason string. Staleness detection: window changed, index out of range, or the node
  * is no longer visible.
@@ -391,6 +411,9 @@ fun clickNodeTool(
                 val chosen = target ?: located!!.first
                 val clickable = svc.resolveClickable(chosen)
                     ?: return@withActionEnvelope buildJsonObject { put("error", "no_clickable_ancestor") }
+                // What this click really presses, read right before it does, against what the owner approved.
+                pressRefusal { cautious -> pressTarget(clickable, root.packageName?.toString(), cautious, matched = chosen) }
+                    ?.let { return@withActionEnvelope it }
                 val ok = clickable.performAction(AccessibilityNodeInfo.ACTION_CLICK)
                 svc.appendLog(
                     ActionLogEntry(

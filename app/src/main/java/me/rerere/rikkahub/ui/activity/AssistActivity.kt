@@ -224,6 +224,9 @@ class AssistActivity : ComponentActivity() {
                 val settings by settingsStore.settingsFlow.collectAsStateWithLifecycle()
                 CompositionLocalProvider(LocalSettings provides settings) {
                     me.rerere.rikkahub.ui.context.OverlayChatLocals {
+                    // The panel reaches the chat database: wait for a staged restore or the
+                    // pre-update copy to finish instead of opening it on the main thread.
+                    me.rerere.rikkahub.ui.components.RestoreGate {
                     AssistPanel(
                         assistContextRaw = assistContext,
                         fromKeyguard = fromKeyguard,
@@ -237,6 +240,7 @@ class AssistActivity : ComponentActivity() {
                             finish()
                         },
                     )
+                    }
                     }
                 }
             }

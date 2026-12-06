@@ -33,6 +33,8 @@ const val APPROVAL_CB_ONCE: String = "1"
 const val APPROVAL_CB_CHAT: String = "2"
 const val APPROVAL_CB_ALWAYS: String = "3"
 const val APPROVAL_CB_DENY: String = "4"
+/** Allow this call once and trust the chat ("I trust this chat"): outside text read so far stops making risky actions ask. */
+const val APPROVAL_CB_TRUST: String = "5"
 
 /** Inline-keyboard prefix for an interactive ask_user (clarify) question. callback_data is
  *  "clr:<qIdx>:<sel>:<toolCallId>" where sel is an option index or "o" (type your own answer).
@@ -154,7 +156,16 @@ internal fun callbackIdFor(longestPrefix: String, toolCallId: String): String =
 internal fun resolveCallbackToolCallId(raw: String): String? =
     if (raw.startsWith("~")) CallbackIdTokens.resolve(raw) else raw
 
-internal data class ApprovalDecision(val approved: Boolean, val scope: ChatService.ApprovalScope, val label: String)
+/** [trustChat]: the tap also trusts the chat (ChatService.trustOutsideText) before the call runs. */
+internal data class ApprovalDecision(
+    val approved: Boolean,
+    val scope: ChatService.ApprovalScope,
+    val label: String,
+    val trustChat: Boolean = false,
+)
+
+/** How an "Allow + trust chat" is answered when the chat could not be trusted (a reply is still being written there). */
+internal const val APPROVED_TRUST_NOT_SAVED = "✅ Approved (once). The chat is busy: tap I trust this chat in the app"
 
 /**
  * The decision an approval button stands for. "Always" is not offered on Telegram (a remote,
@@ -164,6 +175,7 @@ internal data class ApprovalDecision(val approved: Boolean, val scope: ChatServi
 internal fun approvalDecisionForCallback(scopeChar: String): ApprovalDecision? = when (scopeChar) {
     APPROVAL_CB_ONCE -> ApprovalDecision(true, ChatService.ApprovalScope.Once, "✅ Approved (once)")
     APPROVAL_CB_CHAT -> ApprovalDecision(true, ChatService.ApprovalScope.ChatScope, "💬 Approved (this chat)")
+    APPROVAL_CB_TRUST -> ApprovalDecision(true, ChatService.ApprovalScope.Once, "🛡 Approved, chat trusted", trustChat = true)
     APPROVAL_CB_DENY -> ApprovalDecision(false, ChatService.ApprovalScope.Once, "❌ Denied")
     else -> null
 }
@@ -227,7 +239,10 @@ internal suspend fun remarkOwnerDirectChat(
  * One tap on a pending approval card, from Telegram chat [fromChatId]: his own private chat is
  * marked his first ([isOwnerDirectChat]); an Allow from someone else's chat is answered
  * [ONLY_OWNER_MAY_ALLOW] and the card stays pending ([telegramApprovalRefused]); anything else is
- * acked and applied. True when it was applied.
+ * acked and applied. "Allow + trust chat" ([ApprovalDecision.trustChat]) trusts the chat first, so
+ * the call and the rest of the turn run with its outside text cleared; when the chat can't be
+ * trusted now it is still allowed once and the ack says so ([APPROVED_TRUST_NOT_SAVED]). True when
+ * it was applied.
  */
 internal suspend fun applyTelegramApprovalTap(
     chatService: ChatService,
@@ -247,7 +262,8 @@ internal suspend fun applyTelegramApprovalTap(
         ack(ownerOnlyText(ONLY_OWNER_MAY_ALLOW, ownerChatId))
         return false
     }
-    ack(decision.label)
+    val trustSaved = decision.trustChat && chatService.trustOutsideText(conversationId)
+    ack(if (decision.trustChat && !trustSaved) APPROVED_TRUST_NOT_SAVED else decision.label)
     chatService.handleToolApproval(
         conversationId = conversationId,
         toolCallId = toolCallId,
@@ -266,16 +282,22 @@ internal suspend fun applyTelegramApprovalTap(
  * offered only when the tool honours a chat grant - the install tools
  * (ToolApprovalDefaults.ASK_EVEN_IN_YOLO) and workspace tools ignore it, so the button would
  * promise something the next call does not do. A read of one host ([hostGrant],
- * ToolApprovalDefaults.hostGrantOffered) offers that host for the task instead (C1); only his own
- * chat's Allow counts (telegramApprovalRefused).
+ * ToolApprovalDefaults.hostGrantOffered) offers that host for the task instead; only his own
+ * chat's Allow counts (telegramApprovalRefused). While the chat holds outside text he has not
+ * cleared ([outsideText], ShellRisk.untrustedSourceInChat) it also offers "Allow + trust chat".
  */
-internal fun buildApprovalKeyboard(toolCallId: String, toolName: String? = null, hostGrant: String? = null): JsonObject = buildJsonObject {
+internal fun buildApprovalKeyboard(
+    toolCallId: String,
+    toolName: String? = null,
+    hostGrant: String? = null,
+    outsideText: Boolean = false,
+): JsonObject = buildJsonObject {
     val chatGrantHonoured = toolName != null &&
         toolName !in me.rerere.rikkahub.data.ai.tools.ToolApprovalDefaults.ASK_EVEN_IN_YOLO &&
         toolName !in me.rerere.rikkahub.data.ai.tools.ToolApprovalDefaults.ARGUMENT_SCOPED &&
         toolName !in me.rerere.rikkahub.data.ai.tools.ToolApprovalDefaults.NO_CHAT_GRANT &&
         !toolName.startsWith("workspace_")
-    // All three prefixes have the same length, so one id (or one token) serves every button.
+    // Every prefix has the same length, so one id (or one token) serves every button.
     val id = callbackIdFor("$APPROVAL_CB_PREFIX$APPROVAL_CB_ONCE:", toolCallId)
     put("inline_keyboard", buildJsonArray {
         addJsonArray {
@@ -296,6 +318,14 @@ internal fun buildApprovalKeyboard(toolCallId: String, toolName: String? = null,
                         },
                     )
                     put("callback_data", "$APPROVAL_CB_PREFIX${APPROVAL_CB_CHAT}:$id")
+                }
+            }
+        }
+        if (outsideText) {
+            addJsonArray {
+                addJsonObject {
+                    put("text", "🛡 Allow + trust chat")
+                    put("callback_data", "$APPROVAL_CB_PREFIX${APPROVAL_CB_TRUST}:$id")
                 }
             }
         }

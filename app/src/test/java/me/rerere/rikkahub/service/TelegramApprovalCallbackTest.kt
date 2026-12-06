@@ -106,6 +106,27 @@ class TelegramApprovalCallbackTest {
     }
 
     @Test
+    fun `allow and trust chat is offered only while the chat holds outside text, on its own letter`() {
+        fun buttons(outsideText: Boolean, id: String = "call-1") =
+            buildApprovalKeyboard(id, "send_sms", outsideText = outsideText)["inline_keyboard"]!!.jsonArray
+                .flatMap { row -> row.jsonArray.map { it.jsonObject["text"]!!.jsonPrimitive.content to it.jsonObject["callback_data"]!!.jsonPrimitive.content } }
+        assertTrue(buttons(outsideText = true).toString(), "🛡 Allow + trust chat" to "${APPROVAL_CB_PREFIX}${APPROVAL_CB_TRUST}:call-1" in buttons(outsideText = true))
+        assertFalse(buttons(outsideText = false).any { it.first.contains("trust") })
+        assertTrue("not the old Always letter", APPROVAL_CB_TRUST != APPROVAL_CB_ALWAYS)
+        val trust = approvalDecisionForCallback(APPROVAL_CB_TRUST)!!
+        assertTrue(trust.approved && trust.trustChat)
+        assertEquals(ChatService.ApprovalScope.Once, trust.scope)
+        assertTrue("an Allow: someone else's chat can't give it", telegramApprovalRefused(trust.approved, fromChatId = -2002L, ownerChatId = ownerId))
+        assertFalse(telegramApprovalRefused(trust.approved, fromChatId = ownerId, ownerChatId = ownerId))
+        // A long id still fits, and the trust button still leads back to its call.
+        val longId = "gemini-1a2b3c4d-mcp__home_assistant__set_climate_temperature_for_zone-0"
+        buttons(outsideText = true, id = longId).forEach { (_, data) ->
+            assertTrue("$data is ${data.toByteArray().size} bytes", data.toByteArray().size <= 64)
+            assertEquals(longId, resolveCallbackToolCallId(data.substringAfter(":").substringAfter(":")))
+        }
+    }
+
+    @Test
     fun `a whitelisted group alone does not let its members drive the agent`() {
         val owner = 1001L
         val group = -2002L

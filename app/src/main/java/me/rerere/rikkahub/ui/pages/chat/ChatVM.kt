@@ -737,6 +737,11 @@ class ChatVM(
     suspend fun rerunTool(toolCallId: String): me.rerere.rikkahub.service.ChatService.RerunToolResult =
         chatService.rerunTool(_conversationId, toolCallId)
 
+    /** His "I trust this chat": outside text read in it so far no longer makes risky actions ask. */
+    fun trustOutsideText() {
+        viewModelScope.launch { chatService.trustOutsideText(_conversationId) }
+    }
+
     fun stopGeneration() {
         viewModelScope.launch {
             chatService.stopGeneration(_conversationId)

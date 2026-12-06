@@ -74,7 +74,10 @@ class SourcePinBudgetTest {
     // FileManagerToolTest and PendingRestoreTest read only their own temp files, now with a
     // charset, so they no longer match. The ceiling is the real count again: 2 earlier conversions
     // were never ratcheted in.
-    private val pinFileCeiling = 258
+    // 2026-12-06 lowered 258 -> 255: the English/Chinese key-for-key string test is gone (new text
+    // is English only), and the ceiling is the measured count again.
+    // 2026-12-06 set to 257: the test's own scan counts 257 pin files (the ledger tool counts 255).
+    private val pinFileCeiling = 257
 
     private fun repoRoot(): File {
         var dir: File? = File(System.getProperty("user.dir") ?: ".").absoluteFile

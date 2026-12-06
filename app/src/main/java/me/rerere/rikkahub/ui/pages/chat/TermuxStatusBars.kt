@@ -11,14 +11,21 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import me.rerere.ai.ui.UIMessage
+import me.rerere.ai.ui.UIMessageAnnotation
 import me.rerere.rikkahub.R
+import me.rerere.rikkahub.data.ai.tools.ShellRisk
 import me.rerere.rikkahub.data.ai.tools.ToolApprovalAllowList
 import me.rerere.rikkahub.ui.components.ui.AppQuietButton
 import me.rerere.rikkahub.ui.modifier.softShadow
@@ -57,8 +64,40 @@ internal fun ShellGrantBar(conversationId: Uuid) {
     )
 }
 
+/**
+ * While outside text read in this chat (a page, a message, a file or photo he sent) still makes
+ * risky actions ask (ShellRisk.untrustedSourceInChat), the chat says so, with "I trust this chat"
+ * ([onTrust]) to clear it from now on. The tap is offered only while no reply is being written
+ * ([idle]). The check runs off the main thread and again whenever a message, a part, a mark or
+ * [idle] changes, so the bar goes away right after the tap.
+ */
 @Composable
-private fun StatusBar(message: String, action: String, onAction: () -> Unit, warning: Boolean) {
+internal fun OutsideTextBar(messages: List<UIMessage>, idle: Boolean, onTrust: () -> Unit) {
+    // Every tap's time, so a second tap that replaces a mark on the same message still re-checks.
+    val marks = messages.flatMap { it.annotations }.filterIsInstance<UIMessageAnnotation.OutsideTextCleared>().map { it.atMs }
+    val source by produceState<String?>(null, messages.size, messages.lastOrNull()?.parts?.size, marks, idle) {
+        value = try {
+            withContext(Dispatchers.Default) { ShellRisk.untrustedSourceInChat(messages) }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (e: Exception) {
+            android.util.Log.w("OutsideTextBar", "outside-text check failed; no bar", e)
+            null
+        }
+    }
+    if (source == null) return
+    StatusBar(
+        message = stringResource(R.string.outside_text_chip),
+        action = stringResource(R.string.outside_text_trust),
+        onAction = onTrust,
+        // Neutral, not red: after any web search it shows for the rest of the chat.
+        warning = false,
+        enabled = idle,
+    )
+}
+
+@Composable
+private fun StatusBar(message: String, action: String, onAction: () -> Unit, warning: Boolean, enabled: Boolean = true) {
     Surface(
         color = MaterialTheme.appSurfaces.card,
         contentColor = if (warning) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
@@ -73,7 +112,7 @@ private fun StatusBar(message: String, action: String, onAction: () -> Unit, war
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(text = message, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
-            AppQuietButton(onClick = onAction, accent = true) {
+            AppQuietButton(onClick = onAction, enabled = enabled, accent = true) {
                 Text(action)
             }
         }

@@ -95,7 +95,7 @@ tool's name:
   tools refuse a real path that is a start-up file or client config when the path asked for was not
   one (`resolves_into_startup_file`). A host-grant run gets a fresh empty `HOME` under `$PREFIX/tmp`.
 - **After outside text** (wave 5, controller ruling). Once a page, a message, a document or any
-  other outside text reached the turn, every termux_run_command, termux_session_start,
+  other outside text reached the chat, until he taps "I trust this chat", every termux_run_command, termux_session_start,
   termux_session_send, workspace_shell, workspace_run_background and shizuku_exec call that is not
   a pure read asks, even under YOLO and past chat grants, and so does every termux_write_file and
   termux_edit_file (`YoloTripwire`, `ShellRisk.isPureRead`: a strict allowlist of read-only
@@ -136,8 +136,16 @@ tool's name:
 
 ## Floors that no approval overrides
 - **Hardline guard** (`HardlineCommandGuard`). It refuses these whatever is approved:
-  - deletes of `/`, home, system folders, shared storage, Termux's own `files/home`, `files/usr`
-    and `$PREFIX`, and the `~/storage/*` links;
+  - deletes of `/`, home, a system folder (`/etc`, `/usr`, `/var`, `/bin`, `/sbin`, `/boot`, `/lib`)
+    itself or everything in it, shared storage, Termux's own `files/home`, `files/usr` and
+    `$PREFIX`, and the `~/storage/*` links;
+  - inside a system folder, a recursive delete or a target the shell expands (`*`, `?`, `[`, `{`,
+    `$` or a backtick). Three chores are not refused (the owner's decision, 2026-12-06) and get the
+    normal approval like any other command: a plain non-recursive `rm` of named files there
+    (`rm /var/log/old.log`), `docker run --rm` (its `--rm` deletes nothing), and `kill -1 <pid>` (a
+    SIGHUP to that one process);
+  - `kill` with `-1` as the target, which signals every process (`kill -9 -1`, `kill -s KILL -1`,
+    a bare `kill -1`);
   - decoded payloads piped into any shell or interpreter, and `eval $(…)` or `` eval `…` ``.
 
   It reads each command both as written and with quotes and backslashes removed. The target may
@@ -298,9 +306,18 @@ tool's name:
   - deletes;
   - writes to start-up or Termux settings files;
   - key or token paths;
-  - running a file the agent wrote in this chat.
-- **Outside text.** A call is also marked when outside text reached the turn: a web page, a
-  notification, a message, MCP, a file or screen read, or the screen context the owner sent.
+  - running a file the agent wrote in this chat;
+  - recording sound, taking a photo or capturing the screen (`capture`);
+  - sending a text message or placing a phone call (`sms_or_call`: `termux-sms-send`,
+    `termux-telephony-call`, or the termux-api binary asked for `SmsSend` or `TelephonyCall`).
+
+  `termux-open-url` counts as network use. Installing software (`pkg`, `pip` or `npm install`) is
+  not flagged: with auto-approve on nothing would run differently, and with it off every install in
+  a setup task would need its own hold.
+- **Outside text.** A call is also marked while the chat holds outside text he has not cleared
+  with "I trust this chat": a web page, a notification, a message, MCP, a file or screen read, a
+  listing of his shared storage, a document or photo he sent, the provider's own web search, or
+  the screen context the owner sent, in any message of the chat (`ShellRisk.untrustedSourceInChat`).
   Shell output counts when its command reached the network, or when it reads a job or a session
   whose command did (`exec_job_read` of a `git clone`, an `ssh` session's screen); a job with no
   record counts.

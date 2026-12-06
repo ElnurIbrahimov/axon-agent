@@ -23,14 +23,18 @@ private const val TAG = "SkillSecretsStore"
  * between skills is by SharedPreferences key only - any code that can call [get] can read
  * every stored secret. When the Keystore is unavailable the write is REFUSED (returns false):
  * a base64 blob is not encryption and this store used to fall back to exactly that.
- * Backup is excluded (keys aren't transferable; re-entry on new device is intentional).
+ * The prefs file itself is never archived (its Keystore key cannot leave the phone); a backup
+ * with credentials carries the secrets opened, and the next launch re-seals them here
+ * (PortableCredentials).
  */
-class SkillSecretsStore(context: Context) {
-
-    private val prefs: SharedPreferences =
-        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-
-    private val crypto = KeystoreAesGcm(KEY_ALIAS)
+class SkillSecretsStore internal constructor(
+    private val prefs: SharedPreferences,
+    private val crypto: KeystoreAesGcm,
+) {
+    constructor(context: Context) : this(
+        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE),
+        KeystoreAesGcm(KEY_ALIAS),
+    )
 
     /** Returns false when the Keystore cannot encrypt; nothing is stored. */
     fun set(skillName: String, secretName: String, value: String): Boolean {

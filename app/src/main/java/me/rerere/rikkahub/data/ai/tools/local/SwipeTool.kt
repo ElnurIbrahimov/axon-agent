@@ -89,6 +89,10 @@ fun swipeTool(
                         })
                     }
                 }
+                // What the swipe starts on (a "Slide to pay" handle, a row that calls), read right
+                // before it moves, against what the owner approved.
+                pressRefusal { cautious -> swipeTarget(svc, sx.toInt(), sy.toInt(), ex.toInt(), ey.toInt(), cautious) }
+                    ?.let { return@withActionEnvelope it }
                 val path = svc.buildSwipePath(sx.toFloat(), sy.toFloat(), ex.toFloat(), ey.toFloat())
                 val gesture = GestureDescription.Builder()
                     .addStroke(GestureDescription.StrokeDescription(path, 0L, duration))

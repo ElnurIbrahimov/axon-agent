@@ -137,7 +137,6 @@ These read files the test wrote itself, test fixtures, or the exported schemas o
 They check a manifest, resource, build file, bundled asset, Room schema or doc, or walk every source file for a rule (no hand-set `Accept-Encoding`, every ViewModel registered, no `settingsFlow.first()` outside UI code). Reading the file is the check.
 
 - `rikkahub/BootRestoreGateCoverageTest.kt`: 5 of 5 tests; reads AxonApp.kt, RouteActivity.kt, ExternalAutomationDispatcher.kt, ForgeEngine.kt and 15 more
-- `rikkahub/StringParityTest.kt`: 1 of 1 tests; reads strings.xml
 - `rikkahub/data/ai/ProviderListModelsHygieneTest.kt`: 3 of 3 tests
 - `rikkahub/data/ai/net/NetworkConfigPinningTest.kt`: 5 of 5 tests; reads DefaultProviders.kt, network_security_config.xml
 - `rikkahub/data/ai/tools/ParallelSafeCandidatesTest.kt`: 5 of 5 tests

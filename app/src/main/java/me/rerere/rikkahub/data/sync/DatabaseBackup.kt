@@ -1,6 +1,7 @@
 package me.rerere.rikkahub.data.sync
 
 import android.content.Context
+import android.util.Log
 import androidx.sqlite.db.SupportSQLiteDatabase
 import io.requery.android.database.sqlite.SQLiteDatabase
 import io.requery.android.database.sqlite.SQLiteDatabaseConfiguration
@@ -157,6 +158,36 @@ internal object DatabaseBackup {
      */
     private fun zeroDeletedCells(database: SupportSQLiteDatabase) {
         database.query("PRAGMA secure_delete = ON").use { it.moveToFirst() }
+    }
+
+    /**
+     * Empties the rebuildable search caches in the snapshot copy at [destination], never the live
+     * DB: the meaning-search vectors (`MessageEmbeddingEntity`, about 6 KB a message, barely
+     * compressible) and the keyword index (`message_fts`, a second copy of every chat's text). A
+     * restore rebuilds an empty keyword index and re-embeds the recent window in the background.
+     * Best effort: a copy that keeps them is only bigger, so a failure is logged and the copy goes on.
+     */
+    fun stripDerivedCaches(context: Context, destination: File) {
+        val configuration = SQLiteConfiguration.configure(
+            context,
+            SQLiteDatabaseConfiguration(destination.absolutePath, SQLiteDatabase.OPEN_READWRITE),
+        )
+        try {
+            SQLiteDatabase.openDatabase(configuration, null) {
+                error("Backup snapshot is corrupt")
+            }.use { database -> scrubDerivedCaches(database) }
+        } catch (e: Exception) {
+            Log.w("DatabaseBackup", "the search caches stay in this copy; it is only bigger", e)
+        }
+    }
+
+    /** The derived-cache scrub itself, on an open copy (tested against the real schema). */
+    internal fun scrubDerivedCaches(database: SupportSQLiteDatabase) {
+        database.execSQL("DELETE FROM MessageEmbeddingEntity")
+        val ftsPresent = database.query(
+            "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='message_fts'",
+        ).use { cursor -> if (cursor.moveToFirst()) cursor.getLong(0) > 0L else false }
+        if (ftsPresent) database.execSQL("DELETE FROM message_fts")
     }
 
     /** The last scrub step: VACUUMs the snapshot copy at [destination] once every scrub has run. */

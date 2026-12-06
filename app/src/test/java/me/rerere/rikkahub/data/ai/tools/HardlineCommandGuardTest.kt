@@ -104,9 +104,8 @@ class HardlineCommandGuardTest {
     }
 
     @Test fun `system dir descendants are blocked`() {
-        // /etc/passwd, /usr/local/bin, /var/log etc. all match too — the previous
-        // patterns only matched the dir itself or `/etc/*`. The audit found the
-        // descendant case slipping through.
+        // A recursive rm of anything inside a system folder is blocked, not only the folder
+        // itself or `/etc/*`. Only a plain rm of named files there goes to the approval card.
         assertBlocked("rm -rf /etc/passwd")
         assertBlocked("rm -rf /usr/local")
         assertBlocked("rm -rf /usr/local/bin")
@@ -459,6 +458,109 @@ class HardlineCommandGuardTest {
         assertNotNull(HardlineCommandGuard.checkTool("termux_session_start", """{"command":"rm -rf ~"}"""))
         assertNotNull(HardlineCommandGuard.checkTool("termux_session_send", """{"session_id":"rk_1","input":"rm -rf ~"}"""))
         assertNull(HardlineCommandGuard.checkTool("termux_session_send", """{"session_id":"rk_1","input":"ls"}"""))
+    }
+
+    // -----------------------------------------------------------------------
+    // Server chores the floor leaves to the approval card, and the wipes next to
+    // them that it still refuses
+    // -----------------------------------------------------------------------
+
+    @Test fun `a plain rm of named files under a system folder is left to the approval card`() {
+        assertAllowed("rm /var/log/a.log")
+        assertAllowed("rm -f /etc/nginx/sites-enabled/default")
+        assertAllowed("sudo rm /etc/apt/sources.list.d/sam-old.list")
+        assertAllowed("rm -v /var/log/nginx/access.log.1 /var/log/nginx/error.log.1")
+        assertAllowed("rm /usr/local/bin/leftover")
+        assertAllowed("rm \"/etc/nginx/conf.d/dana.conf\"")
+        assertAllowed("rm -f -- /etc/old.conf")
+        // A dash inside a file name or a long option is not a recursive flag.
+        assertAllowed("rm /var/log/my-report.log")
+        assertAllowed("rm --preserve-root -f /var/log/a.log")
+    }
+
+    @Test fun `a recursive flag in a later command does not make the rm recursive`() {
+        assertAllowed("rm /var/log/a.log; rm -r build")
+        assertAllowed("rm /var/log/a.log && ls -R /tmp")
+        assertAllowed("rm -f /etc/nginx/sites-enabled/default\ncp -r conf /tmp/conf")
+        assertBlocked("rm /var/log/a.log; rm -r /var/lib/mysql")
+    }
+
+    @Test fun `recursive and wildcard deletes inside system folders stay blocked`() {
+        listOf(
+            "rm -f /usr/bin/*",
+            "rm /etc/ssh/*",
+            "rm -rf /var/lib/mysql",
+            "rm -rf /usr/lib/x86_64-linux-gnu",
+            "rm -rf /var/www/html",
+            "rm -r /var/lib/docker",
+            "rm -R /etc/nginx",
+            "rm --recursive /var/cache/apt",
+            "rm -v -r /usr/share/man",
+            // Options may follow the target.
+            "rm /etc/nginx -rf",
+            "rm -f /var/log/*.log",
+            "rm -f /etc/\$NAME",
+            "rm -f /etc/{passwd,shadow}",
+            "rm /usr/lib/lib?.so",
+            "rm /etc/[ab].conf",
+            "rm -f /etc/`whoami`",
+            "rm -f \"/usr/bin/*\"",
+            "sudo rm -rf '/var/lib/mysql'",
+            // The folder itself or everything directly in it, with or without -r.
+            "rm /etc",
+            "rm /usr/*",
+        ).forEach(::assertBlocked)
+    }
+
+    @Test fun `docker run --rm is not read as rm`() {
+        assertAllowed("docker run --rm img /bin/sh")
+        assertAllowed("docker run --rm -v /var/run/docker.sock:/var/run/docker.sock img")
+        assertAllowed("podman run --rm -it alpine /bin/sh")
+        // A real rm in the container's command is still read.
+        assertBlocked("docker run --rm img rm -rf /usr/lib")
+    }
+
+    @Test fun `kill -1 with a pid reloads that one process`() {
+        assertAllowed("kill -1 1234")
+        assertAllowed("sudo kill -1 \$(cat /run/nginx.pid)")
+        assertAllowed("kill -HUP 1234")
+        assertAllowed("kill -10 1234")
+        // A negative pid other than -1 is one process group.
+        assertAllowed("kill -9 -1234")
+    }
+
+    @Test fun `kill of every process stays blocked`() {
+        listOf(
+            "kill -1",
+            "kill -1;",
+            "kill -1 && echo done",
+            "kill -9 -1",
+            "kill -s KILL -1",
+            // A signal given by number after -s or -n is read like one given by name.
+            "kill -s 9 -1",
+            "kill -n 9 -1",
+            "kill -KILL -1",
+            "kill -- -1",
+            "kill -1 -1",
+            // -1 later in the pid list still means every process.
+            "kill -1 1234 -1",
+            "sudo kill -9 -1",
+            "sh -c 'kill -9 -1'",
+            "/bin/kill -s TERM -1",
+            "kill -9 -1 2>/dev/null",
+        ).forEach(::assertBlocked)
+    }
+
+    @Test fun `server wipes over ssh stay blocked while the chores pass`() {
+        for (cmd in listOf("rm -rf /var/lib/mysql", "rm -f /usr/bin/*", "rm -rf /etc", "kill -9 -1", "kill -s KILL -1")) {
+            assertNotNull(cmd, HardlineCommandGuard.checkTool("ssh_exec", """{"command":"$cmd"}"""))
+            assertNotNull(cmd, HardlineCommandGuard.checkTool("ssh_exec_saved", """{"name":"leonie-box","command":"$cmd"}"""))
+            assertNotNull(cmd, HardlineCommandGuard.checkTool("ssh_exec", """{"command":"sh","stdin":"$cmd"}"""))
+        }
+        for (cmd in listOf("rm /var/log/old.log", "docker run --rm img /bin/sh", "kill -1 1234")) {
+            assertNull(cmd, HardlineCommandGuard.checkTool("ssh_exec", """{"command":"$cmd"}"""))
+            assertNull(cmd, HardlineCommandGuard.checkTool("ssh_exec_saved", """{"name":"leonie-box","command":"$cmd"}"""))
+        }
     }
 
     // -----------------------------------------------------------------------

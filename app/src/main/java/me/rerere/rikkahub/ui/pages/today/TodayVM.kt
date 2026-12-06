@@ -16,6 +16,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import me.rerere.rikkahub.data.agentrun.AgentRun
 import me.rerere.rikkahub.data.agentrun.AgentRunRepository
 import me.rerere.rikkahub.data.ai.memory.JournalEntry
@@ -27,6 +28,8 @@ import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.datastore.loadedSettings
 import me.rerere.rikkahub.data.db.entity.CommitmentEntity
 import me.rerere.rikkahub.data.sync.RestoreTest
+import me.rerere.rikkahub.data.sync.SafeBackupPassphraseStore
+import me.rerere.rikkahub.data.sync.safeBackupPassphraseCheckDue
 import me.rerere.rikkahub.data.timeline.TimelineEvent
 import me.rerere.rikkahub.data.timeline.TimelineRepository
 import me.rerere.rikkahub.data.ai.memory.WeeklyMemoryReview
@@ -45,6 +48,10 @@ internal data class TodayBackup(
     val snapshotOn: Boolean,
     val snapshotLastMs: Long,
     val restoreTest: RestoreTest.Outcome?,
+    /** When a copy last left the phone; 0 when none has. */
+    val offPhoneLastMs: Long = 0L,
+    /** When sending one off the phone was first tried; 0 before the first try. */
+    val offPhoneSinceMs: Long = 0L,
 )
 
 /**
@@ -69,7 +76,12 @@ class TodayVM(
     // T4 - the brief's city (its job's prompt) and the client the weather line is read with.
     private val jobs: me.rerere.rikkahub.data.repository.ScheduledJobRepository,
     private val okHttpClient: okhttp3.OkHttpClient,
+    private val safeBackupPassphrase: SafeBackupPassphraseStore,
 ) : ViewModel() {
+
+    private val _passphraseCheckDue = MutableStateFlow(false)
+    /** The monthly "type your backup passphrase once" check is due ([safeBackupPassphraseCheckDue]). */
+    val passphraseCheckDue: StateFlow<Boolean> = _passphraseCheckDue.asStateFlow()
 
     private val _agenda = MutableStateFlow<List<AgendaEvent>?>(null)
     /** T4 - today's calendar events; null without the calendar permission (no card). */
@@ -142,14 +154,22 @@ class TodayVM(
 
     internal val backup: StateFlow<TodayBackup?> = settingsStore.settingsFlow
         .map {
-            TodayBackup(
-                safeBackupOn = it.safeBackupEnabled,
-                safeBackupLastMs = it.safeBackupLastSuccessAt,
-                safeBackupError = it.safeBackupLastError,
-                snapshotOn = it.autoSnapshotEnabled,
-                snapshotLastMs = it.autoSnapshotLastRunAt,
-                restoreTest = RestoreTest.last(app),
-            )
+            // The placeholder served before the store is read (or while it can't be) is not his
+            // settings: read as his, it would say "backup is off" at the top of Today.
+            if (it.init) {
+                null
+            } else {
+                TodayBackup(
+                    safeBackupOn = it.safeBackupEnabled,
+                    safeBackupLastMs = it.safeBackupLastSuccessAt,
+                    safeBackupError = it.safeBackupLastError,
+                    snapshotOn = it.autoSnapshotEnabled,
+                    snapshotLastMs = it.autoSnapshotLastRunAt,
+                    restoreTest = RestoreTest.last(app),
+                    offPhoneLastMs = it.safeBackupOffPhoneAt,
+                    offPhoneSinceMs = it.safeBackupOffPhoneSince,
+                )
+            }
         }
         // The restore test's result is read from preferences on disk.
         .flowOn(Dispatchers.IO)
@@ -219,7 +239,29 @@ class TodayVM(
             _idea.value = loaded.card
             _askFewer.update { if (loaded.askFewer) it + TodayIdeaCard.SOURCE else it - TodayIdeaCard.SOURCE }
         }
+        viewModelScope.launch(Dispatchers.IO) {
+            val settings = loadedSettings(settingsStore.settingsFlow)
+            _passphraseCheckDue.value = safeBackupPassphraseCheckDue(
+                enabled = settings.safeBackupEnabled,
+                passphraseSet = safeBackupPassphrase.isSet(),
+                lastTypedAt = safeBackupPassphrase.lastTypedCorrectlyAt(),
+                now = System.currentTimeMillis(),
+            )
+        }
     }
+
+    /**
+     * His answer to the passphrase check: true (right) records it and hides the check for 30 days,
+     * false (wrong) leaves it, null means the saved passphrase cannot be opened right now, which
+     * is neither. [candidate] is wiped either way.
+     */
+    suspend fun checkSafeBackupPassphrase(candidate: CharArray): Boolean? = withContext(Dispatchers.IO) {
+        try {
+            safeBackupPassphrase.matches(candidate)
+        } finally {
+            candidate.fill('\u0000')
+        }
+    }.also { if (it == true) _passphraseCheckDue.value = false }
 
     /** "Revive" on the idea card: the idea is active again; gone for today. */
     fun reviveIdea() {

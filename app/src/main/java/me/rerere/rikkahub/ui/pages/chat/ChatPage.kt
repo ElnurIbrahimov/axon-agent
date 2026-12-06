@@ -1293,6 +1293,7 @@ private fun ChatPageContent(
                     }
                     me.rerere.rikkahub.ui.components.ai.LongTaskBar(conversation)
                     TermuxStatusBars(conversation.id)
+                    OutsideTextBar(conversation.currentMessages, idle = loadingJob == null, onTrust = { vm.trustOutsideText() })
                 // Rooms: today's budget, and who the draft goes to, above the composer.
                 // Rooms: the team task, its plan and where it is.
                 val teamTask = conversation.roomConfig.teamTask?.takeIf { it.active && conversation.roomConfig.parallel }

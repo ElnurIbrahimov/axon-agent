@@ -7,9 +7,11 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * The restored database carries its own keyword index and message embeddings, so a restore no
+ * A full backup's database carries its own keyword index and message embeddings, so a restore no
  * longer throws them away and re-embeds the whole history: only a missing keyword index is
- * rebuilt, and embeddings are never wiped on that path.
+ * rebuilt, and embeddings are never wiped on that path. The smaller copy sent to Telegram leaves
+ * both out (DatabaseBackup.scrubDerivedCaches): its empty keyword index is the "missing" case
+ * rebuilt here, and the launch backfill re-embeds the recent window.
  */
 class RestoreIndexDecisionTest {
 

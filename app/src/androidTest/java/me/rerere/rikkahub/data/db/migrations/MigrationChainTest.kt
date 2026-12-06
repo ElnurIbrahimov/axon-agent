@@ -23,8 +23,9 @@ import org.junit.runner.RunWith
  * production (AppDatabaseFactory) and validates the final schema.
  *
  * Execution needs an emulator: run via tools/verify-instrumented.sh --extended (nightly
- * lane). The JVM gate runs MigrationChainRobolectricTest instead (v31 -> latest with real
- * rows); AppDatabaseMigrationRegistryTest pins that this chain and the production registry
+ * lane). The JVM gate runs MigrationChainRobolectricTest instead (v1 -> latest with a chat
+ * seeded in today's message format, plus later starts with more rows); this emulator test checks
+ * the schema of an empty v1 file. AppDatabaseMigrationRegistryTest pins that this chain and the production registry
  * stay in sync.
  */
 @RunWith(AndroidJUnit4::class)

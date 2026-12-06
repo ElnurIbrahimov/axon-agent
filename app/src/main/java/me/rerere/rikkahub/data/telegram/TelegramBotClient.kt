@@ -55,6 +55,9 @@ class TelegramApiException(
     val retryAfterSec: Int? = null,
 ) : RuntimeException("Telegram API $errorCode: $description")
 
+/** The whole-call deadline of a large upload (a backup near the 50 MB limit on a slow uplink). */
+internal const val LONG_UPLOAD_MINUTES = 40L
+
 /**
  * Resolves a [TelegramBotConfig]'s proxy fields to a [Proxy], scoped to TelegramBotClient's
  * own OkHttp clients only. Returns null when disabled, or when enabled with a blank host or a
@@ -272,8 +275,22 @@ class TelegramBotClient(
     suspend fun sendPhoto(chatId: Long, file: File, caption: String? = null): JsonObject =
         callMultipart(shortClient, "sendPhoto", chatId, "photo", file, "image/jpeg", caption)
 
-    suspend fun sendDocument(chatId: Long, file: File, caption: String? = null): JsonObject =
-        callMultipart(shortClient, "sendDocument", chatId, "document", file, "application/octet-stream", caption)
+    /**
+     * Sends [file] as a document named [fileName]. [silent] delivers it without a sound (a backup
+     * at night). [longUpload] allows up to [LONG_UPLOAD_MINUTES] for the call instead of the usual
+     * 10 minutes: a file near the 50 MB limit can take longer than that on a slow uplink.
+     */
+    suspend fun sendDocument(
+        chatId: Long,
+        file: File,
+        caption: String? = null,
+        fileName: String = file.name,
+        silent: Boolean = false,
+        longUpload: Boolean = false,
+    ): JsonObject {
+        val client = if (longUpload) shortClient.newBuilder().callTimeout(LONG_UPLOAD_MINUTES, TimeUnit.MINUTES).build() else shortClient
+        return callMultipart(client, "sendDocument", chatId, "document", file, "application/octet-stream", caption, fileName, silent)
+    }
 
     /** Telegram returns Bool for setMyCommands / deleteMyCommands. Calling .jsonObject on a
      *  JsonPrimitive throws — that bug surfaced as "issues setting /commands". */
@@ -410,12 +427,15 @@ class TelegramBotClient(
         file: File,
         mime: String,
         caption: String?,
+        fileName: String = file.name,
+        silent: Boolean = false,
     ): JsonObject {
         val multipart = MultipartBody.Builder()
             .setType(MultipartBody.FORM)
             .addFormDataPart("chat_id", chatId.toString())
             .also { if (caption != null) it.addFormDataPart("caption", caption) }
-            .addFormDataPart(fieldName, file.name, file.asRequestBody(mime.toMediaType()))
+            .also { if (silent) it.addFormDataPart("disable_notification", "true") }
+            .addFormDataPart(fieldName, fileName, file.asRequestBody(mime.toMediaType()))
             .build()
         val req = Request.Builder()
             .url("${base()}/$method")

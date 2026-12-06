@@ -8,10 +8,11 @@ import kotlinx.serialization.json.contentOrNull
 
 /**
  * Calls that act outward or leave something lasting: the ones a page, a notification or a
- * forwarded message could have been written to steer. After outside text reached the turn the
- * grant pause ([ToolApprovalDefaults.asksAfterOutsideText]) and YOLO's tripwire ([YoloTripwire])
- * both ask about them. A link the turn already showed stays silent ([Seen]), so "search, then open
- * the result" and "read a page, follow its plain link" keep running under YOLO.
+ * forwarded message could have been written to steer. While outside text in the chat is not
+ * cleared ([ShellRisk.untrustedSourceInChat]) the grant pause
+ * ([ToolApprovalDefaults.asksAfterOutsideText]) and YOLO's tripwire ([YoloTripwire]) both ask about
+ * them. A link the turn already showed stays silent ([Seen]), so "search, then open the result" and
+ * "read a page, follow its plain link" keep running under YOLO.
  */
 internal object OutwardActions {
     /**
@@ -26,6 +27,12 @@ internal object OutwardActions {
         val queryText: String = "",
         /** A personal-data read ran this turn ([ShellRisk.readsPersonalData]): then any link not seen counts, query or not. */
         val personalRead: Boolean = false,
+        /**
+         * Every link counts as seen: the outside text came in an earlier message, and this turn read
+         * none of it and none of his personal data ([ShellRisk.linksSeenInChat]). Writes, headers and
+         * every other rule still ask.
+         */
+        val allLinks: Boolean = false,
     )
 
     /** Open a URL: in the browser, in another app, or as a download. */
@@ -111,8 +118,11 @@ internal object OutwardActions {
      * Whether the turn showed [url]: a link that carries data (a query, or a fragment of 4 or more
      * characters) only in his words or a search result, and then whole, fragment included.
      */
-    internal fun urlSeen(url: String, seen: Seen): Boolean =
-        if (carriesData(url)) urlIn(url, seen.queryText, keepFragment = carriesFragment(url)) else urlIn(url, seen.text)
+    internal fun urlSeen(url: String, seen: Seen): Boolean = when {
+        seen.allLinks -> true
+        carriesData(url) -> urlIn(url, seen.queryText, keepFragment = carriesFragment(url))
+        else -> urlIn(url, seen.text)
+    }
 
     /** Whether [url] (a trailing slash aside, and its fragment unless [keepFragment]) appears in [text]. */
     internal fun urlIn(url: String, text: String, keepFragment: Boolean = false): Boolean {

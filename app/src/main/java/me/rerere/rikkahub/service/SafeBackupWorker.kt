@@ -35,8 +35,8 @@ import org.koin.core.component.inject
 import java.util.concurrent.TimeUnit
 
 /**
- * The daily safe backup (see [SafeBackupRunner]). Periodic runs only happen while
- * `Settings.safeBackupEnabled` is on; "Back up now" enqueues a one-shot with [KEY_MANUAL].
+ * The daily safe backup (see [SafeBackupRunner]), then its copy off the phone. Periodic runs only
+ * happen while `Settings.safeBackupEnabled` is on; "Back up now" enqueues a one-shot with [KEY_MANUAL].
  * After a daily run (and at app launch), a failed run or three days without a success posts a
  * notification that opens the backup screen, at most once a day.
  */
@@ -52,14 +52,23 @@ class SafeBackupWorker(
         // A WorkManager-only wakeup must not race a staged restore install.
         bootRestoreGate.await()
         val manual = inputData.getBoolean(KEY_MANUAL, false)
-        if (!manual && !settingsStore.settingsFlowRaw.first().safeBackupEnabled) return Result.success()
+        val settingsNow = settingsStore.settingsFlowRaw.first()
+        if (!manual && !settingsNow.safeBackupEnabled) return Result.success()
+        // The system stops a long run and starts the worker again later. A daily run that already
+        // wrote today's copy must not write and rotate again: that would push out older days.
+        val force = inputData.getBoolean(KEY_FORCE, false)
+        if (!manual && !force && safeBackupRanRecently(settingsNow.safeBackupLastSuccessAt, System.currentTimeMillis())) {
+            return Result.success()
+        }
         // A long run (VACUUM, zip, encrypt, verify, copy) can outlive the 10-minute worker cap;
         // a foreground run is not cut off there. Best-effort: the platform may refuse.
         val ctx = applicationContext
         runCatching {
             setForeground(BackgroundRunForeground.foregroundInfo(ctx, ctx.getString(R.string.safe_backup_running_notice), id))
         }.onFailure { Log.w("SafeBackupWorker", "safe backup could not run in the foreground; running in the background", it) }
-        runner.run(acceptShrink = manual) { previous, written -> postShrank(previous, written) }
+        // "Back up now" sends its copy off the phone on any network; the nightly run waits for
+        // Wi-Fi at send time, never as a worker constraint, so the phone copy is always written.
+        runner.run(acceptShrink = manual, offPhoneAnyNetwork = manual) { previous, written -> postShrank(previous, written) }
         if (!manual) {
             val settings = settingsStore.settingsFlowRaw.first()
             val now = System.currentTimeMillis()
@@ -100,6 +109,9 @@ class SafeBackupWorker(
         internal const val WORK_NAME = "safe_backup"
         internal const val WORK_NAME_NOW = "safe_backup_now"
         internal const val KEY_MANUAL = "manual"
+
+        /** A one-shot that runs even when today's copy exists (a new passphrase needs a copy under it). */
+        internal const val KEY_FORCE = "force"
         private const val CHANNEL_ID = "safe_backup"
         private const val ATTENTION_PREFS = "safe_backup_attention"
         private const val KEY_ATTENTION_POSTED_AT = "posted_at"
@@ -190,3 +202,9 @@ class SafeBackupWorker(
         }
     }
 }
+
+/** A daily copy was written less than [SAFE_BACKUP_RERUN_GAP_MS] ago. */
+internal fun safeBackupRanRecently(lastSuccessAt: Long, now: Long): Boolean =
+    lastSuccessAt in (now - SAFE_BACKUP_RERUN_GAP_MS + 1)..now
+
+internal const val SAFE_BACKUP_RERUN_GAP_MS = 20L * 60 * 60 * 1000

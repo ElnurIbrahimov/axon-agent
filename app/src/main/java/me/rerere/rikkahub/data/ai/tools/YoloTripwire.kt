@@ -12,8 +12,9 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 /**
  * YOLO's one tripwire. YOLO runs every call unasked except a short ask list; this adds a single
  * question, and only when both hold:
- *  - outside text reached this turn: a page, a search result, a notification, a message, an MCP
- *    or sub-agent result ([ShellRisk.untrustedSourceThisTurn]); and
+ *  - outside text reached this chat and he has not tapped "I trust this chat" since: a page, a
+ *    search result, a notification, a message, a file or photo he sent, an MCP or sub-agent result
+ *    ([ShellRisk.untrustedSourceInChat]); and
  *  - the call is one that text could have been written to steer into lasting harm: a shell
  *    command that runs what it downloaded or decoded, reads keys, deletes, edits start-up files,
  *    runs a file the agent just wrote, or sends data to another machine; a send to someone
@@ -42,8 +43,8 @@ internal object YoloTripwire {
     private val LOCAL_CLASS_SENDS = setOf("notification_reply")
 
     /**
-     * True when YOLO should ask about this call: outside text this turn and a high-risk call.
-     * [seen] is what the turn showed ([ShellRisk.seenThisTurn]): a link it vouches for opens unasked.
+     * True when YOLO should ask about this call: uncleared outside text in the chat and a high-risk
+     * call. [seen] is what vouches for a link ([ShellRisk.linksSeenInChat]): such a link opens unasked.
      * [myServers] is his My servers list: a call to one of them is high risk ([callsMyServer]).
      * [pageOnMyServer]: the browser's page is one of his listed servers, so a click or a keystroke
      * on it is high risk (the page is itself outside text). [privateMcp]: the tool-name prefixes of

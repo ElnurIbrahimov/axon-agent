@@ -10,6 +10,7 @@ import me.rerere.rikkahub.data.ai.memory.saydo.SayDoChoice
 import me.rerere.rikkahub.data.ai.memory.saydo.SayDoQuestion
 import me.rerere.rikkahub.data.db.entity.CommitmentEntity
 import me.rerere.rikkahub.data.sync.RestoreTest
+import me.rerere.rikkahub.data.sync.SAFE_BACKUP_STALE_MS
 import me.rerere.rikkahub.data.timeline.TimelineEvent
 import me.rerere.rikkahub.data.timeline.TimelineKind
 import me.rerere.rikkahub.data.timeline.TimelineTarget
@@ -76,31 +77,64 @@ class TodayFrontPageTest {
         assertNull(sayDoChoiceFor(DeckSwipe.Up))
     }
 
+    private val day = 24L * 60 * 60 * 1000
+    private val now = 100L * day
+
     private fun backup(
         on: Boolean = true,
         error: String = "",
         test: RestoreTest.Outcome? = null,
+        lastMs: Long = now - 60 * 60 * 1000,
+        offPhoneLastMs: Long = now - 60 * 60 * 1000,
+        offPhoneSinceMs: Long = now - 30 * day,
     ) = TodayBackup(
         safeBackupOn = on,
-        safeBackupLastMs = 0L,
+        safeBackupLastMs = lastMs,
         safeBackupError = error,
         snapshotOn = false,
         snapshotLastMs = 0L,
         restoreTest = test,
+        offPhoneLastMs = offPhoneLastMs,
+        offPhoneSinceMs = offPhoneSinceMs,
     )
 
     @Test
     fun `the backup shows only when something is wrong`() {
-        assertNull(backupIssue(backup()))
-        assertNull(backupIssue(backup(test = RestoreTest.Outcome(1L, true, 4, "a.zip"))))
-        assertEquals(BackupIssue.SAFE_OFF, backupIssue(backup(on = false)))
-        assertEquals(BackupIssue.SAFE_FAILED, backupIssue(backup(error = "no folder")))
+        assertNull(backupIssue(backup(), now))
+        assertNull(backupIssue(backup(test = RestoreTest.Outcome(1L, true, 4, "a.zip")), now))
+        assertEquals(BackupIssue.SAFE_OFF, backupIssue(backup(on = false), now))
+        assertEquals(BackupIssue.SAFE_FAILED, backupIssue(backup(error = "no folder"), now))
         assertEquals(
             BackupIssue.RESTORE_FAILED,
-            backupIssue(backup(test = RestoreTest.Outcome(1L, false, 0, "a.zip", "the snapshot holds no database"))),
+            backupIssue(backup(test = RestoreTest.Outcome(1L, false, 0, "a.zip", "the snapshot holds no database")), now),
         )
         // A test skipped for lack of room is not a failure.
-        assertNull(backupIssue(backup(test = RestoreTest.Outcome(1L, false, -1, "a.zip", RestoreTest.SKIPPED_NO_ROOM))))
+        assertNull(backupIssue(backup(test = RestoreTest.Outcome(1L, false, -1, "a.zip", RestoreTest.SKIPPED_NO_ROOM)), now))
+    }
+
+    @Test
+    fun `a daily backup with no success for three days, or none yet, is stale`() {
+        assertEquals("none yet", BackupIssue.SAFE_STALE, backupIssue(backup(lastMs = 0L), now))
+        assertEquals(BackupIssue.SAFE_STALE, backupIssue(backup(lastMs = now - SAFE_BACKUP_STALE_MS), now))
+        assertNull(backupIssue(backup(lastMs = now - SAFE_BACKUP_STALE_MS + 1), now))
+        // Off or failing is said first.
+        assertEquals(BackupIssue.SAFE_OFF, backupIssue(backup(on = false, lastMs = 0L), now))
+        assertEquals(BackupIssue.SAFE_FAILED, backupIssue(backup(error = "Lost access to the backup folder.", lastMs = 0L), now))
+    }
+
+    @Test
+    fun `Today says so after three days without a copy off the phone`() {
+        assertEquals(BackupIssue.OFF_PHONE_STALE, backupIssue(backup(offPhoneLastMs = now - SAFE_BACKUP_STALE_MS), now))
+        assertNull(backupIssue(backup(offPhoneLastMs = now - SAFE_BACKUP_STALE_MS + 1), now))
+        // None ever left: counted from the first try, and nothing before the first try.
+        assertEquals(
+            BackupIssue.OFF_PHONE_STALE,
+            backupIssue(backup(offPhoneLastMs = 0L, offPhoneSinceMs = now - SAFE_BACKUP_STALE_MS), now),
+        )
+        assertNull(backupIssue(backup(offPhoneLastMs = 0L, offPhoneSinceMs = now - day), now))
+        assertNull("right after the update, before the first try", backupIssue(backup(offPhoneLastMs = 0L, offPhoneSinceMs = 0L), now))
+        // The phone copy's own trouble comes first.
+        assertEquals(BackupIssue.SAFE_STALE, backupIssue(backup(lastMs = 0L, offPhoneLastMs = 0L), now))
     }
 
     private fun commitment(id: String, dueAt: Long?) =
