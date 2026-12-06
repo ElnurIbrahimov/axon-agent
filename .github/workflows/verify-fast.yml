@@ -82,7 +82,7 @@ jobs:
           bun-version: "1.4.5"
 
       - name: Cache bun store
-        uses: actions/cache@v5
+        uses: actions/cache@v6
         with:
           path: ~/.bun/install/cache
           key: bun-${{ runner.os }}-${{ hashFiles('web-ui/pnpm-lock.yaml') }}
@@ -95,7 +95,7 @@ jobs:
       # downloaded by the first test JVM that needs it; keeping it between runs means most runs
       # download nothing (Robolectric uses a jar already in ~/.m2 as is).
       - name: Cache Robolectric's Android jar
-        uses: actions/cache@v5
+        uses: actions/cache@v6
         with:
           path: ~/.m2/repository/org/robolectric
           key: robolectric-${{ runner.os }}-${{ hashFiles('gradle/libs.versions.toml') }}
