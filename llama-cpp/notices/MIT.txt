@@ -1,10 +1,3 @@
-cpp-httplib (https://github.com/yhirose/cpp-httplib), built into this app's native libraries as
-part of llama.cpp's common library, from the copy llama.cpp vendors under vendor/cpp-httplib/ at
-the commit the llama-cpp/native/llama.cpp submodule pins. Licence: MIT
-(SPDX-License-Identifier: MIT).
-
-Copyright notice: the one at the top of the httplib source in that vendored copy.
-
 The MIT License (MIT)
 
 Permission is hereby granted, free of charge, to any person obtaining a copy

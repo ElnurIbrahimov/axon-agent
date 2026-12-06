@@ -245,6 +245,23 @@ jobs:
             exit 1
           fi
 
+      # The notices of the code llama.cpp vendors are generated at build time with the copyright
+      # lines read from the vendored files (llama-cpp/build.gradle.kts): check every APK carries
+      # both, each with at least one such line. Prints counts only.
+      - name: The APKs carry the vendored libraries' copyright lines
+        run: |
+          for apk in app/build/outputs/apk/full/debug/*.apk app/build/outputs/apk/full/benchmark/*.apk; do
+            for notice in nlohmann-json-MIT.txt cpp-httplib-MIT.txt; do
+              lines=$(unzip -p "$apk" "assets/licenses/$notice" 2>/dev/null | grep -cE '^(Copyright|SPDX-FileCopyrightText:)' || true)
+              if [ "${lines:-0}" -gt 0 ]; then
+                echo "ok: $(basename "$apk") $notice has $lines copyright line(s)"
+              else
+                echo "::error::$(basename "$apk") has no copyright line in assets/licenses/$notice"
+                exit 1
+              fi
+            done
+          done
+
 
   web-ui:
     name: Web UI typecheck + mutation guard
