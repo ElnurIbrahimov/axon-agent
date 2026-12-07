@@ -77,7 +77,7 @@ class RoomSilencersScenarioTest {
         assertFalse(answers.any { it.toText() == "PASS" })
         val turns = rig.provider.requests.filter { it.streamed }
         assertFalse("the lone host is never offered PASS", turns[0].messages.any { it.toText().contains("leave it to them") })
-        assertTrue(turns[0].messages.any { it.toText().contains("Nobody else is answering this message, so reply yourself; don't PASS.") })
+        assertTrue(turns[0].messages.any { it.toText().contains("Nobody else is answering this message, so reply yourself; don't call room_pass.") })
         assertTrue("its second try is told nobody else will answer", turns[1].messages.any { it.toText().contains("nobody else will answer") })
         assertTrue(rig.uncaught.toString(), rig.uncaught.isEmpty())
     }
@@ -85,13 +85,21 @@ class RoomSilencersScenarioTest {
     @Test
     fun `a wave back to his greeting lands on his message, not on the host's answer`() {
         val rex = Assistant(name = "Rex")
-        val rig = ChatEngineRig { s -> s.copy(assistants = s.assistants + rex, fastModelId = s.chatModelId) }.also { rig = it }
-        rig.provider.script(MODEL_ID, reply("Hey you!"), reply("""[{"member": "Rex", "react": "👋", "to": "the owner"}]"""), *spares())
-        // A work room: the read after the host is its machinery (in a chat room each member answers a hello itself, N4).
-        val id = room(rig, rex, kind = me.rerere.rikkahub.room.RoomKind.WORK)
+        val rig = ChatEngineRig { s -> s.copy(assistants = s.assistants + rex) }.also { rig = it }
+        rig.provider.script(
+            MODEL_ID,
+            reply("Hey you!"),
+            me.rerere.rikkahub.testsupport.chat.GatedScriptedProvider.toolCall("p1", me.rerere.rikkahub.room.ROOM_PASS_TOOL, """{"react":"👋"}"""),
+            *spares(),
+        )
+        val id = room(rig, rex)
+        // The room's router reads a hello to the group: Rex's own turn answers his message.
+        rig.provider.route("""{"to": [], "everyone": false, "greeting": true}""")
 
         rig.send(id, "hey")
-        rig.awaitState(id, timeoutMs = 10_000) { c -> c.currentMessages.any { it.toText() == "Hey you!" } }
+        rig.awaitState(id, timeoutMs = 10_000) { c ->
+            c.currentMessages.any { m -> m.role == MessageRole.USER && m.annotations.filterIsInstance<UIMessageAnnotation.Reactions>().isNotEmpty() }
+        }
         val live = rig.awaitIdle(id, timeoutMs = 10_000)
 
         fun reactionsOn(message: UIMessage) = message.annotations.filterIsInstance<UIMessageAnnotation.Reactions>().flatMap { it.items }
@@ -102,29 +110,29 @@ class RoomSilencersScenarioTest {
     }
 
     @Test
-    fun `his follow-up while a reply is held does not kill it`() {
+    fun `his follow-up while a member's reply is on screen does not kill it`() {
         val rex = Assistant(name = "Rex", roomRole = "travel and bookings")
         val rig = ChatEngineRig { s -> s.copy(assistants = s.assistants + rex, fastModelId = s.chatModelId) }.also { rig = it }
         rig.provider.script(
             MODEL_ID,
             reply("Try the Memmo Alfama."),
-            reply("""[{"member": "Rex", "add": "It books out by May"}]"""),
-            // Rex writes half of his reply, held back (it read the host's answer), then waits.
+            // Rex takes his turn after the host, writes half of his reply on screen, then waits.
             reply("It books out by May, so book this week.", pauseAfterChunk = 1),
             *spares(),
         )
-        // A work room: held replies and the read are its machinery (a chat room streams them, N4).
+        // A work room: his follow-up waits in the queue and cuts in on the round.
         val id = room(rig, rex, kind = me.rerere.rikkahub.room.RoomKind.WORK)
 
         rig.send(id, "Where should we stay in Lisbon?")
-        val held = rig.provider.gate(MODEL_ID, 3)
+        val held = rig.provider.gate(MODEL_ID, 2)
         rig.awaitGate(held, timeoutMs = 10_000)
+        rig.awaitState(id, timeoutMs = 5_000) { c -> c.currentMessages.any { it.speakerId == rex.id && it.toText().startsWith("It books out") } }
         rig.send(id, "Thanks! And in Porto?")
         rig.drive { delay(300) }
         held.release()
         val live = rig.awaitState(id, timeoutMs = 10_000) { c -> c.currentMessages.any { it.toText() == "It books out by May, so book this week." } }
 
-        assertFalse("Rex was not cut off", rig.provider.cancelled.contains("$MODEL_ID#3"))
+        assertFalse("Rex was not cut off", rig.provider.cancelled.contains("$MODEL_ID#2"))
         assertTrue(live.currentMessages.any { it.toText() == "It books out by May, so book this week." && it.speakerId == rex.id })
         rig.awaitIdle(id, timeoutMs = 10_000)
         assertTrue(rig.uncaught.toString(), rig.uncaught.isEmpty())
@@ -136,17 +144,15 @@ class RoomSilencersScenarioTest {
         val rig = ChatEngineRig { s -> s.copy(assistants = s.assistants + rex) }.also { rig = it }
         rig.provider.script(
             MODEL_ID,
-            // "@everyone" wakes both; neither has shown a word when his next message lands.
+            // "@everyone" wakes both, in turn; the host has shown no word when his next message lands.
             reply("Hi!", pauseAfterChunk = 0),
-            reply("Hello!", pauseAfterChunk = 0),
             *spares(12),
         )
-        // A work room: in a chat room his follow-up lets both finish, and it gets its own round (N4).
+        // A work room: his follow-up waits in the queue and cuts in on the round.
         val id = room(rig, rex, kind = me.rerere.rikkahub.room.RoomKind.WORK)
 
         rig.send(id, "@everyone")
         rig.awaitGate(rig.provider.gate(MODEL_ID, 1), timeoutMs = 10_000)
-        rig.awaitGate(rig.provider.gate(MODEL_ID, 2), timeoutMs = 10_000)
         rig.send(id, "where should we eat tonight?")
         rig.awaitState(id, timeoutMs = 10_000) { _ ->
             rig.provider.requests.count { r -> r.streamed && r.messages.any { it.toText().contains("where should we eat tonight?") } } >= 2

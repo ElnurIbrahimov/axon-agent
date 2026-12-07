@@ -40,7 +40,14 @@ class ChatVersionSemanticsTest {
     fun `regenerating at a question with a reply after it makes a new version of that reply`() {
         val prepared = prepareUserRegenerate(chat, 0, q1)
         assertEquals(0..0, prepared.messageRange)
-        val generated = prepared.conversation.updateCurrentMessages(listOf(q1, UIMessage.assistant("a1 again")))
+        // The new answer is a version of the node right after the range (the node a1 is in).
+        val replyNode = prepared.conversation.messageNodes[prepared.messageRange!!.last + 1].id
+        val generated = me.rerere.rikkahub.data.ai.ContextCompactionView.mergeGeneratedMessages(
+            prepared.conversation,
+            listOf(q1, UIMessage.assistant("a1 again")),
+            inputSize = 1,
+            versionOfNodeId = replyNode,
+        )
         assertEquals(listOf("q1", "a1 again"), generated.texts())
         assertEquals(listOf("q1", "a1", "q2", "a2"), generated.switchVariant(1, 0).texts())
     }

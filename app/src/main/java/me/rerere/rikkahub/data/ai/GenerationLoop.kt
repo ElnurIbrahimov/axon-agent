@@ -1300,10 +1300,8 @@ data class RoomPromptContext(
  *
  * This is a REQUEST shape, never a storage shape. It used to be applied in ChatService to the
  * list handed to [generateText], which is also the list the loop emits and the service writes
- * back through `Conversation.updateCurrentMessages` - a positional merge. Dropping one pass
- * marker therefore shifted every later message into the previous node, and the labels were
- * stored and re-prefixed on the next round. Applying it inside [buildWireMessages] makes the
- * projection unable to reach persistence by construction.
+ * back into the chat, so the labels were stored and re-prefixed on the next round. Applying it
+ * inside [buildWireMessages] makes the projection unable to reach persistence by construction.
  */
 data class RoomProjectionSpec(
     val selfId: Uuid,
@@ -1314,8 +1312,8 @@ data class RoomProjectionSpec(
     /**
      * Messages the view leaves out, by id: in someone else's turn in a bridged room, the app's
      * standup rounds and a stored summary made over one. Left out here, on the wire, because every
-     * member turn reaches it, also the ones whose list is written back by position (taking turns,
-     * Regenerate, Continue, the context-limit retry) and so must keep every message.
+     * member turn reaches it, also the ones that run without a round plan (Regenerate, Continue,
+     * the context-limit retry), whose list holds every message as stored.
      */
     val hidden: Set<Uuid> = emptySet(),
 )
@@ -2096,8 +2094,11 @@ class GenerationLoop(
                     )
                 }
                 addAll(tools)
-                // The model's task list: offered whenever the turn has tools to work with.
-                if (tools.isNotEmpty() && tools.none { it.name == me.rerere.rikkahub.data.ai.tools.UPDATE_PLAN_TOOL_NAME }) {
+                // The model's task list: offered whenever the turn has tools to work with (a room
+                // member's way to stay quiet alone is not work to plan).
+                if (tools.any { it.name != me.rerere.rikkahub.room.ROOM_PASS_TOOL } &&
+                    tools.none { it.name == me.rerere.rikkahub.data.ai.tools.UPDATE_PLAN_TOOL_NAME }
+                ) {
                     add(me.rerere.rikkahub.data.ai.tools.updatePlanTool())
                 }
             }.let { full ->
@@ -3172,6 +3173,14 @@ class GenerationLoop(
                 )
             )
 
+            // A room member that called room_pass has said all it will this turn: it ends here,
+            // with no further request (the room reads the call itself, RoomPass.call).
+            if (executedTools.any { it.toolName == me.rerere.rikkahub.room.ROOM_PASS_TOOL }) {
+                Log.i(TAG, "generateText: room_pass called; the member's turn ends quietly")
+                exitedNaturally = true
+                break
+            }
+
             // A failed summary (summarizer outage, timeout, no compress model) must not end a turn
             // whose tools already ran: the main model can carry on with the full history.
             val compacted = try {
@@ -3707,6 +3716,9 @@ class GenerationLoop(
         // figure into this one, so the turn total counted it twice.
         val stepStartMessages = messages.withStepUsageCleared(room?.replyOwner)
         var emittedMessages: List<UIMessage> = stepStartMessages
+        // A reply this step starts keeps one id across stream retries: the chat writes replies
+        // back by id, so a retry's answer replaces the failed attempt's empty start in place.
+        val stepReplyId = Uuid.random()
         // The level this request is sent with also sizes its stall timeouts below.
         val reasoningLevel = reasoningOverride ?: assistant.reasoningLevel
         val params = TextGenerationParams(
@@ -3739,7 +3751,7 @@ class GenerationLoop(
                 )
                 var receivedMeaningfulOutput = false
                 var stoppedAtDeadline = false
-                var streamChunkHandler = StreamChunkHandler(model, continueLastText = continueReply, replyOwner = room?.replyOwner)
+                var streamChunkHandler = StreamChunkHandler(model, continueLastText = continueReply, replyOwner = room?.replyOwner, newMessageId = stepReplyId)
                 // Accumulated retry backoff for this attempt; once
                 // the total wait budget is spent the failure surfaces instead of retrying.
                 var totalRetryWaitMs = 0L
@@ -3804,7 +3816,7 @@ class GenerationLoop(
                             // args. A retry implies nothing meaningful arrived, so dropping the
                             // partial attempt is lossless.
                             emittedMessages = stepStartMessages
-                            streamChunkHandler = StreamChunkHandler(model, continueLastText = continueReply, replyOwner = room?.replyOwner)
+                            streamChunkHandler = StreamChunkHandler(model, continueLastText = continueReply, replyOwner = room?.replyOwner, newMessageId = stepReplyId)
                             onUpdateMessages(emittedMessages)
                             processingStatus.value = agentStrings.retrying(
                                 retryNumber = retryAttempt + 1,

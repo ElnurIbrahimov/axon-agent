@@ -43,7 +43,6 @@ class RoomTurnScenarioTest {
                 wake = RoomWake(speaker, isLast = false, reason = reason),
                 hostId = marianne,
                 members = listOf(marianne, rex, juno),
-                mode = RoomMode.OPEN_FLOOR,
                 names = names,
                 ownerName = "Sam",
                 sealed = history.mapTo(HashSet()) { it.id },
@@ -115,6 +114,49 @@ class RoomTurnScenarioTest {
         assertEquals(3, out.size)
         assertEquals("Riviera.", out[1].toText())
         assertEquals(juno, out[2].speakerId)
+    }
+
+    // Staying quiet: the call runs, and the member's turn ends there with no second request.
+    @Test
+    fun `room_pass ends the member's turn after one request`() = runBlocking {
+        val history = listOf(UIMessage.user("Hotels?"), peer(marianne, UIMessagePart.Text("Riviera.")))
+        val harness = GenerationLoopHarness(
+            context,
+            listOf(GenerationLoopHarness.toolCall("p1", ROOM_PASS_TOOL, """{"react":"👍"}""")),
+            stream = true,
+        )
+        val out = harness.run(history, listOf(roomPassTool()), room = contextFor(juno, history))
+
+        assertEquals("no request after the call", 1, harness.provider.requests.size)
+        val offered = harness.provider.toolNames.single()
+        assertTrue(offered.toString(), ROOM_PASS_TOOL in offered)
+        assertFalse("staying quiet alone is no work to plan", "update_plan" in offered)
+        val call = out.last().parts.filterIsInstance<UIMessagePart.Tool>().single()
+        assertTrue("it ran, so nothing waits on it", call.isExecuted)
+        assertEquals(juno, out.last().speakerId)
+        assertEquals(null, out.last().stopReason)
+        assertEquals(RoomPass.Call("👍"), RoomPass.call(listOf(out.last())))
+    }
+
+    // Any other tool still gets the step that reads its result.
+    @Test
+    fun `a member's other tools still get their answer step`() = runBlocking {
+        val history = listOf(UIMessage.user("What time is it there?"))
+        val calls = mutableListOf<String>()
+        val harness = GenerationLoopHarness(
+            context,
+            listOf(GenerationLoopHarness.toolCall("c1", "get_time_info", "{}"), text("Nearly noon.")),
+            stream = true,
+        )
+        val tools = listOf(GenerationLoopHarness.recordingTool("get_time_info", calls = calls), roomPassTool())
+        val out = harness.run(history, tools, room = contextFor(juno, history))
+
+        assertEquals(2, harness.provider.requests.size)
+        assertEquals(1, calls.size)
+        // The answer follows the tool step in the same reply.
+        assertTrue(out.last().toText(), out.last().toText().endsWith("Nearly noon."))
+        val offered = harness.provider.toolNames.first()
+        assertTrue(offered.toString(), offered.containsAll(listOf(ROOM_PASS_TOOL, "update_plan")))
     }
 
     // S23: a 1:1 turn is exactly what it was before rooms.

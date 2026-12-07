@@ -54,7 +54,22 @@ class MyScenarioTest {
   in real time.
 - A tool that is not in the policy tables asks for approval. Approve it with
   `rig.service.handleToolApproval(id, toolCallId, approved = true)`.
-- `GatedScriptedProvider.requests` records every request (model id, messages, streamed or not).
+- `GatedScriptedProvider.requests` records every request (model id, messages, streamed or not,
+  the reasoning level, and the tools it carried by name in `toolNames`).
+
+## Rooms: the router's answers
+A room asks its router (`RoomRouter`) whom an unaddressed message is for, as one background call
+whose prompt starts with `RoomRouter.PROMPT_HEAD`. The rig answers those calls itself, so a
+scenario scripts its members exactly as before and their reply numbers do not move:
+- `rig.provider.route(answer, ...)` queues the router's next answers, one per call, as raw text
+  (`"""{"to": ["Leonie"], "everyone": false, "greeting": false}"""`, or something unreadable to
+  test the fallback).
+- With nothing queued, a call reads `GatedScriptedProvider.NOBODY_IN_PARTICULAR` (the message is for
+  the group in general: the host answers first, then the others take their turns).
+- `rig.provider.routerPrompts` keeps every router prompt, in order, apart from `requests`; a
+  scenario that needs no call (an @name, a swipe-reply, a whisper) asserts it stays empty.
+- `rig.provider.routeUsage` sets the usage each router answer reports, for a scenario that checks
+  the call lands in the room's spend.
 
 ## What it covers today
 - `ChatEngineRigSmokeTest`: send and save, a paused stream, a stop mid-stream, and approval
@@ -63,6 +78,10 @@ class MyScenarioTest {
 - `ChatCompactionFailureScenarioTest` (S6, R2.5): a failed mid-turn summary doesn't end the turn.
 - `ChatTurnTicketScenarioTest` and `TelegramTurnBridgeScenarioTest` (S5, R3.6): a message sent
   while another turn runs gets its own reply, in the engine and as Telegram posts it.
+- Rooms: `RoomRouterScenarioTest` (the router's call, its spend and its fallback),
+  `RoomInTurnScenarioTest` (who answers in what order, room_pass, the host answering alone over the
+  cap), `RoomPassScenarioTest`, `RoomHearOutScenarioTest`, `RoomMindChangeScenarioTest` and the other
+  `Room*ScenarioTest` classes in `service/`.
 
 ## Telegram turns
 `TelegramTurnBridge` (service/) is the part of a Telegram turn after its message is queued:

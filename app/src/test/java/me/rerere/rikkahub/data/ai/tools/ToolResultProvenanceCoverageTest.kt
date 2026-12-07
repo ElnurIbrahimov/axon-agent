@@ -46,6 +46,8 @@ class ToolResultProvenanceCoverageTest {
         "open_url", "open_wifi_settings", "pause_job", "pause_media", "play_media",
         "post_notification", "read_sensor", "record_audio", "render_chart", "resume_job",
         "resume_media", "room_claims", "room_delegate", "room_task", "save_ssh_host",
+        // Staying quiet answers only {"ok":true}, and the turn ends before anyone reads it.
+        "room_pass",
         "scan_media", "schedule_job", "scroll", "seek_media", "send_email_intent", "send_sms",
         "send_sms_intent", "set_brightness", "set_dnd", "set_ringer_mode", "set_text",
         "set_torch", "set_volume", "set_wallpaper", "share", "show_image",

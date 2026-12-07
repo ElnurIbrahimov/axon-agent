@@ -4,9 +4,10 @@ import java.text.Normalizer
 import java.util.Locale
 
 /**
- * Whether a reply says what an earlier one already said. In a wave several agents answer the same
- * question without seeing each other; a near-copy collapses into "Rex agrees" under the first
- * reply instead of a second bubble. Cheap (no model call): word overlap plus 5-character
+ * Whether a reply says what an earlier one already said. On @everyone several agents answer the
+ * same question without seeing each other, and a member taking its turn may still repeat what it
+ * read; a near-copy collapses into "Rex agrees" under the first reply instead of a second bubble
+ * (the "agrees" labels, [RoomIndependence]). Cheap (no model call): word overlap plus 5-character
  * shingles, with two guards that keep real disagreements apart: different numbers ("5 km" vs
  * "50 km") or a negation on one side only are never duplicates.
  */

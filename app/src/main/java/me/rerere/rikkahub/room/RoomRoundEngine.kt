@@ -15,7 +15,6 @@ import kotlin.uuid.Uuid
 sealed interface TurnOutcome {
     data object Spoke : TurnOutcome
     data object Passed : TurnOutcome
-    data class RaisedHand(val gist: String) : TurnOutcome
     data object Reacted : TurnOutcome
     data object Duplicate : TurnOutcome
     data object Parked : TurnOutcome
@@ -49,12 +48,13 @@ data class RoundOutcome(
 )
 
 /**
- * Runs one room round: the wave starts its members at once (each in its own coroutine, so one
- * failing never cancels the others); lead first, the wave is the lead alone and the members who
- * read its answer follow as the next phase ([Hooks.nextPhase]). Then hand-offs run one at a time,
- * a hand-off's own hand-off first. Every limit is enforced here, not in a prompt: at most
- * [RoomHopGuard]'s hops, never the same pair back and forth twice, never a repeated request, and
- * the owner's new message drops whatever has not started or shown anything yet.
+ * Runs one room round: the wave starts its members (each in its own coroutine, so one failing
+ * never cancels the others; a room's message starts one member, a team step may start several);
+ * the members who answer in turn follow one phase at a time ([Hooks.nextPhase]), each once
+ * everyone before it is done. Then hand-offs run one at a time, a hand-off's own hand-off first.
+ * Every limit is enforced here, not in a prompt: at most [RoomHopGuard]'s hops, never the same
+ * pair back and forth twice, never a repeated request, and the owner's new message drops whatever
+ * has not started or shown anything yet.
  *
  * The [Hooks] do the real work (a member turn in ChatService), so tests drive the whole round
  * with fakes.
@@ -86,16 +86,10 @@ class RoomRoundEngine(
         fun permitsFor(member: Uuid): Semaphore? = null
 
         /**
-         * The react round: members who should read the wave's answers and react once, before
-         * any hand-off. Empty = no react round (the default).
-         */
-        fun reactors(waveResults: List<MemberTurnResult>): List<Uuid> = emptyList()
-
-        /**
-         * Lead first: the runs that come once everyone running is done (the chime-ins, after the
-         * lead's answer is final). Asked again after each phase until it is empty, then the react
-         * round and the hand-offs follow. It may wait (for the call that reads the lead's answer).
-         * Empty = the wave is over (the default).
+         * The runs that come once everyone running is done: the next member to answer in turn,
+         * having read every answer before it. Asked again after each phase until it is empty (or
+         * the round's phases run out), then the hand-offs follow. Empty = the wave is over (the
+         * default).
          */
         suspend fun nextPhase(results: List<MemberTurnResult>): List<MemberRun> = emptyList()
 
@@ -109,25 +103,21 @@ class RoomRoundEngine(
 
     data class MemberRun(
         val wake: RoomWake,
-        /** A wave member answers on its own; anyone woken later sees what was said. */
+        /** The first to answer reads nothing after his message; anyone after it sees what was said ([RoomInTurn.kindOf]). */
         val kind: RoomMemberTurn.Kind = kindFor(wake.reason),
+        /** The message this turn answers (a hand-off's source, the first answer it read): its reaction lands there. */
         val hopSource: Uuid? = null,
         val request: String? = null,
         val hopsLeft: Int = 0,
         val noHandBack: Boolean = false,
-        /** A reply's quoted text, or a raised hand's held-back line. */
+        /** A reply's quoted text ("Hear X out": X's earlier words). */
         val note: String? = null,
         /** Team-task turns: the cue. */
         val task: String? = null,
-        /**
-         * A chime-in given a line by the call after the lead: [RoomDissent.ADD] or
-         * [RoomDissent.PUSH_BACK]. Its reply records it, and a push back never folds.
-         */
-        val stance: String? = null,
     )
 
     companion object {
-        /** A chime-in reads the lead's answer, so it is shaped like a hand-off (it sees the round). */
+        /** A member answering in turn, or asked by a colleague, reads the round so far (it is shaped like a hand-off). */
         fun kindFor(reason: WakeReason): RoomMemberTurn.Kind = when (reason) {
             WakeReason.WAVE, WakeReason.EVERYONE, WakeReason.MENTIONED, WakeReason.REPLY, WakeReason.HOST, WakeReason.WHISPER,
             WakeReason.STANDUP, WakeReason.HEAR_OUT ->
@@ -136,19 +126,10 @@ class RoomRoundEngine(
         }
 
         /**
-         * Phases a wave may have: the lead, a lead taking over from a failed one, the members he
-         * named, the chime-ins, the lead's one comeback to a push back.
+         * Phases a round may have when [run] is not told otherwise: one per member of the largest
+         * room, each member answering in its own turn.
          */
-        const val MAX_PHASES = 5
-
-        /**
-         * Where a react-round reaction lands, as a chime-in's lands on the lead's answer: the
-         * round's lead answer, the first of the wave on screen that is not [member]'s own.
-         */
-        fun reactTarget(results: List<MemberTurnResult>, member: Uuid): Uuid? = results
-            .filter { it.member != member && it.wake.reason != WakeReason.REACT && it.outcome == TurnOutcome.Spoke && it.messageId != null }
-            .minByOrNull { it.firstVisibleAtMs ?: Long.MAX_VALUE }
-            ?.messageId
+        const val MAX_PHASES = RoomScheduler.MAX_MEMBERS
     }
 
     private sealed interface Event {
@@ -179,6 +160,8 @@ class RoomRoundEngine(
         guard: RoomHopGuard = RoomHopGuard(),
         /** "Let them continue": the hand-offs left over from the last round, run before anything else. */
         pendingHops: List<HopRequest> = emptyList(),
+        /** Phases the wave may have, its first included: a room's message has one per member answering in turn. */
+        maxPhases: Int = MAX_PHASES,
     ): RoundOutcome = supervisorScope {
         val channel = Channel<Event>(Channel.UNLIMITED)
         synchronized(eventsLock) {
@@ -194,7 +177,6 @@ class RoomRoundEngine(
         val results = mutableListOf<MemberTurnResult>()
         val hopQueue = ArrayDeque<HopRequest>()
         var waveDone = wave.isEmpty()
-        var reactDone = false
         var interrupted = false
         var budgetStopped = false
         var askedOwner = false
@@ -292,9 +274,9 @@ class RoomRoundEngine(
         while (true) {
             if (running.isEmpty()) {
                 if (!waveDone) {
-                    // Lead first: the lead's answer is final, so the members who read it go now
-                    // (never after the owner cut in: they would answer the old message).
-                    if (!interrupted && phases < MAX_PHASES) {
+                    // Everyone before it is done, so the next member to answer in turn goes now,
+                    // having read them (never after the owner cut in: it would answer the old message).
+                    if (!interrupted && phases < maxPhases) {
                         phases++
                         val next = hooks.nextPhase(results.toList())
                         drain()
@@ -306,31 +288,13 @@ class RoomRoundEngine(
                             budgetStopped = true
                         }
                     }
-                    // The react round (opt-in): the members who answered blind now read each
-                    // other's answers and react once, all at once, before any hand-off.
-                    if (!reactDone) {
-                        reactDone = true
-                        val reacting = if (!interrupted && hooks.budgetAllows()) hooks.reactors(results.toList()) else emptyList()
-                        if (reacting.isNotEmpty()) {
-                            reacting.forEach { member ->
-                                start(
-                                    MemberRun(
-                                        wake = RoomWake(member, isLast = false, reason = WakeReason.REACT),
-                                        kind = RoomMemberTurn.Kind.HOP,
-                                        hopSource = reactTarget(results.toList(), member),
-                                    ),
-                                )
-                            }
-                            continue
-                        }
-                    }
                     waveDone = true
-                    // Hand-offs come from the answers, not from the reactions to them.
-                    results.filter { it.wake.reason != WakeReason.REACT }
-                        .sortedBy { it.firstVisibleAtMs ?: Long.MAX_VALUE }
+                    results.sortedBy { it.firstVisibleAtMs ?: Long.MAX_VALUE }
                         .forEach { result -> requestsFrom(result).forEach(hopQueue::addLast) }
                 }
-                if (interrupted || askedOwner || !hooks.agentTalk) hopQueue.clear()
+                // Nobody speaks over an approval waiting for him, hand-offs included.
+                val parked = results.any { it.outcome == TurnOutcome.Parked }
+                if (interrupted || askedOwner || !hooks.agentTalk || parked) hopQueue.clear()
                 val next = hopQueue.removeFirstOrNull() ?: break
                 if (guard.exhausted) {
                     hopQueue.addFirst(next)

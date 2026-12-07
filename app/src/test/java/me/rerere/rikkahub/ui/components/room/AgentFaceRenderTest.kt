@@ -66,7 +66,6 @@ class AgentFaceRenderTest {
                     presence = me.rerere.rikkahub.room.RoomPresence.EMPTY,
                     onOpenRoom = {},
                     onOpenOptions = {},
-                    onLetSpeak = {},
                     visible = true,
                 )
             }

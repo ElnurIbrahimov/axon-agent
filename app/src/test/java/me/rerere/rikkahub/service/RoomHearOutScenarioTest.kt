@@ -7,7 +7,6 @@ import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.ui.UIMessageAnnotation
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.model.Assistant
-import me.rerere.rikkahub.room.RoomAnswers
 import me.rerere.rikkahub.room.RoomClosingChip
 import me.rerere.rikkahub.room.RoomDissent
 import me.rerere.rikkahub.room.RoomMode
@@ -28,9 +27,9 @@ import org.robolectric.annotation.Config
 import kotlin.uuid.Uuid
 
 /**
- * C1 in the real engine: a push back is saved with its stance and line, so the round's lone
- * dissent is found from the transcript (after a restart too); "Hear Rex out" wakes Rex first for
- * his full case, then each other member for one line answering it, with no call deciding who.
+ * C1 in the real engine: the round's lone dissent is found from the transcript and the room's
+ * standing (after a restart too); "Hear Rex out" wakes Rex first for his full case, then each
+ * other member in turn for one line answering it, with no call deciding who.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], application = Application::class)
@@ -61,7 +60,7 @@ class RoomHearOutScenarioTest {
         val id = rig.newChat()
         rig.drive {
             rig.service.updateConversationState(id) { c ->
-                // A work room: push backs come from the read after the lead (a chat room has none, N4).
+                // A work room: it keeps a standing card after a round (a chat room has none).
                 c.copy(
                     roomMode = RoomMode.OPEN_FLOOR, roomHostId = c.assistantId, participants = listOf(rex.id, juno.id),
                     roomConfig = c.roomConfig.copy(kind = me.rerere.rikkahub.room.RoomKind.WORK),
@@ -75,32 +74,37 @@ class RoomHearOutScenarioTest {
     private val rexSays = "The Alfama is loud at night, so I'd stay in Chiado."
 
     @Test
-    fun `a push back is saved with its line, and the round finds its lone dissent`() {
-        val rig = newRig()
-        rig.provider.script(
-            MODEL_ID,
-            reply("Try the Memmo Alfama."),
-            reply("""[{"member": "Rex", "push_back": "The Alfama is loud at night"}, {"member": "Juno", "react": "👍"}]"""),
-            reply("Fair point, Rex — but the Memmo has double glazing."),
-            *Array(8) { reply("{}") },
-        )
+    fun `the others answer in turn, and the one the room's standing names as disputing alone is marked and offered`() {
+        val fast = Model(modelId = "rig-fast", displayName = "Fast model")
+        val rig = ChatEngineRig { s ->
+            s.copy(
+                providers = s.providers.map { p -> (p as ProviderSetting.OpenAI).copy(models = p.models + rexModel + junoModel + fast) },
+                assistants = s.assistants + rex + juno,
+                fastModelId = fast.id,
+            )
+        }.also { rig = it }
+        val standing = """{"agreed": "The Memmo Alfama is a good pick", "disputed": "Rex would stay in Chiado instead", "open": ""}"""
+        // Whatever short call reads the fast model (the standing card, a title) reads the card.
+        rig.provider.script(fast.modelId, *Array(6) { reply(standing) })
+        rig.provider.script(MODEL_ID, reply("Try the Memmo Alfama."), *Array(4) { reply("{}") })
         rig.provider.script(rexModel.modelId, reply(rexSays), *Array(3) { reply("{}") })
-        rig.provider.script(junoModel.modelId, *Array(3) { reply("{}") })
+        rig.provider.script(junoModel.modelId, reply("Book the Memmo by May, it fills up."), *Array(3) { reply("{}") })
         val host = rig.settings.settingsFlow.value.assistants.first().id
         val id = room(rig)
 
         rig.send(id, "Where should we stay in Lisbon?")
-        rig.awaitState(id, timeoutMs = 10_000) { c -> c.currentMessages.any { it.toText().startsWith("Fair point, Rex") } }
+        rig.awaitState(id, timeoutMs = 10_000) { c -> c.roomConfig.standing != null }
         val live = rig.awaitIdle(id, timeoutMs = 10_000)
 
-        val pushBack = live.currentMessages.single { it.toText() == rexSays }
-        val turn = pushBack.annotations.filterIsInstance<UIMessageAnnotation.RoomTurn>().single()
-        assertEquals("chime", turn.reason)
-        assertEquals(RoomDissent.PUSH_BACK, turn.stance)
-        assertEquals("The Alfama is loud at night", turn.gist)
+        val answers = live.currentMessages.filter { it.role == MessageRole.ASSISTANT && it.toText().isNotBlank() }
+        assertEquals("the host first, then the others in turn", listOf(host, rex.id, juno.id), answers.map { it.speakerId })
+        val first = rig.provider.requests.indexOfFirst { it.streamed && it.modelId == rexModel.modelId }
+        assertTrue("Rex read the host's answer", rig.provider.requests[first].messages.any { it.toText().contains("Try the Memmo Alfama.") })
+        assertEquals("chime", answers[1].annotations.filterIsInstance<UIMessageAnnotation.RoomTurn>().single().reason)
 
         // Read back from the database, as after a restart.
-        val saved = rig.persisted(id)!!
+        val saved = rig.awaitValue(what = { "the standing card was never saved" }) { rig.persisted(id)?.takeIf { it.roomConfig.standing != null } }
+        val pushBack = saved.currentMessages.single { it.toText() == rexSays }
         val marks = RoomDissent.marks(saved.currentMessages, host, saved.roomConfig.standing, names)
         assertEquals(mapOf(pushBack.id to rex.id), marks)
         val summary = RoomRoundSummary.of(saved.roomConfig.lastRound, saved.currentMessages, host, saved.roomConfig.standing, names)!!
@@ -152,7 +156,7 @@ class RoomHearOutScenarioTest {
     }
 
     @Test
-    fun `in a room that takes turns, hearing Rex out still asks Rex first for his full case`() {
+    fun `in a room saved to take turns, hearing Rex out still asks Rex first for his full case`() {
         val rig = newRig()
         val case = "Chiado is as central and quieter at night."
         rig.provider.script(rexModel.modelId, reply(case), *Array(3) { reply("{}") })
@@ -160,7 +164,7 @@ class RoomHearOutScenarioTest {
         rig.provider.script(junoModel.modelId, reply("REACT 👍"), *Array(3) { reply("{}") })
         val id = room(rig)
         rig.drive {
-            rig.service.updateConversationState(id) { it.copy(roomConfig = it.roomConfig.withAnswers(RoomAnswers.TAKE_TURNS)) }
+            rig.service.updateConversationState(id) { it.copy(roomConfig = it.roomConfig.copy(parallel = false)) }
             rig.service.persistLiveState(id)
         }
 

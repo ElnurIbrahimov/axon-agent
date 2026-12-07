@@ -395,17 +395,15 @@ class RoomCatchUpTest {
 
         // A reply ending in "?" is not a question waiting for him.
         assertEquals(0, card(messages.dropLast(2) + asking, visit(seen = ms(2)))!!.waiting)
-        // A step to approve waits; so does a raised hand of this round.
-        assertEquals(1, card(messages, visit(seen = ms(2)))!!.waiting)
-        val both = card(messages, visit(seen = ms(2)), record = hand)!!
-        assertEquals(2, both.waiting)
+        // A step to approve waits.
+        val one = card(messages, visit(seen = ms(2)))!!
+        assertEquals(1, one.waiting)
         assertEquals(
-            "Since you left · 1 round · 2 questions wait for you",
-            both.line(rounds = "1 round", waiting = "2 questions wait for you"),
+            "Since you left · 1 round · 1 question waits for you",
+            one.line(rounds = "1 round", waiting = "1 question waits for you"),
         )
-        // A raised hand from a round he saw is not news.
-        val oldHand = hand.copy(anchorId = messages[0].id.toString())
-        assertEquals(1, card(messages, visit(seen = ms(2)), record = oldHand)!!.waiting)
+        // A raised hand an older round stored does not wait: nothing can let it speak now.
+        assertEquals(1, card(messages, visit(seen = ms(2)), record = hand)!!.waiting)
     }
 
     // ---- faces ----

@@ -17,7 +17,6 @@ class SculptureMotionTest {
         assertEquals(SculptureMotion.STILL, sculptureMotion(RingPresence.FAILED))
         assertEquals(SculptureMotion.REST, sculptureMotion(RingPresence.IDLE))
         assertEquals(SculptureMotion.REST, sculptureMotion(RingPresence.QUEUED))
-        assertEquals(SculptureMotion.REST, sculptureMotion(RingPresence.RAISED_HAND))
     }
 
     @Test

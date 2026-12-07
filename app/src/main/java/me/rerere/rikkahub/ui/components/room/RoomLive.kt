@@ -153,8 +153,8 @@ fun inkMemberNames(text: String, roster: RoomRoster): AnnotatedString = buildAnn
  * The room's top bar: its members' faces, each ring showing where its turn stands (turning slowly
  * at rest), the room's own name in the serif, and one live line under it saying what is happening
  * (at rest, who is in the room). Tap the name for the chat's options; tap the faces or the line
- * for the room. Tap a raised hand (or a member the pick left out) to let it speak; long-press a
- * working one to send it a note. While not [visible] (the drawer over it, the app not in front)
+ * for the room; long-press a working member's face to send it a note. While not [visible] (the
+ * drawer over it, the app not in front)
  * everything in it holds still: no frame loop for faces nobody sees. It fits its slot
  * ([roomTopBarFit]): on a phone fewer, smaller faces, and the line keeps who and what over the
  * seconds. An incognito or forked chat shows the same small marks before the name as a 1:1 one.
@@ -167,7 +167,6 @@ fun RoomTopBarTitle(
     presence: RoomPresence,
     onOpenRoom: () -> Unit,
     onOpenOptions: () -> Unit,
-    onLetSpeak: (Uuid) -> Unit,
     visible: Boolean,
     modifier: Modifier = Modifier,
     /** Long-press a working member's face: send it a note. */
@@ -176,7 +175,7 @@ fun RoomTopBarTitle(
     isEphemeral: Boolean = false,
     /** A fork: the fork mark before the name. */
     isFork: Boolean = false,
-    /** N4, a chat room: whoever is writing shows as typing, with no seconds, and nobody "stayed quiet". */
+    /** N4, a chat room: whoever is writing shows as typing, with no seconds. */
     social: Boolean = false,
 ) {
     CompositionLocalProvider(LocalMotionHeld provides !visible) {
@@ -195,7 +194,6 @@ fun RoomTopBarTitle(
                     visible = visible,
                     description = names.joinToString(separator),
                     onOpenRoom = onOpenRoom,
-                    onLetSpeak = onLetSpeak,
                     onNudge = onNudge,
                 )
                 Column(modifier = Modifier.weight(1f)) {
@@ -235,7 +233,6 @@ fun RoomTopBarTitle(
                         seconds = fit.seconds && !social,
                         ticking = visible,
                         onOpenRoom = onOpenRoom,
-                        onLetSpeak = onLetSpeak,
                         social = social,
                     )
                 }
@@ -253,7 +250,6 @@ private fun TopBarFaces(
     visible: Boolean,
     description: String,
     onOpenRoom: () -> Unit,
-    onLetSpeak: (Uuid) -> Unit,
     onNudge: (Uuid) -> Unit,
 ) {
     val shown = roster.members.take(fit.faces)
@@ -268,19 +264,13 @@ private fun TopBarFaces(
     ) {
         shown.forEach { peer ->
             val member = presence.members[peer.id]
-            val letSpeak = member?.state == MemberState.PASSED && (member.gist != null || member.skipped)
             val working = member?.live == true || member?.state == MemberState.QUEUED
-            val letSpeakLabel = stringResource(R.string.room_let_speak, peer.name)
             AgentFace(
                 peer = peer,
-                presence = ringPresenceOf(member, presence.picking, ready = peer.id == presence.readyNext),
+                presence = ringPresenceOf(member, presence.picking),
                 size = fit.faceSize,
                 visible = visible,
-                modifier = when {
-                    letSpeak -> Modifier.clickable(onClickLabel = letSpeakLabel) { onLetSpeak(peer.id) }
-                    working -> Modifier.combinedClickable(onClick = onOpenRoom, onLongClick = { onNudge(peer.id) })
-                    else -> Modifier
-                },
+                modifier = if (working) Modifier.combinedClickable(onClick = onOpenRoom, onLongClick = { onNudge(peer.id) }) else Modifier,
             )
         }
         if (more > 0) {
@@ -306,87 +296,46 @@ private fun TopBarLiveLine(
     seconds: Boolean,
     ticking: Boolean,
     onOpenRoom: () -> Unit,
-    onLetSpeak: (Uuid) -> Unit,
     social: Boolean = false,
 ) {
     val reduced = rememberReducedMotion()
     val now = rememberNowMs(presence.active && ticking && seconds)
     val line = roomLiveLine(roster, presence, idle, now, seconds, social)
-    var handsOpen by remember { mutableStateOf(false) }
-    Box {
-        AnimatedContent(
-            targetState = line,
-            transitionSpec = {
-                if (reduced) EnterTransition.None togetherWith ExitTransition.None else fadeIn() togetherWith fadeOut()
-            },
-            contentKey = { it.kind },
-            label = "roomLiveLine",
-        ) { shown ->
-            Text(
-                text = shown.text,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier
-                    // The seconds tick every second; TalkBack hears the line without them.
-                    .semantics {
-                        liveRegion = LiveRegionMode.Polite
-                        contentDescription = shown.spoken
-                    }
-                    .clip(MaterialTheme.shapes.small)
-                    .clickable {
-                        when {
-                            shown.handOf != null -> onLetSpeak(shown.handOf)
-                            shown.hands.size > 1 -> handsOpen = true
-                            else -> onOpenRoom()
-                        }
-                    },
-            )
-        }
-        me.rerere.rikkahub.ui.components.ui.AppDropdownMenu(expanded = handsOpen && line.hands.size > 1, onDismissRequest = { handsOpen = false }) {
-            line.hands.mapNotNull { roster.peer(it) }.forEach { peer ->
-                val gist = presence.raisedHands[peer.id].orEmpty()
-                me.rerere.rikkahub.ui.components.ui.AppMenuItem(
-                    text = {
-                        Column {
-                            Text(peer.name, color = peer.ink.ink, fontWeight = FontWeight.SemiBold)
-                            if (gist.isNotBlank()) {
-                                Text(
-                                    text = gist,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                        }
-                    },
-                    leadingIcon = {
-                        AgentFace(peer = peer, size = 20.dp, presence = RingPresence.RAISED_HAND)
-                    },
-                    onClick = {
-                        handsOpen = false
-                        onLetSpeak(peer.id)
-                    },
-                )
-            }
-        }
+    AnimatedContent(
+        targetState = line,
+        transitionSpec = {
+            if (reduced) EnterTransition.None togetherWith ExitTransition.None else fadeIn() togetherWith fadeOut()
+        },
+        contentKey = { it.kind },
+        label = "roomLiveLine",
+    ) { shown ->
+        Text(
+            text = shown.text,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier
+                // The seconds tick every second; TalkBack hears the line without them.
+                .semantics {
+                    liveRegion = LiveRegionMode.Polite
+                    contentDescription = shown.spoken
+                }
+                .clip(MaterialTheme.shapes.small)
+                .clickable(onClick = onOpenRoom),
+        )
     }
 }
 
 /**
  * One line for the top bar, by priority: needs you, the hop limit, the pick, who is working (with
- * what and for how long), who is up next, raised hands, the budget, who the pick left quiet.
- * [spoken] is [text] without the ticking seconds (left out entirely when not [withSeconds]). [handOf]: a tap lets this member speak;
- * [hands]: several raised hands, a tap lists them.
+ * what and for how long), the budget. [spoken] is [text] without the ticking seconds (left out
+ * entirely when not [withSeconds]).
  */
 data class RoomLiveLineText(
     val kind: String,
     val text: AnnotatedString,
-    val handOf: Uuid? = null,
     val spoken: String = text.text,
-    val hands: List<Uuid> = emptyList(),
 )
 
 @Composable
@@ -396,7 +345,7 @@ private fun roomLiveLine(
     purpose: String,
     nowMs: Long,
     withSeconds: Boolean = true,
-    /** A chat room: "Leonie is typing…", and no "stayed quiet" after a round. */
+    /** A chat room: "Leonie is typing…". */
     social: Boolean = false,
 ): RoomLiveLineText {
     fun named(peer: RoomPeer?, rest: String) = buildAnnotatedString {
@@ -445,50 +394,20 @@ private fun roomLiveLine(
         val seconds = elapsedText(roomElapsedSeconds(presence.startedAtMs, nowMs).takeIf { withSeconds })
         return RoomLiveLineText("many", inkMemberNames(said + seconds?.let { " · $it" }.orEmpty(), roster), spoken = said)
     }
-    val next = presence.upNext.mapNotNull { id -> roster.members.firstOrNull { it.id == id } }
-    if (presence.active && next.isNotEmpty()) {
-        return RoomLiveLineText("next", inkMemberNames(stringResource(R.string.room_live_up_next, names(next)), roster))
-    }
-    val hands = roster.members.filter { it.id in presence.raisedHands }
-    if (hands.size == 1) {
-        val peer = hands.first()
-        return RoomLiveLineText(
-            "hand:${peer.id}",
-            inkMemberNames(stringResource(R.string.room_live_raised_hand, peer.name), roster),
-            handOf = peer.id,
-        )
-    }
-    if (hands.size > 1) {
-        return RoomLiveLineText(
-            "hands",
-            inkMemberNames(stringResource(R.string.room_live_hands, names(hands)), roster),
-            hands = hands.map { it.id },
-        )
-    }
     if (presence.budgetStop) {
         return RoomLiveLineText("budget", AnnotatedString(stringResource(R.string.room_live_budget)))
     }
-    // After a round: no counts and no cost here (the closing line says how it ended). Members the
-    // pick left out stay on offer: one tap lets the first of them speak (or tap its face).
-    val satOut = presence.skippedMembers.mapNotNull { roster.peer(it) }
-    if (!social && presence.phase == me.rerere.rikkahub.room.RoundPhase.ENDED && satOut.isNotEmpty()) {
-        return RoomLiveLineText(
-            "done-skipped",
-            inkMemberNames(stringResource(R.string.room_live_done_skipped, names(satOut)), roster),
-            handOf = satOut.first().id,
-        )
-    }
+    // After a round: no counts and no cost here (the closing line says how it ended).
     val idle = purpose.ifBlank { roster.members.joinToString(separator) { it.name } }
     return RoomLiveLineText("idle", AnnotatedString(idle))
 }
 
 /**
  * The list's live rows, where the next replies will appear: "Picking who answers…" while the
- * room chooses, each member working with nothing on screen yet ("Juno · Searching the web · 7s",
- * its face in the gutter and its name where its message's name will be, so it turns into its
- * message in place), and the members up next.
+ * room chooses, and each member working with nothing on screen yet ("Juno · Searching the web ·
+ * 7s", its face in the gutter and its name where its message's name will be, so it turns into its
+ * message in place).
  */
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun RoomLiveTray(
     roster: RoomRoster,
@@ -499,7 +418,6 @@ fun RoomLiveTray(
 ) {
     val now = rememberNowMs(presence.active && !social)
     val pending = roster.members.filter { peer -> presence.members[peer.id]?.let { it.live && it.messageIds.isEmpty() } == true }
-    val upNext = presence.upNext.mapNotNull { id -> roster.members.firstOrNull { it.id == id } }.filter { it !in pending }
     Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(16.dp)) {
         if (presence.picking && pending.isEmpty()) {
             Row(
@@ -518,50 +436,17 @@ fun RoomLiveTray(
                 )
             }
         }
-        pending.forEach { peer -> PendingRow(peer, presence.members.getValue(peer.id), now, ready = peer.id == presence.readyNext, social = social) }
-        if (upNext.isNotEmpty()) {
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-                itemVerticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.padding(start = ROOM_GUTTER),
-            ) {
-                Text(
-                    text = stringResource(R.string.room_up_next),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(end = 2.dp),
-                )
-                upNext.forEach { peer ->
-                    Surface(shape = CircleShape, color = peer.ink.wash) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            modifier = Modifier.padding(start = 3.dp, end = 10.dp, top = 3.dp, bottom = 3.dp),
-                        ) {
-                            AgentFace(peer = peer, size = 18.dp, ringed = false)
-                            Text(
-                                text = peer.name,
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = peer.ink.ink,
-                                maxLines = 1,
-                            )
-                        }
-                    }
-                }
-            }
-        }
+        pending.forEach { peer -> PendingRow(peer, presence.members.getValue(peer.id), now, social = social) }
     }
 }
 
 @Composable
-private fun PendingRow(peer: RoomPeer, member: MemberPresence, nowMs: Long, ready: Boolean, social: Boolean = false) {
+private fun PendingRow(peer: RoomPeer, member: MemberPresence, nowMs: Long, social: Boolean = false) {
     val seconds = elapsedText(roomElapsedSeconds(member.sinceMs, nowMs).takeIf { !social })
     val phase = if (social && member.state != MemberState.TOOL) stringResource(R.string.room_typing) else roomPhaseText(member.state, member.toolName)
     Row(verticalAlignment = Alignment.CenterVertically) {
         Box(modifier = Modifier.width(ROOM_GUTTER)) {
-            AgentFace(peer = peer, presence = ringPresenceOf(member, ready = ready), size = ROOM_FACE)
+            AgentFace(peer = peer, presence = ringPresenceOf(member), size = ROOM_FACE)
         }
         Text(
             text = peer.name,
@@ -728,10 +613,11 @@ fun rememberRoomMentionStyle(): androidx.compose.foundation.text.input.OutputTra
 }
 
 /**
- * Who the draft goes to, in plain words after their small faces, from the plan the round will
- * run: "Rex, Juno", "Axon, then Rex", "Axon, then maybe Rex", "Everyone answers", "Whoever has
- * something to add", "No reply needed". The faces of members who may stay quiet are faded. Tap to
- * choose a recipient (or whisper). The older one-at-a-time rooms say who is named, else "Everyone".
+ * Who the draft goes to, in plain words after their small faces, by the hard rules the round
+ * keeps: "Rex, Juno" (@names), "Everyone answers" (@everyone, "Decide:"), the host alone over
+ * today's budget, "No reply needed" (a plain thanks). Anything else the room's router reads once
+ * it is sent: "Whoever has something to add". The faces of members who may stay quiet are faded.
+ * Tap to choose a recipient (or whisper).
  */
 @Composable
 fun RoomToLine(
@@ -740,7 +626,7 @@ fun RoomToLine(
     /** The room's settings: the line follows the room's own plan for the draft. */
     config: RoomConfig,
     modifier: Modifier = Modifier,
-    /** The chat so far: who he was just talking to and what was last asked, as the round reads them. */
+    /** The chat so far: what was last asked, as the round reads it ("ok" answers a question). */
     messages: List<me.rerere.ai.ui.UIMessage> = emptyList(),
     /** He tapped "Everyone, just this once": the next round ignores today's budget. */
     allowedOnce: Boolean = false,
@@ -749,26 +635,18 @@ fun RoomToLine(
     onWhisper: ((RoomPeer) -> Unit)? = null,
 ) {
     var menu by remember { mutableStateOf(false) }
-    val talk = remember(messages, roster) {
-        val members = roster.members.map { it.id }
-        val names = roster.members.associate { it.id to it.name }
-        me.rerere.rikkahub.room.RoomFollowUp.target(messages, members, roster.hostId, names, ownerName = "") to
-            me.rerere.rikkahub.room.RoomFollowUp.lastAgent(messages, roster.hostId)
+    val lastAgent = remember(messages, roster) {
+        me.rerere.rikkahub.room.RoomInTurn.lastAgent(messages, roster.hostId)
     }
-    val audience = remember(draft, roster, config, talk, allowedOnce) {
+    val audience = remember(draft, roster, config, lastAgent, allowedOnce) {
         val members = roster.members.map { it.id }
         val names = roster.members.associate { it.id to it.name }
-        if (config.parallel) {
-            roomAudience(
-                draft, members, roster.hostId, names, config::voiceOf, config.leadFirst, config.smartPick,
-                social = config.kindOf() == me.rerere.rikkahub.room.RoomKind.SOCIAL,
-                followUp = talk.first,
-                lastAgent = talk.second,
-                capReached = config.overBudget(java.time.LocalDate.now().toString()) && !allowedOnce,
-            )
-        } else {
-            oneAtATimeAudience(draft, members, names, config)
-        }
+        // Every room answers through the one in-turn engine: the line follows its plan.
+        roomAudience(
+            draft, members, roster.hostId, names, config::voiceOf,
+            lastAgent = lastAgent,
+            capReached = config.overBudget(java.time.LocalDate.now().toString()) && !allowedOnce,
+        )
     }
     val separator = stringResource(R.string.room_list_separator)
     fun names(ids: List<Uuid>): String {
@@ -780,21 +658,12 @@ fun RoomToLine(
         RoomAudience.NoReply -> emptyList<Uuid>() to emptyList()
         is RoomAudience.Named -> audience.members to emptyList()
         is RoomAudience.Everyone -> audience.members to emptyList()
-        is RoomAudience.LeadFirst -> (listOf(audience.lead) + audience.then) to audience.maybe.takeIf { audience.then.isEmpty() }.orEmpty()
         is RoomAudience.Picked -> emptyList<Uuid>() to audience.pool
     }
     val words = when (audience) {
         RoomAudience.NoReply -> stringResource(R.string.room_to_no_reply)
         is RoomAudience.Named -> names(audience.members)
-        is RoomAudience.Everyone -> stringResource(if (config.parallel) R.string.room_to_all_answer else R.string.room_to_everyone_item)
-        is RoomAudience.LeadFirst -> {
-            val lead = names(listOf(audience.lead))
-            when {
-                audience.then.isNotEmpty() -> stringResource(R.string.room_to_lead_then, lead, names(audience.then))
-                audience.maybe.isNotEmpty() -> stringResource(R.string.room_to_lead_first, lead, names(audience.maybe))
-                else -> lead
-            }
-        }
+        is RoomAudience.Everyone -> stringResource(R.string.room_to_all_answer)
         is RoomAudience.Picked -> stringResource(R.string.room_to_picked)
     }
     val text = inkMemberNames(words, roster)
@@ -863,18 +732,6 @@ fun RoomToLine(
                 }
             }
         }
-    }
-}
-
-/** The older one-at-a-time rooms: who is named, else everyone (@everyone, or every member who speaks unasked). */
-private fun oneAtATimeAudience(draft: String, members: List<Uuid>, names: Map<Uuid, String>, config: RoomConfig): RoomAudience {
-    val mentions = me.rerere.rikkahub.room.RoomMention.mentions(draft, members, names)
-    // As the round hears it: "Leoni?" names her, "you guys" is everyone.
-    val named = (mentions.mapNotNull { it.member } + me.rerere.rikkahub.room.RoomVocative.addressed(draft, members, names)).distinct()
-    return when {
-        mentions.any { it.everyone } || me.rerere.rikkahub.room.RoomVocative.toEveryone(draft) -> RoomAudience.Everyone(members)
-        named.isEmpty() -> RoomAudience.Everyone(members.filter { config.voiceOf(it) != me.rerere.rikkahub.room.RoomVoice.NAMED_ONLY })
-        else -> RoomAudience.Named(named)
     }
 }
 

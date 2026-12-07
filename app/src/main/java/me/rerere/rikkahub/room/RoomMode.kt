@@ -31,10 +31,7 @@ enum class RoomMode(val wire: String) {
      * host reconcile afterwards, which is the shape you want when the answers should be
      * independent - a second opinion, a sanity check, or two models with different strengths.
      *
-     * The difference is in the cue, not the runner: a stance turn is told not to build on a
-     * colleague's answer, and the final turn is the host synthesising. Wakes stay capped at
-     * [RoomScheduler.MAX_WAKES_PER_ROUND], so a panel of N members spends one wake per stance plus
-     * the host's summary.
+     * Stored rooms keep the value; every room now answers in turn ([RoomInTurn]).
      */
     PANEL("panel");
 

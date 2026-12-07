@@ -230,21 +230,7 @@ class RoomDissentTest {
     }
 
     @Test
-    fun `the read's push back rides its turn, and its reply records stance and line`() {
-        val leadMessage = Uuid.random()
-        val waiting = listOf(
-            RoomWake(rex, isLast = false, reason = WakeReason.CHIME, addressedBy = axon),
-            RoomWake(juno, isLast = false, reason = WakeReason.CHIME, addressedBy = axon),
-        )
-        val next = RoomLeadFirst.after(
-            lead = axon,
-            result = MemberTurnResult(axon, RoomWake(axon, isLast = false, reason = WakeReason.HOST), TurnOutcome.Spoke, leadMessage, "The Memmo."),
-            waiting = waiting,
-            lines = mapOf(rex to "Too loud at night", juno to "Book by May"),
-            pushBacks = setOf(rex),
-        ) as RoomLeadFirst.Next.Chime
-        assertEquals(mapOf(rex to RoomDissent.PUSH_BACK, juno to RoomDissent.ADD), next.runs.associate { it.wake.member to it.stance })
-
+    fun `a reply records its push back's stance and line`() {
         val reply = said(rex, "The Alfama is loud at night.", "chime")
         val turn = RoomDissent.stamped(reply, RoomDissent.PUSH_BACK, "Too loud at night")
             .annotations.filterIsInstance<UIMessageAnnotation.RoomTurn>().single()
@@ -281,58 +267,53 @@ class RoomDissentTest {
 
     // ---- Hear X out ----
 
-    private fun plan(capReached: Boolean = false, leadFirst: Boolean = true) = RoomWavePlanner.plan(
-        WaveInput(
-            text = "Hear Vera out",
-            members = listOf(axon, rex, juno, vera),
-            hostId = axon,
-            names = names,
-            ownerName = "Sam",
-            hearOut = vera,
-            capReached = capReached,
-            leadFirst = leadFirst,
-        ),
-    ) as WavePlan.Wake
+    private fun plan(capReached: Boolean = false) = (
+        RoomInTurn.plan(
+            WaveInput(
+                text = "Hear Vera out",
+                members = listOf(axon, rex, juno, vera),
+                hostId = axon,
+                names = names,
+                ownerName = "Sam",
+                hearOut = vera,
+                capReached = capReached,
+            ),
+        ) as RoomTurnPlan.Turns
+        ).wakes
+
+    private fun waiting(wakes: List<RoomWake>) =
+        RoomTurnQueue(wakes.drop(1).map { RoomRoundEngine.MemberRun(it, kind = RoomInTurn.kindOf(it, first = false)) })
 
     @Test
     fun `hearing Vera out wakes her first in full, then each other member for one line`() {
         val plan = plan()
-        assertEquals(listOf(RoomWake(vera, isLast = false, reason = WakeReason.HEAR_OUT)), plan.wakes)
+        assertEquals(RoomWake(vera, isLast = false, reason = WakeReason.HEAR_OUT), plan.first())
         assertEquals(
             listOf(axon, rex, juno).map { RoomWake(it, isLast = false, reason = WakeReason.HEAR_OUT_REPLY, addressedBy = vera) },
-            plan.chimes,
+            plan.drop(1),
         )
         assertEquals(RoomReplyLength.FULL, RoomReplyLength.of(WakeReason.HEAR_OUT))
         assertEquals(RoomReplyLength.SIDE, RoomReplyLength.of(WakeReason.HEAR_OUT_REPLY))
-        assertEquals("the same in a room that answers all at once", plan, plan(leadFirst = false))
-        assertEquals("over today's budget she alone answers", emptyList<RoomWake>(), plan(capReached = true).chimes)
+        assertEquals("over today's budget she alone answers", listOf(vera), plan(capReached = true).map { it.member })
 
-        // Once she has made her case, every other member reads it and answers; no call decides who.
+        // Once she has made her case, every other member reads it and answers in turn; no call decides who.
         val case = Uuid.random()
-        val result = MemberTurnResult(vera, plan.wakes.single(), TurnOutcome.Spoke, case, "Here is why.")
-        assertFalse(RoomLeadFirst.readsAfter(reads = true, result = result, waiting = plan.chimes, lead = vera))
-        val next = RoomLeadFirst.after(vera, result, plan.chimes, lines = null) as RoomLeadFirst.Next.Chime
-        assertEquals(listOf(axon, rex, juno), next.runs.map { it.wake.member })
-        assertTrue(next.runs.all { it.kind == RoomMemberTurn.Kind.HOP && it.hopSource == case && it.wake.addressedBy == vera })
+        val queue = waiting(plan)
+        val results = mutableListOf(MemberTurnResult(vera, plan.first(), TurnOutcome.Spoke, case, "Here is why."))
+        val answered = generateSequence { queue.next(results)?.also { run -> results += MemberTurnResult(run.wake.member, run.wake, TurnOutcome.Spoke, Uuid.random(), "ok") } }.toList()
+        assertEquals(listOf(axon, rex, juno), answered.map { it.wake.member })
+        assertTrue(answered.all { it.kind == RoomMemberTurn.Kind.HOP && it.hopSource == case && it.wake.addressedBy == vera })
     }
 
     @Test
     fun `if her case fails nobody else makes it for her`() {
         val plan = plan()
-        val failed = MemberTurnResult(vera, plan.wakes.single(), TurnOutcome.Failed(IllegalStateException("model down")))
-        assertEquals(RoomLeadFirst.Next.Done, RoomLeadFirst.after(vera, failed, plan.chimes, lines = null))
-        // Any other failed lead still hands over.
+        val failed = MemberTurnResult(vera, plan.first(), TurnOutcome.Failed(IllegalStateException("model down")))
+        assertNull(waiting(plan).next(listOf(failed)))
+        // Any other first answer that fails still hands over.
         val host = MemberTurnResult(axon, RoomWake(axon, isLast = false, reason = WakeReason.HOST), TurnOutcome.Failed(IllegalStateException("x")))
-        val waiting = listOf(RoomWake(rex, isLast = false, reason = WakeReason.CHIME, addressedBy = axon))
-        assertTrue(RoomLeadFirst.after(axon, host, waiting, lines = null) is RoomLeadFirst.Next.NewLead)
-    }
-
-    @Test
-    fun `her case and their answers hand nothing on`() {
-        listOf(WakeReason.HEAR_OUT, WakeReason.HEAR_OUT_REPLY).forEach { reason ->
-            val result = MemberTurnResult(rex, RoomWake(rex, isLast = false, reason = reason, addressedBy = vera), TurnOutcome.Spoke, Uuid.random(), "@Juno?")
-            assertEquals(reason.name, HopDetection.None, RoomLeadFirst.handsOn(result, HopDetection.Hop(juno, "@Juno?"), lead = vera, pushBacks = emptySet()))
-        }
+        val others = RoomTurnQueue(listOf(RoomRoundEngine.MemberRun(RoomWake(rex, isLast = false, reason = WakeReason.CHIME, addressedBy = axon))))
+        assertEquals(WakeReason.HOST, others.next(listOf(host))!!.wake.reason)
     }
 
     @Test
@@ -344,14 +325,14 @@ class RoomDissentTest {
         assertTrue(case, case.contains("Sam wants to hear you out"))
         assertTrue(case, case.contains("\"Wait for the Q2 data\""))
         assertTrue(case, case.contains("Make your case in full"))
-        assertTrue(case, case.contains("Do not PASS"))
+        assertTrue(case, case.contains(RoomPreamble.MUST_ANSWER))
         assertFalse(WakeReason.HEAR_OUT.offersPass)
 
         val answer = cue(WakeReason.HEAR_OUT_REPLY)
         assertTrue(answer, answer.contains("Vera made their case above"))
         assertTrue(answer, answer.contains("in one or two sentences"))
-        assertTrue(answer, answer.contains("REACT 👍"))
-        assertFalse(answer, answer.contains("PASS is allowed"))
+        assertTrue(answer, answer.contains("If Vera has convinced you, call room_pass with 👍 in react and write nothing."))
+        assertFalse("a thumbs-up, not silence", answer.contains("If you have nothing"))
         assertTrue("a stray PASS never posts as words", WakeReason.HEAR_OUT_REPLY.offersPass)
     }
 

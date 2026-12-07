@@ -51,13 +51,10 @@ import me.rerere.rikkahub.ui.theme.appSurfaces
  *  - WORKING: a 110° arc orbits (1.1 s), for a tool or writing;
  *  - PASSED: no ring, the face at 45%;
  *  - FAILED: an error ring and a "!" badge;
- *  - NEEDS_YOU: an amber ring and a "!" badge;
- *  - RAISED_HAND: the ring and a ✋ badge, its width pulsing once when the hand goes up;
- *  - READY: lit, still: the ring at full strength with a soft glow inside (its finished reply is
- *    shown next).
+ *  - NEEDS_YOU: an amber ring and a "!" badge.
  * With animations off everything holds still.
  */
-enum class RingPresence { IDLE, DONE, QUEUED, THINKING, WORKING, PASSED, FAILED, NEEDS_YOU, RAISED_HAND, READY }
+enum class RingPresence { IDLE, DONE, QUEUED, THINKING, WORKING, PASSED, FAILED, NEEDS_YOU }
 
 /** An agent's avatar inside a thin ring in its colour, showing where its turn stands. */
 @Composable
@@ -95,8 +92,8 @@ fun AgentRing(
     } else {
         1f
     }
-    // One pulse when a member finishes (scale) or raises its hand (ring width); only on a change
-    // seen while on screen, so a list of finished members does not all pulse when it opens.
+    // One pulse when a member finishes; only on a change seen while on screen, so a list of
+    // finished members does not all pulse when it opens.
     val pulse = remember { Animatable(0f) }
     var seen by remember { mutableStateOf(presence) }
     LaunchedEffect(presence, reduced) {
@@ -106,18 +103,12 @@ fun AgentRing(
             pulse.snapTo(0f)
             return@LaunchedEffect
         }
-        when (presence) {
-            RingPresence.DONE -> {
-                pulse.snapTo(0f)
-                pulse.animateTo(1f, tween(DONE_PULSE_MS / 2))
-                pulse.animateTo(0f, tween(DONE_PULSE_MS / 2))
-            }
-            RingPresence.RAISED_HAND -> {
-                pulse.snapTo(0f)
-                pulse.animateTo(1f, tween(HAND_PULSE_MS / 2))
-                pulse.animateTo(0f, tween(HAND_PULSE_MS / 2))
-            }
-            else -> pulse.snapTo(0f)
+        if (presence == RingPresence.DONE) {
+            pulse.snapTo(0f)
+            pulse.animateTo(1f, tween(DONE_PULSE_MS / 2))
+            pulse.animateTo(0f, tween(DONE_PULSE_MS / 2))
+        } else {
+            pulse.snapTo(0f)
         }
     }
     val error = MaterialTheme.colorScheme.error
@@ -165,20 +156,6 @@ fun AgentRing(
                     RingPresence.QUEUED -> full(ink.ink.copy(alpha = QUEUED_ALPHA), stroke * IDLE_WIDTH)
                     RingPresence.FAILED -> full(error, stroke)
                     RingPresence.NEEDS_YOU -> full(amber, stroke)
-                    RingPresence.RAISED_HAND -> full(ink.ink, stroke * (IDLE_WIDTH + HAND_WIDTH * pulse.value))
-                    RingPresence.READY -> {
-                        // The glow sits just inside the ring, over the gap, so nothing clips it.
-                        drawArc(
-                            color = ink.ink.copy(alpha = READY_GLOW_ALPHA),
-                            startAngle = 0f,
-                            sweepAngle = 360f,
-                            useCenter = false,
-                            topLeft = Offset(stroke, stroke),
-                            size = Size(this.size.width - stroke * 2, this.size.height - stroke * 2),
-                            style = Stroke(width = stroke * 2),
-                        )
-                        full(ink.ink, stroke * READY_WIDTH)
-                    }
                     else -> full(ink.ink, stroke * IDLE_WIDTH)
                 }
             }
@@ -195,14 +172,13 @@ fun AgentRing(
             when (presence) {
                 RingPresence.FAILED -> RingBadge(size, MaterialTheme.colorScheme.error, MaterialTheme.colorScheme.onError, "!")
                 RingPresence.NEEDS_YOU -> RingBadge(size, amber, MaterialTheme.appSurfaces.onWarning, "!")
-                RingPresence.RAISED_HAND -> RingBadge(size, MaterialTheme.colorScheme.surface, ink.ink, "✋", edge = ink.ink)
                 else -> Unit
             }
         }
     }
 }
 
-/** A small round badge on the ring's lower right: "!" or ✋. Decorative; the live line says it in words. */
+/** A small round badge on the ring's lower right: "!". Decorative; the live line says it in words. */
 @Composable
 private fun androidx.compose.foundation.layout.BoxScope.RingBadge(
     ring: Dp,
@@ -247,10 +223,6 @@ private const val BREATH_LOW = 0.35f
 private const val BREATH_WIDTH = 0.35f
 private const val DONE_PULSE_MS = 200
 private const val DONE_SCALE = 0.06f
-private const val HAND_PULSE_MS = 600
-private const val HAND_WIDTH = 0.75f
-private const val READY_WIDTH = 1.25f
-private const val READY_GLOW_ALPHA = 0.3f
 private const val BADGE_RATIO = 0.42f
 private val BADGE_MIN = 10.dp
 private val BADGE_MIN_RING = 20.dp

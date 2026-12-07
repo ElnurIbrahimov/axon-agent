@@ -4479,7 +4479,6 @@ mDNS 地址：使用 .local 主机名，同一网络中的其他设备可通过�
   <string name="room_phase_thinking">正在思考</string>
   <string name="room_live_needs_you">%1$s 需要你确认</string>
   <string name="room_live_hop_cap">他们还想继续——由你决定</string>
-  <string name="room_live_raised_hand">%1$s 有不同看法——点按听听</string>
   <string name="room_live_budget">今天的预算已用完</string>
   <string name="room_agrees_suffix">也同意</string>
   <string name="room_said_same">%1$s 说了差不多的话：</string>
@@ -4700,8 +4699,6 @@ mDNS 地址：使用 .local 主机名，同一网络中的其他设备可通过�
   <string name="room_standup">晨会</string>
   <string name="room_standup_desc">每个智能体在 %1$d:00 在这里发一条简短更新；今日页显示纪要</string>
   <string name="room_settings_title">群聊</string>
-  <string name="room_mode_panel">独立作答</string>
-  <string name="room_mode_panel_cost">每位成员独立回答同一个问题，再由主持人汇总。</string>
   <string name="room_board_title">任务板</string>
   <string name="room_board_empty">任务板还没有工作</string>
   <string name="room_board_more">还有 %1$d 项</string>
@@ -4712,12 +4709,6 @@ mDNS 地址：使用 .local 主机名，同一网络中的其他设备可通过�
   <string name="room_board_status_blocked">受阻</string>
   <string name="room_board_status_done">完成</string>
   <string name="room_board_status_dropped">已移除</string>
-  <string name="room_mode_mention">仅点名</string>
-  <string name="room_mode_host_invites">主持人邀请</string>
-  <string name="room_mode_open_floor">自由发言</string>
-  <string name="room_mode_mention_cost">一次回复：只有你点名的助手，或主持人</string>
-  <string name="room_mode_host_invites_cost">最多两次回复：主持人，以及它点名的一位助手</string>
-  <string name="room_mode_open_floor_cost">最多三次回复：每位成员都可以回答</string>
   <string name="room_add_member">添加助手</string>
   <string name="room_host_badge">主持人</string>
   <string name="room_remove_member">移除</string>
@@ -4979,11 +4970,6 @@ mDNS 地址：使用 .local 主机名，同一网络中的其他设备可通过�
   <string name="chat_message_tool_create_memory_running">正在保存记忆</string>
   <string name="chat_message_tool_edit_memory_running">正在更新记忆</string>
   <string name="chat_message_tool_delete_memory_running">正在删除记忆</string>
-  <string name="room_smart_pick">挑选回答者</string>
-  <string name="room_smart_pick_desc">只有有新内容的成员回答，其他人点个表情或保持安静</string>
-  <string name="room_live_done_skipped">%1$s 没有发言——点按听听他们的看法</string>
-  <string name="room_react_round">相互回应</string>
-  <string name="room_react_round_desc">所有人同时回答后，每人阅读其他人的回答并表示同意、反对或补充（每人多一次简短发言）</string>
   <!-- Rooms v3 -->
   <string name="room_phase_searching">正在搜索网络</string>
   <string name="room_phase_reading">正在阅读网页</string>
@@ -5001,15 +4987,9 @@ mDNS 地址：使用 .local 主机名，同一网络中的其他设备可通过�
   <string name="room_live_typing">%1$s 正在输入…</string>
   <string name="room_live_typing_many">%1$s 正在输入…</string>
   <string name="room_typing">正在输入…</string>
-  <string name="room_live_up_next">接下来：%1$s</string>
-  <string name="room_live_hands">%1$s 有不同看法，点一下选择</string>
-  <string name="room_up_next">接下来</string>
-  <string name="room_let_speak">让 %1$s 发言</string>
   <string name="room_list_separator">、</string>
   <string name="room_to_no_reply">无需回复</string>
   <string name="room_to_all_answer">所有人都会回答</string>
-  <string name="room_to_lead_first">%1$s，然后 %2$s 可能补充</string>
-  <string name="room_to_lead_then">%1$s，然后是 %2$s</string>
   <string name="room_to_picked">有新内容的人会回答</string>
   <string name="room_standing_agreed">共识</string>
   <string name="room_standing_disputed">分歧</string>
@@ -5065,13 +5045,6 @@ mDNS 地址：使用 .local 主机名，同一网络中的其他设备可通过�
   <string name="room_aside_line">单独聊 · %1$s：%2$s</string>
   <string name="room_aside_open">打开</string>
   <string name="room_aside_empty">问问 %1$s 对这条的看法</string>
-  <string name="room_answers">群聊如何回答</string>
-  <string name="room_answers_lead">一位先答，其他人补充</string>
-  <string name="room_answers_lead_desc">你点名的人（否则是主持人）先回答。其他人读完后只补充新内容。</string>
-  <string name="room_answers_together">同时回答</string>
-  <string name="room_answers_together_desc">每个人各自回答，互不参考。</string>
-  <string name="room_answers_turns">轮流回答</string>
-  <string name="room_answers_turns_desc">他们依次回答。</string>
   <plurals name="room_memory_chip">
     <item quantity="other">来自 %1$s 的记忆 · %2$d 条</item>
   </plurals>

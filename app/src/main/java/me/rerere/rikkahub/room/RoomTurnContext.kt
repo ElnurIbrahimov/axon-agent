@@ -26,7 +26,6 @@ data class RoomTurnInputs(
     val hostId: Uuid,
     /** The roster, host first. */
     val members: List<Uuid>,
-    val mode: RoomMode,
     val names: Map<Uuid, String>,
     /** Member id -> one-line role. */
     val roles: Map<Uuid, String> = emptyMap(),
@@ -47,8 +46,6 @@ data class RoomTurnInputs(
      * its own earlier reply is last; a resume passes none and continues its parked reply.
      */
     val sealed: Set<Uuid> = emptySet(),
-    /** The room runs everyone at once: reactions and raised hands exist in its rules. */
-    val wave: Boolean = false,
     val extras: RoomCueExtras = RoomCueExtras(),
     /** The room's purpose from its settings. */
     val purpose: String = "",
@@ -100,7 +97,6 @@ fun buildRoomPromptContext(inputs: RoomTurnInputs): RoomPromptContext? {
                 addressedByName = wake.addressedBy?.let { inputs.names[it] },
                 board = inputs.board,
                 claims = inputs.claims,
-                leadMayInvite = !inputs.wave && inputs.mode == RoomMode.HOST_INVITES && self == inputs.hostId,
                 voice = inputs.extras.voice,
                 request = inputs.extras.request,
                 hopsLeft = inputs.extras.hopsLeft,
@@ -128,8 +124,6 @@ fun buildRoomPromptContext(inputs: RoomTurnInputs): RoomPromptContext? {
             self = self,
             roster = roster,
             ownerName = owner,
-            mode = inputs.mode,
-            wave = inputs.wave,
             purpose = inputs.purpose,
             liveTask = inputs.teamTask,
             liveBoard = inputs.board.isNotBlank() || inputs.openClaims,

@@ -6,8 +6,8 @@ import org.junit.Test
 
 /**
  * Ten-lens 01-P2 - the web message-delete route refuses while a generation is in flight
- * (409 "generation_in_progress"): mid-stream the generation owns the message list and a
- * positional merge scrambles the conversation. Source-pinned: the routes bind the concrete
+ * (409 "generation_in_progress"): mid-stream the generation writes back every message it holds,
+ * so a deleted reply would come back. Source-pinned: the routes bind the concrete
  * ChatService, which is not JVM-fakeable in this module.
  */
 class ConversationRouteGuardsTest {

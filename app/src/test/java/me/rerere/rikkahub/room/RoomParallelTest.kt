@@ -24,9 +24,10 @@ import java.util.Collections
 import kotlin.uuid.Uuid
 
 /**
- * Several members writing into one room at once: each writes only its own messages, by id;
- * nothing becomes a "version" of someone else's reply; a pass never appears; the engine runs the
- * wave in parallel and the hand-offs one at a time, within their limits.
+ * Members writing into one room: each writes only its own messages, by id; nothing becomes a
+ * "version" of someone else's reply; a pass never appears. The engine runs a team step's members
+ * at once, a message's members in turn (one at a time, each after the one before it is done), and
+ * the hand-offs one at a time, within their limits.
  */
 class RoomParallelTest {
 
@@ -157,10 +158,15 @@ class RoomParallelTest {
         private val gates: Map<Uuid, CompletableDeferred<Unit>> = emptyMap(),
         private val failing: Set<Uuid> = emptySet(),
         val allowHops: Boolean = true,
-        private val react: Boolean = false,
+        /** The members who answer in turn after the wave ([RoomTurnQueue]). */
+        waiting: List<RoomRoundEngine.MemberRun> = emptyList(),
+        private val budget: () -> Boolean = { true },
     ) : RoomRoundEngine.Hooks {
         val started: MutableList<Uuid> = Collections.synchronizedList(mutableListOf())
         val reasons: MutableList<WakeReason> = Collections.synchronizedList(mutableListOf())
+        /** "start Name" and "end Name", in the order they happened. */
+        val events: MutableList<String> = Collections.synchronizedList(mutableListOf())
+        private val queue = RoomTurnQueue(waiting)
         val names = mapOf(
             Uuid.parse("aaaaaaaa-0000-0000-0000-000000000001") to "Marianne",
             Uuid.parse("bbbbbbbb-0000-0000-0000-000000000002") to "Rex",
@@ -171,21 +177,35 @@ class RoomParallelTest {
             val member = request.wake.member
             started += member
             reasons += request.wake.reason
-            gates[member]?.await()
-            if (member in failing) error("no model")
-            val text = replies[member].orEmpty()
-            return MemberTurnResult(member, request.wake, if (text == "PASS") TurnOutcome.Passed else TurnOutcome.Spoke, Uuid.random(), text)
+            events += "start ${names[member]}"
+            try {
+                gates[member]?.await()
+                if (member in failing) error("no model")
+                val text = replies[member].orEmpty()
+                return MemberTurnResult(member, request.wake, if (text == "PASS") TurnOutcome.Passed else TurnOutcome.Spoke, Uuid.random(), text)
+            } finally {
+                events += "end ${names[member]}"
+            }
         }
 
-        override fun detect(result: MemberTurnResult): HopDetection =
-            RoomHop.detect(result.text, result.member, names.keys.toList(), names, "Sam")
+        override fun detect(result: MemberTurnResult): HopDetection {
+            val detected = RoomHop.detect(result.text, result.member, names.keys.toList(), names, "Sam")
+            // As in the room: a member who took its turn after reading the question is not asked it again.
+            if (detected is HopDetection.Hop) {
+                val askedAt = started.lastIndexOf(result.member)
+                if (detected.target in started.drop(askedAt + 1)) return HopDetection.None
+            }
+            return detected
+        }
 
-        override fun budgetAllows(): Boolean = true
+        override fun budgetAllows(): Boolean = budget()
 
         override val agentTalk: Boolean get() = allowHops
 
-        override fun reactors(waveResults: List<MemberTurnResult>): List<Uuid> =
-            if (!react) emptyList() else waveResults.filter { it.outcome == TurnOutcome.Spoke }.map { it.member }
+        override suspend fun nextPhase(results: List<MemberTurnResult>): List<RoomRoundEngine.MemberRun> {
+            val asked = results.lastOrNull()?.takeIf { agentTalk && it.outcome == TurnOutcome.Spoke }?.let { detect(it) as? HopDetection.Hop }
+            return listOfNotNull(queue.next(results, asked))
+        }
     }
 
     private fun waveOf(vararg members: Uuid) =
@@ -227,20 +247,66 @@ class RoomParallelTest {
         assertEquals(marianne, outcome.leftOver.single().to)
     }
 
-    @Test
-    fun `with the react round on, those who answered react once, before any hand-off`() = runBlocking {
-        val room = FakeRoom(
-            replies = mapOf(marianne to "Riviera. @Rex can you check Saturday?", rex to "Garden.", juno to "PASS"),
-            react = true,
-        )
-        val outcome = withTimeout(5_000) { RoomRoundEngine(room, Dispatchers.Default).run(waveOf(marianne, rex, juno)) }
+    private fun hostFirst() = listOf(RoomRoundEngine.MemberRun(RoomWake(marianne, false, WakeReason.HOST, othersDue = true)))
 
-        val order = room.reasons.toList()
-        assertEquals(order.toString(), listOf(WakeReason.WAVE, WakeReason.WAVE, WakeReason.WAVE), order.take(3))
-        assertEquals("the two who answered react; the one who passed does not", listOf(WakeReason.REACT, WakeReason.REACT), order.drop(3).take(2))
-        assertEquals("the hand-off from the answer comes after the reactions", listOf(WakeReason.ADDRESSED), order.drop(5))
-        assertEquals(1, outcome.hopsUsed)
-        assertEquals(2, outcome.results.count { it.wake.reason == WakeReason.REACT })
+    private fun inTurn(vararg members: Uuid) =
+        members.map { RoomRoundEngine.MemberRun(RoomWake(it, false, WakeReason.CHIME, addressedBy = marianne), kind = RoomMemberTurn.Kind.HOP) }
+
+    @Test
+    fun `members answering in turn go one at a time, each after the one before it is done`() = runBlocking {
+        val room = FakeRoom(
+            replies = mapOf(marianne to "Riviera.", rex to "Garden, it's quieter.", juno to "PASS"),
+            waiting = inTurn(rex, juno),
+        )
+        val outcome = withTimeout(5_000) { RoomRoundEngine(room, Dispatchers.Default).run(hostFirst()) }
+        assertEquals(
+            listOf("start Marianne", "end Marianne", "start Rex", "end Rex", "start Juno", "end Juno"),
+            room.events.toList(),
+        )
+        assertEquals(listOf(WakeReason.HOST, WakeReason.CHIME, WakeReason.CHIME), room.reasons.toList())
+        assertEquals(listOf(TurnOutcome.Spoke, TurnOutcome.Spoke, TurnOutcome.Passed), outcome.results.map { it.outcome })
+        assertEquals(0, outcome.hopsUsed)
+    }
+
+    @Test
+    fun `a member asked by name answers next, and is not asked it again after the round`() = runBlocking {
+        val room = FakeRoom(
+            replies = mapOf(marianne to "Riviera. Juno, you were there?", rex to "Garden.", juno to "Yes, lovely."),
+            waiting = inTurn(rex, juno),
+        )
+        val outcome = withTimeout(5_000) { RoomRoundEngine(room, Dispatchers.Default).run(hostFirst()) }
+        assertEquals(listOf(marianne, juno, rex), room.started.toList())
+        assertEquals(listOf(WakeReason.HOST, WakeReason.ADDRESSED, WakeReason.CHIME), room.reasons.toList())
+        assertEquals("no hand-off was spent on it", 0, outcome.hopsUsed)
+    }
+
+    @Test
+    fun `the round's phases cap how many answer in turn`() = runBlocking {
+        val room = FakeRoom(replies = mapOf(marianne to "Riviera.", rex to "Garden.", juno to "Sheki."), waiting = inTurn(rex, juno))
+        withTimeout(5_000) { RoomRoundEngine(room, Dispatchers.Default).run(hostFirst(), maxPhases = 2) }
+        assertEquals(listOf(marianne, rex), room.started.toList())
+    }
+
+    @Test
+    fun `past today's budget nobody else starts`() = runBlocking {
+        val room = FakeRoom(replies = mapOf(marianne to "Riviera."), waiting = inTurn(rex, juno), budget = { false })
+        val outcome = withTimeout(5_000) { RoomRoundEngine(room, Dispatchers.Default).run(hostFirst()) }
+        assertEquals(listOf(marianne), room.started.toList())
+        assertTrue(outcome.budgetStopped)
+    }
+
+    @Test
+    fun `the owner cutting in drops the members still waiting their turn`() = runBlocking {
+        val gate = CompletableDeferred<Unit>()
+        val room = FakeRoom(replies = mapOf(marianne to "Riviera."), gates = mapOf(marianne to gate), waiting = inTurn(rex, juno))
+        val engine = RoomRoundEngine(room, Dispatchers.Default)
+        val round = async { engine.run(hostFirst()) }
+        withTimeout(5_000) { while (room.started.isEmpty()) delay(5) }
+        engine.interrupt()
+        gate.complete(Unit)
+        val outcome = withTimeout(5_000) { round.await() }
+        assertTrue(outcome.interrupted)
+        assertEquals(listOf(marianne), room.started.toList())
     }
 
     @Test

@@ -2,11 +2,11 @@
   "generatedBy": "tools/classify-source-pins.mjs",
   "notes": "Frozen baseline for P2.4.1. Counts may only go DOWN; raising one is a reviewed diff. Target: pinFiles < 60.",
   "targetPinFiles": 60,
-  "totalTestFiles": 1797,
-  "pinFiles": 255,
+  "totalTestFiles": 1804,
+  "pinFiles": 253,
   "categories": {
-    "behavior": 1539,
-    "mixed": 181,
+    "behavior": 1548,
+    "mixed": 179,
     "source": 66,
     "other-pin": 5,
     "build": 2,
@@ -552,14 +552,6 @@
     },
     {
       "path": "app/src/test/java/me/rerere/rikkahub/research/ResearchDigestsTest.kt",
-      "category": "mixed"
-    },
-    {
-      "path": "app/src/test/java/me/rerere/rikkahub/room/RoomPersistenceTest.kt",
-      "category": "mixed"
-    },
-    {
-      "path": "app/src/test/java/me/rerere/rikkahub/room/RoomUiWiringTest.kt",
       "category": "mixed"
     },
     {

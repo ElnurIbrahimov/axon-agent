@@ -46,28 +46,38 @@ class ChatTurnFinishTest {
     }
 
     @Test
-    fun `an equal copy of a held message is swapped back for the held instance`() {
-        val q = UIMessage.user("q")
-        val a = reply("a")
-        val live = reply("streaming")
-        val held = listOf(q, a, live)
-        // The image-to-file pass at the end of a step copies every message, changed or not.
-        val incoming = listOf(q.copy(parts = q.parts.toList()), a.copy(parts = a.parts.toList()), reply("streaming more"))
-        val reused = reuseUnchangedMessages(held, incoming)
-        assertSame(q, reused[0])
-        assertSame(a, reused[1])
-        assertSame(incoming[2], reused[2])
+    fun `a Stop marks the turn's own reply and keeps every other node`() {
+        val q = UIMessage.user("Book the ferry")
+        val answer = reply("Checking the times")
+        val conversation = chat(UIMessage.user("Hi"), reply("Hello Sam"), q, answer)
+        val stamped = withStopMark(conversation, turnInputIds = setOf(q.id) + conversation.messageNodes.take(2).map { it.currentMessage.id }, continueReplyId = null)
+        assertEquals("cancelled", stamped.messageNodes[3].currentMessage.stopReason)
+        assertEquals(answer.id, stamped.messageNodes[3].currentMessage.id)
+        (0..2).forEach { assertSame(conversation.messageNodes[it], stamped.messageNodes[it]) }
     }
 
     @Test
-    fun `nothing to reuse returns the incoming list itself`() {
-        val q = UIMessage.user("q")
-        val incoming = listOf(q, reply("new"))
-        assertSame(incoming, reuseUnchangedMessages(listOf(q), incoming))
-        assertSame(incoming, reuseUnchangedMessages(emptyList(), incoming))
-        // Same place, other message: never swapped.
-        val other = listOf(UIMessage.user("q"))
-        assertSame(other, reuseUnchangedMessages(listOf(q), other))
+    fun `a Stop marks the turn's own reply even when a message follows it`() {
+        val q = UIMessage.user("Hotels?")
+        val answer = reply("Checking")
+        val later = reply("An earlier answer after it")
+        val conversation = chat(q, answer, later)
+        val stamped = withStopMark(conversation, setOf(q.id, later.id), continueReplyId = null, replyId = answer.id)
+        assertEquals("cancelled", stamped.currentMessages[1].stopReason)
+        assertNull("the message after it is not this turn's", stamped.currentMessages[2].stopReason)
+    }
+
+    @Test
+    fun `a Stop leaves an earlier turn's answer alone unless the turn continued it`() {
+        val q = UIMessage.user("Book the ferry")
+        val answer = reply("Checking the times")
+        val conversation = chat(q, answer)
+        val inputs = setOf(q.id, answer.id)
+        assertSame(conversation, withStopMark(conversation, inputs, continueReplyId = null))
+        assertEquals("cancelled", withStopMark(conversation, inputs, continueReplyId = answer.id).currentMessages.last().stopReason)
+        // Stopped before the reply started: the chat ends with his message.
+        val unanswered = chat(q)
+        assertSame(unanswered, withStopMark(unanswered, setOf(q.id), continueReplyId = null))
     }
 
     @Test

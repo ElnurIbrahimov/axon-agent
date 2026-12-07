@@ -5,6 +5,7 @@ import me.rerere.ai.core.MessageRole
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.repository.MemoryRepository
+import me.rerere.rikkahub.room.RoomKind
 import me.rerere.rikkahub.room.RoomMode
 import me.rerere.rikkahub.testsupport.chat.ChatEngineRig
 import me.rerere.rikkahub.testsupport.chat.ChatEngineRig.Companion.MODEL_ID
@@ -31,7 +32,7 @@ class RoomSocialScenarioTest {
         rig?.close()
     }
 
-    private fun room(rig: ChatEngineRig, purpose: String, vararg members: Assistant): Uuid {
+    private fun room(rig: ChatEngineRig, purpose: String, vararg members: Assistant, kind: RoomKind? = null): Uuid {
         val id = rig.newChat()
         rig.drive {
             rig.service.updateConversationState(id) { c ->
@@ -39,13 +40,16 @@ class RoomSocialScenarioTest {
                     roomMode = RoomMode.OPEN_FLOOR,
                     roomHostId = c.assistantId,
                     participants = members.map { it.id },
-                    roomConfig = c.roomConfig.copy(purpose = purpose),
+                    roomConfig = c.roomConfig.copy(purpose = purpose, kind = kind),
                 )
             }
             rig.service.persistLiveState(id)
         }
         return id
     }
+
+    /** The room's router reads his next message as a hello to the group. */
+    private fun hello(rig: ChatEngineRig) = rig.provider.route("""{"to": [], "everyone": false, "greeting": true}""")
 
     private fun firstTurn(rig: ChatEngineRig, id: Uuid, text: String, answer: String): me.rerere.rikkahub.testsupport.chat.GatedScriptedProvider.Recorded {
         rig.send(id, text)
@@ -62,6 +66,7 @@ class RoomSocialScenarioTest {
         val rig = ChatEngineRig { s -> s.copy(assistants = s.assistants + leonie) }.also { rig = it }
         rig.provider.script(MODEL_ID, reply("Hey you!"), reply("Hi Sam!"), *spares())
         val id = room(rig, "", leonie)
+        hello(rig)
 
         rig.send(id, "hey")
         rig.awaitState(id, timeoutMs = 10_000) { c -> c.currentMessages.count { it.role == MessageRole.ASSISTANT && it.toText().isNotBlank() } == 2 }
@@ -79,6 +84,7 @@ class RoomSocialScenarioTest {
         val rig = ChatEngineRig { s -> s.copy(assistants = s.assistants + leonie) }.also { rig = it }
         rig.provider.script(MODEL_ID, reply("Hey you!"), *spares())
         val id = room(rig, "", leonie)
+        hello(rig)
 
         val turn = firstTurn(rig, id, "hey", "Hey you!")
 
@@ -88,16 +94,17 @@ class RoomSocialScenarioTest {
         assertFalse(all, all.contains("one of the AI agents"))
         assertFalse(all, all.contains("from=\"Owner\""))
         assertTrue(all, all.contains("call him \"you\""))
-        assertFalse(turn.toolNames.toString(), turn.toolNames.any { it.startsWith("room_") })
+        // No board tools; only the way to stay quiet, which every turn of a room with company carries.
+        assertEquals(turn.toolNames.toString(), listOf("room_pass"), turn.toolNames.filter { it.startsWith("room_") })
         assertTrue(rig.uncaught.toString(), rig.uncaught.isEmpty())
     }
 
     @Test
-    fun `a room for work keeps the work rules and the board tools`() {
+    fun `a room he made for work keeps the work rules and the board tools`() {
         val rex = Assistant(name = "Rex")
         val rig = ChatEngineRig { s -> s.copy(assistants = s.assistants + rex) }.also { rig = it }
         rig.provider.script(MODEL_ID, reply("Start with flights."), *spares())
-        val id = room(rig, "plan the Lisbon trip", rex)
+        val id = room(rig, "plan the Lisbon trip", rex, kind = RoomKind.WORK)
 
         val turn = firstTurn(rig, id, "where do we start?", "Start with flights.")
 
@@ -171,13 +178,14 @@ class RoomSocialScenarioTest {
     fun `his message shows at once even while a helper's result waits its turn`() {
         val leonie = Assistant(name = "Leonie")
         val rig = ChatEngineRig { s -> s.copy(assistants = s.assistants + leonie) }.also { rig = it }
-        rig.provider.script(MODEL_ID, reply("Hey you!", pauseAfterChunk = 1), reply("Hi Sam!", pauseAfterChunk = 1), *Array(14) { reply("Sure.") })
+        rig.provider.script(MODEL_ID, reply("Hey you!", pauseAfterChunk = 1), *Array(14) { reply("Sure.") })
         val id = room(rig, "", leonie)
         val result = UIMessagePart.SubAgentResult(runId = "run-1", label = "flights", status = "SUCCEEDED", requester = leonie.id.toString())
+        hello(rig)
 
         rig.send(id, "hey")
+        // The host is half way through its hello; Leonie's turn comes after it.
         rig.awaitGate(rig.provider.gate(MODEL_ID, 1), timeoutMs = 10_000)
-        rig.awaitGate(rig.provider.gate(MODEL_ID, 2), timeoutMs = 10_000)
         rig.drive { rig.service.sendMessage(id, listOf(result)) }
         assertEquals("the result waits in the queue", 1, rig.service.getMessageQueueFlow(id).value.messages.size)
         rig.send(id, "so?")
@@ -188,7 +196,6 @@ class RoomSocialScenarioTest {
         )
         assertTrue(rig.service.getMessageQueueFlow(id).value.messages.none { m -> m.parts.any { it is UIMessagePart.Text } })
         rig.provider.gate(MODEL_ID, 1).release()
-        rig.provider.gate(MODEL_ID, 2).release()
         rig.awaitIdle(id, timeoutMs = 15_000)
         assertTrue(rig.uncaught.toString(), rig.uncaught.isEmpty())
     }
@@ -198,18 +205,19 @@ class RoomSocialScenarioTest {
         val leonie = Assistant(name = "Leonie")
         val rig = ChatEngineRig { s -> s.copy(assistants = s.assistants + leonie) }.also { rig = it }
         val whispered = "No, just tired tonight."
-        // Both say hi at once and have shown nothing when he whispers; every later reply is the same.
+        // Each says hi in turn; the host has shown nothing when he whispers; every later reply is the same.
         rig.provider.script(MODEL_ID, reply("Hey you!", pauseAfterChunk = 0), reply("Hi Sam!", pauseAfterChunk = 0), *Array(14) { reply(whispered) })
         val host = rig.settings.settingsFlow.value.assistants.first().id
         val id = room(rig, "", leonie)
+        hello(rig)
 
         rig.send(id, "hey")
         rig.awaitGate(rig.provider.gate(MODEL_ID, 1), timeoutMs = 10_000)
-        rig.awaitGate(rig.provider.gate(MODEL_ID, 2), timeoutMs = 10_000)
         rig.drive {
             rig.service.sendMessage(id, listOf(UIMessagePart.Text("is the host upset?")), replyTo = leonie.id, whisper = true)
         }
         rig.provider.gate(MODEL_ID, 1).release()
+        rig.awaitGate(rig.provider.gate(MODEL_ID, 2), timeoutMs = 10_000)
         rig.provider.gate(MODEL_ID, 2).release()
         rig.awaitState(id, timeoutMs = 10_000) { c -> c.currentMessages.any { it.speakerId == leonie.id && it.toText() == whispered } }
         val live = rig.awaitIdle(id, timeoutMs = 15_000)
@@ -271,6 +279,7 @@ class RoomSocialScenarioTest {
         rig.provider.script(MODEL_ID, reply("Hey there!", usage = hostUsage), *spares())
         rig.provider.script(junoModel.modelId, reply("Hi from Juno!", pauseAfterChunk = 0, usage = junoUsage), *spares())
         val id = room(rig, "", juno)
+        hello(rig)
 
         rig.send(id, "hey")
         rig.awaitState(id, timeoutMs = 10_000) { c -> c.currentMessages.any { it.toText() == "Hey there!" } }
@@ -309,6 +318,7 @@ class RoomSocialScenarioTest {
         rig.provider.script(MODEL_ID, reply("Hey there!", usage = hostUsage), *spares())
         rig.provider.script(junoModel.modelId, reply("Hi from Juno!", usage = junoUsage), *spares())
         val id = room(rig, "", juno)
+        hello(rig)
 
         rig.send(id, "hey")
         rig.awaitState(id, timeoutMs = 10_000) { c -> c.currentMessages.any { it.toText() == "Hi from Juno!" } }
@@ -331,9 +341,10 @@ class RoomSocialScenarioTest {
         }
         rig.provider.script(MODEL_ID, reply("Hey Sam!"), *spares())
         val id = room(rig, "", leonie)
+        hello(rig)
 
         firstTurn(rig, id, "hey", "Hey Sam!")
-        // A hello wakes both at once: the host's own turn is the one that names Leonie.
+        // A hello wakes both, in turn: the host's own turn is the one that names Leonie.
         val turn = rig.provider.requests.filter { it.streamed }.first { r -> r.messages.none { it.toText().contains("Stay in character as Leonie.") } }
 
         val all = turn.messages.joinToString("\n") { it.toText() }

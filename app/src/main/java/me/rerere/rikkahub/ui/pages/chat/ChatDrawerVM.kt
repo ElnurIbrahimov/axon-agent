@@ -81,7 +81,7 @@ class ChatDrawerVM(
     /**
      * Creates an empty room of [members] (the first hosts) and returns its id. Any member without
      * a voice card or a role gets them drafted in the background. [kind] is what he picked (chat or
-     * work); null leaves it to what the room reads like.
+     * work), stored with the room; null makes a chat room.
      */
     suspend fun createRoom(members: List<Uuid>, purpose: String, kind: me.rerere.rikkahub.room.RoomKind? = null): Uuid {
         val host = members.first()
@@ -93,7 +93,7 @@ class ChatDrawerVM(
             participants = members,
             roomHostId = host,
             roomMode = me.rerere.rikkahub.room.RoomMode.MENTION,
-            roomConfig = me.rerere.rikkahub.room.RoomConfig(purpose = purpose.trim(), kind = kind),
+            roomConfig = me.rerere.rikkahub.room.RoomConfig(purpose = purpose.trim(), kind = kind ?: me.rerere.rikkahub.room.RoomKind.SOCIAL),
         )
         conversationRepo.insertConversation(room)
         me.rerere.rikkahub.room.draftMissingRoomPersonas(chatService.appScope, members)

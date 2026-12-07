@@ -127,7 +127,7 @@ class ForcedStopWrapUpScenarioTest {
                     roomMode = me.rerere.rikkahub.room.RoomMode.OPEN_FLOOR,
                     roomHostId = c.assistantId,
                     participants = listOf(leonie.id),
-                    roomConfig = c.roomConfig.copy(purpose = "plan the trip"),
+                    roomConfig = c.roomConfig.copy(purpose = "plan the trip", kind = me.rerere.rikkahub.room.RoomKind.WORK),
                 )
             }
             rig.service.persistLiveState(id)

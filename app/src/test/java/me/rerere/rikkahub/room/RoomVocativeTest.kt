@@ -6,7 +6,10 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlin.uuid.Uuid
 
-/** A name he calls without the @ ("Leoni?", "hey Leonie") asks that member, like in a real group chat. */
+/**
+ * A name called without the @ ("Leoni?", "hey Leonie"): how a member's hand-off and a thank-you's
+ * heart find the one called. Whom his own messages are for, the room's router reads.
+ */
 class RoomVocativeTest {
 
     private val marianne = Uuid.parse("aaaaaaaa-0000-0000-0000-000000000001")
@@ -128,18 +131,18 @@ class RoomVocativeTest {
     }
 
     @Test
-    fun `the wave planner lets a called member answer first and alone`() {
-        val plan = RoomWavePlanner.plan(
-            WaveInput(
-                text = "Leoni?",
-                members = members,
-                hostId = marianne,
-                names = names,
-                ownerName = "Sam",
-                leadFirst = true,
-            ),
-        ) as WavePlan.Wake
-        assertEquals(listOf(leonie), plan.wakes.map { it.member })
-        assertTrue(plan.chimes.isEmpty())
+    fun `a name called in his message is the router's to read, and the one it reads answers first`() {
+        val input = WaveInput(
+            text = "Leoni?",
+            members = members,
+            hostId = marianne,
+            names = names,
+            ownerName = "Sam",
+        )
+        assertTrue("no @: no hard rule, the router reads it", RoomRouter.decides(input))
+        assertTrue(RoomInTurn.addressing(input).named.isEmpty())
+        val plan = RoomInTurn.plan(input.copy(addressing = RoomAddressing(named = listOf(leonie)))) as RoomTurnPlan.Turns
+        assertEquals(RoomWake(leonie, isLast = false, reason = WakeReason.MENTIONED), plan.wakes.first())
+        assertTrue("the others may add theirs, or stay quiet", plan.wakes.drop(1).all { it.reason == WakeReason.CHIME })
     }
 }

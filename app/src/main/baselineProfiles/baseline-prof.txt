@@ -17687,7 +17687,6 @@ SPLme/rerere/rikkahub/data/model/Conversation;->getUpdateAt()Ljava/time/Instant;
 SPLme/rerere/rikkahub/data/model/Conversation;->getWallpaper()Ljava/lang/String;
 SPLme/rerere/rikkahub/data/model/Conversation;->getWorkspaceCwd()Ljava/lang/String;
 SPLme/rerere/rikkahub/data/model/Conversation;->isEphemeral()Z
-SPLme/rerere/rikkahub/data/model/Conversation;->updateCurrentMessages(Ljava/util/List;)Lme/rerere/rikkahub/data/model/Conversation;
 Lme/rerere/rikkahub/data/model/Conversation$$ExternalSyntheticLambda6;
 SPLme/rerere/rikkahub/data/model/Conversation$$ExternalSyntheticLambda6;-><init>(Lme/rerere/rikkahub/data/model/Conversation;I)V
 Lme/rerere/rikkahub/data/model/Conversation$Companion;

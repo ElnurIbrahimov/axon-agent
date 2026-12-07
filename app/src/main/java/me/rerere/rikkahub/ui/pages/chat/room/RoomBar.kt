@@ -22,16 +22,16 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.model.Assistant
-import me.rerere.rikkahub.room.RoomMode
 import me.rerere.rikkahub.ui.components.room.AssistantFace
 
 /**
  * audit/rooms P4 - the room strip under the chat header.
  *
  * One 36dp row, only for room conversations: who is in the room (the last round's speakers in
- * full) and how it decides who speaks. Everything is one tap target that opens [RoomSettingsSheet] - the
+ * full), then "Room". Everything is one tap target that opens [RoomSettingsSheet] - the
  * header itself is already the densest surface in the app (title, model, quota, context meter),
- * so the room does not get a second row of chips up there.
+ * so the room does not get a second row of chips up there. Every room answers the same way, so
+ * the strip names no answering mode.
  *
  * Deliberately no stop button: the composer already owns the stop affordance while a round is
  * running, and a second one in the strip would be a decorative duplicate (two stop buttons for
@@ -39,7 +39,6 @@ import me.rerere.rikkahub.ui.components.room.AssistantFace
  */
 @Composable
 fun RoomBar(
-    mode: RoomMode,
     members: List<Assistant>,
     lastRoundSpeakers: List<String>,
     onClick: () -> Unit,
@@ -64,7 +63,7 @@ fun RoomBar(
         ) {
             RoomAvatarStack(members = members, speakingIds = lastRoundSpeakers)
             Text(
-                text = modeLabel(mode),
+                text = stringResource(R.string.room_settings_title),
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
@@ -155,26 +154,6 @@ fun RoomAvatarStack(
             )
         }
     }
-}
-
-/** Human label for a room's routing mode, shared by the strip, the chip and the sheet. */
-@Composable
-fun modeLabel(mode: RoomMode): String = when (mode) {
-    RoomMode.MENTION -> stringResource(R.string.room_mode_mention)
-    RoomMode.HOST_INVITES -> stringResource(R.string.room_mode_host_invites)
-    RoomMode.OPEN_FLOOR -> stringResource(R.string.room_mode_open_floor)
-    RoomMode.PANEL -> stringResource(R.string.room_mode_panel)
-    RoomMode.NONE -> stringResource(R.string.room_mode_mention)
-}
-
-/** Cost hint shown under a mode option: the honest per-message price of each mode. */
-@Composable
-fun modeCostLabel(mode: RoomMode): String = when (mode) {
-    RoomMode.MENTION -> stringResource(R.string.room_mode_mention_cost)
-    RoomMode.HOST_INVITES -> stringResource(R.string.room_mode_host_invites_cost)
-    RoomMode.OPEN_FLOOR -> stringResource(R.string.room_mode_open_floor_cost)
-    RoomMode.PANEL -> stringResource(R.string.room_mode_panel_cost)
-    RoomMode.NONE -> stringResource(R.string.room_mode_mention_cost)
 }
 
 private const val MAX_STACK = 4

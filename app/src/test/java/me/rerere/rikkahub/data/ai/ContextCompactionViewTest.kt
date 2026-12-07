@@ -152,8 +152,8 @@ class ContextCompactionViewTest {
 
         val merged = ContextCompactionView.mergeGeneratedMessages(
             conversation = conversation,
-            view = view,
             generatedMessages = view.messages + reply,
+            inputSize = view.messages.size,
         )
 
         assertEquals(listOf("one", "two", "three", "four", "answer"), merged.currentMessages.map { it.toText() })
@@ -186,8 +186,8 @@ class ContextCompactionViewTest {
 
         val merged = ContextCompactionView.mergeGeneratedMessages(
             conversation = conversation,
-            view = view,
             generatedMessages = listOf(view.messages.first(), updatedTail),
+            inputSize = view.messages.size,
         )
 
         assertEquals(listOf("one", "two", "updated three"), merged.currentMessages.map { it.toText() })
@@ -402,8 +402,9 @@ class ContextCompactionViewTest {
 
         val merged = ContextCompactionView.mergeGeneratedMessages(
             conversation = conversation,
-            view = view,
             generatedMessages = view.messages + reply,
+            inputSize = view.messages.size,
+            versionOfNodeId = nodes[3].id,
         )
 
         // The regenerated reply lands as a new variant on node 3, not appended at the end.
@@ -585,16 +586,17 @@ class ContextCompactionViewTest {
         val regenerateEndExclusive = tailStartIndex + tailSize / 2
         val regenerateView = ContextCompactionView.buildForRange(conversation, compaction, regenerateEndExclusive)!!
         val regenerateGenerated = regenerateView.messages + UIMessage.assistant("regenerated reply")
-        assertMergeMatchesOldAlgorithm(conversation, regenerateView, regenerateGenerated)
+        assertMergeMatchesOldAlgorithm(conversation, regenerateView, regenerateGenerated, nodes[regenerateEndExclusive].id)
     }
 
     private fun assertMergeMatchesOldAlgorithm(
         conversation: Conversation,
         view: CompactedMessageView,
         generatedMessages: List<UIMessage>,
+        versionOfNodeId: Uuid? = null,
     ) {
         val expected = oldMergeGeneratedMessages(conversation, view, generatedMessages)
-        val actual = ContextCompactionView.mergeGeneratedMessages(conversation, view, generatedMessages)
+        val actual = ContextCompactionView.mergeGeneratedMessages(conversation, generatedMessages, view.messages.size, versionOfNodeId)
         // Compare messages + selectIndex per node, not MessageNode.id: a freshly appended node's
         // id is Uuid.random() (see toMessageNode()), so two independently computed appends -
         // even from the exact same algorithm - never share an id. That randomness is orthogonal
@@ -607,7 +609,8 @@ class ContextCompactionViewTest {
 
     /**
      * Reference copy of the nested per-message scan `mergeGeneratedMessages` used before issue
-     * #109's HashMap lookup, kept here only to prove the replacement is behaviorally identical.
+     * #109's HashMap lookup, which placed a new message by its place in the list. On a list that
+     * lines up with the chat the by-id write-back must give the same chat.
      */
     private fun oldMergeGeneratedMessages(
         conversation: Conversation,

@@ -49,10 +49,10 @@ class RoomExtrasTest {
 
     @Test
     fun `a whisper wakes only its member, privately`() {
-        val plan = RoomWavePlanner.plan(
+        val plan = RoomInTurn.plan(
             WaveInput(text = "thanks", members = roster, hostId = marianne, names = names, ownerName = "Sam", whisperTo = rex)
         )
-        assertEquals(WavePlan.Wake(listOf(RoomWake(rex, isLast = false, reason = WakeReason.WHISPER))), plan)
+        assertEquals(RoomTurnPlan.Turns(listOf(RoomWake(rex, isLast = false, reason = WakeReason.WHISPER))), plan)
         assertFalse(WakeReason.WHISPER.offersPass)
     }
 
@@ -60,10 +60,10 @@ class RoomExtrasTest {
     fun `a whisper to a member who left is answered by nobody, not turned public`() {
         // R3.5: it used to fall through to an ordinary wave, so every member read it.
         val departed = Uuid.parse("dddddddd-0000-0000-0000-000000000004")
-        val plan = RoomWavePlanner.plan(
+        val plan = RoomInTurn.plan(
             WaveInput(text = "SECRET", members = roster, hostId = marianne, names = names, ownerName = "Sam", whisperTo = departed)
         )
-        assertEquals(WavePlan.Ack(emptyList()), plan)
+        assertEquals(RoomTurnPlan.Ack(emptyList()), plan)
     }
 
     @Test
@@ -74,7 +74,10 @@ class RoomExtrasTest {
             annotations = listOf(UIMessageAnnotation.RoomTurn(reason = RoomProjection.WHISPER_REASON, addressedBy = rex.toString())),
         )
         val open = UIMessage(role = MessageRole.USER, parts = listOf(UIMessagePart.Text("hi all")))
-        val conversation = me.rerere.rikkahub.data.model.Conversation.ofId(Uuid.random()).updateCurrentMessages(listOf(open, whisper))
+        val conversation = me.rerere.rikkahub.data.model.Conversation.ofId(
+            Uuid.random(),
+            messages = listOf(open, whisper).map { me.rerere.rikkahub.data.model.MessageNode.of(it) },
+        )
         val rows = me.rerere.rikkahub.data.db.fts.ftsRowsOf(conversation)
         assertTrue(rows.containsKey(open.id.toString()))
         assertFalse(rows.values.any { "SECRET" in it.text })

@@ -15,13 +15,15 @@ sealed interface HopDetection {
 }
 
 /**
- * Hand-offs between agents.
+ * Hand-offs between agents: the only way a member who is not due to speak (he addressed someone
+ * else, or its turn passed) answers a colleague's question. The woken member may still stay quiet.
  *
- * A name with `@` is a hand-off only when the sentence asks something of that member: a question,
- * the mention opening the sentence ("@Juno, …"), or a request word ("can you", "check",
- * "yoxla", "проверь"…). "As @Rex said" and "thanks @Rex" are mentions, not requests: they never
- * wake anyone, which is what keeps three agents from thanking each other in a loop. A bare name
- * ("Leonie, back me up") asks the same way ([askedByName]).
+ * A name with `@` is a hand-off only when the sentence asks something of that member: a question
+ * mark in its sentence, or the mention opening the sentence ("@Juno, …", "@Juno check …"). A bare
+ * name asks with a question mark in its sentence or a comma right after it ("Leonie, back me up").
+ * "As @Rex said", "thanks @Rex" and "Rex checked the times." are mentions, not
+ * requests: they never wake anyone, which is what keeps three agents from thanking each other in
+ * a loop.
  */
 object RoomHop {
 
@@ -32,13 +34,6 @@ object RoomHop {
     private val PASSING_AFTER = listOf(
         "said", "says", "mentioned", "noted", "suggested", "is right", "was right", "'s", "dedi", "dediyi",
         "qeyd etdi", "сказал", "сказала", "прав", "права", "dediği", "haklı",
-    )
-    private val REQUESTS = listOf(
-        "can you", "could you", "would you", "will you", "please", "pls", "check", "verify", "confirm", "take",
-        "handle", "look into", "look at", "your turn", "over to you", "what do you think", "thoughts", "your take",
-        "zəhmət olmasa", "yoxla", "bax", "edə bilərsən", "nə düşünürsən", "sən nə deyirsən", "можешь", "можете",
-        "посмотри", "проверь", "пожалуйста", "что думаешь", "твоё мнение", "bakar mısın", "kontrol et", "lütfen",
-        "ne dersin", "ne düşünüyorsun",
     )
     private val OWNER_ALIASES = setOf("you", "owner")
     private val CODE = Regex("```[\\s\\S]*?```|`[^`\\n]*`")
@@ -71,20 +66,17 @@ object RoomHop {
         return byName(text, speaker, members, names).firstOrNull() ?: HopDetection.None
     }
 
-    /**
-     * The members [speaker] asks by bare name in [reply], in text order: "Leonie, back me up",
-     * "what do you think, Vera?", "Leoni?". A name called where people call one ([RoomVocative])
-     * asks when its sentence is a question or a request, or a comma follows the name. "As Leonie
-     * said", "thanks Leonie", "Leonie's idea" and "Leonie makes a good point" ask nobody.
-     */
-    fun askedByName(reply: String, speaker: Uuid, members: List<Uuid>, names: Map<Uuid, String>): List<HopDetection.Hop> =
-        if (reply.isBlank()) emptyList() else byName(spoken(reply), speaker, members, names)
-
     /** [reply] with code and quoted lines blanked out: they are not the speaker's own requests. */
     private fun spoken(reply: String): String = CODE.replace(reply) { " ".repeat(it.value.length) }
         .lines()
         .joinToString("\n") { line -> if (line.trimStart().startsWith(">")) " ".repeat(line.length) else line }
 
+    /**
+     * The members [speaker] asks by bare name in [text], in text order: "Leonie, back me up",
+     * "what do you think, Vera?", "Leoni?". A name called where people call one ([RoomVocative])
+     * asks when its sentence is a question or a comma follows the name. "As Leonie said",
+     * "thanks Leonie", "Leonie's idea" and "Leonie checked the times." ask nobody.
+     */
     private fun byName(text: String, speaker: Uuid, members: List<Uuid>, names: Map<Uuid, String>): List<HopDetection.Hop> {
         val asked = mutableListOf<HopDetection.Hop>()
         var from = 0
@@ -106,8 +98,6 @@ object RoomHop {
 
     private fun asksByName(sentence: String, text: String, nameEnd: Int): Boolean {
         if (sentence.contains('?') || sentence.contains('？')) return true
-        val low = sentence.lowercase(Locale.ROOT)
-        if (REQUESTS.any { low.contains(it) }) return true
         val after = text.substring(nameEnd).trimStart(' ', '\t')
         return after.startsWith(',') || after.startsWith('，')
     }
@@ -165,9 +155,7 @@ object RoomHop {
         if (sentence.contains('?') || sentence.contains('？')) return true
         // The mention opens the sentence: "@Juno, …" / "@Juno check …".
         val sentenceStart = text.lastIndexOfAny(SENTENCE_END, (mentionStart - 1).coerceAtLeast(0)).let { if (it < 0) 0 else it + 1 }
-        if (text.substring(sentenceStart, mentionStart).isBlank()) return true
-        val low = sentence.lowercase(Locale.ROOT)
-        return REQUESTS.any { low.contains(it) }
+        return text.substring(sentenceStart, mentionStart).isBlank()
     }
 
     private const val SENTENCE_MAX = 160

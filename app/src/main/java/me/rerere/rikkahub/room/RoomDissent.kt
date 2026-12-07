@@ -35,7 +35,7 @@ object RoomDissent {
     /** [message] recording its turn's [stance] and its one line [gist]; unchanged without a stance. */
     fun stamped(message: UIMessage, stance: String?, gist: String?): UIMessage {
         if (stance == null) return message
-        val line = gist?.let(RoomPass::gist)?.takeIf { it.isNotBlank() }
+        val line = gist?.replace("@", "")?.replace(Regex("\\s+"), " ")?.trim()?.takeIf { it.isNotBlank() }
         return message.copy(
             annotations = message.annotations.map { if (it is UIMessageAnnotation.RoomTurn) it.copy(stance = stance, gist = line) else it },
         )

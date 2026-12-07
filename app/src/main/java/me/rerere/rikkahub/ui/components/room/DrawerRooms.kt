@@ -247,7 +247,7 @@ private fun FaceStack(roster: RoomRoster) {
 fun CreateRoomSheet(
     assistants: List<Assistant>,
     onDismiss: () -> Unit,
-    /** [kind]: what he picked in the sheet; null = left to what the purpose reads like. */
+    /** [kind]: chat or work as the sheet shows it (a chat room unless he picked work). */
     onCreate: (members: List<Uuid>, purpose: String, kind: me.rerere.rikkahub.room.RoomKind?) -> Unit,
 ) {
     val settingsStore = koinInject<SettingsStore>()
@@ -255,7 +255,7 @@ fun CreateRoomSheet(
     val scope = rememberCoroutineScope()
     val picked = remember { mutableStateListOf<Uuid>() }
     var purpose by remember { mutableStateOf("") }
-    // Chat or work: follows the purpose until he taps one.
+    // Chat or work: a chat room until he taps one.
     var pickedKind by remember { mutableStateOf<me.rerere.rikkahub.room.RoomKind?>(null) }
     var busy by remember { mutableStateOf(false) }
     var failed by remember { mutableStateOf(false) }
@@ -445,7 +445,7 @@ fun CreateRoomSheet(
                 modifier = Modifier.fillMaxWidth(),
             )
             RoomKindChoice(
-                kind = pickedKind ?: me.rerere.rikkahub.room.RoomKind.infer(purpose),
+                kind = pickedKind ?: me.rerere.rikkahub.room.RoomKind.SOCIAL,
                 onPick = { kind ->
                     pickedKind = kind
                     haptics.tick()
@@ -464,7 +464,7 @@ fun CreateRoomSheet(
             AppPrimaryButton(
                 onClick = {
                     haptics.confirm()
-                    onCreate(picked.toList(), purpose, pickedKind)
+                    onCreate(picked.toList(), purpose, pickedKind ?: me.rerere.rikkahub.room.RoomKind.SOCIAL)
                 },
                 enabled = picked.size >= RoomScheduler.MIN_MEMBERS && !busy,
                 modifier = Modifier.fillMaxWidth(),

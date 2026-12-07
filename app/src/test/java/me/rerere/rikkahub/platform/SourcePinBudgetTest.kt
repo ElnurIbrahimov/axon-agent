@@ -77,7 +77,10 @@ class SourcePinBudgetTest {
     // 2026-12-06 lowered 258 -> 255: the English/Chinese key-for-key string test is gone (new text
     // is English only), and the ceiling is the measured count again.
     // 2026-12-06 set to 257: the test's own scan counts 257 pin files (the ledger tool counts 255).
-    private val pinFileCeiling = 257
+    // 2026-12-07 lowered 257 -> 255: the room wiring pins (RoomUiWiringTest, and the ChatService
+    // read in RoomPersistenceTest) are behaviour tests now (RoomPassMarkerRenderTest,
+    // RoomWireViewScenarioTest).
+    private val pinFileCeiling = 255
 
     private fun repoRoot(): File {
         var dir: File? = File(System.getProperty("user.dir") ?: ".").absoluteFile

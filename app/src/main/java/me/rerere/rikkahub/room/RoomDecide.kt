@@ -45,7 +45,7 @@ object RoomDecide {
             "CHOICE: <the option you pick, in a few words>\n" +
             "CONFIDENCE: <0-100>%\n" +
             "WHY: <one sentence>\n" +
-            "Do not PASS."
+            RoomPreamble.MUST_ANSWER
 
     data class Vote(val choice: String, val confidence: Int?, val why: String?)
 

@@ -145,8 +145,6 @@ import kotlin.uuid.Uuid
 import me.rerere.rikkahub.room.RoomMode
 import me.rerere.rikkahub.room.RoomScheduler
 import me.rerere.rikkahub.room.lastRoundSpeakers
-import me.rerere.rikkahub.ui.components.ai.completion.RoomMentionCandidate
-import me.rerere.rikkahub.ui.components.ai.completion.RoomMentionCompletionProvider
 import me.rerere.rikkahub.ui.pages.chat.room.RoomBar
 import me.rerere.rikkahub.ui.pages.chat.room.RoomSettingsSheet
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -888,15 +886,9 @@ private fun ChatPageContent(
             add(ConversationCompletionProvider(conversationDao, assistant.id.toString()))
             // Batch 4 Team - "@" over this assistant's teammates (1:1 chats only).
             me.rerere.rikkahub.ui.components.ai.completion.subAgentMentionProvider(assistant, conversation.roomMode.isRoom)?.let(::add)
-            // audit/rooms P4 - "@" over the room's members. Members outscore the conversation
+            // "@" over the room's members (rooms only). Members outscore the conversation
             // palette, so in a room naming a participant is the first suggestion.
-            if (conversation.roomMode.isRoom && roomMembers.isNotEmpty()) {
-                add(
-                    RoomMentionCompletionProvider(
-                        roomMembers.map { RoomMentionCandidate(it.id, it.name) }
-                    )
-                )
-            }
+            me.rerere.rikkahub.ui.components.ai.completion.roomMentionProvider(conversation.roomMode.isRoom, roomMembers)?.let(::add)
         }
     }
 
@@ -1134,9 +1126,6 @@ private fun ChatPageContent(
                             visible = lifecycleState.isAtLeast(Lifecycle.State.RESUMED) && (bigScreen || !drawerState.isOpen),
                             onOpenRoom = { vm.openRoomSheet() },
                             onOpenOptions = { showChatOptions = true },
-                            onLetSpeak = { member ->
-                                if (!vm.letRaisedHandSpeak(member)) toaster.show(context.getString(R.string.room_busy_try_after_round))
-                            },
                             onNudge = { member -> roomNudgeFor = member },
                             isEphemeral = conversation.isEphemeral,
                             isFork = isForkTitle(conversation.title),
@@ -1212,7 +1201,6 @@ private fun ChatPageContent(
                 // a room waiting for members: its title already says who is in it.
                 if (conversation.roomMode.isRoom && roomRoster == null && asideOf == null) {
                     RoomBar(
-                        mode = conversation.roomMode,
                         members = roomMembers,
                         lastRoundSpeakers = roomSpeakers,
                         board = roomBoardCounts,
@@ -1284,7 +1272,7 @@ private fun ChatPageContent(
                     OutsideTextBar(conversation.currentMessages, idle = loadingJob == null, onTrust = { vm.trustOutsideText() })
                 // Rooms: today's budget, and who the draft goes to, above the composer.
                 // Rooms: the team task, its plan and where it is.
-                val teamTask = conversation.roomConfig.teamTask?.takeIf { it.active && conversation.roomConfig.parallel }
+                val teamTask = conversation.roomConfig.teamTask?.takeIf { it.active }
                 if (roomRoster != null && teamTask != null) {
                     val carryOn = stringResource(R.string.room_team_carry_on)
                     me.rerere.rikkahub.ui.components.room.TeamTaskCard(

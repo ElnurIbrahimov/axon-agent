@@ -480,14 +480,12 @@ private fun ChatListNormal(
     val assistant = remember(settings.assistants, conversation.assistantId) {
         settings.getAssistantById(conversation.assistantId)
     }
-    // audit/rooms P4 - the avatar, name and model on a turn belong to the member that produced
-    // it. An untagged turn (every message written before rooms existed, and any non-room chat)
-    // still belongs to the conversation's own assistant, so nothing changes outside a room.
+    // The avatar, name and model on a turn belong to the member that produced it ([speakerAssistantOf]).
     val assistantById = remember(settings.assistants) {
         settings.assistants.associateBy { it.id }
     }
     val assistantFor = remember(assistantById, conversation.assistantId) {
-        { message: UIMessage -> assistantById[message.speakerId ?: conversation.assistantId] }
+        { message: UIMessage -> speakerAssistantOf(message, assistantById, conversation.assistantId) }
     }
     val modelById = remember(settings.providers) {
         settings.providers
@@ -1085,11 +1083,11 @@ private fun ChatListNormal(
                         selectedKeys = selectedItems,
                         enabled = selecting,
                     ) {
-                        val replySpeaker = node.currentMessage.takeIf {
-                            roomRoster != null && onReplyTo != null && conversation.roomConfig.parallel &&
-                                it.role == me.rerere.ai.core.MessageRole.ASSISTANT &&
-                                it.id !in roomPresence.streamingMessageIds
-                        }?.let { roomRoster?.peer(it.speakerId) }
+                        val replySpeaker = if (onReplyTo == null) {
+                            null
+                        } else {
+                            swipeReplyPeer(node.currentMessage, roomRoster, roomPresence.streamingMessageIds)
+                        }
                         me.rerere.rikkahub.ui.components.room.SwipeToReply(
                             enabled = replySpeaker != null,
                             label = replySpeaker?.let { androidx.compose.ui.res.stringResource(R.string.room_reply_to, it.name) }.orEmpty(),
@@ -1493,7 +1491,7 @@ private fun ChatListNormal(
             }
 
             // The loader yields to the in-text caret once text streams (lastStreamsText, above).
-            // Rooms: "Picking who answers…", who is working with nothing on screen yet, who is up next.
+            // Rooms: "Picking who answers…", and who is working with nothing on screen yet.
             if (roomRoster != null && roomPresence.showsLiveTray()) {
                 item("RoomLiveTray") {
                     me.rerere.rikkahub.ui.components.room.RoomLiveTray(
@@ -2331,3 +2329,28 @@ private const val REPLY_FINISH_BEAT_MS = 260L
 
 /** After the finish beat the list follows a little longer, so the opened buttons come fully into view. */
 private const val REPLY_FOLLOW_TAIL_MS = 400L
+
+/**
+ * Whose face, name and model a message shows: in a room, the member that wrote it
+ * ([UIMessage.speakerId]). A message with no speaker (any 1:1 chat, and every message written
+ * before rooms existed) belongs to the chat's own assistant, so nothing changes outside a room.
+ */
+internal fun speakerAssistantOf(
+    message: UIMessage,
+    assistantById: Map<Uuid, me.rerere.rikkahub.data.model.Assistant>,
+    chatAssistantId: Uuid,
+): me.rerere.rikkahub.data.model.Assistant? = assistantById[message.speakerId ?: chatAssistantId]
+
+/**
+ * The member a swipe on [message] replies to: in a room ([roster] not null), the member who wrote
+ * an answer that is no longer being written ([streaming]). Null for his own messages and outside
+ * a room. Every room offers it, a room saved to take turns too.
+ */
+internal fun swipeReplyPeer(
+    message: UIMessage,
+    roster: me.rerere.rikkahub.ui.components.room.RoomRoster?,
+    streaming: Set<Uuid>,
+): me.rerere.rikkahub.ui.components.room.RoomPeer? {
+    if (roster == null || message.role != MessageRole.ASSISTANT || message.id in streaming) return null
+    return roster.peer(message.speakerId)
+}

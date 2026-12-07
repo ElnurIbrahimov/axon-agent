@@ -3,17 +3,18 @@ package me.rerere.rikkahub.service.chat
 import android.util.Log
 import kotlinx.coroutines.withTimeoutOrNull
 import me.rerere.ai.ui.UIMessage
-import me.rerere.rikkahub.data.datastore.findModelById
-import me.rerere.rikkahub.data.datastore.findProvider
+import me.rerere.rikkahub.data.datastore.getAssistantById
 import me.rerere.rikkahub.data.usage.generateBackgroundText
 import me.rerere.rikkahub.room.MemberTurnResult
+import me.rerere.rikkahub.room.RoomQuickLimits
 import me.rerere.rikkahub.room.RoomStanding
 import me.rerere.rikkahub.room.TurnOutcome
+import me.rerere.rikkahub.room.roomQuickModel
 import me.rerere.rikkahub.service.backgroundTextGenerationParams
 import kotlin.uuid.Uuid
 
 /**
- * After a round where two or more members spoke: one fast-model call writes where the room
+ * After a round where two or more members spoke: one short call (the fast model, else the host's) writes where the room
  * stands ([RoomStanding]) and keeps it on the room, for every member's next turn.
  */
 internal class ChatRoomStanding(private val engine: RoomHost) {
@@ -29,18 +30,20 @@ internal class ChatRoomStanding(private val engine: RoomHost) {
         val conversation = engine.getConversationFlow(conversationId).value
         val bridged = me.rerere.rikkahub.data.ai.tools.boundToOthersTelegramChat(conversationId)
         val settings = me.rerere.rikkahub.data.datastore.loadedSettings(engine.settingsStore.settingsFlow)
-        val model = settings.findModelById(settings.fastModelId) ?: return
-        val provider = model.findProvider(settings.providers)?.takeIf { it.enabled } ?: return
+        // The fast model, else the host's own: the dissent mark and "Hear X out" read this card.
+        val host = conversation.roomHostId ?: conversation.assistantId
+        val ownModel = conversation.roomConfig.modelOf(host) ?: settings.getAssistantById(host)?.chatModelId ?: settings.chatModelId
+        val quick = roomQuickModel(settings, ownModel, LIMITS) ?: return
         val previous = if (bridged) null else conversation.roomConfig.standing
         val prompt = RoomStanding.prompt(engine.roomOwnerName(), question, answers, previous)
         val ask: suspend () -> String? = {
-            withTimeoutOrNull(TIMEOUT_MS) {
-                engine.providerManager.getProviderByType(provider).generateBackgroundText(
+            withTimeoutOrNull(quick.timeoutMs) {
+                engine.providerManager.getProviderByType(quick.provider).generateBackgroundText(
                     source = "room_standing",
                     conversationId = conversationId.toString(),
-                    providerSetting = provider,
+                    providerSetting = quick.provider,
                     messages = listOf(UIMessage.user(prompt)),
-                    params = backgroundTextGenerationParams(model, settings.fastModelReasoningLevel).copy(maxTokens = TOKENS),
+                    params = backgroundTextGenerationParams(quick.model, quick.reasoning).copy(maxTokens = quick.maxTokens),
                 ).message.toText()
             }
         }
@@ -59,7 +62,12 @@ internal class ChatRoomStanding(private val engine: RoomHost) {
 
     private companion object {
         const val TAG = "ChatRoomStanding"
-        const val TIMEOUT_MS = 12_000L
-        const val TOKENS = 300
+        val LIMITS = RoomQuickLimits(
+            fastTimeoutMs = 12_000L,
+            ownTimeoutMs = 20_000L,
+            tokens = 300,
+            thinkingTimeoutMs = 30_000L,
+            thinkingTokens = 3_000,
+        )
     }
 }

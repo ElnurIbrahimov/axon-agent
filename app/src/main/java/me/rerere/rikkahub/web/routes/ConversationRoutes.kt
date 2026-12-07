@@ -392,8 +392,8 @@ fun Route.conversationRoutes(
 
             chatService.initializeConversation(uuid)
             // Refuse while a generation is in flight: mid-stream the
-            // generation owns the message list and a positional merge scrambles the
-            // conversation (the in-app path never deletes mid-generation either). 409 so
+            // generation writes back every message it holds, so a deleted reply would come
+            // back (the in-app path never deletes mid-generation either). 409 so
             // the client can retry after Stop.
             if (chatService.getGenerationJobStateFlow(uuid).first() != null) {
                 call.respond(

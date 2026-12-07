@@ -34,6 +34,7 @@ import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.db.AppDatabase
 import me.rerere.rikkahub.data.model.Conversation
+import me.rerere.rikkahub.data.model.MessageNode
 import me.rerere.rikkahub.data.repository.ConversationRepository
 import me.rerere.rikkahub.di.appModule
 import me.rerere.rikkahub.di.dataSourceModule
@@ -291,7 +292,7 @@ internal class ChatEngineRig(
         drive {
             service.initializeConversation(id)
             if (history.isNotEmpty()) {
-                service.saveConversation(id, service.getConversationFlow(id).value.updateCurrentMessages(history))
+                service.saveConversation(id, service.getConversationFlow(id).value.copy(messageNodes = history.map { MessageNode.of(it) }))
             }
         }
         return id

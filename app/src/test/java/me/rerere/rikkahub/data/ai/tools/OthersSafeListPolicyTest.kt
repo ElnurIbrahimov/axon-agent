@@ -25,6 +25,7 @@ class OthersSafeListPolicyTest {
         "render_chart" to "a chart on screen from numbers in the call; saving it is refused there",
         "get_time_info" to "the date, the time and the time zone",
         UPDATE_PLAN_TOOL_NAME to "the turn's own task list",
+        "room_pass" to "a room member staying quiet, or one emoji on a message in the room; it reads and changes nothing",
     )
 
     /** Web reads that leave the phone, reviewed one by one: nothing of his goes out with them. */
@@ -51,6 +52,15 @@ class OthersSafeListPolicyTest {
             assertFalse("$name is a side effect exempted from asking", name in INTERACTIVE_AUTO_APPROVE)
             assertFalse("$name reads his data with no arguments", requiresPresence(name, "{}"))
         }
+    }
+
+    @Test
+    fun aRoomMemberMayStayQuietInSomeoneElsesTurn() {
+        // A room bridged to someone else's chat: its members are offered room_pass and its call runs there.
+        val offered = othersSafeTools(listOf(me.rerere.rikkahub.room.roomPassTool()))
+        assertEquals(listOf("room_pass"), offered.map { it.name })
+        assertFalse(othersCallRefused("room_pass", "{}"))
+        assertFalse(othersCallRefused("room_pass", """{"react":"😂"}"""))
     }
 
     @Test

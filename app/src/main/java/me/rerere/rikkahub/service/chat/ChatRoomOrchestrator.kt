@@ -393,10 +393,6 @@ internal class ChatRoomOrchestrator(private val service: ChatService) {
     /** "Stop here": the left-over hand-offs are dropped. */
     fun dismissRoomHops(conversationId: Uuid) = roomParallel.dismissLeftOver(conversationId)
 
-    /** Per member: how many of its own (private) memories this message recalls; the pick prefers them. */
-    suspend fun privateHitsFor(conversationId: Uuid, members: List<Uuid>, message: String): Map<Uuid, Int> =
-        service.roomPrivateHits(conversationId, members, message)
-
     /**
      * His answer to "Part of the task, or just chat?" for a message held during a team task.
      * False while the room is still busy (the tap does nothing yet).
@@ -404,27 +400,6 @@ internal class ChatRoomOrchestrator(private val service: ChatService) {
     fun answerRoomChatOrTask(conversationId: Uuid, partOfTask: Boolean): Boolean {
         if (service.getOrCreateSession(conversationId).getJob() != null) return false
         launchRoomJob(conversationId) { roomTeam.answerChatOrTask(conversationId, partOfTask) }
-        return true
-    }
-
-    /** Tapped a raised hand: that member says the take it held back. False while the room is busy. */
-    fun letRaisedHandSpeak(conversationId: Uuid, member: Uuid): Boolean {
-        if (service.getOrCreateSession(conversationId).getJob() != null) return false
-        val gist = roomPresenceFlow(conversationId).value.members[member]?.gist
-        updateRoomPresence(conversationId) { presence ->
-            presence.with(member) { old ->
-                (old ?: me.rerere.rikkahub.room.MemberPresence(me.rerere.rikkahub.room.MemberState.QUEUED)).copy(gist = null)
-            }
-        }
-        launchRoomJob(conversationId) {
-            roomRound.runParallelExtra(
-                conversationId,
-                forced = me.rerere.rikkahub.room.RoomRoundEngine.MemberRun(
-                    wake = me.rerere.rikkahub.room.RoomWake(member, isLast = false, reason = me.rerere.rikkahub.room.WakeReason.RAISED_HAND),
-                    note = gist,
-                ),
-            )
-        }
         return true
     }
 

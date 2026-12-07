@@ -192,8 +192,6 @@ object RoomCatchUp {
     /** The standing's words are cut to about this many characters on the card. */
     const val WHAT_MAX = 80
 
-    private const val RAISED_HAND = "passed"
-
     /**
      * What happened since the mark, up to the visit's start, in order: member replies, his messages
      * from Telegram, the app's own messages that start rounds (the standup, a scheduled job). Never
@@ -263,7 +261,7 @@ object RoomCatchUp {
         return RoomCatchUpCard(
             rounds = maxOf(unseen.count(RoomAside::opensRound), 1),
             settled = settled(messages, roundStart(messages, messages.indexOfFirst { it.id == replies.last().id }), hostId, names, record, standing),
-            waiting = waiting(missed, record),
+            waiting = waiting(missed),
             faces = speakers.take(MAX_FACES),
             moreFaces = (speakers.size - MAX_FACES).coerceAtLeast(0),
             firstId = first.id,
@@ -311,14 +309,11 @@ object RoomCatchUp {
 
     /**
      * Members waiting on him, as the app marks them: each step to approve or question to answer
-     * (a pending call), and each raised hand of the last round when he missed it.
+     * (a pending call). A raised hand an older round stored is not counted: nothing can let it
+     * speak now.
      */
-    private fun waiting(missed: List<UIMessage>, record: RoomRoundRecord?): Int {
-        val pending = missed.sumOf { message -> message.parts.count { it is UIMessagePart.Tool && it.isPending } }
-        val hands = record?.takeIf { r -> missed.any { it.id.toString() == r.anchorId } }
-            ?.outcomes?.count { it.outcome == RAISED_HAND && !it.gist.isNullOrBlank() } ?: 0
-        return pending + hands
-    }
+    private fun waiting(missed: List<UIMessage>): Int =
+        missed.sumOf { message -> message.parts.count { it is UIMessagePart.Tool && it.isPending } }
 
     private fun clip(text: String): String {
         val flat = text.replace(Regex("\\s+"), " ").trim().trimEnd('.', '。')

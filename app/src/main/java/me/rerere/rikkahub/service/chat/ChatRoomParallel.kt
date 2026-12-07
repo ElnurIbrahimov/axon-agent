@@ -4,34 +4,27 @@ import android.os.SystemClock
 import android.util.Log
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.Deferred
-import kotlinx.coroutines.async
-import kotlinx.coroutines.cancelAndJoin
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
-import me.rerere.rikkahub.data.ai.isContextLimitError
-import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.withTimeoutOrNull
 import me.rerere.ai.core.MessageRole
-import me.rerere.ai.provider.Model
-import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.ui.Reaction
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessageAnnotation
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.ui.withReaction
+import me.rerere.rikkahub.data.ai.isContextLimitError
 import me.rerere.rikkahub.data.ai.turnDeadlineFrom
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.findModelById
+import me.rerere.rikkahub.data.datastore.findProvider
 import me.rerere.rikkahub.data.datastore.getAssistantById
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.removeRoomMessages
 import me.rerere.rikkahub.data.model.updateRoomMessage
-import me.rerere.rikkahub.room.AfterLead
+import me.rerere.rikkahub.data.usage.generateBackgroundText
 import me.rerere.rikkahub.room.CommitDecision
 import me.rerere.rikkahub.room.CommittedReply
 import me.rerere.rikkahub.room.HopDetection
@@ -39,115 +32,60 @@ import me.rerere.rikkahub.room.HopRequest
 import me.rerere.rikkahub.room.MemberPresence
 import me.rerere.rikkahub.room.MemberState
 import me.rerere.rikkahub.room.MemberTurnResult
+import me.rerere.rikkahub.room.RoomAddressing
+import me.rerere.rikkahub.room.RoomBurst
 import me.rerere.rikkahub.room.RoomCommit
 import me.rerere.rikkahub.room.RoomConfig
 import me.rerere.rikkahub.room.RoomCueExtras
-import me.rerere.rikkahub.room.RoomDissent
-import me.rerere.rikkahub.room.RoomFollowUp
 import me.rerere.rikkahub.room.RoomHop
 import me.rerere.rikkahub.room.RoomHopGuard
-import me.rerere.rikkahub.room.RoomLeadFirst
+import me.rerere.rikkahub.room.RoomInTurn
 import me.rerere.rikkahub.room.RoomMemberOutcome
 import me.rerere.rikkahub.room.RoomMemberTurn
 import me.rerere.rikkahub.room.RoomMindChange
 import me.rerere.rikkahub.room.RoomPass
 import me.rerere.rikkahub.room.RoomPresence
 import me.rerere.rikkahub.room.RoomProjection
-import me.rerere.rikkahub.room.RoomRevealQueue
-import me.rerere.rikkahub.room.RoomVisibility
+import me.rerere.rikkahub.room.RoomQuickModel
 import me.rerere.rikkahub.room.RoomRoundEngine
 import me.rerere.rikkahub.room.RoomRoundRecord
+import me.rerere.rikkahub.room.RoomRouter
 import me.rerere.rikkahub.room.RoomSimilarity
 import me.rerere.rikkahub.room.RoomSpend
+import me.rerere.rikkahub.room.RoomTurnPlan
+import me.rerere.rikkahub.room.RoomTurnQueue
+import me.rerere.rikkahub.room.RoomVisibility
 import me.rerere.rikkahub.room.RoomWake
-import me.rerere.rikkahub.room.RoomWavePlanner
 import me.rerere.rikkahub.room.RoundPhase
 import me.rerere.rikkahub.room.TurnOutcome
 import me.rerere.rikkahub.room.WakeReason
 import me.rerere.rikkahub.room.WaveInput
-import me.rerere.rikkahub.room.WavePlan
+import me.rerere.rikkahub.room.roomMemberId
+import me.rerere.rikkahub.room.roomQuickModel
 import me.rerere.rikkahub.room.roomReceipts
+import me.rerere.rikkahub.service.backgroundTextGenerationParams
 import java.time.LocalDate
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.uuid.Uuid
-import kotlinx.coroutines.withTimeoutOrNull
-import me.rerere.rikkahub.data.datastore.findProvider
-import me.rerere.rikkahub.data.usage.generateBackgroundText
-import me.rerere.rikkahub.service.backgroundTextGenerationParams
-import me.rerere.rikkahub.room.RoomSelector
-import me.rerere.rikkahub.room.RoomQuickLimits
-import me.rerere.rikkahub.room.RoomQuickModel
-import me.rerere.rikkahub.room.roomQuickModel
 
 private const val TAG = "ChatService"
 
-/** The room pick: context it reads, its time limit and its answer size. */
-private const val PICK_CONTEXT_MESSAGES = 6
-private const val PICK_TIMEOUT_MS = 6_000L
-private const val PICK_TOKENS = 120
+/** The router's context: how many lines before his message it reads. */
+private const val ROUTE_CONTEXT_MESSAGES = 6
 
-/**
- * The call after the lead's answer: its time limit (longer on the lead's own model, which may be a
- * slower one) and its answer size (an entry per member, a line each at most). A lead model that
- * always thinks gets room for its thinking: its thinking counts against the same output limit, and
- * at 320 tokens the answer would come back empty every round.
- */
-private val READ_LIMITS = RoomQuickLimits(
-    fastTimeoutMs = 8_000L,
-    ownTimeoutMs = 15_000L,
-    tokens = 320,
-    thinkingTimeoutMs = 25_000L,
-    thinkingTokens = 3_000,
-)
-
-/**
- * The model the call after the lead's answer runs on ([roomQuickModel]): the fast model, else the
- * lead's own ([leadModelId]) with no reasoning, so a room without a fast model still reacts instead
- * of every member answering in full. Null when neither can run.
- */
-internal fun roomReadModel(settings: Settings, leadModelId: Uuid?): RoomQuickModel? =
-    roomQuickModel(settings, leadModelId, READ_LIMITS)
-
-/** The meaning-level repeat check: replies it reads at most, and how long a reveal may wait for it. */
+/** The meaning-level repeat check: replies it reads at most, and how long a reply may wait for it. */
 private const val SEMANTIC_MAX_CHARS = 1_200
 private const val SEMANTIC_TIMEOUT_MS = 2_500L
 
 /**
- * Lead first, while a round runs: who reads the lead's answer next. With [reads], one fast call
- * reads the answer first and decides the chime-ins ([RoomSelector.afterLead]): until then none of
- * them is "up next", so nobody looks busy for nothing.
- */
-internal class LeadFirstPlan(
-    @Volatile var lead: Uuid,
-    /** Planned after the lead and not started yet ([WavePlan.Wake.chimes]). */
-    @Volatile var waiting: List<RoomWake>,
-    /** The call after the lead decides the chime-ins (else each of them reads the answer and answers). */
-    val reads: Boolean = false,
-) {
-    /** How many of their own memories fit his message, per chime-in: looked up while the lead writes. */
-    @Volatile var privateHits: Deferred<Map<Uuid, Int>>? = null
-
-    /** The chime-ins whose line pushed back on the lead (from the call after the lead). */
-    @Volatile var pushBacks: Set<Uuid> = emptySet()
-
-    /** The lead's one comeback for this message has run (or been set off). */
-    @Volatile var comebackUsed: Boolean = false
-
-    /** Planned to speak after the lead and not started yet; with [reads], chime-ins only once they have a line. */
-    fun upcoming(): List<Uuid> =
-        waiting.filter { !reads || it.reason != WakeReason.CHIME }.map { it.member }.filter { it != lead }
-}
-
-/**
- * Rooms where everyone answers at once: plans the wave, runs it through [RoomRoundEngine] against
- * the real member turns, then settles each finished turn (post it, fold a near-copy under the
- * reply it repeats, turn a PASS into a raised hand or nothing, turn REACT into an emoji) and
- * does the once-per-round work (title, memory, today's spend, the notification).
- *
- * Lead first (the default), the wave is one lead; one fast call then reads its answer and gives
- * each other member an emoji, a line to add or to push back with, or nothing, and only a line
- * costs a model call. A push back that shows gets the lead's one comeback, by name.
- * Either way the members work at once but appear one at a time ([RoomRevealQueue]).
+ * Every room's rounds. Whom his message is for comes from the hard rules (a whisper, a swipe
+ * reply, @names, @everyone, "Hear X out", today's budget), else from one router call
+ * ([RoomRouter]); then the members answer in turn through [RoomRoundEngine], one at a time: the
+ * ones he addressed first, then the others, each having read what was said before it and free to
+ * stay quiet with room_pass ([RoomInTurn], [RoomTurnQueue]). Each finished turn is settled (post
+ * it, fold a near-copy under the reply it repeats, a room_pass or PASS into nothing or an emoji)
+ * and the once-per-round work runs (title, memory, today's spend, the notification).
  */
 internal class ChatRoomParallel(private val engine: RoomHost, private val rooms: ChatRoomOrchestrator) {
 
@@ -164,10 +102,7 @@ internal class ChatRoomParallel(private val engine: RoomHost, private val rooms:
     private val continueGuards = me.rerere.rikkahub.room.ContinueGuards()
     private val allowOnce: MutableSet<Uuid> = ConcurrentHashMap.newKeySet()
 
-    /**
-     * Completed when the owner cuts in on the running round: the call after the lead stops waiting
-     * on its answer at once (the engine only sees the cut-in once that call is over).
-     */
+    /** Completed when the owner cuts in on the running round: nobody else starts on the old message. */
     private val cutIns = ConcurrentHashMap<Uuid, CompletableDeferred<Unit>>()
 
     /** The memory embedding model, for the meaning-level repeat check; null when there is none. */
@@ -181,8 +116,8 @@ internal class ChatRoomParallel(private val engine: RoomHost, private val rooms:
     }
 
     /**
-     * The owner sent a new message while a round runs: hand-offs, waiting members and members
-     * with nothing on screen yet are dropped.
+     * The owner sent a new message while a round runs: hand-offs, the members still waiting their
+     * turn and members with nothing on screen yet are dropped.
      * [roundActive]: a round job is running but its engine has not started yet (it is still
      * preparing): the interrupt waits for it instead of being lost.
      */
@@ -222,7 +157,7 @@ internal class ChatRoomParallel(private val engine: RoomHost, private val rooms:
 
     /**
      * Runs a round for the conversation's newest message. [pendingHops] continues hand-offs left
-     * over from the last round; [forced] runs one member alone (a raised hand let in).
+     * over from the last round; [forced] runs one member alone (a sum-up).
      */
     suspend fun run(
         conversationId: Uuid,
@@ -235,8 +170,8 @@ internal class ChatRoomParallel(private val engine: RoomHost, private val rooms:
         forced: RoomEngineRun? = null,
     ): Boolean {
         // A room bridged to someone else's chat: the round reads the room through RoomHistory,
-        // once, here (who answers, follow-ups, reply and Hear-out quotes, the selector's recent
-        // lines): no standup rounds.
+        // once, here (who answers, reply and Hear-out quotes, the router's recent lines): no
+        // standup rounds.
         val conversation = if (me.rerere.rikkahub.data.ai.tools.boundToOthersTelegramChat(conversationId)) {
             me.rerere.rikkahub.room.RoomHistory.forOthersTurn(loaded)
         } else {
@@ -244,16 +179,16 @@ internal class ChatRoomParallel(private val engine: RoomHost, private val rooms:
         }
         val config = conversation.roomConfig
         val owner = rooms.ownerName(settings)
-        val social = config.kindOf() == me.rerere.rikkahub.room.RoomKind.SOCIAL
         // A new round of this job: his messages may cut in on it again.
         settling.remove(conversationId)
+        // The round's working time counts from here, the router's read included.
+        val landedAt = now()
         // An aside's line is never what a round answers (it would read as a worker's result).
         val lastUser = me.rerere.rikkahub.room.RoomAside.lastUser(conversation.currentMessages)
         // The standup answers its own (hidden) message, not the owner's last one from yesterday.
         val anchor = lastUser?.takeIf { it.appOrigin == me.rerere.rikkahub.room.RoomDaily.STANDUP_ORIGIN }
             ?: conversation.currentMessages.lastOrNull { RoomProjection.isOwnerTurn(it) }
         val day = LocalDate.now().toString()
-        val spent = config.spentToday(day)
         val overBudget = config.overBudget(day)
         // "Everyone, just this once" belongs to this round alone: it is taken here whether it is
         // needed or not (it used to stay until a round was over budget, so it could lift a later
@@ -261,15 +196,14 @@ internal class ChatRoomParallel(private val engine: RoomHost, private val rooms:
         val waived = allowOnce.remove(conversationId)
         if (waived) rooms.updateRoomPresence(conversationId) { it.copy(allowedOnce = false) }
         val capReached = overBudget && !waived
-        // A raised hand let in, or "let them continue": the other raised hands stay on offer.
-        val extra = forced != null || pendingHops.isNotEmpty()
 
-        var plan: WavePlan.Wake? = null
-        val runs: List<RoomEngineRun> = when {
+        var multiAddressed = false
+        // Every member who answers this message, in turn: the first runs at once, the rest one at
+        // a time after it.
+        val planned: List<RoomEngineRun> = when {
             forced != null -> listOf(forced)
             pendingHops.isNotEmpty() -> emptyList()
-            // A worker's result or another app-written message: the host looks at it.
-            // The morning standup: every member who speaks unasked posts a short update.
+            // The morning standup: every member who speaks unasked posts a short update, in turn.
             lastUser != null && lastUser.appOrigin == me.rerere.rikkahub.room.RoomDaily.STANDUP_ORIGIN ->
                 roster.filter { config.voiceOf(it) != me.rerere.rikkahub.room.RoomVoice.NAMED_ONLY }
                     .ifEmpty { listOf(host) }
@@ -286,57 +220,30 @@ internal class ChatRoomParallel(private val engine: RoomHost, private val rooms:
                     ),
                 )
             else -> {
-                val replyTo = anchor?.annotations?.filterIsInstance<UIMessageAnnotation.RoomTurn>()
-                    ?.firstOrNull { it.reason == RoomProjection.REPLY_REASON }
-                    ?.addressedBy?.let(::parseId)
-                val whisperTo = anchor?.let { RoomProjection.whisperFor(it, host) }
-                val lastAgent = RoomFollowUp.lastAgent(conversation.currentMessages, host)
-                // B14: his quick burst ("hey" … "Leoni?") is one message: his new message dropped
-                // the members that had shown nothing for the earlier one, and this round answers both.
-                val at = anchor?.let { mine -> conversation.currentMessages.indexOfFirst { it.id == mine.id } } ?: -1
-                val burst = if (at >= 0) me.rerere.rikkahub.room.RoomBurst.of(conversation.currentMessages, at) else listOfNotNull(anchor)
-                val burstStart = burst.firstOrNull()?.let { first -> conversation.currentMessages.indexOfFirst { it.id == first.id } } ?: -1
+                // His quick burst ("hey" … "Leoni?") is one message: his new message dropped the
+                // members that had shown nothing for the earlier one, and this round answers both.
+                val burst = roomBurst(conversation.currentMessages, anchor)
                 if (burst.size > 1) Log.i(TAG, "room: ${burst.size} quick messages answered as one")
-                // A message to nobody in particular goes on with the member he was just talking to.
-                val followUp = if (burstStart <= 0) {
-                    null
-                } else {
-                    RoomFollowUp.target(conversation.currentMessages.subList(0, burstStart), roster, host, names, owner)
-                }
-                val planned = RoomWavePlanner.plan(
-                    WaveInput(
-                        text = me.rerere.rikkahub.room.RoomBurst.text(burst),
-                        hasAttachments = burst.any { message -> message.parts.any { it !is UIMessagePart.Text } },
-                        members = roster,
-                        hostId = host,
-                        names = names,
-                        ownerName = owner,
-                        voiceOf = config::voiceOf,
-                        replyTo = replyTo,
-                        whisperTo = whisperTo,
-                        hearOut = anchor?.let(RoomProjection::hearOutFor),
-                        capReached = capReached,
-                        lastAgent = lastAgent,
-                        followUp = followUp,
-                        leadFirst = config.leadFirst,
-                        social = social,
-                    )
-                )
-                when (planned) {
-                    is WavePlan.Ack -> {
-                        addHearts(conversationId, planned.heartFor, anchorId = anchor?.id)
+                val input = roomWaveInput(conversation, anchor, roster, host, names, owner, capReached, burst)
+                // A message no hard rule decides: the room's router reads whom it is for.
+                val routed = route(conversationId, conversation, input, burst.firstOrNull() ?: anchor, anchor?.id, host, names, settings)
+                when (val plan = RoomInTurn.plan(input.copy(addressing = routed))) {
+                    is RoomTurnPlan.Ack -> {
+                        if (routed != null) endPresence(conversationId)
+                        addHearts(conversationId, plan.heartFor, anchorId = anchor?.id)
                         return true
                     }
-                    is WavePlan.Wake -> {
-                        plan = planned
-                        planned.wakes.map { wake ->
+                    is RoomTurnPlan.Turns -> {
+                        multiAddressed = plan.wakes.count { it.reason == WakeReason.MENTIONED } > 1
+                        plan.wakes.mapIndexed { index, wake ->
                             RoomEngineRun(
                                 wake = wake,
+                                kind = RoomInTurn.kindOf(wake, first = index == 0),
                                 note = when {
                                     // A reply quotes what he replied to; "Hear X out" quotes X's dissent.
                                     wake.reason == WakeReason.REPLY || wake.reason == WakeReason.HEAR_OUT ->
                                         replyNote(conversation, anchor, wake.member)
-                                    // M7e - a "Decide:" message makes this @everyone wake a blind vote.
+                                    // A "Decide:" message makes this @everyone turn a blind vote.
                                     wake.reason == WakeReason.EVERYONE &&
                                         me.rerere.rikkahub.room.RoomDecide.isQuestion(anchor?.toText().orEmpty()) -> me.rerere.rikkahub.room.RoomDecide.NOTE
                                     else -> null
@@ -347,138 +254,108 @@ internal class ChatRoomParallel(private val engine: RoomHost, private val rooms:
                 }
             }
         }
-        if (runs.isEmpty() && pendingHops.isEmpty()) return false
+        if (planned.isEmpty() && pendingHops.isEmpty()) return false
 
-        val chimes = plan?.chimes.orEmpty()
-        // N4: a chat room of up to five, or a hello or goodbye in any chat room: no quick call
-        // decides for anyone. After the first reply each other member takes its own turn, as itself.
-        val greets = plan?.let { p -> (p.wakes + p.chimes).any { it.greeting } } == true
-        val openTurns = social && (roster.size <= RoomConfig.SOCIAL_OPEN_MAX || greets)
-        // Everyone at once, an unaddressed message that would wake three or more members: a quick
-        // check picks the ones with something to add, and the rest sit out (the owner can still
-        // let them in).
-        val candidates = plan?.takeIf { config.smartPick && !capReached && !openTurns }?.let(RoomWavePlanner::pickCandidates).orEmpty()
-        // Lead first (B2): the lead starts at once; one quick call then reads its answer and gives
-        // each chime-in an emoji, a line to add or nothing, and only a line costs a model call.
-        // "Pick who answers" off, or a chat room's own turns: every chime-in reads the answer and
-        // answers or passes itself.
-        val reads = config.smartPick && !capReached && !openTurns && chimes.any { it.reason == WakeReason.CHIME }
-        val multiAddressed = (runs.map { it.wake } + chimes).count { it.reason == WakeReason.MENTIONED } > 1
-        // Nobody starts before the pick.
-        val picksFirst = candidates.isNotEmpty()
-        // No dead air: the room shows the round the moment the message lands, before the pick
-        // and before the preparation (checks, a compaction) that comes before anyone speaks.
-        // Its working time is counted from here too.
-        val startedAt = now()
+        // No dead air: the room shows the round the moment the message lands, before the
+        // preparation (checks, a compaction) that comes before anyone speaks. Its working time is
+        // counted from when the message landed (before the router read it).
         beginPresence(
             conversationId = conversationId,
             anchorId = anchor?.id,
-            working = if (picksFirst) emptyList() else runs.map { it.wake.member },
-            keepHands = extra,
+            working = planned.take(1).map { it.wake.member },
             capReached = capReached,
-            phase = if (picksFirst) RoundPhase.PICKING else RoundPhase.WAVE,
-            // A chat room has no "up next": whoever is writing shows as typing.
-            upNext = if (picksFirst || social) emptyList() else chimes.filter { !reads || it.reason != WakeReason.CHIME }.map { it.member },
+            phase = RoundPhase.WAVE,
         )
-
         try {
-            startRound(
-                conversationId, conversation, host, roster, names, settings, runs, chimes, candidates, reads,
-                pendingHops, anchor, capReached, day, spent, extra, multiAddressed, waived, startedAt,
+            runRound(
+                conversationId, conversation, host, roster, names, settings, planned.take(1), pendingHops, anchor, capReached, day,
+                team = false, waiting = planned.drop(1), multiAddressed = multiAddressed, waived = waived, startedAtMs = landedAt,
             )
         } catch (stopped: Throwable) {
-            // Stopped (or broken) before the round's own clean-up could run, during the pick or
-            // the preparation: the presence shown early must not stay "picking" or "thinking".
-            rooms.updateRoomPresence(conversationId) { p ->
-                if (!p.active) {
-                    p
-                } else {
-                    p.copy(
-                        phase = RoundPhase.ENDED,
-                        upNext = emptyList(),
-                        members = p.members.mapValues { (_, m) ->
-                            if (m.live || m.state == MemberState.QUEUED) m.copy(state = MemberState.STOPPED, toolName = null) else m
-                        },
-                    )
-                }
-            }
+            // Stopped (or broken) before the round's own clean-up could run, during the
+            // preparation: the presence shown early must not stay "thinking".
+            endPresence(conversationId)
             throw stopped
         }
         return true
     }
 
-    /** The pick (everyone at once), or the lead with its chime-ins' memory lookup alongside, then the round. */
-    private suspend fun startRound(
-        conversationId: Uuid,
-        conversation: Conversation,
-        host: Uuid,
-        roster: List<Uuid>,
-        names: Map<Uuid, String>,
-        settings: Settings,
-        runs: List<RoomEngineRun>,
-        chimes: List<RoomWake>,
-        candidates: List<Uuid>,
-        reads: Boolean,
-        pendingHops: List<HopRequest>,
-        anchor: UIMessage?,
-        capReached: Boolean,
-        day: String,
-        spent: RoomSpend,
-        extra: Boolean,
-        multiAddressed: Boolean,
-        waived: Boolean,
-        startedAtMs: Long,
-    ) {
-        if (chimes.isEmpty()) {
-            var skipped: List<Uuid> = emptyList()
-            val chosen = if (candidates.isNotEmpty()) {
-                val picked = pickAnswerers(conversationId, conversation, anchor, candidates, host, names, settings)
-                if (picked == null) {
-                    runs
-                } else {
-                    val keep = runs.filter { it.wake.member in picked }
-                        .ifEmpty { runs.filter { it.wake.member == host } }
-                        .ifEmpty { runs.take(1) }
-                    skipped = runs.map { it.wake.member } - keep.map { it.wake.member }.toSet()
-                    keep
-                }
+    /** The presence shown before the round's own clean-up could run ends: nobody stays "picking" or "thinking". */
+    private fun endPresence(conversationId: Uuid) {
+        rooms.updateRoomPresence(conversationId) { p ->
+            if (!p.active) {
+                p
             } else {
-                runs
-            }
-            runRound(
-                conversationId, conversation, host, roster, names, settings, chosen, pendingHops, anchor, capReached, day, spent,
-                team = false, skipped = skipped, keepHands = extra, multiAddressed = multiAddressed, waived = waived,
-                startedAtMs = startedAtMs,
-            )
-            return
-        }
-        coroutineScope {
-            // Lead first: the lead (named, replied to, or the host) starts at once. While it
-            // writes, the chime-ins' own memories of the message are looked up for the call that
-            // reads its answer.
-            val leadFirst = LeadFirstPlan(runs.single().wake.member, chimes, reads = reads)
-            if (reads) {
-                val chimeIns = chimes.filter { it.reason == WakeReason.CHIME }.map { it.member }
-                leadFirst.privateHits = async { privateHits(conversationId, chimeIns, anchor) }
-            }
-            try {
-                runRound(
-                    conversationId, conversation, host, roster, names, settings, runs, pendingHops, anchor, capReached, day, spent,
-                    team = false, leadFirst = leadFirst, keepHands = extra, multiAddressed = multiAddressed, waived = waived,
-                    startedAtMs = startedAtMs,
+                p.copy(
+                    phase = RoundPhase.ENDED,
+                    members = p.members.mapValues { (_, m) ->
+                        if (m.live || m.state == MemberState.QUEUED) m.copy(state = MemberState.STOPPED, toolName = null) else m
+                    },
                 )
-            } finally {
-                leadFirst.privateHits?.cancel()
             }
         }
     }
 
-    /** The room's fast model and its provider, when one is set and on (the pick needs it). */
-    private fun fastModel(settings: Settings): Pair<Model, ProviderSetting>? {
-        val model = settings.findModelById(settings.fastModelId) ?: return null
-        val provider = model.findProvider(settings.providers)?.takeIf { it.enabled } ?: return null
-        return model to provider
+    /**
+     * Whom his message is for when no hard rule says it ([RoomRouter]): one quick call on the
+     * room's quick model (the fast model, else the host's own), booked to the room's budget. Null
+     * when a hard rule decides and nothing is called. While it reads, the room shows it is picking
+     * who answers; no model to ask, a failure or a timeout lets everyone answer. [before]: the
+     * first message of his burst, the lines before it are what the call reads with it.
+     */
+    private suspend fun route(
+        conversationId: Uuid,
+        conversation: Conversation,
+        input: WaveInput,
+        before: UIMessage?,
+        anchorId: Uuid?,
+        host: Uuid,
+        names: Map<Uuid, String>,
+        settings: Settings,
+    ): RoomAddressing? {
+        if (!RoomRouter.decides(input)) return null
+        val hostModel = conversation.roomConfig.modelOf(host)
+            ?: settings.getAssistantById(host)?.chatModelId
+            ?: settings.chatModelId
+        val quick = roomQuickModel(settings, hostModel, RoomRouter.LIMITS)
+        if (quick == null) {
+            Log.i(TAG, "room router: no model to ask; everyone may answer")
+            return RoomRouter.EVERYONE_MAY_ANSWER
+        }
+        // No dead air: the room shows it is picking who answers while the call reads his message.
+        beginPresence(
+            conversationId = conversationId,
+            anchorId = anchorId,
+            working = emptyList(),
+            capReached = false,
+            phase = RoundPhase.PICKING,
+        )
+        val routing = try {
+            RoomRouter.route(
+                input = input,
+                recent = before?.let { recentBefore(conversation, it, host, names, input.ownerName) }.orEmpty(),
+                roles = settings.assistants.associate { it.id to it.roomRole },
+                timeoutMs = quick.timeoutMs,
+            ) { prompt -> askRouter(conversationId, quick, prompt) }
+        } catch (stopped: Throwable) {
+            endPresence(conversationId)
+            throw stopped
+        }
+        if (routing == null) return null
+        routing.failure?.let { Log.w(TAG, "room router failed; everyone may answer", it) }
+        if (routing.fellBack && routing.failure == null) Log.i(TAG, "room router gave nothing readable in time; everyone may answer")
+        return routing.addressing
     }
+
+    /** The router's one call on [model], tagged with the room so its budget counts it. */
+    private suspend fun askRouter(conversationId: Uuid, model: RoomQuickModel, prompt: String): String =
+        engine.providerManager.getProviderByType(model.provider).generateBackgroundText(
+            source = "room_route",
+            conversationId = conversationId.toString(),
+            providerSetting = model.provider,
+            messages = listOf(UIMessage.user(prompt)),
+            params = backgroundTextGenerationParams(model.model, model.reasoning).copy(maxTokens = model.maxTokens),
+        ).message.toText()
 
     /** The last few messages before [anchor] (no whispers), oldest first: who said it and what. */
     private fun recentBefore(
@@ -490,137 +367,11 @@ internal class ChatRoomParallel(private val engine: RoomHost, private val rooms:
     ): List<Pair<String, String>> =
         conversation.currentMessages.takeWhile { it.id != anchor.id }
             .filter { RoomProjection.whisperFor(it, host) == null && it.toText().isNotBlank() }
-            .takeLast(PICK_CONTEXT_MESSAGES)
+            .takeLast(ROUTE_CONTEXT_MESSAGES)
             .map { msg ->
                 val who = if (msg.role == MessageRole.USER) owner else names[msg.speakerId ?: host].orEmpty()
                 who to msg.toText()
             }
-
-    /** Who remembers something about [anchor] that the others don't (nobody, on a failure). */
-    private suspend fun privateHits(conversationId: Uuid, members: List<Uuid>, anchor: UIMessage?): Map<Uuid, Int> {
-        val message = anchor?.toText()?.takeIf { it.isNotBlank() } ?: return emptyMap()
-        return try {
-            rooms.privateHitsFor(conversationId, members, message)
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (failure: Exception) {
-            Log.w(TAG, "room private recall failed; choosing without it", failure)
-            emptyMap()
-        }
-    }
-
-    /**
-     * The members a quick fast-model check picks to answer [anchor], or null to let everyone
-     * answer (no fast model, a timeout, an unreadable answer).
-     */
-    private suspend fun pickAnswerers(
-        conversationId: Uuid,
-        conversation: Conversation,
-        anchor: UIMessage?,
-        candidates: List<Uuid>,
-        host: Uuid,
-        names: Map<Uuid, String>,
-        settings: Settings,
-    ): Set<Uuid>? {
-        val message = anchor?.toText()?.takeIf { it.isNotBlank() } ?: return null
-        val (model, provider) = fastModel(settings) ?: return null
-        val owner = rooms.ownerName(settings)
-        val roles = settings.assistants.associate { it.id to it.roomRole }
-        // Who remembers something about this that the others don't: the pick prefers them.
-        val privateHits = privateHits(conversationId, candidates, anchor)
-        val prompt = RoomSelector.prompt(
-            ownerName = owner,
-            message = message,
-            recent = recentBefore(conversation, anchor, host, names, owner),
-            candidates = candidates.map { id ->
-                RoomSelector.Candidate(
-                    names[id].orEmpty(),
-                    roles[id].orEmpty(),
-                    conversation.roomConfig.voiceOf(id),
-                    privateHits = privateHits[id] ?: 0,
-                )
-            },
-        )
-        val raw = try {
-            withTimeoutOrNull(PICK_TIMEOUT_MS) {
-                engine.providerManager.getProviderByType(provider).generateBackgroundText(
-                    source = "room_pick",
-                    conversationId = conversationId.toString(),
-                    providerSetting = provider,
-                    messages = listOf(UIMessage.user(prompt)),
-                    params = backgroundTextGenerationParams(model, settings.fastModelReasoningLevel).copy(maxTokens = PICK_TOKENS),
-                ).message.toText()
-            }
-        } catch (cancelled: CancellationException) {
-            // The round ended first (the lead was stopped): nothing to pick for.
-            throw cancelled
-        } catch (failure: Exception) {
-            Log.w(TAG, "room pick failed; everyone answers", failure)
-            null
-        } ?: return null
-        val byName = candidates.associateBy { names[it].orEmpty() }.filterKeys { it.isNotBlank() }
-        return RoomSelector.preferPrivate(RoomSelector.parse(raw, byName), privateHits)
-    }
-
-    /**
-     * B2: the one quick call after [lead]'s answer, on the fast model, else the lead's own
-     * ([roomReadModel]). It reads the answer and says, for each of [chimeIns], an emoji, one line
-     * to add, or nothing ([RoomSelector.afterLead]). Null when it decided nothing (no model, a
-     * blank answer to read, a timeout, a failure, an unreadable answer): B3, that is never "everyone
-     * stayed quiet", and each chime-in decides in its own turn instead.
-     */
-    private suspend fun readAfterLead(
-        conversationId: Uuid,
-        conversation: Conversation,
-        anchor: UIMessage?,
-        lead: MemberTurnResult,
-        chimeIns: List<Uuid>,
-        host: Uuid,
-        names: Map<Uuid, String>,
-        settings: Settings,
-        privateHits: Map<Uuid, Int>,
-    ): AfterLead? {
-        val nothing: AfterLead? = null
-        val answer = lead.text.takeIf { it.isNotBlank() } ?: return nothing
-        // The model the lead really answered with (a failover may have changed it), else its own.
-        val leadModelId = lead.messageId
-            ?.let { id -> engine.getConversationFlow(conversationId).value.currentMessages.firstOrNull { it.id == id }?.modelId }
-            ?: conversation.roomConfig.modelOf(lead.member)
-            ?: settings.getAssistantById(lead.member)?.chatModelId
-            ?: settings.chatModelId
-        val reader = roomReadModel(settings, leadModelId) ?: return nothing
-        val owner = rooms.ownerName(settings)
-        val roles = settings.assistants.associate { it.id to it.roomRole }
-        val prompt = RoomSelector.readPrompt(
-            ownerName = owner,
-            message = anchor?.toText().orEmpty(),
-            leadName = names[lead.member].orEmpty(),
-            leadAnswer = answer,
-            recent = anchor?.let { recentBefore(conversation, it, host, names, owner) }.orEmpty(),
-            candidates = chimeIns.map { id ->
-                RoomSelector.Candidate(names[id].orEmpty(), roles[id].orEmpty(), conversation.roomConfig.voiceOf(id), privateHits[id] ?: 0)
-            },
-        )
-        val raw = try {
-            withTimeoutOrNull(reader.timeoutMs) {
-                engine.providerManager.getProviderByType(reader.provider).generateBackgroundText(
-                    source = "room_read",
-                    conversationId = conversationId.toString(),
-                    providerSetting = reader.provider,
-                    messages = listOf(UIMessage.user(prompt)),
-                    params = backgroundTextGenerationParams(reader.model, reader.reasoning).copy(maxTokens = reader.maxTokens),
-                ).message.toText()
-            }
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (failure: Exception) {
-            Log.w(TAG, "room read after the lead failed; each member decides in its own turn", failure)
-            null
-        } ?: return nothing.also { Log.w(TAG, "room read after the lead gave nothing in time; each member decides in its own turn") }
-        val takes = RoomSelector.parseTakesOrNull(raw, chimeIns.associateWith { names[it].orEmpty() }.filterValues { it.isNotBlank() }, owner)
-            ?: return nothing.also { Log.w(TAG, "room read after the lead was unreadable; each member decides in its own turn") }
-        return RoomSelector.afterLead(chimeIns, takes, privateHits)
-    }
 
     /**
      * One team-task step: these members run at once, with no hand-offs, and the round's
@@ -640,35 +391,27 @@ internal class ChatRoomParallel(private val engine: RoomHost, private val rooms:
         val anchor = conversation.currentMessages.lastOrNull { RoomProjection.isOwnerTurn(it) }
         return runRound(
             conversationId, conversation, host, roster, names, settings, runs, emptyList(), anchor,
-            capReached = false, day = day, spent = conversation.roomConfig.spentToday(day), team = true,
+            capReached = false, day = day, team = true,
         )
     }
 
     /**
-     * The round's presence, from scratch: who works, who sits this one out, what is up next.
-     * A member waiting on an approval keeps showing it; [keepHands] keeps the other raised hands
-     * (and the members the pick left out) on offer when one of them was let in.
+     * The round's presence, from scratch: who works. A member waiting on an approval keeps
+     * showing it.
      */
     private fun beginPresence(
         conversationId: Uuid,
         anchorId: Uuid?,
         working: List<Uuid>,
-        skipped: List<Uuid> = emptyList(),
-        keepHands: Boolean,
         capReached: Boolean,
         phase: RoundPhase,
-        upNext: List<Uuid> = emptyList(),
     ) {
         rooms.updateRoomPresence(conversationId) { previous ->
             val sameRound = previous.anchorId == anchorId && previous.active
-            val kept = previous.members.filterValues { p ->
-                p.state == MemberState.NEEDS_YOU ||
-                    (keepHands && p.state == MemberState.PASSED && (p.gist != null || p.skipped))
-            }
+            val kept = previous.members.filterValues { p -> p.state == MemberState.NEEDS_YOU }
             RoomPresence(
                 anchorId = anchorId,
                 members = kept - working.toSet() +
-                    skipped.associateWith { MemberPresence(MemberState.PASSED, sinceMs = now(), skipped = true) } +
                     working.associateWith { id ->
                         val since = previous.members[id]?.takeIf { sameRound && it.state == MemberState.THINKING }?.sinceMs
                         MemberPresence(MemberState.THINKING, sinceMs = since ?: now())
@@ -676,7 +419,6 @@ internal class ChatRoomParallel(private val engine: RoomHost, private val rooms:
                 phase = phase,
                 startedAtMs = if (sameRound) previous.startedAtMs else now(),
                 budgetStop = capReached,
-                upNext = upNext,
             )
         }
     }
@@ -693,14 +435,9 @@ internal class ChatRoomParallel(private val engine: RoomHost, private val rooms:
         anchor: UIMessage?,
         capReached: Boolean,
         day: String,
-        spent: RoomSpend,
         team: Boolean,
-        /** Members the round's pick left out: shown as sitting this one out. */
-        skipped: List<Uuid> = emptyList(),
-        /** Lead first: who reads the lead's answer next. */
-        leadFirst: LeadFirstPlan? = null,
-        /** The other raised hands stay on offer (a hand let in, "let them continue"). */
-        keepHands: Boolean = false,
+        /** The members who answer in turn after [runs], in order ([RoomTurnQueue]). */
+        waiting: List<RoomEngineRun> = emptyList(),
         /** Several members were named: their answers are compared like a wave's. */
         multiAddressed: Boolean = runs.count { it.wake.reason == WakeReason.MENTIONED } > 1,
         /** "Everyone, just this once": today's cap does not stop this round's later turns either. */
@@ -710,119 +447,33 @@ internal class ChatRoomParallel(private val engine: RoomHost, private val rooms:
     ): me.rerere.rikkahub.room.RoundOutcome? {
         val config = conversation.roomConfig
         val owner = rooms.ownerName(settings)
-        // A chat room has no raised hands, standing card, split check or minutes. N4: and no queue
-        // on screen: every reply streams as it comes, staggered, while its member shows as typing.
+        // A chat room has no standing card, split check or minutes, never folds a reply, and its
+        // member-to-member turns are free (he is never asked to let them go on).
         val social = config.kindOf() == me.rerere.rikkahub.room.RoomKind.SOCIAL
-        val stagger = me.rerere.rikkahub.room.RoomStagger()
         beginPresence(
             conversationId = conversationId,
             anchorId = anchor?.id,
             working = runs.map { it.wake.member },
-            skipped = skipped,
-            keepHands = keepHands,
             capReached = capReached,
             phase = RoundPhase.WAVE,
-            upNext = if (social) emptyList() else leadFirst?.upcoming().orEmpty(),
         )
 
-        // His cut-in, for the call after the lead (the engine sees it only between phases).
+        // His cut-in: nobody else starts on the old message.
         val cutIn = CompletableDeferred<Unit>()
         rooms.roomPrepareWave(conversationId, host)
-        val deadline = turnDeadlineFrom(SystemClock.elapsedRealtime())
         val committed = mutableListOf<CommittedReply>()
         val committedLock = Any()
         val roundUsage = mutableListOf<UIMessage>()
         val firstVisible = ConcurrentHashMap<Uuid, Long>()
-        /** Each member's current turn (what it has on screen). */
+        /** Each member's current turn (what it has on screen and what it read). */
         val turns = ConcurrentHashMap<Uuid, RoomMemberTurn>()
-        /** Members writing a held reply right now (B14: his follow-up lets them finish). */
-        val writingHeld: MutableSet<Uuid> = ConcurrentHashMap.newKeySet()
-
-        fun publishUpNext(queued: List<Uuid>, ready: Uuid?) {
-            val next = if (social) emptyList() else (queued + leadFirst?.upcoming().orEmpty()).distinct()
-            rooms.updateRoomPresence(conversationId) { p ->
-                if (p.upNext == next && p.readyNext == ready) p else p.copy(upNext = next, readyNext = ready)
-            }
-        }
-        // One reply on screen at a time; a team task's steps show as they work (they are tool
-        // work, posted in any case).
-        val reveal = RoomRevealQueue(onChange = { queued, ready -> publishUpNext(queued, ready) })
-
-        /**
-         * How a member's reply may reach the screen; null = straight away (team steps). A chat room
-         * streams every reply live, side by side, past the stagger ([RoomStagger]): none is held
-         * for a one-at-a-time reveal.
-         */
-        fun streamFor(request: RoomEngineRun): RoomRevealQueue.Stream? {
-            if (team) return null
-            if (social) return RoomRevealQueue.Stream.LIVE
-            val reason = request.wake.reason
-            return when {
-                // It read the lead's answer (or, the lead's comeback, the push back; an answer to a
-                // dissenter's case, the case): shown whole, after it, and only if it is not a
-                // repeat or a 👍.
-                reason == WakeReason.CHIME || reason == WakeReason.COMEBACK || reason == WakeReason.HEAR_OUT_REPLY ->
-                    RoomRevealQueue.Stream.HELD
-                reason == WakeReason.MENTIONED && request.kind == RoomMemberTurn.Kind.HOP -> RoomRevealQueue.Stream.HELD
-                // Everyone at once: the first to speak streams, the rest follow one at a time.
-                reason == WakeReason.WAVE || reason == WakeReason.EVERYONE || reason == WakeReason.STANDUP ||
-                    reason == WakeReason.REACT || (reason == WakeReason.MENTIONED && multiAddressed) -> RoomRevealQueue.Stream.FIRST_ONLY
-                else -> RoomRevealQueue.Stream.LIVE
-            }
-        }
-
-        /**
-         * Lead first, once [lead] has answered: the one call reads the answer (B2). Its emoji land
-         * on the answer at once, a line past the cap waits as a raised hand, the rest sit this one
-         * out; only the members with a line go on, each with its line ([RoomLeadFirst.after]).
-         * The owner cutting in while it runs ends the wait at once: nothing lands, nobody goes on
-         * (they would answer the old message), and the round makes way for his new one. Null when
-         * the call decided nothing (B3): then each chime-in reads the answer and decides itself.
-         */
-        suspend fun readAfter(plan: LeadFirstPlan, lead: MemberTurnResult): Map<Uuid, String>? {
-            val chimeIns = plan.waiting.filter { it.reason == WakeReason.CHIME }.map { it.member }.filter { it != plan.lead }
-            var cut = false
-            val read = coroutineScope {
-                val reading = async {
-                    val hits = try {
-                        plan.privateHits?.await().orEmpty()
-                    } catch (cancelled: CancellationException) {
-                        throw cancelled
-                    } catch (failure: Exception) {
-                        Log.w(TAG, "room private recall failed; reading without it", failure)
-                        emptyMap()
-                    }
-                    readAfterLead(conversationId, conversation, anchor, lead, chimeIns, host, names, settings, hits)
-                }
-                select<AfterLead?> {
-                    reading.onAwait { it }
-                    cutIn.onAwait {
-                        cut = true
-                        null
-                    }
-                }.also { reading.cancel() }
-            }
-            if (cut) return emptyMap()
-            if (read == null) return null
-            // G2: each emoji lands on what it answers: the lead's answer, or his own message (a 👋 back).
-            if (read.reactions.isNotEmpty()) {
-                engine.updateConversationState(conversationId) { current ->
-                    read.reactions.entries.fold(current) { next, (member, emoji) ->
-                        val target = (if (member in read.onOwner) anchor?.id else null) ?: lead.messageId
-                        if (target == null) {
-                            next
-                        } else {
-                            next.updateRoomMessage(target) { message ->
-                                message.copy(annotations = message.annotations.withReaction(Reaction(emoji, member.toString(), kind = "react")))
-                            }
-                        }
-                    }
-                }
-            }
-            rooms.updateRoomPresence(conversationId) { it.read(read, now()) }
-            plan.pushBacks = read.pushBacks
-            return read.adds
-        }
+        val queue = RoomTurnQueue(waiting)
+        // A chat room: two member-to-member turns per message, free (he is never asked to let them go on).
+        val guard = continueGuards.guardFor(
+            conversationId,
+            continuing = pendingHops.isNotEmpty(),
+            budget = if (social) RoomConfig.SOCIAL_HOPS else RoomConfig.MAX_HOPS,
+        )
 
         val providerSlots = ConcurrentHashMap<String, Semaphore>()
         // Members whose request was too long for their model, waiting for the others to finish
@@ -835,9 +486,9 @@ internal class ChatRoomParallel(private val engine: RoomHost, private val rooms:
          * Waits until no other member is writing or queued, then compacts the room once (the
          * first overflowing member does it, later ones reuse it). False = give up and keep the
          * failure: a waiting approval (compaction must not fold it), a queued member that needs
-         * this member's local-model slot (waiting would deadlock), or the round's deadline.
+         * this member's local-model slot (waiting would deadlock), or the turn's deadline.
          */
-        suspend fun compactForOverflowRetry(member: Uuid, failed: RoomMemberTurn): Boolean {
+        suspend fun compactForOverflowRetry(member: Uuid, failed: RoomMemberTurn, deadline: Long): Boolean {
             val myKey = rooms.roomProviderKey(member, conversation, settings)
             overflowWaiters += member
             try {
@@ -870,14 +521,12 @@ internal class ChatRoomParallel(private val engine: RoomHost, private val rooms:
         val hooks = object : RoomRoundEngine.Hooks {
             // A team task's steps never hand off: the task decides who works next.
             // A whisper's answer stays private: no hand-offs from it.
-            override val agentTalk: Boolean = config.agentTalk && !team && runs.none { it.wake.reason == WakeReason.WHISPER }
+            override val agentTalk: Boolean = config.agentTalk && !team && (runs + waiting).none { it.wake.reason == WakeReason.WHISPER }
 
-            override fun budgetAllows(): Boolean {
-                if (waived) return true
-                val cap = config.capUsd ?: return true
-                val roundUsd = roundCost(roundUsage, settings)
-                return spent.usd + roundUsd < cap
-            }
+            // Today's spend has every turn the moment it ends (runTurn records it) and every helper
+            // call: past the limit (money, or the unpriced members' own tokens) nobody else starts.
+            override fun budgetAllows(): Boolean =
+                waived || !engine.getConversationFlow(conversationId).value.roomConfig.overBudget(day)
 
             override fun permitsFor(member: Uuid): Semaphore? {
                 val key = rooms.roomProviderKey(member, conversation, settings) ?: return null
@@ -893,89 +542,40 @@ internal class ChatRoomParallel(private val engine: RoomHost, private val rooms:
                 }
             }
 
-            // The comeback ends the exchange: it hands nothing on, and a push back does not also
-            // ask the lead by name. A chat room's comeback is just talk.
             override fun detect(result: MemberTurnResult): HopDetection {
-                val detected = RoomLeadFirst.handsOn(
-                    result,
-                    RoomHop.detect(result.text, result.member, roster, names, owner),
-                    leadFirst?.lead,
-                    leadFirst?.pushBacks.orEmpty(),
-                    social = social,
-                )
-                // A chat room: a member who answered after reading it ("Leonie, you?" in the first
-                // reply, then Leonie's own turn) is not asked it a second time.
+                // "Hear X out": X's case and the others' one answer each are the whole exchange.
+                if (result.wake.reason in ENDS_EXCHANGE) return HopDetection.None
+                val detected = RoomHop.detect(result.text, result.member, roster, names, owner)
+                // A member who answered after reading it ("Leonie, you?" in one reply, then
+                // Leonie's own turn) is not asked it a second time.
                 val source = result.messageId
-                if (social && detected is HopDetection.Hop && source != null && turns[detected.target]?.read(source) == true) {
+                if (detected is HopDetection.Hop && source != null && turns[detected.target]?.read(source) == true) {
                     return HopDetection.None
                 }
                 return detected
             }
 
-            override fun reactors(waveResults: List<MemberTurnResult>): List<Uuid> =
-                roomReactors(config.reactRound, team, runs, waveResults, social)
-
-            // Only its thinking on screen: a correction still drops it (its thinking stays, stopped).
-            // B14: a held reply (it read the lead's answer and is being written, shown when done)
-            // is not killed by his follow-up: it finishes, and his new message gets its own round.
-            override fun hasShown(member: Uuid): Boolean = turns[member]?.wordsShown() == true || member in writingHeld
+            // Only its thinking on screen: his correction still drops it (its thinking stays, stopped).
+            override fun hasShown(member: Uuid): Boolean = turns[member]?.wordsShown() == true
 
             override suspend fun nextPhase(results: List<MemberTurnResult>): List<RoomEngineRun> {
-                val plan = leadFirst ?: return emptyList()
-                if (plan.waiting.isEmpty()) {
-                    // B3: the chime-ins are done; a push back on screen gets the lead's one
-                    // comeback, by name. His cutting in drops it, as it drops the read; so does
-                    // "Agents can talk to each other" being off.
-                    if (cutIn.isCompleted || !agentTalk) return emptyList()
-                    val comeback = RoomLeadFirst.comeback(plan.lead, plan.pushBacks, results, used = plan.comebackUsed)
-                        ?: return emptyList()
-                    plan.comebackUsed = true
-                    if (!social) reveal.join(comeback.wake.member, streamFor(comeback) ?: RoomRevealQueue.Stream.HELD)
-                    publishUpNext(reveal.upNext(), reveal.readyNext())
-                    return listOf(comeback)
+                // His cut-in: the members still waiting would answer the old message.
+                if (cutIn.isCompleted) {
+                    queue.clear()
+                    return emptyList()
                 }
-                val lead = results.lastOrNull { it.member == plan.lead }
-                var lines: Map<Uuid, String>? = null
-                var rest: List<RoomWake> = emptyList()
-                var next: RoomLeadFirst.Next? = null
-                if (lead != null && RoomLeadFirst.readsAfter(plan.reads, lead, plan.waiting, plan.lead)) {
-                    // A member he named never waits on the call: it goes now, the chime-ins after it.
-                    val named = RoomLeadFirst.beforeRead(plan.waiting)
-                    if (named.isNotEmpty()) {
-                        rest = plan.waiting - named.toSet()
-                        next = RoomLeadFirst.after(plan.lead, lead, named, lines = null)
-                    } else {
-                        lines = readAfter(plan, lead)
-                    }
-                }
-                val decided = next ?: RoomLeadFirst.after(plan.lead, lead, plan.waiting, lines, plan.pushBacks)
-                val runsNow = when (decided) {
-                    is RoomLeadFirst.Next.Chime -> {
-                        plan.waiting = rest
-                        // Held from the start, so "up next" never blinks while they begin (a chat room
-                        // holds none: they all stream as they come).
-                        if (!social) decided.runs.forEach { reveal.join(it.wake.member, streamFor(it) ?: RoomRevealQueue.Stream.HELD) }
-                        decided.runs
-                    }
-                    is RoomLeadFirst.Next.NewLead -> {
-                        Log.i(TAG, "room lead failed or stayed silent; the next member leads")
-                        plan.lead = decided.run.wake.member
-                        plan.waiting = decided.rest
-                        listOf(decided.run)
-                    }
-                    RoomLeadFirst.Next.Done -> {
-                        plan.waiting = emptyList()
-                        emptyList()
-                    }
-                }
-                publishUpNext(reveal.upNext(), reveal.readyNext())
-                return runsNow
+                // The newest reply asked one of the members still waiting by name: it answers next.
+                val asked = results.lastOrNull()
+                    ?.takeIf { agentTalk && it.outcome == TurnOutcome.Spoke }
+                    ?.let { detect(it) as? HopDetection.Hop }
+                val next = queue.next(results, asked, hopsLeft = (guard.budget - guard.hopsUsed).coerceAtLeast(0))
+                return listOfNotNull(next)
             }
 
             override suspend fun runMember(request: RoomEngineRun): MemberTurnResult {
                 val first = runTurn(request)
-                // A host answering alone that said PASS would leave him with no answer at all: once
-                // more, told nobody else will answer (not once he has written again).
+                // A host answering alone that stayed quiet would leave him with no answer at all:
+                // once more, told nobody else will answer (not once he has written again).
                 val again = RoomPass.answerAlone(request.wake)?.takeIf { first.outcome == TurnOutcome.Passed && !cutIn.isCompleted }
                 val result = if (again == null) {
                     first
@@ -983,40 +583,16 @@ internal class ChatRoomParallel(private val engine: RoomHost, private val rooms:
                     Log.i(TAG, "room host passed with nobody else to answer; it answers again")
                     runTurn(request.copy(wake = again))
                 }
-                // D5: a pass leaves no message here, so it is kept on his message for the others' history.
-                if (!team && (result.outcome == TurnOutcome.Passed || result.outcome is TurnOutcome.RaisedHand)) {
-                    markPassed(conversationId, result.member, anchor)
-                }
+                // A pass leaves no message here, so it is kept on his message for the others' history.
+                if (!team && result.outcome == TurnOutcome.Passed) markPassed(conversationId, result.member, anchor)
                 return result
             }
 
             suspend fun runTurn(request: RoomEngineRun): MemberTurnResult {
                 val member = request.wake.member
-                val stream = streamFor(request)
-                // A chat room's replies never wait in the one-at-a-time queue.
-                val queued = stream != null && !social
-                if (queued) reveal.join(member, stream!!)
-                if (queued && stream == RoomRevealQueue.Stream.HELD) writingHeld += member
-                var visible = false
-                // A chat room: words the stagger held back show a moment later even while the
-                // model is quiet (no new chunk to ask again with).
-                val staggerPoll = if (social && stream != null) {
-                    kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.currentCoroutineContext()).launch {
-                        while (!stagger.hasStarted(member)) {
-                            delay(STAGGER_POLL_MS)
-                            if (stagger.waitMs(member) == 0L) {
-                                try {
-                                    turns[member]?.flush()
-                                } catch (failure: Exception) {
-                                    if (failure is CancellationException) throw failure
-                                    Log.w(TAG, "room stagger: showing held words failed", failure)
-                                }
-                            }
-                        }
-                    }
-                } else {
-                    null
-                }
+                // Each turn has its own time budget: the members answer one after another, so one
+                // deadline for the round ran out on the later ones (they "passed" without running).
+                val deadline = turnDeadlineFrom(SystemClock.elapsedRealtime())
                 // His cut-in dropped this turn before it showed a word: its thinking-only bubble goes
                 // (a plain Stop keeps its stopped card).
                 var stoppedByCut = false
@@ -1043,12 +619,8 @@ internal class ChatRoomParallel(private val engine: RoomHost, private val rooms:
                             note = request.note,
                             task = request.task,
                         ),
-                        mayShow = when {
-                            stream == null -> ({ true })
-                            social -> ({ stagger.tryStart(member) })
-                            else -> ({ reveal.mayStream(member) })
-                        },
-                        showsThinking = RoomVisibility.showsThinking(stream, request.wake.reason),
+                        // One answering him shows its thinking as it streams; a team step posts as it is.
+                        showsThinking = !team && RoomVisibility.showsThinking(request.wake.reason),
                     )
                     var turn = newTurn().apply { overflowRetryPending = true }
                     current = turn
@@ -1073,14 +645,14 @@ internal class ChatRoomParallel(private val engine: RoomHost, private val rooms:
                             stoppedByCut = cutIn.isCompleted
                             throw cancelled
                         } catch (failure: Exception) {
-                            // No usable model, provider off: say so, as the one-at-a-time rooms do.
+                            // No usable model, provider off: say so.
                             val who = names[member]?.ifBlank { null } ?: "A member"
                             engine.addError(IllegalStateException("$who: ${failure.message ?: failure.javaClass.simpleName}", failure), conversationId)
                             return MemberTurnResult(member, request.wake, TurnOutcome.Failed(failure))
                         } finally {
                             // Paid for even when stopped: today's spend counts it the moment the
                             // turn ends, not when the whole round does (a process death mid-round
-                            // lost it). The round keeps its own list for the record and the cap.
+                            // lost it). The round keeps its own list for the record and the receipt.
                             synchronized(roundUsage) { roundUsage += turn.ownMessages() }
                             recordSpend(conversationId, turn.ownMessages(), settings)
                             rooms.clearRoomNudges(conversationId, member)
@@ -1091,7 +663,7 @@ internal class ChatRoomParallel(private val engine: RoomHost, private val rooms:
                         // half-written replies into the summary.
                         if (retried || !overflowRetryable(turn.failure, turn.ownMessages())) break
                         retried = true
-                        if (!compactForOverflowRetry(member, turn)) {
+                        if (!compactForOverflowRetry(member, turn, deadline)) {
                             // The retry can't run: show the error the engine held back.
                             turn.failure?.let { engine.addError(it, conversationId) }
                             break
@@ -1103,36 +675,10 @@ internal class ChatRoomParallel(private val engine: RoomHost, private val rooms:
                             p.with(member) { MemberPresence(MemberState.THINKING, sinceMs = now()) }
                         }
                     }
-                    // Waited out, so a poller already asking again never writes after the reply settles.
-                    staggerPoll?.cancelAndJoin()
-                    // One reply on screen at a time: a held reply waits here for its turn, so it is
-                    // compared with every reply shown before it (two finishing together included).
-                    // Its face is lit as the next reply only when it will show as words. A chat
-                    // room's reply that has not shown yet (a short one) only waits for the stagger.
-                    if (stream != null) {
-                        val speaks = turn.failure == null && turn.parkedToolIds().isEmpty() &&
-                            RoomCommit.speaks(
-                                RoomMindChange.answer(request.wake.reason, turn.finalText(), names[member].orEmpty()),
-                                turn.usedTools(),
-                                RoomCommit.judged(request.wake),
-                                names[member].orEmpty(),
-                                names,
-                                keepsAgreement = social,
-                            )
-                        if (queued) {
-                            reveal.awaitTurn(member, ready = speaks)
-                        } else if (speaks && !turn.wordsShown()) {
-                            stagger.awaitStart(member)
-                        }
-                    }
                     val (result, shown) = settle(conversationId, turn, request, names, owner, committed, committedLock, multiAddressed, anchor?.id, social)
-                    visible = shown
                     if (shown) firstVisible.putIfAbsent(member, now())
                     return result.copy(firstVisibleAtMs = firstVisible[member])
                 } finally {
-                    staggerPoll?.let { poll -> kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) { poll.cancelAndJoin() } }
-                    writingHeld -= member
-                    if (queued) reveal.done(member, visible)
                     val stopped = current
                     if (stoppedByCut && stopped != null && !stopped.wordsShown()) {
                         val ids = stopped.shownIds()
@@ -1146,26 +692,22 @@ internal class ChatRoomParallel(private val engine: RoomHost, private val rooms:
             }
 
             override fun onFinished(result: MemberTurnResult) {
-                // One dropped before it ran never reached its own clean-up.
-                if (result.outcome == TurnOutcome.Stopped) reveal.done(result.member, shown = false)
                 val state = when (val outcome = result.outcome) {
                     TurnOutcome.Spoke, TurnOutcome.Duplicate -> MemberState.DONE
                     TurnOutcome.Passed -> MemberState.PASSED
-                    is TurnOutcome.RaisedHand -> MemberState.PASSED
                     TurnOutcome.Reacted -> MemberState.REACTED
                     TurnOutcome.Parked -> MemberState.NEEDS_YOU
-                    is TurnOutcome.Failed -> MemberState.FAILED
+                    is TurnOutcome.Failed -> MemberState.FAILED.also { Log.w(TAG, "room member failed", outcome.error) }
                     TurnOutcome.Stopped -> MemberState.STOPPED
-                }.also { if (result.outcome is TurnOutcome.Failed) Log.w(TAG, "room member failed", (result.outcome as TurnOutcome.Failed).error) }
+                }
                 val mine = turns[result.member]?.ownIds().orEmpty()
                 rooms.updateRoomPresence(conversationId) { p ->
                     p.with(result.member) { old ->
                         MemberPresence(
                             state = state,
-                            // A held reply was written whole at the end: its ids come from the turn.
+                            // A reply shown whole at the end of its turn: its ids come from the turn.
                             messageIds = old?.messageIds.orEmpty().ifEmpty { turns[result.member]?.shownIds()?.toList().orEmpty() },
                             sinceMs = now(),
-                            gist = (result.outcome as? TurnOutcome.RaisedHand)?.gist,
                         )
                     }.copy(phase = RoundPhase.HOPS, typingIn = p.typingIn - mine)
                 }
@@ -1180,15 +722,15 @@ internal class ChatRoomParallel(private val engine: RoomHost, private val rooms:
             engine.interrupt()
             cutIn.complete(Unit)
         }
-        // A chat room: two member-to-member turns per message, free (he is never asked to let them go on).
-        val guard = continueGuards.guardFor(
-            conversationId,
-            continuing = pendingHops.isNotEmpty(),
-            budget = if (social) RoomConfig.SOCIAL_HOPS else RoomConfig.MAX_HOPS,
-        )
         var outcome: me.rerere.rikkahub.room.RoundOutcome? = null
         try {
-            outcome = engine.run(wave = runs, guard = guard, pendingHops = pendingHops)
+            // One phase per member answering in turn.
+            outcome = engine.run(
+                wave = runs,
+                guard = guard,
+                pendingHops = pendingHops,
+                maxPhases = maxOf(roster.size, runs.size + waiting.size),
+            )
         } finally {
             // Marked before the engine is gone: no gap where his message would be kept as a
             // cut-in for the next round.
@@ -1239,11 +781,7 @@ internal class ChatRoomParallel(private val engine: RoomHost, private val rooms:
                     lastRound = RoomRoundRecord(
                         anchorId = anchorId?.toString(),
                         outcomes = outcome?.results.orEmpty().map { result ->
-                            RoomMemberOutcome(
-                                member = result.member.toString(),
-                                outcome = outcomeWire(result.outcome),
-                                gist = (result.outcome as? TurnOutcome.RaisedHand)?.gist,
-                            )
+                            RoomMemberOutcome(member = result.member.toString(), outcome = outcomeWire(result.outcome))
                         },
                         hops = guard.hopsUsed,
                         costUsd = cost,
@@ -1265,8 +803,6 @@ internal class ChatRoomParallel(private val engine: RoomHost, private val rooms:
                 hopsUsed = guard.hopsUsed,
                 continueOffer = offersMore,
                 budgetStop = presence.budgetStop || outcome?.budgetStopped == true,
-                upNext = emptyList(),
-                readyNext = null,
                 typingIn = emptySet(),
             )
         }
@@ -1296,7 +832,7 @@ internal class ChatRoomParallel(private val engine: RoomHost, private val rooms:
         if (!quiet && results.none { it.wake.reason == WakeReason.WHISPER }) rooms.launchRoomMinutes(conversationId)
         Log.i(
             TAG,
-            "room wave: ${results.size} turn(s), spoke=${spoke.size}, hops=${guard.hopsUsed}, " +
+            "room round: ${results.size} turn(s), spoke=${spoke.size}, hops=${guard.hopsUsed}, " +
                 "leftOver=${outcome?.leftOver?.size ?: 0}, interrupted=${outcome?.interrupted}, cost=$cost",
         )
     }
@@ -1364,8 +900,39 @@ internal class ChatRoomParallel(private val engine: RoomHost, private val rooms:
     }
 
     /**
+     * A regenerated or "ask as" member reply ([fresh], the new version in its place) that called
+     * room_pass instead of answering, read through [RoomCommit] as a round's turn is: it shows as
+     * the member passing (its cost kept), and an emoji it gave lands as its reaction on the owner
+     * message it answered. Nothing changes when it made no such call, or ran another tool too.
+     */
+    suspend fun settleRegenerated(conversationId: Uuid, fresh: UIMessage, wake: RoomWake?) {
+        val call = RoomPass.call(listOf(fresh)) ?: return
+        if (fresh.parts.any { it is UIMessagePart.Tool && !RoomPass.isPassTool(it) }) return
+        val member = fresh.speakerId ?: return
+        val decision = RoomCommit.decide(
+            text = fresh.toText(),
+            usedTools = false,
+            wake = RoomCommit.judged(wake ?: RoomWake(member, isLast = false, reason = WakeReason.MENTIONED)),
+            selfName = "",
+            names = emptyMap(),
+            committed = emptyList(),
+            passCall = call,
+        )
+        engine.updateConversationState(conversationId) { current ->
+            val passed = current.updateRoomMessage(fresh.id) { it.copy(parts = emptyList(), stopReason = RoomPass.STOP_REASON) }
+            val react = decision as? CommitDecision.React ?: return@updateConversationState passed
+            val target = react.targetId
+                ?: current.currentMessages.takeWhile { it.id != fresh.id }.lastOrNull { RoomProjection.isOwnerTurn(it) }?.id
+                ?: return@updateConversationState passed
+            passed.updateRoomMessage(target) { message ->
+                message.copy(annotations = message.annotations.withReaction(Reaction(react.emoji, member.toString(), kind = react.kind)))
+            }
+        }
+        engine.persistLiveState(conversationId)
+    }
+
+    /**
      * Settles a finished member turn: what goes on screen, what folds, what becomes an emoji.
-     * Runs when it is the member's turn to be shown, so the replies already shown are final.
      * Second: whether the reply is now on screen.
      */
     private suspend fun settle(
@@ -1378,34 +945,25 @@ internal class ChatRoomParallel(private val engine: RoomHost, private val rooms:
         lock: Any,
         multiAddressed: Boolean,
         anchorId: Uuid?,
-        /** A chat room: a "PASS: <line>" or a chime-in's unspoken line is a plain pass, never a raised hand. */
+        /** A chat room: never folded, and "yes!" or "same" is a message. */
         social: Boolean = false,
     ): Pair<MemberTurnResult, Boolean> {
         val member = turn.member
         val wake = request.wake
         val selfName = names[member].orEmpty()
-        // A second turn may open with "CHANGED: <earlier view>" (C2): nobody sees or reads that
-        // opening; the reply keeps the view instead, and is judged by what follows it. One that is
-        // only its marker concedes with a 👍 (a comeback, an answer to a dissenter's case) or, in
-        // the react round, posts its view as plain words.
+        // An answer to a dissenter's case may open with "CHANGED: <earlier view>": nobody sees or
+        // reads that opening; the reply keeps the view instead (the mind-change trail), and is
+        // judged by what follows it. One that is only its marker concedes with a 👍.
         val read = RoomMindChange.read(wake.reason, turn.finalText(), selfName)
         val marker = read.marker
         val unmark: (UIMessage) -> UIMessage = { RoomMindChange.stamped(it, marker, selfName, read.viewOnly) }
         val text = read.text.trim()
-        // A react-round change its own reply will not carry (a 👍, only its view, a pass) is marked
-        // on its blind answer instead.
-        val reactChange = marker != null && wake.reason == WakeReason.REACT
-        val markBlind: (Conversation) -> Conversation = { current ->
-            val first = RoomMindChange.firstAnswer(current.currentMessages, anchorId, member, current.roomHostId ?: current.assistantId)
-            if (first == null) current else current.updateRoomMessage(first.id, RoomMindChange::changedLater)
-        }
         turn.failure?.let { failure ->
             // As in a 1:1 chat, the words it wrote before it failed show, marked failed.
             val revealed = !turn.wordsShown() && turn.revealFailed(unmark)
             if (marker != null) {
                 engine.updateConversationState(conversationId) { current ->
-                    val clean = turn.ownIds().fold(current) { next, id -> next.updateRoomMessage(id, unmark) }
-                    if (reactChange && read.viewOnly) markBlind(clean) else clean
+                    turn.ownIds().fold(current) { next, id -> next.updateRoomMessage(id, unmark) }
                 }
             }
             return MemberTurnResult(member, wake, TurnOutcome.Failed(failure)) to revealed
@@ -1417,14 +975,12 @@ internal class ChatRoomParallel(private val engine: RoomHost, private val rooms:
             return MemberTurnResult(member, wake, TurnOutcome.Parked, lastId, text) to true
         }
         val snapshot = synchronized(lock) { committed.toList() }
-        // A chime-in is judged like a hand-off from the lead: PASS is allowed, "agreed" or an
-        // emoji becomes a reaction on the lead's answer, and a repeat folds under the reply it
-        // repeats.
+        // A member answering in turn is judged like a hand-off from the first answer it read:
+        // staying quiet is fine, "agreed" or an emoji becomes a reaction on that answer, and a
+        // repeat folds under the reply it repeats.
         val judged = RoomCommit.judged(wake)
-        // A push back keeps its own bubble: folded as a repeat, a disagreement would read "agrees".
-        // A chat room never folds: its replies are on screen as they stream, and two friends
-        // saying the same warm thing is chat, not a repeat.
-        val mayFold = request.stance != RoomDissent.PUSH_BACK && !social
+        // A chat room never folds: two friends saying the same warm thing is chat, not a repeat.
+        val mayFold = !social
         val lexical = RoomCommit.decide(
             text = text,
             usedTools = turn.usedTools(),
@@ -1437,20 +993,26 @@ internal class ChatRoomParallel(private val engine: RoomHost, private val rooms:
             mayFold = mayFold,
             // A chat room: "haha same" or "yes!" is a message ("Agreeing can be a message too").
             keepsAgreement = social,
+            // It called room_pass: it stays quiet, or its emoji is the reaction.
+            passCall = turn.passCall(),
         )
-        // Said again in other words: the meaning-level check, before anyone sees it.
-        val decision = if (lexical == CommitDecision.Post && mayFold && own.isNotEmpty() && !turn.usedTools() && comparable(judged, multiAddressed)) {
+        // Said again in other words: the meaning-level check, before anyone sees it. Not for a
+        // member who read the answer before its turn: a push back worded like it would fold as
+        // "agrees" (the near-copy check above still folds a plain repeat).
+        val decision = if (lexical == CommitDecision.Post && mayFold && own.isNotEmpty() && !turn.usedTools() &&
+            comparable(judged, multiAddressed) && wake.reason != WakeReason.CHIME
+        ) {
             semanticRepeat(text, member, snapshot, names.values + owner)?.let { CommitDecision.Duplicate(it) } ?: lexical
         } else {
             lexical
         }
         return when (decision) {
             CommitDecision.Post -> {
-                if (own.isEmpty()) return MemberTurnResult(member, wake, RoomLeadFirst.silence(wake, request.note)) to false
-                // Words not on screen yet arrive now: they type in at reading pace, the member's
-                // face at work, while it still holds the floor (the next reply waits its turn).
+                if (own.isEmpty()) return MemberTurnResult(member, wake, TurnOutcome.Passed) to false
+                // Words held back while it might still pass arrive now: they type in at reading
+                // pace, the member's face at work.
                 val typing = turn.heldIds()
-                val typeInMs = if (typing.isEmpty()) 0L else RoomRevealQueue.typeInMs(text.length, rooms.reducedMotion())
+                val typeInMs = if (typing.isEmpty()) 0L else RoomVisibility.typeInMs(text.length, rooms.reducedMotion())
                 if (typeInMs > 0) {
                     rooms.updateRoomPresence(conversationId) { p ->
                         p.with(member) { old ->
@@ -1462,12 +1024,7 @@ internal class ChatRoomParallel(private val engine: RoomHost, private val rooms:
                         }.copy(typingIn = p.typingIn + typing)
                     }
                 }
-                // A chime-in given a line records it (add or push back): the lone dissent and the
-                // later rounds read it from the transcript.
-                turn.reveal(
-                    edit = { unmark(RoomDissent.stamped(it, request.stance, request.note)) },
-                    then = { if (reactChange && read.viewOnly) markBlind(it) else it },
-                )
+                turn.reveal(edit = unmark)
                 synchronized(lock) { committed += CommittedReply(member, lastId!!, text) }
                 if (typeInMs > 0) delay(typeInMs)
                 MemberTurnResult(member, wake, TurnOutcome.Spoke, lastId, text) to true
@@ -1488,46 +1045,33 @@ internal class ChatRoomParallel(private val engine: RoomHost, private val rooms:
                         clean.copy(annotations = clean.annotations.filterNot { it is UIMessageAnnotation.RoomTurn } + mark)
                     },
                     then = { current ->
-                        val agreed = current.updateRoomMessage(target) { message ->
+                        current.updateRoomMessage(target) { message ->
                             message.copy(
                                 annotations = message.annotations.withReaction(
                                     Reaction(RoomCommit.AGREE_EMOJI, member.toString(), kind = "dup", messageId = lastId?.toString())
                                 )
                             )
                         }
-                        if (reactChange) markBlind(agreed) else agreed
                     },
                 )
                 MemberTurnResult(member, wake, TurnOutcome.Duplicate, lastId, text) to true
             }
             CommitDecision.Silent -> {
                 hide(conversationId, turn)
-                if (reactChange) engine.updateConversationState(conversationId, markBlind)
-                // A chime-in given a line that then passed: its line waits as a raised hand.
-                MemberTurnResult(member, wake, if (social) TurnOutcome.Passed else RoomLeadFirst.silence(wake, request.note)) to false
-            }
-            is CommitDecision.RaiseHand -> {
-                hide(conversationId, turn)
-                if (reactChange) engine.updateConversationState(conversationId, markBlind)
-                MemberTurnResult(member, wake, if (social) TurnOutcome.Passed else TurnOutcome.RaisedHand(decision.gist)) to false
+                MemberTurnResult(member, wake, TurnOutcome.Passed) to false
             }
             is CommitDecision.React -> {
                 hide(conversationId, turn)
                 val target = decision.targetId ?: anchorId
-                if (target != null || reactChange) {
+                if (target != null) {
                     engine.updateConversationState(conversationId) { current ->
-                        val reacted = if (target == null) {
-                            current
-                        } else {
-                            current.updateRoomMessage(target) { message ->
-                                message.copy(
-                                    annotations = message.annotations.withReaction(
-                                        Reaction(decision.emoji, member.toString(), kind = decision.kind)
-                                    )
+                        current.updateRoomMessage(target) { message ->
+                            message.copy(
+                                annotations = message.annotations.withReaction(
+                                    Reaction(decision.emoji, member.toString(), kind = decision.kind)
                                 )
-                            }
+                            )
                         }
-                        if (reactChange) markBlind(reacted) else reacted
                     }
                 }
                 MemberTurnResult(member, wake, TurnOutcome.Reacted) to false
@@ -1565,14 +1109,14 @@ internal class ChatRoomParallel(private val engine: RoomHost, private val rooms:
         }
     }
 
-    /** A pass, raised hand or reaction: what it showed goes; a host's thinking stays as a finished card. */
+    /** A pass or a reaction: what it showed goes; a host's thinking stays as a finished card. */
     private fun hide(conversationId: Uuid, turn: RoomMemberTurn) {
         if (turn.shownIds().isNotEmpty()) engine.updateConversationState(conversationId) { turn.withdraw(it) }
     }
 
     /**
-     * D5: [member] passed on his [anchor]. Nothing of the turn stays on screen, so the pass is kept
-     * on his message (a "pass" reaction the chat does not draw) for every member's history.
+     * [member] passed on his [anchor]. Nothing of the turn stays on screen, so the pass is kept on
+     * his message (a "pass" reaction the chat does not draw) for every member's history.
      */
     private fun markPassed(conversationId: Uuid, member: Uuid, anchor: UIMessage?) {
         val target = anchor?.takeIf { message ->
@@ -1606,16 +1150,16 @@ internal class ChatRoomParallel(private val engine: RoomHost, private val rooms:
         engine.persistLiveState(conversationId)
     }
 
-    /** What a reply quotes: the message he swiped (A7), else the member's latest; "Hear X out", X's latest. */
+    /** What a reply quotes: the message he swiped, else the member's latest; "Hear X out", X's latest. */
     private fun replyNote(conversation: Conversation, anchor: UIMessage?, member: Uuid): String? =
         RoomProjection.repliedText(anchor, conversation.currentMessages, member)?.take(REPLY_NOTE)
 
     /**
      * Adds [messages]' usage to today's room spend. A round's turns come through here one by one,
      * each as it ends (runTurn's finally), and the round itself adds nothing. A resumed member
-     * turn, a regenerate, an "ask as" and a sequential room's turns go through this too: they used
-     * to add nothing, so a room past its daily cap kept spending. Only the tokens of a message
-     * whose model has no price count toward the unpriced allowance.
+     * turn, a regenerate and an "ask as" go through this too: they used to add nothing, so a room
+     * past its daily cap kept spending. Only the tokens of a message whose model has no price
+     * count toward the unpriced allowance.
      */
     fun recordSpend(conversationId: Uuid, messages: List<UIMessage>, settings: Settings) {
         val priced = messages.filter { it.usage != null }
@@ -1658,7 +1202,7 @@ internal class ChatRoomParallel(private val engine: RoomHost, private val rooms:
 
     private fun outcomeWire(outcome: TurnOutcome): String = when (outcome) {
         TurnOutcome.Spoke -> "spoke"
-        TurnOutcome.Passed, is TurnOutcome.RaisedHand -> "passed"
+        TurnOutcome.Passed -> "passed"
         TurnOutcome.Reacted -> "reacted"
         TurnOutcome.Duplicate -> "agreed"
         TurnOutcome.Parked -> "parked"
@@ -1666,22 +1210,16 @@ internal class ChatRoomParallel(private val engine: RoomHost, private val rooms:
         TurnOutcome.Stopped -> "stopped"
     }
 
-    private fun parseId(raw: String): Uuid? = try {
-        Uuid.parse(raw)
-    } catch (notAnId: IllegalArgumentException) {
-        null
-    }
-
     private fun now() = System.currentTimeMillis()
 
     private companion object {
         const val REPLY_NOTE = 80
 
-        /** A chat room: how often a reply the stagger held back asks again to show. */
-        const val STAGGER_POLL_MS = 100L
-
         /** Wakes whose replies are compared with the round's earlier ones ([RoomCommit]'s set). */
         val COMPARED_WAKES = setOf(WakeReason.WAVE, WakeReason.EVERYONE, WakeReason.ADDRESSED, WakeReason.INVITED)
+
+        /** "Hear X out": X's case and the others' one answer each hand nothing on. */
+        val ENDS_EXCHANGE = setOf(WakeReason.HEAR_OUT, WakeReason.HEAR_OUT_REPLY)
     }
 }
 
@@ -1703,26 +1241,48 @@ internal fun RoomPresence.inFlightExcept(self: Uuid): Set<Uuid> =
 /** The engine's run request, under a shorter name for this file. */
 internal typealias RoomEngineRun = RoomRoundEngine.MemberRun
 
+/** His quick burst that ends at [anchor] ([RoomBurst.of]), oldest first; [anchor] alone when it is not in [messages]. */
+internal fun roomBurst(messages: List<UIMessage>, anchor: UIMessage?): List<UIMessage> {
+    val at = anchor?.let { mine -> messages.indexOfFirst { it.id == mine.id } } ?: -1
+    return if (at >= 0) RoomBurst.of(messages, at) else listOfNotNull(anchor)
+}
+
 /**
- * The react round (room setting, off by default): two or more members answered a message to
- * everyone, so each reads the others' answers and reacts once. Never in a team task, and never
- * on a Decide: the vote is blind, and reactions would add votes cast after reading the others.
- * Never in a chat room ([social]) or on a hello or goodbye: its "say where you disagree" is a
- * work room's review, not a group chat's.
+ * His newest message in the room ([anchor]) as the in-turn plan reads it: his [burst] as one
+ * message, the member he replied or whispered to, the one he asked to hear out, the last member
+ * who spoke and who spoke most recently. Who answers is `RoomInTurn.plan(...)` on it, with the
+ * router's reading as its addressing when no hard rule decides; nothing here calls a model or
+ * changes the room.
  */
-internal fun roomReactors(
-    reactRound: Boolean,
-    team: Boolean,
-    runs: List<RoomEngineRun>,
-    waveResults: List<MemberTurnResult>,
-    social: Boolean = false,
-): List<Uuid> {
-    if (!reactRound || team || social || runs.any { it.note == me.rerere.rikkahub.room.RoomDecide.NOTE || it.wake.greeting }) return emptyList()
-    val answered = waveResults
-        .filter { it.outcome == TurnOutcome.Spoke && (it.wake.reason == WakeReason.WAVE || it.wake.reason == WakeReason.EVERYONE) }
-        .map { it.member }
-        .distinct()
-    return if (answered.size >= 2) answered else emptyList()
+internal fun roomWaveInput(
+    conversation: Conversation,
+    anchor: UIMessage?,
+    roster: List<Uuid>,
+    host: Uuid,
+    names: Map<Uuid, String>,
+    owner: String,
+    capReached: Boolean,
+    burst: List<UIMessage> = roomBurst(conversation.currentMessages, anchor),
+): WaveInput {
+    val messages = conversation.currentMessages
+    val config = conversation.roomConfig
+    return WaveInput(
+        text = RoomBurst.text(burst),
+        hasAttachments = burst.any { message -> message.parts.any { it !is UIMessagePart.Text } },
+        members = roster,
+        hostId = host,
+        names = names,
+        ownerName = owner,
+        voiceOf = config::voiceOf,
+        replyTo = anchor?.annotations?.filterIsInstance<UIMessageAnnotation.RoomTurn>()
+            ?.firstOrNull { it.reason == RoomProjection.REPLY_REASON }
+            ?.addressedBy?.let(::roomMemberId),
+        whisperTo = anchor?.let { RoomProjection.whisperFor(it, host) },
+        hearOut = anchor?.let(RoomProjection::hearOutFor),
+        capReached = capReached,
+        lastAgent = RoomInTurn.lastAgent(messages, host),
+        recentSpeakers = RoomInTurn.recentSpeakers(messages, host),
+    )
 }
 
 /** The roster member a worker's result belongs to, when the message is one and names it. */

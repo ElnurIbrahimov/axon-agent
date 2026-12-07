@@ -44,7 +44,7 @@ class RoomMemberTurn(
     val cue: RoomCueExtras = RoomCueExtras(),
     /**
      * Asked when the member's first visible words are ready: true = they stream on screen now;
-     * false = the reply is held and shown when its turn ends ([RoomRevealQueue]).
+     * false = the reply is held and shown when its turn ends ([reveal]).
      */
     private val mayShow: () -> Boolean = { true },
     /**
@@ -124,8 +124,8 @@ class RoomMemberTurn(
                 else -> null
             }
         }
-        // New words for the screen: shown now only while this member may stream (one reply on
-        // screen at a time); otherwise they wait for the end of the turn.
+        // New words for the screen: shown now only while this member may stream; otherwise they
+        // wait for the end of the turn.
         val onScreen = shownIds()
         val writable = if (visible.any { it.id !in onScreen } && !mayShow()) visible.filter { it.id in onScreen } else visible
         writable.forEach { message ->
@@ -139,16 +139,6 @@ class RoomMemberTurn(
         if (writable.isNotEmpty()) write { it.upsertRoomMessages(writable) }
         val (state, tool) = RoomVisibility.phaseOf(own)
         onPhase(state, tool, shownIds().toList())
-    }
-
-    /**
-     * Asks [mayShow] again for words it held back, with no new chunk from the model: a chat room's
-     * stagger ([RoomStagger]) lets a reply show a moment later, even while its model is quiet.
-     */
-    fun flush(): Unit = synchronized(applyLock) {
-        // Read under the lock: a copy read before the stream's last chunk would roll it back.
-        val own = latest
-        if (own.any { it.id !in shown }) apply(own)
     }
 
     /** The member's messages as last emitted (visible or not). */
@@ -222,7 +212,11 @@ class RoomMemberTurn(
         message.parts.filterIsInstance<UIMessagePart.Text>().joinToString("") { it.text }
     }.trim()
 
-    fun usedTools(): Boolean = latest.any { message -> message.parts.any { it is UIMessagePart.Tool } }
+    /** It ran a tool other than [ROOM_PASS_TOOL] (staying quiet is not work). */
+    fun usedTools(): Boolean = latest.any { message -> message.parts.any { it is UIMessagePart.Tool && !RoomPass.isPassTool(it) } }
+
+    /** Its [ROOM_PASS_TOOL] call ([RoomPass.call]): it stays quiet, or reacts. Null when it made none. */
+    fun passCall(): RoomPass.Call? = RoomPass.call(latest)
 
     fun parkedToolIds(): List<String> = latest.flatMap { message ->
         message.parts.filterIsInstance<UIMessagePart.Tool>().filter { it.isPending }.map { it.toolCallId }

@@ -4,7 +4,6 @@ import kotlinx.datetime.LocalDateTime
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.toLocalDateTime
 import me.rerere.ai.core.MessageRole
-import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.finishReasoning
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.MessageNode
@@ -21,26 +20,6 @@ import kotlin.uuid.Uuid
 internal fun List<MessageNode>.withReasoningFinished(): List<MessageNode> = map { node ->
     val closed = node.messages.map { it.finishReasoning() }
     if (closed.indices.all { closed[it] === node.messages[it] }) node else node.copy(messages = closed)
-}
-
-/**
- * [incoming] with each message that equals the one the chat already holds at the same place
- * swapped back for the held instance. Output transformers copy messages they did not change (the
- * image-to-file pass copies every message at the end of each step), and a copy, however equal,
- * cost its node. Returns [incoming] itself when nothing was swapped.
- */
-internal fun reuseUnchangedMessages(current: List<UIMessage>, incoming: List<UIMessage>): List<UIMessage> {
-    var out: MutableList<UIMessage>? = null
-    for (index in incoming.indices) {
-        val held = current.getOrNull(index) ?: break
-        val next = incoming[index]
-        if (held !== next && held.id == next.id && held == next) {
-            val target = out ?: incoming.toMutableList()
-            target[index] = held
-            out = target
-        }
-    }
-    return out ?: incoming
 }
 
 /**

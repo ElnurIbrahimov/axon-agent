@@ -47,7 +47,10 @@ data class RoomMemberOutcome(
     val member: String,
     /** spoke | passed | failed | parked | stopped | reacted */
     val outcome: String,
-    /** A raised hand's one line ("PASS: museum is closed Mondays"). */
+    /**
+     * A raised hand's one line, as older rounds stored it ("museum is closed Mondays"). Kept so
+     * stored records still read; rounds raise no hands now, so new records leave it null.
+     */
     val gist: String? = null,
 )
 
@@ -75,8 +78,8 @@ data class RoomRoundRecord(
     val stopped: Boolean = false,
 ) {
     /**
-     * This round's record after [previous]: on the same message (a sum-up, a raised hand let in,
-     * "let them continue", a team task's next step) the time and each member's receipt add up,
+     * This round's record after [previous]: on the same message (a sum-up, "let them continue", a
+     * team task's next step) the time and each member's receipt add up,
      * and each member keeps its latest outcome (one still waiting on an approval from an earlier
      * part stays waiting). A price missing on either side leaves that member with none, rather
      * than a figure that is quietly short.
@@ -127,23 +130,9 @@ data class RoomRoundRecord(
 }
 
 /**
- * How the room answers a message that names nobody: the one choice behind [RoomConfig.parallel]
- * and [RoomConfig.leadFirst], which used to be two switches that contradicted each other.
- */
-enum class RoomAnswers {
-    /** One answers first (the one named, else the host); the others read it and add what is new. */
-    LEAD_FIRST,
-
-    /** Everyone answers on their own, without reading each other. */
-    ALL_AT_ONCE,
-
-    /** The older rounds: one after another. */
-    TAKE_TURNS,
-}
-
-/**
  * What a room is for. A chat room (the default) talks like a group chat of characters; a work room
- * keeps the board, the team task and the closing line with its chips.
+ * keeps the board, the team task and the closing line with its chips. It is his pick, stored on
+ * the room ([RoomConfig.kind]), never guessed from what the room is called.
  */
 @Serializable
 enum class RoomKind {
@@ -151,38 +140,7 @@ enum class RoomKind {
     SOCIAL,
 
     @SerialName("work")
-    WORK;
-
-    companion object {
-        /** WORK when [purpose] reads like a task or a goal, or work is live in the room ([liveWork]); else SOCIAL. */
-        fun infer(purpose: String, liveWork: Boolean = false): RoomKind =
-            if (liveWork || readsLikeWork(purpose)) WORK else SOCIAL
-
-        fun readsLikeWork(purpose: String): Boolean {
-            // "Board games night" is a chat: the board there is a game board.
-            val text = BOARD_GAMES.replace(purpose.trim().lowercase(), " ").trim()
-            return text.isNotEmpty() && (WORK_WORDS.containsMatchIn(text) || WORK_STEMS.containsMatchIn(text))
-        }
-
-        private val BOARD_GAMES = Regex("(?<![\\p{L}\\p{N}])board\\s+games?(?![\\p{L}\\p{N}])")
-
-        // Whole words, so "planet" or "boardwalk" stay a chat. The old template rooms ("Sparring
-        // pair", "Investment council", "Brainstorm") read as work too.
-        private val WORK_WORDS = Regex(
-            "(?<![\\p{L}\\p{N}])(plan|plans|planning|planned|planner|decide|decides|deciding|decision|decisions|project|projects|" +
-                "advise|adviser|advisers|advisor|advisors|advisory|board|boards|research|researching|review|reviews|reviewing|" +
-                "launch|launches|launching|budget|budgets|budgeting|strategy|strategies|strategic|task|tasks|goal|goals|" +
-                "roadmap|roadmaps|deadline|deadlines|sprint|sprints|sparring|council|councils|brainstorm|brainstorming|coding)" +
-                "(?![\\p{L}\\p{N}])",
-        )
-
-        // Russian and Azerbaijani: the start of a word is enough ("планируем", "layihələr"), but
-        // never "планета" (planet) or "планшет" (tablet).
-        private val WORK_STEMS = Regex(
-            "(?<![\\p{L}\\p{N}])(план(?!ет|шет)|решени|решить|проект|совет|исследова|обзор|ревью|запуск|бюджет|стратег|задач|цель|цели|" +
-                "дедлайн|спринт|qərar|layihə|məsləhət|şura|araşdır|tədqiq|icmal|başlat|büdcə|strategiya|tapşırıq|məqsəd)",
-        )
-    }
+    WORK,
 }
 
 /**
@@ -197,24 +155,19 @@ data class RoomConfig(
     val models: Map<String, String> = emptyMap(),
     /** Daily spending limit for the room in USD; 0 or less = no limit (see [capUsd]). */
     val dailyCapUsd: Double = DEFAULT_DAILY_CAP_USD,
-    /** Agents may hand work to each other (up to [MAX_HOPS] times per message). */
+    /** Agents may hand work to each other (up to [MAX_HOPS] times per message, then he decides). */
     val agentTalk: Boolean = true,
     val purpose: String = "",
-    /** Everyone answers at once (the parallel engine); off = the older one-at-a-time rounds. */
+    /**
+     * The older answer setting: everyone at once, or one at a time when off. Kept as stored and no
+     * longer shown or read: every room answers in turn ([RoomInTurn]), whatever it holds.
+     */
     val parallel: Boolean = true,
-    /**
-     * Lead first: one member answers (the one named, else the host), then the others read it and
-     * add something new, disagree, react or stay quiet. Off = everyone answers at once without
-     * reading each other. @everyone and "Decide:" stay blind either way: there independence is
-     * the point. A room saved before this setting existed reads the default.
-     */
+    /** The older lead-first setting. Kept as stored, no longer shown or read. */
     val leadFirst: Boolean = true,
-    /** A quick check picks who answers an unaddressed message (see [RoomSelector]); off = all. */
+    /** The older quick pick of who answers. Kept as stored, no longer shown or read: each member decides. */
     val smartPick: Boolean = true,
-    /**
-     * After everyone answers at once, the members who answered read each other's answers and
-     * react once (agree, disagree with a reason, or add). Off by default: one more turn each.
-     */
+    /** The older react round after everyone answered at once. Kept as stored, no longer shown or read. */
     val reactRound: Boolean = false,
     val spend: RoomSpend = RoomSpend(),
     val lastRound: RoomRoundRecord? = null,
@@ -237,18 +190,18 @@ data class RoomConfig(
      * sheet. Null = each agent keeps its own level.
      */
     val reasoning: String? = null,
-    /** What he picked the room to be (new-room sheet, room settings); null = read from the room ([kindOf]). */
+    /** What he picked the room to be (new-room sheet, room settings); null = a chat room ([kindOf]). */
     val kind: RoomKind? = null,
     /** He chose [dailyCapUsd] himself; until then a chat room gets [SOCIAL_CAP_FACTOR] times the default. */
     val capChosen: Boolean = false,
 ) {
     /**
-     * Chat or work: his pick, else read once from the purpose and a team task, running or finished
-     * (a room he ran one in was used for work). Nothing is stored until he picks. N4: open board
-     * items no longer count (every room used to get the board tools, so a chat like "Night owls"
-     * could have items on its board and read as work).
+     * Chat or work: his pick. New rooms always store it, so they are what he made them ("Plan the
+     * trip" with friends stays a chat). A room made before the kind was stored keeps the kind its
+     * purpose gave it then ([legacyRoomKind]), so an old work room never silently turns into a
+     * chat. A team task carries its work tools while it runs ([carriesWork]) whatever the room is.
      */
-    fun kindOf(): RoomKind = kind ?: RoomKind.infer(purpose, liveWork = teamTask != null)
+    fun kindOf(): RoomKind = kind ?: legacyRoomKind(purpose)
 
     /** The board, claims and team-task tools (and their rules) ride a work room, or a team task while it runs. */
     fun carriesWork(): Boolean = kindOf() == RoomKind.WORK || teamTask?.active == true
@@ -266,21 +219,6 @@ data class RoomConfig(
     /** The room's thinking level, or null when each agent keeps its own (or the name is unknown). */
     val reasoningLevel: ReasoningLevel?
         get() = reasoning?.let { name -> ReasoningLevel.entries.firstOrNull { it.name == name } }
-
-    /** How the room answers, read from the two settings (a room saved with the old switches reads as what it meant). */
-    val answers: RoomAnswers
-        get() = when {
-            !parallel -> RoomAnswers.TAKE_TURNS
-            leadFirst -> RoomAnswers.LEAD_FIRST
-            else -> RoomAnswers.ALL_AT_ONCE
-        }
-
-    /** The room set to answer as [choice]; the engine reads [parallel] and [leadFirst] as before. */
-    fun withAnswers(choice: RoomAnswers): RoomConfig = when (choice) {
-        RoomAnswers.LEAD_FIRST -> copy(parallel = true, leadFirst = true)
-        RoomAnswers.ALL_AT_ONCE -> copy(parallel = true, leadFirst = false)
-        RoomAnswers.TAKE_TURNS -> copy(parallel = false)
-    }
 
     fun voiceOf(member: Uuid): RoomVoice = voices[member.toString()] ?: RoomVoice.NORMAL
 
@@ -318,12 +256,6 @@ data class RoomConfig(
         /** A chat room: member-to-member turns per owner message, free (he is never asked to let them go on). */
         const val SOCIAL_HOPS = 2
 
-        /**
-         * A chat room this size or smaller: after the first reply each other member takes its own
-         * turn, with no read call deciding for it. Bigger chat rooms keep the read.
-         */
-        const val SOCIAL_OPEN_MAX = 5
-
         private val json = Json {
             ignoreUnknownKeys = true
             encodeDefaults = false
@@ -349,3 +281,32 @@ data class RoomConfig(
         }
     }
 }
+
+/**
+ * The kind an old room (no stored kind) had when the app still read it from the purpose: WORK
+ * when the purpose reads like a task or a goal, else SOCIAL. Only rooms saved before the kind was
+ * stored reach this; it is never used to change a room's stored kind.
+ */
+internal fun legacyRoomKind(purpose: String): RoomKind {
+    // "Board games night" is a chat: the board there is a game board.
+    val text = LEGACY_BOARD_GAMES.replace(purpose.trim().lowercase(), " ").trim()
+    val work = text.isNotEmpty() && (LEGACY_WORK_WORDS.containsMatchIn(text) || LEGACY_WORK_STEMS.containsMatchIn(text))
+    return if (work) RoomKind.WORK else RoomKind.SOCIAL
+}
+
+private val LEGACY_BOARD_GAMES = Regex("(?<![\\p{L}\\p{N}])board\\s+games?(?![\\p{L}\\p{N}])")
+
+// Whole words, so "planet" or "boardwalk" stay a chat.
+private val LEGACY_WORK_WORDS = Regex(
+    "(?<![\\p{L}\\p{N}])(plan|plans|planning|planned|planner|decide|decides|deciding|decision|decisions|project|projects|" +
+        "advise|adviser|advisers|advisor|advisors|advisory|board|boards|research|researching|review|reviews|reviewing|" +
+        "launch|launches|launching|budget|budgets|budgeting|strategy|strategies|strategic|task|tasks|goal|goals|" +
+        "roadmap|roadmaps|deadline|deadlines|sprint|sprints|sparring|council|councils|brainstorm|brainstorming|coding)" +
+        "(?![\\p{L}\\p{N}])",
+)
+
+// Russian and Azerbaijani: the start of a word is enough, but never "планета" or "планшет".
+private val LEGACY_WORK_STEMS = Regex(
+    "(?<![\\p{L}\\p{N}])(план(?!ет|шет)|решени|решить|проект|совет|исследова|обзор|ревью|запуск|бюджет|стратег|задач|цель|цели|" +
+        "дедлайн|спринт|qərar|layihə|məsləhət|şura|araşdır|tədqiq|icmal|başlat|büdcə|strategiya|tapşırıq|məqsəd)",
+)

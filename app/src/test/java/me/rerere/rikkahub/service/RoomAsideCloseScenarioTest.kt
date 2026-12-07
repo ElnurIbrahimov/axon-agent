@@ -144,7 +144,7 @@ class RoomAsideCloseScenarioTest {
 
         // A newer reply: one more call, the line replaced where it stood.
         rig.drive {
-            rig.service.updateConversationState(aside) { it.updateCurrentMessages(it.currentMessages + said("And it has the trains.")) }
+            rig.service.updateConversationState(aside) { it.copy(messageNodes = it.messageNodes + me.rerere.rikkahub.data.model.MessageNode.of(said("And it has the trains."))) }
             rig.service.persistLiveState(aside)
         }
         close(rig, aside)
@@ -228,7 +228,7 @@ class RoomAsideCloseScenarioTest {
         rig.drive { rig.service.closeRoomAside(aside) }
         rig.awaitState(room, timeoutMs = 10_000) { RoomAside.resultOf(rig.service.rooms.roomAside.waiting(aside) ?: return@awaitState false) == "leaning to Baku" }
         rig.drive {
-            rig.service.updateConversationState(aside) { it.updateCurrentMessages(it.currentMessages + asideSaid("And the venue has parking.")) }
+            rig.service.updateConversationState(aside) { it.copy(messageNodes = it.messageNodes + me.rerere.rikkahub.data.model.MessageNode.of(asideSaid("And the venue has parking."))) }
             rig.service.persistLiveState(aside)
         }
         rig.drive { rig.service.closeRoomAside(aside) }

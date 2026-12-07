@@ -15,8 +15,8 @@ import kotlin.uuid.Uuid
  * exactly one member is that close, and a one-letter-off name only counts at a calling mark, at the
  * end, or after a hello ("Leoni?", "hey Leoni"), never as a common word ("have" is not Hale).
  *
- * The whole group is called the same way: "you guys", "you two", "both of you" anywhere, and
- * "everyone" / "guys" where a name would call someone ([toEveryone]).
+ * Whom an owner message in a room is for is the router's to read ([RoomRouter]); these calls serve
+ * a member's hand-off ([RoomHop]), a thank-you's heart, and the older one-at-a-time rooms.
  */
 object RoomVocative {
 
@@ -26,15 +26,6 @@ object RoomVocative {
         "dear", "well", "good", "morning", "evening", "night", "afternoon", "thanks", "thank", "you", "sorry",
         "salam", "privet", "привет", "эй", "ну", "selam", "merhaba",
     )
-
-    /** Second-person plurals: they talk to the whole group wherever they sit. */
-    private val GROUP_PHRASES = listOf(
-        "you guys", "you two", "you three", "you both", "both of you", "all of you", "you all", "y all", "yall",
-        "hamınız", "hepiniz", "вы все", "вы оба", "вы двое",
-    ).map { it.split(' ') }
-
-    /** Words that call the whole group, but only where a name would call someone ("out with the guys" does not). */
-    private val GROUP_WORDS = setOf("everyone", "everybody", "guys", "folks")
 
     private val WORD = Regex("[\\p{L}\\p{M}\\p{N}_]+")
     private val NOT_WORD = Regex("[^\\p{L}\\p{N}_]+")
@@ -98,20 +89,6 @@ object RoomVocative {
             for (i in from until call.end) out.setCharAt(i, ' ')
         }
         return out.toString()
-    }
-
-    /** [text] talks to the whole group: "what do you guys think", "good night everyone", "Everyone, …". */
-    fun toEveryone(text: String): Boolean {
-        val words = words(text)
-        if (words.isEmpty()) return false
-        val keys = words.map { it.key }
-        if (keys.indices.any { at -> GROUP_PHRASES.any { phrase -> startsAt(keys, at, phrase) } }) return true
-        if (keys.size <= SHORT_MESSAGE_WORDS) return keys.any { it in GROUP_WORDS }
-        if (keys[firstSpoken(keys)] in GROUP_WORDS) return true
-        // The last word after a comma or a greeting ("…, guys?", "thanks so much everyone").
-        val last = keys.lastIndex
-        return keys[last] in GROUP_WORDS &&
-            (keys[last - 1] in LEAD_INS || text.substring(words[last - 1].end, words[last].start).contains(','))
     }
 
     private class Named(val id: Uuid, val words: List<String>) {

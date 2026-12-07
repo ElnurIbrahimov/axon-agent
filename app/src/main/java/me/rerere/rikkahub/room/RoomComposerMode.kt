@@ -26,16 +26,12 @@ object RoomComposer {
     const val EVERYONE = "@everyone "
 
     /**
-     * The chips a room offers. Where everyone answers at once, all four (a chat room: Everyone and
-     * Whisper); a room that takes turns has no vote, no team task and no whisper in its To-line,
-     * so only Everyone.
+     * The chips a room offers: all four in a work room; a chat room has no vote and no team task
+     * to start, so Everyone and Whisper. A room saved to take turns gets the same, since every
+     * room now answers through the one in-turn engine.
      */
-    fun chips(parallel: Boolean, social: Boolean = false): List<RoomComposerChip> = when {
-        !parallel -> listOf(RoomComposerChip.EVERYONE)
-        // A chat room has no vote and no team task to start.
-        social -> listOf(RoomComposerChip.EVERYONE, RoomComposerChip.WHISPER)
-        else -> RoomComposerChip.entries
-    }
+    fun chips(social: Boolean = false): List<RoomComposerChip> =
+        if (social) listOf(RoomComposerChip.EVERYONE, RoomComposerChip.WHISPER) else RoomComposerChip.entries
 
     /**
      * The text [text] is sent as with [mode] armed: the mode's typed prefix, then the text. A

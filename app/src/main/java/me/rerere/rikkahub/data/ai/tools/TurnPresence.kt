@@ -141,13 +141,15 @@ internal fun requiresPresence(
 /**
  * The owner's safe list (his decision, 2026-12-03): all a turn someone else started may use
  * (McpUrlGuard.isOthersTurn): chat, a web search, a public page, the weather, a chart on screen and
- * pure helpers (the time, the turn's own task list). Default deny: any other tool, one added later
- * included, is never offered there and is refused if called. OthersSafeListPolicyTest keeps every
- * member a read that touches nothing of his.
+ * pure helpers (the time, the turn's own task list, a room member staying quiet). Default deny: any
+ * other tool, one added later included, is never offered there and is refused if called.
+ * OthersSafeListPolicyTest keeps every member a read that touches nothing of his.
  */
 internal val OTHERS_SAFE_TOOLS: Set<String> = setOf(
     "search_web", "web_fetch", "web_extract", "get_weather", TOOL_SEARCH_NAME, "render_chart", "get_time_info",
     UPDATE_PLAN_TOOL_NAME,
+    // A member of a room bridged to someone else's chat stays quiet with it like anywhere else.
+    me.rerere.rikkahub.room.ROOM_PASS_TOOL,
 )
 
 /** [tools] as a turn someone else started gets them: only [OTHERS_SAFE_TOOLS]. */

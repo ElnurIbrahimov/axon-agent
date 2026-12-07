@@ -27,7 +27,6 @@ import me.rerere.rikkahub.data.usage.helperCostOf
 import me.rerere.rikkahub.room.CommitDecision
 import me.rerere.rikkahub.room.CommittedReply
 import me.rerere.rikkahub.room.RoomCommit
-import me.rerere.rikkahub.room.RoomMode
 import me.rerere.rikkahub.room.RoomReplyLength
 import me.rerere.rikkahub.room.RoomTurnInputs
 import me.rerere.rikkahub.room.RoomWake
@@ -45,9 +44,10 @@ import kotlin.uuid.Uuid
  * The room quality bench (plan item 14). Not part of the gate: app/build.gradle.kts excludes it
  * unless Gradle runs with -ProomEval. See docs/references/rooms-evals.md.
  *
- * About 20 everyday kinds of question go through four setups: one agent; today's blind wave (every
- * member answers at once without seeing the others); lead first, then the others chime in after
- * reading the lead; and the same lead plus chime-in with members on different models. A judge from
+ * About 20 everyday kinds of question go through four setups: one agent; a blind round (the
+ * @everyone cue: every member answers without seeing the others); the room's own in-turn round (the
+ * host answers first, then each other member in turn reads everything said so far and adds, reacts
+ * or stays quiet); and the same in-turn round with members on different models. A judge from
  * another model family reads each round and says, per reply, how many new ideas it adds, whether it
  * mostly repeats an earlier reply and whether it disagrees with one. The report gives, per setup,
  * the repeat rate, new ideas per reply, the disagreement rate, the median time to the first word,
@@ -57,8 +57,10 @@ import kotlin.uuid.Uuid
  * test is too heavy, so the bench calls the providers directly with the requests a member gets:
  * its system prompt is a persona plus the room's own preamble, and its messages are the room's
  * projected history with the wake's cue ([buildRoomPromptContext] and [buildWireMessages], the
- * production builders). What it leaves out: memory recall and its relevance check, the pick, tools,
- * the 16-character hold before a bubble shows, and thinking (reasoning is off).
+ * production builders). What it leaves out: memory recall and its relevance check, the router,
+ * tools (so room_pass is never offered and a member stays quiet with the PASS word the rules keep
+ * for models without tools), hand-offs after the round, the 16-character hold before a bubble
+ * shows, and thinking (reasoning is off).
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], application = Application::class)
@@ -151,7 +153,6 @@ class RoomBenchEval {
         val label = prop("room.eval.label") ?: "run"
         val owner = prop("room.eval.owner") ?: "Owner"
         val count = prop("room.eval.questions")?.toIntOrNull()?.coerceIn(1, questions.size) ?: questions.size
-        val chime = WakeReason.entries.firstOrNull { it.name == "CHIME" } ?: WakeReason.OPEN_FLOOR
 
         val client = OkHttpClient.Builder().readTimeout(120, TimeUnit.SECONDS).build()
         val providers = ProviderManager(client, RuntimeEnvironment.getApplication())
@@ -159,7 +160,7 @@ class RoomBenchEval {
         val setups = buildList {
             add(ONE)
             add(WAVE)
-            add(LEAD)
+            add(IN_TURN)
             if (mixed.size >= 2) add(MIXED)
         }
         val results = setups.associateWith { mutableListOf<RoundRecord>() }
@@ -171,8 +172,8 @@ class RoomBenchEval {
                 val round = when (setup) {
                     ONE -> oneAgent(providers, main, question)
                     WAVE -> blindWave(providers, { main }, question, owner)
-                    LEAD -> leadAndChime(providers, { main }, question, owner, chime)
-                    else -> leadAndChime(providers, { member -> mixed[members.indexOf(member) % mixed.size] }, question, owner, chime)
+                    IN_TURN -> inTurn(providers, { main }, question, owner)
+                    else -> inTurn(providers, { member -> mixed[members.indexOf(member) % mixed.size] }, question, owner)
                 }
                 val (verdict, cost) = judgeRound(providers, judgeModel, round)
                 judgeUsd += cost ?: 0.0
@@ -202,13 +203,13 @@ class RoomBenchEval {
             appendLine("- members: ${members.joinToString { "${it.name} (${it.role})" }}; ${host.name} leads")
             appendLine("- model: `${main.label}`; mixed room: ${if (mixed.size >= 2) mixed.joinToString { "`${it.label}`" } else "skipped (one model configured)"}")
             appendLine("- judge: `${judgeModel.label}`" + (if (sameFamily) " **(same family as a member: the scores may flatter it)**" else ""))
-            appendLine("- chime-in cue: ${chime.name}; room side-talk cap $ROOM_CHAT_TOKENS tokens, one agent, the host and a blind wave $ONE_AGENT_TOKENS")
+            appendLine("- in-turn cue: ${WakeReason.CHIME.name}; room side-talk cap $ROOM_CHAT_TOKENS tokens, one agent, the host and a blind round $ONE_AGENT_TOKENS")
             appendLine("- $count questions; judge cost ${String.format(java.util.Locale.ROOT, "$%.4f", judgeUsd)}")
             appendLine()
             append(RoomBenchScore.table(results.map { (setup, rounds) -> setup to RoomBenchScore.score(rounds) }))
             appendLine()
             appendLine("Repeat and disagreement rates count replies after the first in a round. First word: from send to the")
-            appendLine("first visible text (the lead's, or the fastest member's in a blind wave); no pick, recall or hold.")
+            appendLine("first visible text (the host's, or the fastest member's in a blind round); no router, recall or hold.")
             appendLine()
             appendLine("## Questions")
             appendLine()
@@ -226,44 +227,59 @@ class RoomBenchEval {
         return settle(question, listOf(reply), { WakeReason.MENTIONED }, reply.firstWordMs)
     }
 
-    /** Today's blind wave: every member answers the owner's message at once, seeing nobody else's answer. */
+    /** A blind round (the @everyone cue): every member answers the owner's message at once, seeing nobody else's answer. */
     private suspend fun blindWave(providers: ProviderManager, modelOf: (Member) -> BenchModel, question: String, owner: String): RoundRecord {
         val ownerMessage = UIMessage.user(question)
         val start = System.currentTimeMillis()
         val replies = coroutineScope {
             members.map { member ->
-                val wake = RoomWake(member.id, isLast = false, reason = WakeReason.WAVE)
+                val wake = RoomWake(member.id, isLast = false, reason = WakeReason.EVERYONE)
                 async { streamReply(providers, modelOf(member), roomRequest(member, wake, listOf(ownerMessage), owner), tokensFor(wake.reason), start, member) }
             }.awaitAll()
         }
-        return settle(question, replies.sortedBy { it.endedMs }, { WakeReason.WAVE }, replies.mapNotNull { it.firstWordMs }.minOrNull())
+        return settle(question, replies.sortedBy { it.endedMs }, { WakeReason.EVERYONE }, replies.mapNotNull { it.firstWordMs }.minOrNull())
     }
 
-    /** The lead answers first; the others read its answer and chime in (or react, or pass) at once. */
-    private suspend fun leadAndChime(
+    /**
+     * The room's in-turn round: the host answers first; then each other member, one at a time,
+     * reads everything shown so far and adds, reacts or stays quiet (the CHIME cue). A reply joins
+     * what the next member reads only when the room would show it ([RoomCommit.decide] posts it).
+     */
+    private suspend fun inTurn(
         providers: ProviderManager,
         modelOf: (Member) -> BenchModel,
         question: String,
         owner: String,
-        chime: WakeReason,
     ): RoundRecord {
         val ownerMessage = UIMessage.user(question)
         val start = System.currentTimeMillis()
-        val leadWake = RoomWake(host.id, isLast = false, reason = WakeReason.HOST)
-        val lead = streamReply(providers, modelOf(host), roomRequest(host, leadWake, listOf(ownerMessage), owner), tokensFor(leadWake.reason), start, host)
         val others = members.filter { it !== host }
-        val chimes = if (lead.failure != null || lead.text.isBlank()) {
-            emptyList()
-        } else {
-            val leadMessage = UIMessage(role = MessageRole.ASSISTANT, parts = listOf(UIMessagePart.Text(lead.text)), speakerId = host.id)
-            coroutineScope {
-                others.map { member ->
-                    val wake = RoomWake(member.id, isLast = false, reason = chime, addressedBy = host.id)
-                    async { streamReply(providers, modelOf(member), roomRequest(member, wake, listOf(ownerMessage, leadMessage), owner), tokensFor(wake.reason), start, member) }
-                }.awaitAll()
+        val leadWake = RoomWake(host.id, isLast = false, reason = WakeReason.HOST, othersDue = others.isNotEmpty())
+        val lead = streamReply(providers, modelOf(host), roomRequest(host, leadWake, listOf(ownerMessage), owner), tokensFor(leadWake.reason), start, host)
+        val replies = mutableListOf(lead)
+        if (lead.failure == null && lead.text.isNotBlank()) {
+            val transcript = mutableListOf(ownerMessage, UIMessage(role = MessageRole.ASSISTANT, parts = listOf(UIMessagePart.Text(lead.text)), speakerId = host.id))
+            val shown = mutableListOf(CommittedReply(host.id, Uuid.random(), lead.text))
+            for (member in others) {
+                val wake = RoomWake(member.id, isLast = false, reason = WakeReason.CHIME, addressedBy = host.id)
+                val reply = streamReply(providers, modelOf(member), roomRequest(member, wake, transcript.toList(), owner), tokensFor(wake.reason), start, member)
+                replies += reply
+                if (reply.failure != null || reply.text.isBlank()) continue
+                val decision = RoomCommit.decide(
+                    text = reply.text,
+                    usedTools = false,
+                    wake = wake,
+                    selfName = member.name,
+                    names = names,
+                    committed = shown.toList(),
+                )
+                if (decision == CommitDecision.Post) {
+                    transcript += UIMessage(role = MessageRole.ASSISTANT, parts = listOf(UIMessagePart.Text(reply.text)), speakerId = member.id)
+                    shown += CommittedReply(member.id, Uuid.random(), reply.text)
+                }
             }
         }
-        return settle(question, listOf(lead) + chimes.sortedBy { it.endedMs }, { if (it === host) WakeReason.HOST else chime }, lead.firstWordMs)
+        return settle(question, replies, { if (it === host) WakeReason.HOST else WakeReason.CHIME }, lead.firstWordMs)
     }
 
     /** The output cap the app gives [reason] (RoomReplyLength): side talk is capped, the rest answers as one agent would. */
@@ -279,11 +295,9 @@ class RoomBenchEval {
                 wake = wake,
                 hostId = host.id,
                 members = members.map { it.id },
-                mode = RoomMode.MENTION,
                 names = names,
                 roles = roles,
                 ownerName = owner,
-                wave = true,
             ),
         ) ?: error("a room of ${members.size} always has a room context")
         val wire = buildWireMessages(
@@ -405,8 +419,8 @@ class RoomBenchEval {
 
     private companion object {
         const val ONE = "one agent"
-        const val WAVE = "blind wave"
-        const val LEAD = "lead + chime-in"
+        const val WAVE = "blind round"
+        const val IN_TURN = "in turn"
         const val MIXED = "mixed-model room"
         const val MAX_MODELS = 6
 

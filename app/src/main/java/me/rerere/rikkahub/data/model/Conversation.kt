@@ -92,31 +92,6 @@ data class Conversation(
         return messageNodes.firstOrNull { node -> node.messages.any { it.id == messageId } }
     }
 
-    fun updateCurrentMessages(messages: List<UIMessage>): Conversation {
-        val newNodes = this.messageNodes.toMutableList()
-
-        messages.forEachIndexed { index, message ->
-            val existing = newNodes.getOrNull(index)
-            if (existing == null) {
-                newNodes.add(message.toMessageNode())
-                return@forEachIndexed
-            }
-            val at = existing.messages.indexOfFirst { it.id == message.id }
-            // An unchanged message keeps its node: a streamed chunk rebuilt every node of the
-            // chat, so every message on screen was drawn again for each chunk.
-            if (at >= 0 && existing.messages[at] === message) return@forEachIndexed
-            if (at >= 0) {
-                newNodes[index] = existing.copy(messages = existing.messages.toMutableList().also { it[at] = message })
-            } else {
-                newNodes.addGeneratedVersion(index, message)
-            }
-        }
-
-        return this.copy(
-            messageNodes = newNodes
-        )
-    }
-
     companion object {
         fun ofId(
             id: Uuid,

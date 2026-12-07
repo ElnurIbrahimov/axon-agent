@@ -209,6 +209,8 @@ internal class ScriptedProvider(replies: List<UIMessage>) : Provider<ProviderSet
     val requests = mutableListOf<List<UIMessage>>()
     /** The provider cache key each request carried. */
     val sessionIds = mutableListOf<String?>()
+    /** The tools each request carried, by name. */
+    val toolNames = mutableListOf<List<String>>()
 
     override suspend fun listModels(providerSetting: ProviderSetting.OpenAI) = emptyList<Model>()
 
@@ -219,6 +221,7 @@ internal class ScriptedProvider(replies: List<UIMessage>) : Provider<ProviderSet
     ): TextGenerationResult {
         requests += messages
         sessionIds += params.sessionId
+        toolNames += params.tools.map { it.name }
         val reply = queue.removeFirstOrNull() ?: error("the script ran out after ${requests.size - 1} replies")
         val callsTool = reply.parts.any { it is UIMessagePart.Tool }
         return TextGenerationResult(
@@ -240,6 +243,7 @@ internal class ScriptedProvider(replies: List<UIMessage>) : Provider<ProviderSet
     ): Flow<StreamChunk> {
         requests += messages
         sessionIds += params.sessionId
+        toolNames += params.tools.map { it.name }
         val reply = queue.removeFirstOrNull() ?: error("the script ran out after ${requests.size - 1} replies")
         val chunks = me.rerere.rikkahub.testsupport.chat.scriptedChunks(reply, "reply-${requests.size}")
         return chunks.asFlow()

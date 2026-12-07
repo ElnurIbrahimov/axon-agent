@@ -3,6 +3,7 @@ package me.rerere.rikkahub.room
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.rikkahub.data.ai.ContextCompactionView
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.MessageNode
 import org.junit.Assert.assertEquals
@@ -16,14 +17,13 @@ import kotlin.uuid.Uuid
  * speaker passes.
  *
  * The pre-fix wiring handed the per-speaker projection to `generateText`, which is also the list
- * the loop emits and `applyStreamedMessages` writes back through `Conversation.updateCurrentMessages`
- * - a POSITIONAL merge. Dropping one pass marker shifted every later message into the previous
- * node, and the `[Name] ` labels were stored and re-prefixed on the next round.
+ * the loop emits and `applyStreamedMessages` writes back into the chat, so the `[Name] ` labels
+ * were stored and re-prefixed on the next round.
  *
  * The projection now lives in `buildWireMessages`, so what reaches persistence is the stored list.
- * These tests pin the two properties that make that safe: persisting the stored list is idempotent
- * even with a marker in the middle, and the positional merge really does corrupt the projected
- * shape (which is why it must never be the input).
+ * These tests pin the two properties that make that safe: writing the stored list back is
+ * idempotent even with a marker in the middle, and writing the projected shape back would store
+ * the labels (which is why it must never be the input).
  */
 class RoomTranscriptPersistenceTest {
 
@@ -54,7 +54,7 @@ class RoomTranscriptPersistenceTest {
         val before = conversation()
         val stored = before.currentMessages
 
-        val after = before.updateCurrentMessages(stored)
+        val after = ContextCompactionView.mergeGeneratedMessages(before, stored, inputSize = stored.size)
 
         assertEquals("node count must not change", before.messageNodes.size, after.messageNodes.size)
         assertEquals(stored.map { it.id }, after.currentMessages.map { it.id })
@@ -70,14 +70,15 @@ class RoomTranscriptPersistenceTest {
         val before = conversation()
         val stored = before.currentMessages + msg(MessageRole.ASSISTANT, "both of you: ship it", host)
 
-        val after = before.updateCurrentMessages(stored)
+        val after = ContextCompactionView.mergeGeneratedMessages(before, stored, inputSize = before.currentMessages.size)
 
         assertEquals(before.messageNodes.size + 1, after.messageNodes.size)
         assertEquals("both of you: ship it", after.messageNodes.last().currentMessage.toText())
+        before.messageNodes.forEachIndexed { index, node -> assertTrue(node === after.messageNodes[index]) }
     }
 
     @Test
-    fun `the positional merge is exactly why the wire view must never be persisted`() {
+    fun `the wire view must never be persisted`() {
         // A failed turn's marker: the projection drops it (a pass is now a short note in its place).
         val before = conversation().let { c ->
             c.copy(
@@ -99,13 +100,10 @@ class RoomTranscriptPersistenceTest {
             projected.size,
         )
 
-        // Feeding it to the merge (the pre-fix behaviour) duplicates the last speaker's id across
-        // two nodes and writes the `<msg from>` wrapper into storage. If this ever stops being true the
-        // comment above is stale - and the wire view may still never be persisted, because the
-        // merge would remain lossy in whichever way it changed.
-        val corrupted = before.updateCurrentMessages(projected)
-        val ids = corrupted.messageNodes.flatMap { node -> node.messages.map { it.id } }
-        assertNotEquals("duplicate ids across nodes", ids.size, ids.distinct().size)
+        // Fed to the write-back (the pre-fix behaviour), each peer's message keeps its own node
+        // but takes the `<msg from>` wrapper only the wire should carry: the label is stored.
+        val corrupted = ContextCompactionView.mergeGeneratedMessages(before, projected, inputSize = projected.size)
+        assertEquals("the write-back goes by id: no node moves", before.messageNodes.size, corrupted.messageNodes.size)
         assertTrue(
             "the label is written into storage",
             corrupted.messageNodes.any { it.currentMessage.toText().contains("<msg from=") },

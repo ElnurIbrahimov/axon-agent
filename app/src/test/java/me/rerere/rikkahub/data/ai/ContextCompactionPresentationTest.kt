@@ -66,8 +66,8 @@ class ContextCompactionPresentationTest {
 
         val merged = ContextCompactionView.mergeGeneratedMessages(
             conversation = withCard,
-            view = requestView,
             generatedMessages = listOf(requestView.messages.first(), streamedUpdate),
+            inputSize = requestView.messages.size,
         )
 
         assertEquals(

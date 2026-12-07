@@ -95,10 +95,10 @@ private fun Conversation.replaceNode(index: Int, node: MessageNode): Conversatio
  * Adds [message] as the shown version of node [index] in place. On a branched node the new
  * version starts its own continuation: the later messages stay with the version they followed.
  */
-internal fun MutableList<MessageNode>.addGeneratedVersion(index: Int, message: UIMessage) {
+internal fun MutableList<MessageNode>.addGeneratedVersion(index: Int, message: UIMessage, stashLater: Boolean = true) {
     val node = this[index]
     var stashes = node.branches
-    if (node.branched && index < lastIndex) {
+    if (stashLater && node.branched && index < lastIndex) {
         val oldId = node.currentMessage.id
         stashes = stashes - oldId + (oldId to subList(index + 1, size).toList())
         while (lastIndex > index) removeAt(lastIndex)

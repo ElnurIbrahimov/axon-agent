@@ -7,7 +7,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlin.uuid.Uuid
 
-/** The free rules of a room where everyone answers at once: acks, copies, hand-offs, who answers, what a turn becomes. */
+/** The free rules of a room: acks, copies, hand-offs, who answers, what a turn becomes. */
 class RoomWaveRulesTest {
 
     private val marianne = Uuid.parse("aaaaaaaa-0000-0000-0000-000000000001")
@@ -77,6 +77,20 @@ class RoomWaveRulesTest {
     }
 
     @Test
+    fun `a name told about, not asked, hands off to nobody - a request word inside another word asks nothing`() {
+        // "check" inside "checked", "take" inside "takes" and "mistake" used to wake Rex.
+        listOf("Rex checked the times.", "Rex made a mistake.", "Rex takes the train.").forEach {
+            assertEquals(it, HopDetection.None, hop(it))
+        }
+        assertEquals("an @name mid-sentence without a question", HopDetection.None, hop("I think @Rex should check the dates."))
+        // What still asks: a question mark in the name's sentence, an @Name opening its sentence,
+        // or a comma right after a bare name.
+        assertEquals(rex, (hop("Rex, check the times.") as HopDetection.Hop).target)
+        assertEquals(rex, (hop("Which train, Rex?") as HopDetection.Hop).target)
+        assertEquals(rex, (hop("Fine. @Rex check the times.") as HopDetection.Hop).target)
+    }
+
+    @Test
     fun `asking the owner waits for the owner`() {
         assertTrue(hop("@Sam should I book it?") is HopDetection.NeedsOwner)
     }
@@ -116,7 +130,7 @@ class RoomWaveRulesTest {
 
     // ---- who answers ----
 
-    private fun plan(text: String, vararg extra: Pair<String, Any?>): WavePlan {
+    private fun plan(text: String, vararg extra: Pair<String, Any?>): RoomTurnPlan {
         var input = WaveInput(text = text, members = roster, hostId = marianne, names = names, ownerName = "Sam")
         extra.forEach { (key, value) ->
             input = when (key) {
@@ -127,16 +141,16 @@ class RoomWaveRulesTest {
                 else -> input
             }
         }
-        return RoomWavePlanner.plan(input)
+        return RoomInTurn.plan(input)
     }
 
-    private fun WavePlan.members() = (this as WavePlan.Wake).wakes.map { it.member }
-    private fun WavePlan.reasons() = (this as WavePlan.Wake).wakes.map { it.reason }.toSet()
+    private fun RoomTurnPlan.members() = (this as RoomTurnPlan.Turns).wakes.map { it.member }
+    private fun RoomTurnPlan.reasons() = (this as RoomTurnPlan.Turns).wakes.map { it.reason }
 
     @Test
-    fun `an unaddressed message wakes everyone except members who speak only when named`() {
+    fun `an unaddressed message gets everyone in turn except members who speak only when named`() {
         assertEquals(roster, plan("Where should we stay?").members())
-        assertEquals(setOf(WakeReason.WAVE), plan("Where should we stay?").reasons())
+        assertEquals(listOf(WakeReason.HOST, WakeReason.CHIME, WakeReason.CHIME), plan("Where should we stay?").reasons())
         assertEquals(listOf(marianne, rex), plan("Where?", "voices" to mapOf(juno to RoomVoice.NAMED_ONLY)).members())
     }
 
@@ -144,7 +158,7 @@ class RoomWaveRulesTest {
     fun `names, everyone, reply-to and the budget pick who answers`() {
         assertEquals(listOf(rex), plan("@Rex check it").members())
         assertEquals(listOf(rex, juno), plan("@Rex @Juno compare").members())
-        assertEquals(setOf(WakeReason.EVERYONE), plan("@everyone vote").reasons())
+        assertEquals(setOf(WakeReason.EVERYONE), plan("@everyone vote").reasons().toSet())
         assertEquals(roster, plan("@everyone vote", "voices" to mapOf(juno to RoomVoice.NAMED_ONLY)).members())
         assertEquals(listOf(juno), plan("why?", "replyTo" to juno).members())
         assertEquals(listOf(marianne), plan("Where?", "cap" to true).members())
@@ -160,7 +174,7 @@ class RoomWaveRulesTest {
 
     @Test
     fun `thanks wakes nobody, but ok to a question is an answer`() {
-        assertEquals(WavePlan.Ack(listOf(rex)), plan("thanks!", "lastAgent" to (rex to "Done.")))
+        assertEquals(RoomTurnPlan.Ack(listOf(rex)), plan("thanks!", "lastAgent" to (rex to "Done.")))
         assertEquals(listOf(rex), plan("ok", "lastAgent" to (rex to "Shall I book it?")).members())
     }
 
@@ -170,9 +184,9 @@ class RoomWaveRulesTest {
         RoomCommit.decide(text, tools, RoomWake(juno, false, reason), "Juno", names, committed)
 
     @Test
-    fun `pass, raised hand, reaction, near-copy and answer`() {
+    fun `pass, an older raised hand, reaction, near-copy and answer`() {
         assertEquals(CommitDecision.Silent, decide("PASS"))
-        assertEquals(CommitDecision.RaiseHand("museum is closed Mondays"), decide("PASS: museum is closed Mondays"))
+        assertEquals("a held-back line is a plain pass", CommitDecision.Silent, decide("PASS: museum is closed Mondays"))
         assertEquals(CommitDecision.React(null, "😂", "react"), decide("REACT 😂"))
         assertEquals(CommitDecision.React(null, "🔥", "react"), decide("🔥"))
         assertEquals(CommitDecision.React(null, RoomCommit.AGREE_EMOJI, "agree"), decide("agreed"))
