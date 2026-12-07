@@ -82,7 +82,7 @@ jobs:
 
       # :web installs and builds web-ui with pnpm, at the version web-ui/package.json declares.
       - name: Set up pnpm
-        uses: pnpm/action-setup@v5
+        uses: pnpm/action-setup@v6
         with:
           package_json_file: web-ui/package.json
 
@@ -234,7 +234,7 @@ jobs:
 
       # :web installs and builds web-ui with pnpm, at the version web-ui/package.json declares.
       - name: Set up pnpm
-        uses: pnpm/action-setup@v5
+        uses: pnpm/action-setup@v6
         with:
           package_json_file: web-ui/package.json
 
