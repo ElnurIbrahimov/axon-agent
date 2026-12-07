@@ -3,16 +3,9 @@ package me.rerere.ai.provider.providers.google
 import android.content.Context
 import android.util.Log
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.channels.awaitClose
-import kotlinx.coroutines.channels.onFailure
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.buffer
-import kotlinx.coroutines.flow.callbackFlow
-import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonArrayBuilder
 import kotlinx.serialization.json.JsonObject
@@ -22,7 +15,6 @@ import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.encodeToJsonElement
-import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -31,7 +23,6 @@ import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.core.ReasoningLevel
-import me.rerere.ai.core.TokenUsage
 import me.rerere.ai.provider.BuiltInTools
 import me.rerere.ai.provider.EmbeddingGenerationParams
 import me.rerere.ai.provider.EmbeddingGenerationResult
@@ -49,14 +40,10 @@ import me.rerere.ai.provider.TextGenerationParams
 import me.rerere.ai.provider.providers.PartGroup
 import me.rerere.ai.provider.providers.google.vertex.ServiceAccountTokenProvider
 import me.rerere.ai.provider.providers.groupPartsByToolBoundary
-import me.rerere.ai.provider.stream.requireBounded
 import me.rerere.ai.provider.stream.ContentBlockedException
-import me.rerere.ai.provider.stream.StreamClosedBeforeTerminalException
 import me.rerere.ai.provider.stream.PromptBlockedException
-import me.rerere.ai.provider.stream.SseEvent
-import me.rerere.ai.provider.stream.StreamLiveness
-import me.rerere.ai.provider.stream.launchByteHeartbeats
-import me.rerere.ai.provider.stream.withByteLiveness
+import me.rerere.ai.provider.stream.SseStream
+import me.rerere.ai.provider.stream.sseChunkFlow
 import me.rerere.ai.registry.ModelRegistry
 import me.rerere.ai.ui.GoogleThoughtMetadata
 import me.rerere.ai.ui.MessageChunk
@@ -82,21 +69,15 @@ import me.rerere.ai.util.mergeCustomBody
 import me.rerere.ai.util.redactSecrets
 import me.rerere.ai.util.sanitizeForGeminiSchema
 import me.rerere.ai.util.toHeaders
-import me.rerere.ai.util.withRetryAfter
 import me.rerere.common.android.Logging
 import me.rerere.common.http.await
 import me.rerere.common.http.getByKey
-import me.rerere.common.http.jsonPrimitiveOrNull
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
-import okhttp3.Response
-import okhttp3.sse.EventSource
-import okhttp3.sse.EventSourceListener
-import okhttp3.sse.EventSources
 import org.apache.commons.text.StringEscapeUtils
 import kotlin.time.Clock
 import kotlin.uuid.Uuid
@@ -376,7 +357,7 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
             model = params.model.modelId,
             message = parseMessage(candidate),
             finishReason = candidate["finishReason"]?.jsonPrimitive?.contentOrNull,
-            usage = parseUsageMeta(bodyJson["usageMetadata"] as? JsonObject),
+            usage = parseGoogleUsage(bodyJson["usageMetadata"] as? JsonObject),
         )
     }
 
@@ -384,7 +365,7 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
         providerSetting: ProviderSetting.Google,
         messages: List<UIMessage>,
         params: TextGenerationParams,
-    ): Flow<StreamChunk> = callbackFlow {
+    ): Flow<StreamChunk> = sseChunkFlow(client, TAG) {
         val requestBody = buildCompletionRequestBody(messages, params)
 
         val url = buildUrl(
@@ -415,126 +396,13 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
         }
 
         val responseId = Uuid.random().toString()
-        val decoder = GoogleStreamDecoder(responseId, params.model.modelId)
-
-        fun sendChunks(chunks: Iterable<StreamChunk>) {
-            chunks.forEach { chunk ->
-                trySend(chunk).onFailure { e ->
-                    Log.w(TAG, "onEvent: chunk dropped (${e?.message})")
-                }
-            }
-        }
-
-        val listener = object : EventSourceListener() {
-            override fun onEvent(
-                eventSource: EventSource,
-                id: String?,
-                type: String?,
-                data: String
-            ) {
-                if (Logging.isDebugLoggingEnabled()) {
-                    Log.i(TAG, "onEvent: $data")
-                }
-
-                try {
-                    val result = decoder.accept(SseEvent(id = id, event = type, data = data).requireBounded())
-                    sendChunks(result.chunks)
-                    if (result.completed) close()
-                } catch (e: PromptBlockedException) {
-                    // Full-protocol round - a prompt block is a typed IOException raised by
-                    // the decoder; it used to fall into the generic skip branch below, so
-                    // the stream ended as a bare completion with an empty reply, no error
-                    // card and no cross-provider failover. Terminate with the typed cause.
-                    Log.e(TAG, "Stream terminated: prompt blocked (${e.reason})")
-                    close(e)
-                } catch (e: ContentBlockedException) {
-                    // Output-side block; typed so the retry loop suppresses
-                    // the replay while failover stays available.
-                    Log.e(TAG, "Stream terminated: content blocked (${e.reason})")
-                    close(e)
-                } catch (e: IllegalStateException) {
-                    // Deliberate stream termination raised by the decoder itself, not a
-                    // parse failure. Payload dropped from the log line (metadata only).
-                    Log.e(TAG, "Stream terminated", e)
-                    close(e)
-                } catch (e: SerializationException) {
-                    // The salvage branch is for one undecodable line only.
-                    // Everything else is a protocol failure and closes the stream below:
-                    // the old Throwable branch swallowed decoder bugs (a role outside the
-                    // enum, a non-object reasoning_details element, a non-image Gemini
-                    // inlineData part) and let the turn finish as a truncated "success".
-                    Log.w(TAG, "onEvent: skipping undecodable chunk (${e.message})", e)
-                } catch (e: Throwable) {
-                    Log.e(TAG, "Stream terminated", e)
-                    close(e)
-                }
-            }
-
-            override fun onFailure(
-                eventSource: EventSource,
-                t: Throwable?,
-                response: Response?
-            ) {
-                var exception = t
-
-                Log.w(TAG, "onFailure: ${t?.message}", t)
-
-                if (response != null && !response.isSuccessful) {
-                    // Park the exact key this stream used.
-                    usedKey?.let { keyRoulette.markFailedForHttpStatus(providerSetting.id.toString(), it, response.code) }
-                }
-
-                try {
-                    if (t == null && response != null) {
-                        // Stripped responses are expected here (see HttpBodyLimit).
-                        val bodyStr = me.rerere.ai.util.HttpBodyLimit.readCappedStringOrEmpty(response, me.rerere.ai.util.HttpBodyLimit.ERROR_BYTES)
-                        if (!bodyStr.isNullOrEmpty()) {
-                            if (Logging.isDebugLoggingEnabled()) {
-                                Log.d(TAG, "onFailure: error body $bodyStr")
-                            }
-                            // Parses the Google error envelope ({"error":{...}}) and keeps
-                            // response.code on the exception so the retry guards can tell a
-                            // deterministic 4xx from a transient failure.
-                            exception = me.rerere.ai.util.httpErrorFromResponse(response.code, bodyStr, response.headers)
-                        } else {
-                            exception = me.rerere.ai.util.HttpException(
-                                "Unknown error: ${response.code}",
-                                response.code,
-                            ).withRetryAfter(response.headers, null)
-                        }
-                    }
-                } catch (e: Throwable) {
-                    Log.w(TAG, "onFailure: failed to parse error body", e)
-                    exception = e
-                } finally {
-                    close(exception ?: Exception("Stream failed"))
-                }
-            }
-
-            override fun onClosed(eventSource: EventSource) {
-                if (decoder.sawTerminalMarker) {
-                    sendChunks(decoder.onClosed())
-                    close()
-                } else {
-                    // A clean close without the provider's terminal marker is
-                    // a truncated reply, not success (mirrors the Responses transport).
-                    close(StreamClosedBeforeTerminalException())
-                }
-            }
-        }
-
-        // Keep-alive comments never reach the listener; their bytes still prove the host is alive.
-        val liveness = StreamLiveness()
-        val beats = launchByteHeartbeats(liveness)
-        val eventSource = EventSources.createFactory(client.withByteLiveness(liveness))
-                .newEventSource(request, listener)
-
-        awaitClose {
-            beats.cancel()
-            eventSource.cancel()
-        }
-        // trySend 在缓冲满时会静默丢弃 delta，导致回复中间缺字 (#1295)，因此缓冲必须无界
-    }.buffer(Channel.UNLIMITED).flowOn(Dispatchers.IO)
+        SseStream(
+            request = request,
+            decoder = GoogleStreamDecoder(responseId, params.model.modelId),
+            // Park the exact key this stream used (none on the Vertex service-account path).
+            onRejected = { code -> usedKey?.let { keyRoulette.markFailedForHttpStatus(providerSetting.id.toString(), it, code) } },
+        )
+    }
 
     /**
      * Map one decoded `streamGenerateContent` payload onto a [MessageChunk], or null when it
@@ -581,7 +449,7 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
                     finishReason = finishReason
                 )
             },
-            usage = parseUsageMeta(jsonData["usageMetadata"] as? JsonObject)
+            usage = parseGoogleUsage(jsonData["usageMetadata"] as? JsonObject)
         )
     }
 
@@ -1205,23 +1073,6 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
         first == null -> second
         second == null -> first
         else -> JsonObject(first + second)
-    }
-
-    private fun parseUsageMeta(jsonObject: JsonObject?): TokenUsage? {
-        if (jsonObject == null) {
-            return null
-        }
-        val promptTokens = jsonObject["promptTokenCount"]?.jsonPrimitiveOrNull?.intOrNull ?: 0
-        val thoughtTokens = jsonObject["thoughtsTokenCount"]?.jsonPrimitiveOrNull?.intOrNull ?: 0
-        val cachedTokens = jsonObject["cachedContentTokenCount"]?.jsonPrimitiveOrNull?.intOrNull ?: 0
-        val candidatesTokens = jsonObject["candidatesTokenCount"]?.jsonPrimitiveOrNull?.intOrNull ?: 0
-        val totalTokens = jsonObject["totalTokenCount"]?.jsonPrimitiveOrNull?.intOrNull ?: 0
-        return TokenUsage(
-            promptTokens = promptTokens,
-            completionTokens = candidatesTokens + thoughtTokens,
-            totalTokens = totalTokens,
-            cachedTokens = cachedTokens
-        )
     }
 
     override suspend fun generateImage(

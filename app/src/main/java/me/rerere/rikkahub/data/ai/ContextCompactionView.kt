@@ -16,8 +16,6 @@ data class CompactedMessageView(
     val messages: List<UIMessage>,
     val compaction: ConversationCompaction?,
     val rawTailStartIndex: Int,
-    /** Messages ahead of the tail: the summary, plus the re-attached request when there is one. */
-    val prefixCount: Int = 1,
     /** Present only for the request that created a new automatic compaction. */
     val newlyCreatedAutoCompaction: ConversationCompaction? = null,
 )
@@ -125,7 +123,6 @@ object ContextCompactionView {
             messages = ContextCompactionPresentation.stripDisplayTools(
                 listOf(markedIfClean(summaryMessage(compaction), covered)) + request + tail,
             ),
-            prefixCount = 1 + request.size,
             compaction = compaction,
             rawTailStartIndex = tailStartIndex,
         )
@@ -156,67 +153,88 @@ object ContextCompactionView {
             messages = ContextCompactionPresentation.stripDisplayTools(
                 listOf(summary) + request + tail,
             ),
-            prefixCount = 1 + request.size,
         )
     }
 
     /**
-     * Merges a generation result produced from a compacted context back into the complete
-     * conversation. The synthetic summary is request-only and must never become a message node.
+     * Writes a turn's generated list back into [conversation] by message id. The list is the
+     * turn's input (its first [inputSize] messages: the chat as sent, or a summary and the kept
+     * tail) followed by what the turn wrote. Where a message sits in the list never decides its
+     * node, so a chat that changed while the reply was written (a deleted message brought back,
+     * a late report posted) keeps every message in its own node.
+     *
+     * - A message the chat holds (in any node, any version) is replaced where it is. An equal copy
+     *   keeps the held one, so its node and its row on screen stay as they are.
+     * - An input message the chat does not hold (the synthetic summary, a message deleted meanwhile)
+     *   is skipped: the summary is request-only and never becomes a node.
+     * - A new message the chat does not hold yet is appended, in the order it arrived. A regenerate
+     *   names the node its answer replaces ([versionOfNodeId]): while none of the turn's new
+     *   messages is stored yet and that node still exists, the first one becomes a version of it
+     *   (a branched node keeps its later messages with the old version).
+     * - When the input holds real messages and the chat holds none of them (its session was emptied
+     *   while the reply was written), the chat is returned unchanged: storing the reply alone would
+     *   make it the whole chat on the next save.
+     *
+     * It reads nothing but its arguments, so running it again on the same state (StateFlow.update
+     * may) gives the same result.
      */
     fun mergeGeneratedMessages(
         conversation: Conversation,
-        view: CompactedMessageView,
         generatedMessages: List<UIMessage>,
+        inputSize: Int,
+        versionOfNodeId: Uuid? = null,
     ): Conversation {
-        require(view.compaction != null) { "A compacted view is required" }
-
-        val inputSize = view.messages.size
         val nodes = conversation.messageNodes.toMutableList()
-        // message id -> (nodeIndex, messageIndex), built once instead of the nested
-        // `nodes.indexOfFirst { node -> node.messages.any { ... } }` scan this replaced (O(tail
-        // x totalNodes) per streamed chunk, issue #109). First occurrence wins, matching
-        // indexOfFirst. Kept in sync below whenever a node gains a message or a node is appended,
-        // so a later generated message in this same call can still resolve against it.
+        // message id -> (nodeIndex, messageIndex), built once per call (a nested scan per
+        // message cost O(list x nodes) on every streamed chunk). First occurrence wins.
         val locationByMessageId = HashMap<Uuid, Pair<Int, Int>>()
         nodes.forEachIndexed { nodeIndex, node ->
             node.messages.forEachIndexed { messageIndex, storedMessage ->
                 locationByMessageId.putIfAbsent(storedMessage.id, nodeIndex to messageIndex)
             }
         }
+        val input = generatedMessages.take(inputSize)
+        if (input.any { !it.isSynthetic } && input.none { it.id in locationByMessageId }) return conversation
+
+        var changed = false
+        val unstored = ArrayList<UIMessage>()
         generatedMessages.forEachIndexed { index, message ->
             val location = locationByMessageId[message.id]
-            if (location != null) {
-                val (nodeIndex, messageIndex) = location
-                val node = nodes[nodeIndex]
-                val replacement = ContextCompactionPresentation.preserveDisplayTools(
-                    previous = node.messages[messageIndex],
-                    replacement = message,
+            if (location == null) {
+                if (index >= inputSize) unstored += message
+                return@forEachIndexed
+            }
+            val (nodeIndex, messageIndex) = location
+            val node = nodes[nodeIndex]
+            val stored = node.messages[messageIndex]
+            if (stored === message) return@forEachIndexed
+            val replacement = ContextCompactionPresentation.preserveDisplayTools(
+                previous = stored,
+                replacement = message,
+            ).let { if (it.translation == null && stored.translation != null) it.copy(translation = stored.translation) else it }
+            if (stored != replacement) {
+                nodes[nodeIndex] = node.copy(
+                    messages = node.messages.toMutableList().apply { this[messageIndex] = replacement },
                 )
-                if (node.messages[messageIndex] != replacement) {
-                    nodes[nodeIndex] = node.copy(
-                        messages = node.messages.toMutableList().apply {
-                            this[messageIndex] = replacement
-                        },
-                    )
-                }
-            } else if (index >= inputSize) {
-                // The generated list is [summary] + tail, so generated index i >= 1 corresponds
-                // to node view.rawTailStartIndex + i - 1. On the normal (non-regenerate) path the
-                // view's tail always runs to the end of the conversation, so this always lands
-                // past the last node and falls through to the append below - byte-identical to
-                // before this was made positional for the regenerate case.
-                val boundaryNodeIndex = view.rawTailStartIndex + index - view.prefixCount
-                if (boundaryNodeIndex <= nodes.lastIndex) {
-                    nodes.addGeneratedVersion(boundaryNodeIndex, message)
-                    locationByMessageId.putIfAbsent(message.id, boundaryNodeIndex to nodes[boundaryNodeIndex].messages.lastIndex)
-                } else {
-                    nodes += message.toMessageNode()
-                    locationByMessageId.putIfAbsent(message.id, nodes.lastIndex to 0)
-                }
+                changed = true
             }
         }
+        if (unstored.isEmpty()) return if (changed) conversation.copy(messageNodes = nodes) else conversation
 
+        val newCount = generatedMessages.size - inputSize.coerceAtMost(generatedMessages.size)
+        val versionAt = versionOfNodeId
+            ?.takeIf { unstored.size == newCount }
+            ?.let { id -> nodes.indexOfFirst { it.id == id } }
+            ?.takeIf { it >= 0 }
+        unstored.forEachIndexed { index, message ->
+            if (index == 0 && versionAt != null) {
+                // A room: what follows is the rest of the same round, even on a node a 1:1 chat
+                // once branched.
+                nodes.addGeneratedVersion(versionAt, message, stashLater = !conversation.roomMode.isRoom)
+            } else {
+                nodes += message.toMessageNode()
+            }
+        }
         return conversation.copy(messageNodes = nodes)
     }
 

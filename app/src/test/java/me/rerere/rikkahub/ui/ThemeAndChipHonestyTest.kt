@@ -95,8 +95,10 @@ class ThemeAndChipHonestyTest {
         val input = me.rerere.rikkahub.testsupport.SourcePin.text("app/src/main/java/me/rerere/rikkahub/ui/components/ai/ChatInput.kt")
         val composerCall = input.substringAfter("ComposerPicker.Reasoning -> ReasoningPicker(").substringBefore("\n        )")
         assertTrue(composerCall, me.rerere.rikkahub.testsupport.SourcePin.contains(composerCall, "scopeNote = stringResource(R.string.reasoning_picker_scope_assistant),"))
-        val page = me.rerere.rikkahub.testsupport.SourcePin.text("app/src/main/java/me/rerere/rikkahub/ui/pages/chat/ChatPage.kt")
-        val roomCall = page.substringAfter("if (showRoomReasoning) {").substringBefore("\n    }\n")
+        // The room's pickers live with its other parts of the chat page.
+        val host = me.rerere.rikkahub.testsupport.SourcePin.text("app/src/main/java/me/rerere/rikkahub/ui/pages/chat/room/RoomChatHost.kt")
+        val roomCall = host.substringAfter("if (room.showReasoning.value) {").substringBefore("\n    }\n")
+        assertTrue(roomCall, roomCall.contains("ReasoningPicker("))
         assertTrue(roomCall, roomCall.contains("vm.setRoomReasoning(level)"))
         assertFalse(roomCall, roomCall.contains("scopeNote"))
     }

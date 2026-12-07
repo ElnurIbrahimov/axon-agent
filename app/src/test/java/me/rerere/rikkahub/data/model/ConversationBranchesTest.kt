@@ -1,6 +1,7 @@
 package me.rerere.rikkahub.data.model
 
 import me.rerere.ai.ui.UIMessage
+import me.rerere.rikkahub.data.ai.ContextCompactionView
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -62,7 +63,9 @@ class ConversationBranchesTest {
         val start = chat(MessageNode.of(q), MessageNode.of(oldAnswer), MessageNode.of(UIMessage.user("later")))
             .markBranched(1)
 
-        val regenerated = start.updateCurrentMessages(listOf(q, UIMessage.assistant("new answer")))
+        val regenerated = ContextCompactionView.mergeGeneratedMessages(
+            start, listOf(q, UIMessage.assistant("new answer")), inputSize = 1, versionOfNodeId = start.messageNodes[1].id,
+        )
 
         assertEquals(listOf("q", "new answer"), regenerated.texts())
         assertEquals(listOf("q", "old answer", "later"), regenerated.switchVariant(1, 0).texts())
@@ -72,7 +75,9 @@ class ConversationBranchesTest {
     fun `generation on a node never branched keeps the shared later messages as before`() {
         val q = UIMessage.user("q")
         val start = chat(MessageNode.of(q), MessageNode.of(UIMessage.assistant("old")), MessageNode.of(UIMessage.user("later")))
-        val regenerated = start.updateCurrentMessages(listOf(q, UIMessage.assistant("new")))
+        val regenerated = ContextCompactionView.mergeGeneratedMessages(
+            start, listOf(q, UIMessage.assistant("new")), inputSize = 1, versionOfNodeId = start.messageNodes[1].id,
+        )
         assertEquals(listOf("q", "new", "later"), regenerated.texts())
     }
 
@@ -125,5 +130,17 @@ class ConversationBranchesTest {
         val afterDelete = snapshot.copy(messageNodes = snapshot.messageNodes.map { it.copy(branches = emptyMap()) })
         val merged = afterDelete.mergeRestoredSnapshot(snapshot)
         assertEquals(listOf("q", "a"), merged.switchVariant(0, 0).texts())
+    }
+
+    @Test
+    fun `a room's new version keeps the rest of the round in view, even on a node once branched`() {
+        val q = UIMessage.user("q")
+        val start = chat(MessageNode.of(q), MessageNode.of(UIMessage.assistant("old")), MessageNode.of(UIMessage.assistant("peer")))
+            .markBranched(1)
+            .copy(roomMode = me.rerere.rikkahub.room.RoomMode.MENTION)
+        val regenerated = ContextCompactionView.mergeGeneratedMessages(
+            start, listOf(q, UIMessage.assistant("new")), inputSize = 1, versionOfNodeId = start.messageNodes[1].id,
+        )
+        assertEquals(listOf("q", "new", "peer"), regenerated.texts())
     }
 }

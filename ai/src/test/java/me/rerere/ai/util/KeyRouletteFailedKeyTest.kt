@@ -1,5 +1,21 @@
 package me.rerere.ai.util
 
+import java.util.Collections
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import me.rerere.ai.provider.Model
+import me.rerere.ai.provider.ProviderSetting
+import me.rerere.ai.provider.TextGenerationParams
+import me.rerere.ai.provider.providers.claude.ClaudeProvider
+import me.rerere.ai.provider.providers.google.GoogleProvider
+import me.rerere.ai.ui.UIMessage
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
@@ -133,22 +149,74 @@ class KeyRouletteFailedKeyTest {
         assertTrue(FailedKeyStore.parkedUntil("p7", listOf("key-a", "key-b")).getValue("key-a") > 0L)
     }
 
-    @Test
-    fun `claude and google failure paths park their keys`() {
-        val claude = java.io.File("src/main/java/me/rerere/ai/provider/providers/claude/ClaudeProvider.kt").readText().replace("\r\n", "\n")
-        // Full-protocol round - the capture now carries the conversation affinity key so a
-        // multi-key pool keeps one conversation on one account (prompt-cache hits).
-        assertTrue(
-            claude.contains(
-                "val key = keyRoulette.next(providerSetting.apiKey, providerSetting.id.toString(), params.sessionId)"
-            )
-        )
-        // import + generateTextOnce + stream onFailure
-        assertTrue(claude.split("markFailedForHttpStatus").size - 1 >= 3)
+    /** A host that rejects every request with a 401 and records the key header it was sent. */
+    private class RejectingHost {
+        val keysSeen: MutableList<String> = Collections.synchronizedList(mutableListOf())
 
-        val google = java.io.File("src/main/java/me/rerere/ai/provider/providers/google/GoogleProvider.kt").readText().replace("\r\n", "\n")
-        assertTrue(google.contains("val (request, usedKey) = transformRequest("))
-        // import + generateText + stream onFailure + generateImage
-        assertTrue(google.split("markFailedForHttpStatus").size - 1 >= 4)
+        val client: OkHttpClient = OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            (request.header("x-api-key") ?: request.header("x-goog-api-key"))?.let { keysSeen += it }
+            Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(401).message("Unauthorized")
+                .body("""{"error":{"message":"bad key"}}""".toResponseBody("application/json".toMediaType()))
+                .build()
+        }.build()
+    }
+
+    private fun failureOf(block: suspend () -> Unit): Throwable? = runBlocking {
+        try {
+            withTimeout(5_000) { block() }
+            null
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            e
+        }
+    }
+
+    private fun parked(providerId: String, key: String): Boolean =
+        FailedKeyStore.parkedUntil(providerId, listOf(key)).getValue(key) > 0L
+
+    private val messages = listOf(UIMessage.user("Hello, Sam here"))
+
+    @Test
+    fun `claude reply and stream park the key a rejection names`() {
+        val setting = ProviderSetting.Claude(apiKey = "key-claude", baseUrl = "https://claude.example/v1")
+        val params = TextGenerationParams(model = Model(modelId = "claude-test"))
+        val provider = ClaudeProvider(RejectingHost().client)
+
+        assertTrue(failureOf { provider.generateText(setting, messages, params) } is HttpException)
+        assertTrue("the reply parks the key", parked(setting.id.toString(), "key-claude"))
+
+        FailedKeyStore.resetForTest()
+        assertTrue(failureOf { provider.streamText(setting, messages, params).toList() } is HttpException)
+        assertTrue("the stream parks the key", parked(setting.id.toString(), "key-claude"))
+    }
+
+    @Test
+    fun `google reply and stream park the key a rejection names`() {
+        val setting = ProviderSetting.Google(apiKey = "key-gemini", baseUrl = "https://gemini.example/v1beta")
+        val params = TextGenerationParams(model = Model(modelId = "gemini-2.5-flash"))
+        val provider = GoogleProvider(RejectingHost().client)
+
+        assertTrue(failureOf { provider.generateText(setting, messages, params) } is HttpException)
+        assertTrue("the reply parks the key", parked(setting.id.toString(), "key-gemini"))
+
+        FailedKeyStore.resetForTest()
+        assertTrue(failureOf { provider.streamText(setting, messages, params).toList() } is HttpException)
+        assertTrue("the stream parks the key", parked(setting.id.toString(), "key-gemini"))
+    }
+
+    @Test
+    fun `a claude stream keeps one conversation on its pinned key`() {
+        // The key capture carries the conversation affinity key, so a multi-key pool keeps one
+        // conversation on one account (provider-side prompt-cache hits).
+        val keys = listOf("key-a", "key-b")
+        val host = RejectingHost()
+        val setting = ProviderSetting.Claude(apiKey = keys.joinToString(","), baseUrl = "https://claude.example/v1")
+        val params = TextGenerationParams(model = Model(modelId = "claude-test"), sessionId = "conversation-leonie")
+
+        failureOf { ClaudeProvider(host.client).streamText(setting, messages, params).toList() }
+
+        assertEquals(pinnedKey(keys, "conversation-leonie"), host.keysSeen.single())
     }
 }

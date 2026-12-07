@@ -29,6 +29,8 @@ import me.rerere.rikkahub.data.ai.tools.local.TermuxFiles
  * for - send data out, run what was downloaded or decoded, delete, touch start-up files or keys,
  * or run a file the agent itself just wrote. A flagged call needs a deliberate hold to approve
  * and is never covered by an "Allow for this task" grant.
+ *
+ * Frozen: fix what it reads wrong, but add no new heuristics here.
  */
 object ShellRisk {
     enum class Flag(val wire: String) {
@@ -121,9 +123,10 @@ object ShellRisk {
     )
 
     /** The Termux tools that write on his phone ([writesClientConfig] reads them). */
-    private val TERMUX_WRITERS = setOf(
-        "termux_run_command", "termux_write_file", "termux_edit_file", "termux_session_start", "termux_session_send",
-    )
+    private val TERMUX_WRITERS = ShellApprovalText.TERMUX_SHELLS + ShellApprovalText.TERMUX_FILE_WRITERS
+
+    /** The proot workspace's command tools. Declared before [RULE1_SHELLS], which is built from it. */
+    val WORKSPACE_SHELLS: Set<String> = setOf("workspace_shell", "workspace_run_background")
 
     /**
      * Fix round 2: whether a Termux call writes curl's, wget's or ssh's config, known by name, not by
@@ -244,10 +247,7 @@ object ShellRisk {
     }
 
     /** Wave 5, rule 1: the shells whose every call but a pure read asks after outside text, even under YOLO. */
-    internal val RULE1_SHELLS: Set<String> = setOf(
-        "termux_run_command", "termux_session_start", "termux_session_send", "workspace_shell", "workspace_run_background",
-        "shizuku_exec",
-    )
+    internal val RULE1_SHELLS: Set<String> = ShellApprovalText.PHONE_SHELL_TOOLS + WORKSPACE_SHELLS
 
     /** A shell word that names a client config: the word, its value after `=`, or the path in it. A web link's path is not one. */
     private fun wordNamesClientConfig(word: String): Boolean {
@@ -1076,7 +1076,7 @@ object ShellRisk {
      */
     @Suppress("UNUSED_PARAMETER")
     internal fun startsAtHome(tool: UIMessagePart.Tool, messages: List<UIMessage>): Boolean =
-        tool.toolName in setOf("termux_run_command", "termux_session_start", "termux_session_send")
+        tool.toolName in ShellApprovalText.TERMUX_SHELLS
 
     private fun namesStartupPlace(path: String): Boolean = namesStartupPlace(path, folder = false)
 
@@ -1361,9 +1361,6 @@ object ShellRisk {
             }
         }
         .toSet()
-
-    /** The proot workspace's command tools. */
-    val WORKSPACE_SHELLS: Set<String> = setOf("workspace_shell", "workspace_run_background")
 
     /** Every tool whose call gets a review: the shell tools and the workspace's command tools. */
     private val REVIEWED: Set<String> get() = ShellApprovalText.TOOLS + WORKSPACE_SHELLS
@@ -1934,10 +1931,8 @@ object ShellRisk {
     }
 
     /** The shell tools that run on his phone, by the argument that holds their command. */
-    private val PHONE_SHELLS = mapOf(
-        "termux_run_command" to "command", "termux_session_start" to "command", "termux_session_send" to "input",
-        "shizuku_exec" to "command",
-    )
+    private val PHONE_SHELLS: Map<String, String> =
+        ShellApprovalText.PHONE_SHELL_TOOLS.associateWith { if (it == "termux_session_send") "input" else "command" }
 
     private fun shellReadsStorage(tool: UIMessagePart.Tool): Boolean {
         val key = PHONE_SHELLS[tool.toolName] ?: return false

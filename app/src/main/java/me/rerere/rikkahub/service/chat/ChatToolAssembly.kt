@@ -192,6 +192,14 @@ private fun isMcpServerNameValid(name: String): Boolean =
         // half this graph, and a new edge here is how DI cycles get built. Same lazy-Koin pattern
         // SubAgentEngine documents for its own ChatService lookup.
         if (conversation.roomMode.isRoom) {
+            // How a member stays quiet (or reacts) without a message: on every turn of a room with
+            // company, whatever the turn's cue says, so the member's tool list stays the same from
+            // turn to turn and its cached prefix holds.
+            val company = me.rerere.rikkahub.room.RoomScheduler.members(
+                conversation.roomHostId ?: conversation.assistantId,
+                conversation.participants,
+            ).size > 1
+            if (company) add(me.rerere.rikkahub.room.roomPassTool())
             runCatching {
                 val store = org.koin.java.KoinJavaComponent.getKoin()
                     .get<me.rerere.rikkahub.room.RoomTaskStore>()

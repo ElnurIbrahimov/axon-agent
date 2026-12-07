@@ -1,27 +1,32 @@
 package me.rerere.rikkahub.data.ai.tools
 
 /**
- * Single source of truth for which tools require user approval before they execute.
+ * The approval policy's name lists and the predicates that read them.
  *
- * The matching policy is "tool name in the set" — there's no per-arg gating yet (e.g. you
- * can't say "approve termux but only if the command doesn't start with rm"). When the
- * runtime decides whether to ask the user, it consults this set, then the per-conversation
- * "Allow for this chat" allow-list, then the persistent "Always Allow" allow-list (in that
- * order); the prompt only fires when none of those let it through.
+ * Whether a call asks ([requiresApproval]) starts from the tool's policy class in
+ * [TOOL_POLICY_CLASSES] (ToolPolicyMetadata.kt): READ_ONLY and REMOTE_READ run without a card,
+ * every other class asks, and a name with no class asks (fails closed). [ALWAYS_ASK] and
+ * [NO_ALWAYS_ALLOW] make a tool ask whatever its class, and the reviewed [INTERACTIVE_AUTO_APPROVE]
+ * names run without one. Privacy-sensitive READS (contacts, SMS, call log, mail, notifications)
+ * are read classes yet sit in ALWAYS_ASK: reading them into the model's context deserves the same
+ * friction as a write, the data leaves the device either way. An `mcp__` name asks here, and keeps
+ * asking unless its server is declared read-only (McpApprovalPolicy, applied where MCP tools are
+ * built).
  *
- * MCP-relayed tools (any name starting with `mcp__`) are gated separately at the
- * GenerationHandler level — this set covers only locally-defined tools. See
- * [requiresApproval] for the combined logic.
+ * Some answers read the arguments, not only the name: a tool's own needsApproval (termux_read_file
+ * outside Termux home, [ARGUMENT_SCOPED]), the shell review ([ShellRisk]), a web_fetch write that no
+ * chat grant covers ([chatGrantCovers]), a call proposed after outside text ([asksAfterOutsideText]).
  *
- * If you add a new LLM-callable tool, decide:
- *   - Is it side-effecting (writes to disk, runs shell, controls hardware, posts to a
- *     remote service, manipulates UI)? → add it here.
- *   - Is it a pure read (battery, location, screenshot, list-installed-apps)? → leave it
- *     out; the user doesn't need to be interrupted for "what's the brightness".
+ * A call that asks may still run without a card under YOLO, "Allow in this chat" or "Always Allow"
+ * (shouldAutoApproveTool); which of those may cover a tool is decided by the lists here
+ * ([ASK_EVEN_IN_YOLO], [CHAT_SCOPE_ONLY], [TASK_SCOPED_GRANTS], [NO_CHAT_GRANT], [allowsAlwaysAllow]).
+ * A run with no one to ask (a job, a workflow, a sub-agent) uses [allowedUnattended] or one of
+ * its variants ([allowedInDirectJob], [allowedInWorkflowAction], [allowedInSealedRun]) instead.
  *
- * Privacy-sensitive READS (contacts, sms, call log) ARE in here: reading PII off the
- * device into an LLM context deserves the same friction as a write does — the secret
- * is leaving the device either way.
+ * A new LLM-callable tool needs a row in [TOOL_POLICY_CLASSES]. Then decide whether a grant for it
+ * may be remembered ([NO_ALWAYS_ALLOW], [CHAT_SCOPE_ONLY]), whether it may run unattended
+ * ([UNATTENDED_FORBIDDEN], [UNATTENDED_ALLOWED_KEEPS]), and whether it belongs to a family in
+ * [TOOL_FAMILIES], whose members must share these rules.
  */
 object ToolApprovalDefaults {
 
@@ -331,11 +336,15 @@ object ToolApprovalDefaults {
     )
 
     /**
-     * Tools whose approval prompt MUST drop the "Always Allow" button so the user has to
-     * confirm every single call. Reserved for tools that are inherently privilege-escalation
-     * surfaces — adding an MCP server is exactly that, since a hostile server can exfiltrate
-     * anything reachable through the assistant's tool set. Both in-app and Telegram surfaces
-     * read this set when rendering the keyboard.
+     * Tools no grant is ever remembered for: the in-app card and the Telegram keyboard drop the
+     * "Always Allow" button ([allowsAlwaysAllow]), and an Always grant stored before a tool joined
+     * this list no longer covers it. Each one asks whatever its class ([requiresApproval]) and never
+     * runs unattended ([allowedUnattended]). What one call does depends on its arguments or reaches
+     * past the phone (installing an MCP server or a skill, writing or deleting a path, sending,
+     * fetching a URL, running code, writing a memory), so a grant earned by one harmless call must
+     * not cover the next. YOLO still covers them, except [ASK_EVEN_IN_YOLO]; "Allow in this chat"
+     * does too, except those, [NO_CHAT_GRANT] and a web_fetch write ([chatGrantCovers]); see
+     * shouldAutoApproveTool.
      */
     val NO_ALWAYS_ALLOW: Set<String> = setOf(
         "mcp_add",
@@ -353,7 +362,7 @@ object ToolApprovalDefaults {
         // delete_file(/sdcard/DCIM) for the rest of the install - the same reasoning that keeps
         // the egress tools below out of the rememberable set, applied to a mutation whose
         // argument IS the blast radius. These stay in ALWAYS_ASK, so the tool still prompts;
-        // they just cannot be remembered. grant_directory_access is already per-call forever
+        // they just cannot be remembered. grant_directory_access is never remembered either,
         // for the weaker property of *writing* anywhere in a tree.
         "delete_file",
         "move_file",
@@ -373,7 +382,7 @@ object ToolApprovalDefaults {
         // eval_javascript runs arbitrary code in the QuickJS engine. Even with a wall-clock
         // timeout + a bounded native heap/stack, the code itself is attacker-controllable, so
         // a blanket "Always Allow" would hand unattended cron / Telegram paths a standing
-        // arbitrary-code primitive. Require a per-call confirmation every time.
+        // arbitrary-code primitive, so no grant for it is remembered.
         "eval_javascript",
         // Phase 16 — skill_install_from_url + skill_install_from_text. The skill body is
         // fetched from an arbitrary URL (or supplied as raw text via any other tool, e.g.
@@ -383,13 +392,12 @@ object ToolApprovalDefaults {
         "skill_install_from_url",
         "skill_install_from_text",
         "skill_import_from_termux",
-        // Phase 21 / Pass 2 — browser_eval_js runs arbitrary JavaScript in a real WebView
-        // with the user's cookies, localStorage, and authenticated fetch surface. Even
-        // after HARDLINE filters out shell-shaped strings + obvious dynamic-eval patterns,
-        // the residual surface is too broad to ever blanket-allow. Every invocation gets
-        // an explicit per-call approval card, no exceptions.
+        // browser_eval_js runs arbitrary JavaScript in a real WebView with the user's
+        // cookies, localStorage, and authenticated fetch surface. Even after HARDLINE
+        // filters out shell-shaped strings + obvious dynamic-eval patterns, the residual
+        // surface is too broad to ever blanket-allow, so no grant for it is remembered.
         "browser_eval_js",
-        // Phase 25 — privilege-escalation surfaces that must confirm every single call:
+        // Privilege-escalation surfaces no grant is remembered for:
         //  - keystore_generate_key: mints a hardware key that later sign/encrypt calls trust
         //  - keystore_decrypt: turns ciphertext back into plaintext the model then reads
         //  - nfc_write_tag: permanently rewrites a physical tag's contents
@@ -404,12 +412,11 @@ object ToolApprovalDefaults {
         // secret-less skill would silently authorize a later secret-bearing call.
         // No permanent grant; YOLO and "Allow in this chat" do cover it (shouldAutoApproveTool).
         "run_js",
-        // One "Always allow" tap used to convert any later prompt
-        // injection into silent egress: the grant is per-tool, not per host/args, so an
-        // allow earned by a benign call would authorize a hostile page's POST/message with
-        // model-authored destination or body. These require a per-call confirmation
-        // forever; the destination is the consent moment. (Next step: per-host grants so
-        // the benign case can be remembered without reopening the injection channel.)
+        // Egress. The grant is per tool, not per host or arguments, so a remembered allow
+        // earned by a benign call would authorize a hostile page's POST or message with a
+        // destination or body the model chose: none of these is ever remembered. A chat grant
+        // covers them in that chat only, and web_fetch's covers its reads, never a write
+        // ([chatGrantCovers]).
         "web_fetch",
         "web_extract",
         "scrape_web",
@@ -424,8 +431,8 @@ object ToolApprovalDefaults {
         "send_sms_intent",
         "send_email_intent",
         // Memory writes persist model-authored content into every
-        // later prompt: a durable instruction-injection channel. Per-call consent forever
-        // once the tool is approval-gated (the read sibling `memory_search` stays free).
+        // later prompt: a durable instruction-injection channel, so no grant for it is
+        // remembered (the read sibling `memory_search` stays free).
         "memory_tool",
         // A notification's action buttons and direct reply act inside another app as the owner
         // ("Approve sign-in", a reply in a messenger): the same egress class as send_sms.
@@ -904,19 +911,10 @@ object ToolApprovalDefaults {
     /**
      * Shell tools whose "Allow" covers one task, not the chat ([ToolApprovalAllowList]): it ends
      * when the task does or after 15 idle minutes. A chat-long grant let every later command run
-     * unseen, including ones steered hours later by a page the agent read.
+     * unseen, including ones steered hours later by a page the agent read. Built from the shell
+     * tools' base lists ([ShellApprovalText.TOOLS]: Termux, Shizuku and ssh) plus the skill export.
      */
-    val TASK_SCOPED_GRANTS: Set<String> = setOf(
-        "termux_run_command",
-        "termux_write_file",
-        "termux_edit_file",
-        "skill_export_to_termux",
-        "termux_session_start",
-        "termux_session_send",
-        "shizuku_exec",
-        "ssh_exec",
-        "ssh_exec_saved",
-    )
+    val TASK_SCOPED_GRANTS: Set<String> = ShellApprovalText.TOOLS + "skill_export_to_termux"
 
     /**
      * Tools whose need for approval depends on the arguments (termux_read_file asks only outside
@@ -1072,7 +1070,7 @@ object ToolApprovalDefaults {
      * (`name in ALWAYS_ASK`), so a new tool was auto-approved until someone remembered to
      * add it. Now:
      *  - [ALWAYS_ASK] (explicit per-call gates, PII reads, egress, destructive actions),
-     *    [NO_ALWAYS_ALLOW] (per-call consent forever) and `mcp__*` always prompt;
+     *    [NO_ALWAYS_ALLOW] (never remembered) and `mcp__*` always prompt;
      *  - the reviewed [INTERACTIVE_AUTO_APPROVE] exceptions stay frictionless;
      *  - read classes ([AUTO_APPROVED_POLICY_CLASSES]) stay frictionless;
      *  - every side-effecting class requires approval, and an UNCLASSIFIED name fails

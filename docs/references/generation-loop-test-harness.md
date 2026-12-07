@@ -6,9 +6,44 @@
 unattended per-call-consent refusal, fail-closed policy for an unclassified tool). Two things the
 recipe below did not know: the loop wraps every tool in `withApprovalPolicy()`, so a test tool
 needs a real policy-classified name (e.g. `search_web`) to run unasked; and the scripted provider
-only answers `generateText` (set `Assistant(streamOutput = false)`).
+only answers `generateText` (set `Assistant(streamOutput = false)`). The provider has since learned
+`streamText` too (`GenerationLoopHarness(stream = true)`).
 
-## Why this matters
+## The harness today (2026-12-07)
+
+The sections after this one are the original recipe, kept as history. What a new loop test uses now:
+
+- **`GenerationLoopHarness(context, replies, ...)`**: `stream` (the streaming path, the app default),
+  `memoryUsedIds` (memory on, with these ids "carried" each step), `tokenBudgetHardCap` (the
+  assistant's hard cap). It exposes `loop`, `settings`, `model`, `assistant` and `provider`.
+- **`run(messages, tools, ...)`** returns the conversation as the loop last emitted it. Knobs:
+  `isToolAutoApproved`, `autoApprove` / `autoApproveWithTripwire` (the full approval hook),
+  `isHeadlessPerCallConsentBlock`, `refusesPersonalRead`, `parksWhenAway`, `hostGrantLive`,
+  `pauseHostGrant`, `ephemeral`, `continueReply`, `room`, `onAfterToolExecution` (mid-turn
+  compaction), `turnClock`, `probeTarget`, `othersTurn` / `othersRefusal` and
+  `tokenBudgetBaseline`.
+- **`runToFailure(messages, tools)`** returns the last emitted conversation and the failure, for a
+  turn that throws (a script that runs out, a context-limit error).
+- **`ScriptedProvider`** records `requests`, `sessionIds` and `toolNames` per request, and
+  `failures[n]` throws instead of answering request `n` (1-based) without using up a reply.
+- A parameter the harness does not forward (for example `maxSteps`): call
+  `harness.loop.generateText(settings = harness.settings, model = harness.model, ...)` directly
+  and collect the flow (`GenerationLoopStepOutcomeTest` does this).
+
+Tests built on it: `GenerationLoopTurnTest`, `GenerationLoopStepPathsTest` (token cap, cut-off call,
+parallel batch, mid-turn compaction, context-limit retry), `GenerationLoopResumeGateTest` (the
+re-checks before an approved call runs, and their order), `GenerationLoopStepOutcomeTest` (a reply
+still waiting for approval, the extra look before "done", the wrap-up after the last step),
+`LoopGuardRoundWindowTest`, `RecordingTurnClockTest`, `ParkedSiblingRepairTest`,
+`ScreenPressCautionLoopTest`, `ShellGrantSuspensionTest`, `YoloTripwireLoopTest`, `CutOffReplyTest`,
+`ContinueReplyTest`, `DailyBriefWireTest` and the room scenarios in `room/RoomTurnScenarioTest`.
+
+Where a test lands in the loop: `generateText` builds one `TurnRun` per turn (see
+chat-generation-pipeline.md). `stepGuards` holds the per-step stops, `runModelStep` the request and
+the approval of each proposed call (`decideProposedCall`), `runToolBatch` the re-checks before a
+call runs (`refusalBeforeRun`) and the batch itself, `finishTurn` the stop reason and the wrap-up.
+
+## Why this mattered (2026-10)
 
 `app/.../data/ai/GenerationLoop.kt` is ~1,050 lines and `generateText` alone is ~1,040 of them. No
 test anywhere constructs the class, so the loop's actual behaviour — turn iteration, tool

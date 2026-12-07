@@ -20,6 +20,23 @@ class FailoverReasonTest {
     }
 
     @Test
+    fun `a cut Responses stream fails over like the others`() {
+        // The Responses transport (OpenAI Responses, Codex, Grok) ends a stream that closed before
+        // response.completed with its own IOException, carrying the truncation as its cause. It
+        // used to carry none, so a cut there ended the turn while the same cut on Claude, Gemini
+        // or chat completions switched to the fallback model.
+        val cut = java.io.IOException(
+            "Response stream closed before completion after partial output",
+            StreamClosedBeforeTerminalException(),
+        )
+        assertEquals("connection error", failoverReasonFor(cut))
+        assertNull(
+            "without the truncation cause it does not fail over",
+            failoverReasonFor(java.io.IOException("Response stream closed before completion after partial output")),
+        )
+    }
+
+    @Test
     fun `nested transport cause still classifies`() {
         val nested = RuntimeException("wrap", java.net.SocketTimeoutException("timeout"))
         assertEquals("connection error", failoverReasonFor(nested))

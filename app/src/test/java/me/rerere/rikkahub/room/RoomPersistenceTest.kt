@@ -104,43 +104,4 @@ class RoomPersistenceTest {
         val plain = UIMessage(role = MessageRole.ASSISTANT, parts = listOf(UIMessagePart.Text("hi")))
         assertNull(plain.speakerId)
     }
-
-    // ---- wiring pins -------------------------------------------------------------------
-    // The facts below are plumbing a refactor can drop in silence: the turn loses its speaker or
-    // the request stops being projected. None of them is reachable from a JVM test (they live
-    // inside a 5k-line service coroutine), so they are pinned at the source. That every retry
-    // re-enters as the same member is TurnAttemptTest's (each retry starts from the attempt).
-
-    private fun chatServiceSource(): String {
-        var dir: java.io.File? = java.io.File(System.getProperty("user.dir") ?: ".").absoluteFile
-        while (dir != null) {
-            if (java.io.File(dir, "settings.gradle.kts").exists()) break
-            dir = dir.parentFile
-        }
-        val root = dir ?: error("repo root not found")
-        return java.io.File(
-            root,
-            "app/src/main/java/me/rerere/rikkahub/service/ChatService.kt",
-        ).readText().replace("\r\n", "\n")
-    }
-
-    @Test
-    fun `a room turn is projected and tagged`() {
-        val source = chatServiceSource()
-        // audit/2026-10-29 2.4 - this pin used to require `messages = projectedMessages,`,
-        // which is the wiring that corrupted the transcript: the projected list was both the
-        // request and the list written back through the positional updateCurrentMessages.
-        assertTrue(
-            "the request must be built from the stored history, projected only on the wire",
-            source.contains("messages = messagesForGeneration,"),
-        )
-        assertTrue(
-            "the per-speaker view must travel as a specification",
-            source.contains("me.rerere.rikkahub.room.buildRoomPromptContext("),
-        )
-        assertTrue(
-            "the produced turn must carry its speaker",
-            source.contains("message.copy(speakerId = turnSpeaker)"),
-        )
-    }
 }

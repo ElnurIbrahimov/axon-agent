@@ -3,16 +3,12 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.draw.drawWithContent
 
 import androidx.compose.foundation.horizontalScroll
-import androidx.compose.animation.animateContentSize
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.PaddingValues
 import me.rerere.hugeicons.stroke.Eye
 import me.rerere.hugeicons.stroke.EyeOff
 import me.rerere.hugeicons.stroke.VolumeOff
-import me.rerere.hugeicons.stroke.TextCreation
-import me.rerere.hugeicons.stroke.LinkSquare02
-import me.rerere.hugeicons.stroke.Copy01
 import android.app.KeyguardManager
 import android.content.Intent
 import android.graphics.Bitmap
@@ -26,7 +22,6 @@ import androidx.activity.compose.setContent
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -35,11 +30,9 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.CircularProgressIndicator
 import me.rerere.rikkahub.ui.components.ui.AppFilterChip
@@ -52,7 +45,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
-import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -61,8 +53,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -81,6 +71,7 @@ import me.rerere.rikkahub.assist.buildAssistParts
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.files.FilesManager
 import me.rerere.rikkahub.data.model.Conversation
+import me.rerere.rikkahub.service.ChatError
 import me.rerere.rikkahub.service.ChatService
 import me.rerere.rikkahub.service.MessageQueueState
 import me.rerere.rikkahub.service.visibleErrorsFor
@@ -90,7 +81,6 @@ import me.rerere.rikkahub.ui.components.ui.permission.PermissionRecordAudio
 import me.rerere.rikkahub.ui.components.ui.permission.rememberPermissionState
 import me.rerere.rikkahub.ui.hooks.rememberCustomAsrState
 import me.rerere.rikkahub.ui.hooks.rememberCustomTtsState
-import me.rerere.rikkahub.ui.components.ui.AppPrimaryButton
 import me.rerere.rikkahub.ui.components.ui.AppQuietButton
 import me.rerere.rikkahub.ui.context.LocalSettings
 import me.rerere.rikkahub.ui.theme.AxonTheme
@@ -125,11 +115,9 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.IntOffset
-import androidx.core.net.toUri
 import androidx.core.view.WindowCompat
 import kotlin.math.roundToInt
 import me.rerere.hugeicons.HugeIcons
-import me.rerere.hugeicons.stroke.Add01
 import me.rerere.hugeicons.stroke.ArrowUp02
 import me.rerere.hugeicons.stroke.SquareLock02
 import me.rerere.hugeicons.stroke.View
@@ -347,7 +335,6 @@ private fun AssistPanel(
     var lastSpoken by remember { mutableStateOf("") }
     val speakEnabled = speakOverride ?: settings.assistVoiceReply
 
-    // Live view of the assist conversation: answers stream in as the model generates.
     // The panel holds the chat's session while it shows it: without a reference the session
     // was dropped 5 s after a turn ended, and the panel kept watching the dead one (an Allow
     // tapped later resumed in a new session the panel never saw).
@@ -356,68 +343,16 @@ private fun AssistPanel(
         heldConversation?.let(chatService::addConversationReference)
         onDispose { heldConversation?.let(chatService::removeConversationReference) }
     }
-    val conversation by produceState<Conversation?>(initialValue = null, key1 = conversationId) {
-        val id = conversationId
-        if (id == null) {
-            value = null
-            return@produceState
-        }
-        runCatching { chatService.getConversationFlow(Uuid.parse(id)) }
-            .getOrNull()
-            ?.collect { value = it }
-    }
-    val processingStatus by produceState<String?>(initialValue = null, key1 = conversationId) {
-        val id = conversationId
-        if (id == null) {
-            value = null
-            return@produceState
-        }
-        runCatching { chatService.getProcessingStatusFlow(Uuid.parse(id)) }
-            .getOrNull()
-            ?.collect { value = it }
-    }
-
-    // Full-protocol round - the panel previously swallowed every failure: a failed send
-    // showed nothing at all (no error surface, unlike the main chat), and a paused queue
-    // blocked later sends with no way to resume. Surface both.
-    val allErrors by chatService.errors.collectAsStateWithLifecycle()
-    val queueState by produceState<MessageQueueState?>(initialValue = null, key1 = conversationId) {
-        val id = conversationId
-        if (id == null) {
-            value = null
-            return@produceState
-        }
-        runCatching { chatService.getMessageQueueFlow(Uuid.parse(id)) }
-            .getOrNull()
-            ?.collect { value = it }
-    }
-
-    val lastAssistant = conversation?.messageNodes
-        ?.lastOrNull { it.role == MessageRole.ASSISTANT }
-        ?.currentMessage
-    val answerText = lastAssistant?.toText()?.trim().orEmpty()
-    val answerFinished = lastAssistant?.finishedAt != null
-    // A call waiting for the owner's yes is answered here, not by going to the app.
-    val pendingTool = lastAssistant?.parts
-        ?.filterIsInstance<me.rerere.ai.ui.UIMessagePart.Tool>()
-        ?.firstOrNull { it.isPending }
-    val generating by produceState(initialValue = false, key1 = conversationId) {
-        val id = parseAssistConversationId(conversationId)
-        if (id == null) {
-            value = false
-            return@produceState
-        }
-        chatService.getGenerationJobStateFlow(id).collect { value = it != null }
-    }
+    val turn = rememberAssistTurn(conversationId, chatService)
+    val answerText = turn.answerText
+    val answerFinished = turn.answerFinished
     // The answer is written in at a steady pace while it streams.
-    val pacedAnswer = me.rerere.rikkahub.ui.components.message.rememberPacedText(answerText, streaming = generating).text
+    val pacedAnswer = me.rerere.rikkahub.ui.components.message.rememberPacedText(answerText, streaming = turn.generating).text
     val answerBody = remember { androidx.compose.runtime.movableContentOf { text: String ->
         MarkdownBlock(content = text, style = MaterialTheme.typography.bodyMedium)
     } }
 
-    val convUuid = parseAssistConversationId(conversationId)
-    val visibleError = convUuid?.let { visibleErrorsFor(allErrors, it).lastOrNull() }
-    val queuePaused = queueState?.paused == true
+    val convUuid = turn.conversationUuid
 
     val instructionSummarize = stringResource(R.string.assist_instruction_summarize)
     val instructionExplain = stringResource(R.string.assist_instruction_explain)
@@ -538,8 +473,8 @@ private fun AssistPanel(
     // The orb says what the panel is doing: listening, working, waiting for the owner, at rest.
     val orbState = when {
         asrSnapshot.status == ASRStatus.Listening -> me.rerere.rikkahub.ui.overlay.OrbState.LISTENING
-        pendingTool != null -> me.rerere.rikkahub.ui.overlay.OrbState.NEEDS_YOU
-        generating || processingStatus != null -> me.rerere.rikkahub.ui.overlay.OrbState.WORKING
+        turn.pendingTool != null -> me.rerere.rikkahub.ui.overlay.OrbState.NEEDS_YOU
+        turn.generating || turn.processingStatus != null -> me.rerere.rikkahub.ui.overlay.OrbState.WORKING
         else -> me.rerere.rikkahub.ui.overlay.OrbState.IDLE
     }
     // The panel rises into place once, when it opens.
@@ -585,8 +520,7 @@ private fun AssistPanel(
             val answerAbove = barFraction > 0.5f
             val ctx = assistContext
             val hasScreen = ctx != null && (ctx.screenTexts.isNotEmpty() || ctx.screenshot != null)
-            val showAnswerCard = showPreview || processingStatus != null || queuePaused ||
-                visibleError != null || answerText.isNotEmpty() || pendingTool != null || generating
+            val showAnswerCard = showPreview || turn.hasContent
 
             val dock: @Composable () -> Unit = {
                 AssistDock(
@@ -643,255 +577,82 @@ private fun AssistPanel(
                 )
             }
 
-            val permissionCard: @Composable () -> Unit = {
-                AssistSurface(shape = RoundedCornerShape(24.dp)) {
-                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(stringResource(R.string.assist_overlay_needed), style = MaterialTheme.typography.bodyMedium)
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                            AppQuietButton(onClick = onClose) { Text(stringResource(R.string.assist_panel_close)) }
-                            AppPrimaryButton(onClick = {
-                                runCatching {
-                                    context.startActivity(
-                                        Intent(
-                                            android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                                            "package:${context.packageName}".toUri(),
-                                        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                    )
-                                }.onFailure { Log.w(TAG, "overlay permission screen failed", it) }
-                                onClose()
-                            }) { Text(stringResource(R.string.assist_overlay_allow)) }
+            val permissionCard: @Composable () -> Unit = { AssistOverlayPermissionCard(onClose = onClose) }
+
+            // A call the panel can answer itself, once only: grants are given in the app.
+            val approvalCard: @Composable (me.rerere.ai.ui.UIMessagePart.Tool) -> Unit = { tool -> androidx.compose.runtime.key(tool.toolCallId) {
+                var inFlight by remember(tool.toolCallId) { mutableStateOf(false) }
+                val review = remember(tool) { me.rerere.rikkahub.data.ai.tools.ShellRisk.cardReview(tool) }
+                me.rerere.rikkahub.ui.components.message.ToolApprovalCard(
+                    title = stringResource(
+                        R.string.tool_approval_run,
+                        me.rerere.rikkahub.ui.components.message.tools.humanToolName(tool.toolName),
+                    ),
+                    // What will run, so nothing is approved blind from an overlay.
+                    detail = assistApprovalDetail(tool.input),
+                    notes = {
+                        if (review?.flags?.isNotEmpty() == true) {
+                            Text(
+                                text = review.flags.joinToString(" · ") { it.wire.replace('_', ' ') },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.error,
+                            )
                         }
-                    }
-                }
-            }
+                    },
+                    allowAlways = false,
+                    enabled = !inFlight,
+                    onAllow = {
+                        inFlight = true
+                        convUuid?.let {
+                            chatService.handleToolApproval(it, tool.toolCallId, approved = true, toolName = tool.toolName)
+                        }
+                    },
+                    onAllowChat = {},
+                    onAlways = {},
+                    onDeny = {
+                        inFlight = true
+                        convUuid?.let {
+                            chatService.handleToolApproval(it, tool.toolCallId, approved = false, toolName = tool.toolName)
+                        }
+                    },
+                    // Once only here: grants are given in the app, where the full card is.
+                    allowChat = false,
+                    holdToAllow = review?.flags?.isNotEmpty() == true ||
+                        me.rerere.rikkahub.data.ai.tools.TermuxIntentCheck.results[tool.toolCallId]?.match ==
+                        me.rerere.rikkahub.data.ai.tools.TermuxIntentCheck.Match.NO,
+                )
+            } }
 
             val answerCard: @Composable () -> Unit = {
-                AssistSurface(shape = RoundedCornerShape(24.dp)) {
-                    Column(
-                        modifier = Modifier
-                            .animateContentSize()
-                            .padding(start = 16.dp, end = 10.dp, top = 14.dp, bottom = 6.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        if (showPreview && ctx != null) {
-                            ctx.screenshot?.let { bmp ->
-                                Image(
-                                    bitmap = bmp.asImageBitmap(),
-                                    contentDescription = stringResource(R.string.assist_screenshot_alt),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .heightIn(max = 180.dp)
-                                        .clip(RoundedCornerShape(14.dp)),
-                                    contentScale = ContentScale.Fit,
-                                )
-                            }
-                            if (ctx.screenTexts.isNotEmpty()) {
-                                Surface(color = assistField(), shape = RoundedCornerShape(14.dp)) {
-                                    Text(
-                                        text = ctx.screenTexts.joinToString("\n"),
-                                        modifier = Modifier
-                                            .padding(10.dp)
-                                            .heightIn(max = 160.dp)
-                                            .verticalScroll(rememberScrollState()),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                }
-                            }
+                AssistAnswerCard(
+                    turn = turn,
+                    screen = ctx,
+                    showPreview = showPreview,
+                    pacedAnswer = pacedAnswer,
+                    answerBody = answerBody,
+                    answerMax = answerMax,
+                    conversationId = conversationId,
+                    fromKeyguard = fromKeyguard,
+                    onResumeQueue = { convUuid?.let { chatService.resumeMessageQueue(it) } },
+                    onDismissError = { error -> chatService.dismissError(error.id) },
+                    onStop = { convUuid?.let { id -> scope.launch { chatService.stopGeneration(id) } } },
+                    onInsert = { text ->
+                        val app = context.applicationContext
+                        onClose()
+                        appScope.launch {
+                            kotlinx.coroutines.delay(ASSIST_INSERT_SETTLE_MS)
+                            insertIntoFocusedField(app, text)
                         }
-
-                        processingStatus?.let { status ->
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                me.rerere.rikkahub.ui.overlay.AxonOrb(
-                                    state = me.rerere.rikkahub.ui.overlay.OrbState.WORKING,
-                                    size = 18.dp,
-                                )
-                                Text(text = status, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                        }
-
-                        if (queuePaused) {
-                            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                                Text(
-                                    text = stringResource(R.string.chat_page_voice_resume_queue),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                AppQuietButton(onClick = { convUuid?.let { chatService.resumeMessageQueue(it) } }) {
-                                    Text(stringResource(R.string.chat_page_queue_resume))
-                                }
-                            }
-                        }
-
-                        visibleError?.let { error ->
-                            Surface(
-                                color = MaterialTheme.colorScheme.errorContainer,
-                                shape = RoundedCornerShape(14.dp),
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Column(modifier = Modifier.padding(10.dp)) {
-                                    Text(
-                                        text = error.title ?: error.error.message ?: stringResource(R.string.assist_error_generic),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onErrorContainer,
-                                        modifier = Modifier
-                                            .heightIn(max = 120.dp)
-                                            .verticalScroll(rememberScrollState()),
-                                    )
-                                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                                        AppQuietButton(
-                                            onClick = { chatService.dismissError(error.id) },
-                                            contentColor = MaterialTheme.colorScheme.onErrorContainer,
-                                        ) {
-                                            Text(stringResource(R.string.chat_page_dismiss_error))
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        if (answerText.isNotEmpty()) {
-                            val answerScroll = rememberScrollState()
-                            // Stays on the newest words while the answer is written, including the
-                            // last words the pacer reveals after the stream ends.
-                            val writing by androidx.compose.runtime.rememberUpdatedState(
-                                generating || pacedAnswer.length < answerText.length,
-                            )
-                            LaunchedEffect(answerScroll) {
-                                androidx.compose.runtime.snapshotFlow { answerScroll.maxValue }
-                                    .collect { if (writing) answerScroll.scrollTo(it) }
-                            }
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(end = 6.dp)
-                                    .heightIn(max = answerMax)
-                                    .verticalScroll(answerScroll),
-                            ) {
-                                // Selectable once written; the same rendered text moves in.
-                                if (answerFinished && !generating) {
-                                    androidx.compose.foundation.text.selection.SelectionContainer { answerBody(pacedAnswer) }
-                                } else {
-                                    answerBody(pacedAnswer)
-                                }
-                            }
-                        }
-
-                        pendingTool?.takeIf { it.toolName in ASSIST_CHAT_ONLY_TOOLS }?.let {
-                            // A question or a job to set up needs the full chat card.
-                            val openId = conversationId
-                            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                                Text(
-                                    text = stringResource(R.string.assist_answer_in_chat),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                if (openId != null) {
-                                    AppQuietButton(onClick = { onOpenChat(openId) }) {
-                                        Text(stringResource(R.string.assist_open_in_chat))
-                                    }
-                                }
-                            }
-                        }
-                        pendingTool?.takeIf { it.toolName !in ASSIST_CHAT_ONLY_TOOLS }?.let { tool -> androidx.compose.runtime.key(tool.toolCallId) {
-                            var inFlight by remember(tool.toolCallId) { mutableStateOf(false) }
-                            val review = remember(tool) { me.rerere.rikkahub.data.ai.tools.ShellRisk.cardReview(tool) }
-                            me.rerere.rikkahub.ui.components.message.ToolApprovalCard(
-                                title = stringResource(
-                                    R.string.tool_approval_run,
-                                    me.rerere.rikkahub.ui.components.message.tools.humanToolName(tool.toolName),
-                                ),
-                                // What will run, so nothing is approved blind from an overlay.
-                                detail = assistApprovalDetail(tool.input),
-                                notes = {
-                                    if (review?.flags?.isNotEmpty() == true) {
-                                        Text(
-                                            text = review.flags.joinToString(" · ") { it.wire.replace('_', ' ') },
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.error,
-                                        )
-                                    }
-                                },
-                                allowAlways = false,
-                                enabled = !inFlight,
-                                onAllow = {
-                                    inFlight = true
-                                    convUuid?.let {
-                                        chatService.handleToolApproval(it, tool.toolCallId, approved = true, toolName = tool.toolName)
-                                    }
-                                },
-                                onAllowChat = {},
-                                onAlways = {},
-                                onDeny = {
-                                    inFlight = true
-                                    convUuid?.let {
-                                        chatService.handleToolApproval(it, tool.toolCallId, approved = false, toolName = tool.toolName)
-                                    }
-                                },
-                                // Once only here: grants are given in the app, where the full card is.
-                                allowChat = false,
-                                holdToAllow = review?.flags?.isNotEmpty() == true ||
-                                    me.rerere.rikkahub.data.ai.tools.TermuxIntentCheck.results[tool.toolCallId]?.match ==
-                                    me.rerere.rikkahub.data.ai.tools.TermuxIntentCheck.Match.NO,
-                            )
-                        } }
-
-                        val openId = conversationId
-                        if (openId != null) {
-                            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                                if (generating) {
-                                    // Stop while it writes.
-                                    val stopLabel = stringResource(R.string.stop)
-                                    IconButton(onClick = { convUuid?.let { id -> scope.launch { chatService.stopGeneration(id) } } }) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(12.dp)
-                                                .clip(RoundedCornerShape(3.dp))
-                                                .background(MaterialTheme.colorScheme.onSurface)
-                                                .semantics { contentDescription = stopLabel },
-                                        )
-                                    }
-                                } else if (answerText.isNotEmpty()) {
-                                    val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
-                                    AssistAction(HugeIcons.Copy01, stringResource(R.string.copy)) {
-                                        clipboard.setText(androidx.compose.ui.text.AnnotatedString(answerText))
-                                    }
-                                    // Types the answer into the text field of the app behind the panel.
-                                    if (!fromKeyguard) {
-                                        AssistAction(HugeIcons.TextCreation, stringResource(R.string.assist_insert)) {
-                                            val text = answerText
-                                            val app = context.applicationContext
-                                            onClose()
-                                            appScope.launch {
-                                                kotlinx.coroutines.delay(ASSIST_INSERT_SETTLE_MS)
-                                                insertIntoFocusedField(app, text)
-                                            }
-                                        }
-                                    }
-                                }
-                                Spacer(Modifier.weight(1f))
-                                IconButton(onClick = {
-                                    tts.stop()
-                                    conversationId = null
-                                    lastSpoken = ""
-                                    AssistThread.clear()
-                                }) {
-                                    Icon(
-                                        HugeIcons.Add01,
-                                        contentDescription = stringResource(R.string.assist_new_question),
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                }
-                                if (answerText.isNotEmpty()) {
-                                    AssistAction(HugeIcons.LinkSquare02, stringResource(R.string.assist_open_in_chat)) {
-                                        onOpenChat(openId)
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
+                    },
+                    onNewQuestion = {
+                        tts.stop()
+                        conversationId = null
+                        lastSpoken = ""
+                        AssistThread.clear()
+                    },
+                    onOpenChat = onOpenChat,
+                    approvalCard = approvalCard,
+                )
             }
 
             Column(
@@ -940,6 +701,119 @@ private fun AssistPanel(
             tts.speak(answerText)
         }
     }
+}
+
+/**
+ * What the panel shows of its conversation right now: the newest answer, a call waiting for the
+ * owner's yes, the working line, the last error and whether the queue is paused.
+ */
+internal data class AssistTurn(
+    /** The panel's conversation id, or null when there is none yet (or it is not a valid id). */
+    val conversationUuid: Uuid?,
+    val answerText: String,
+    val answerFinished: Boolean,
+    val pendingTool: me.rerere.ai.ui.UIMessagePart.Tool?,
+    val processingStatus: String?,
+    val generating: Boolean,
+    val visibleError: ChatError?,
+    val queuePaused: Boolean,
+) {
+    /** True when the answer card has something to show besides the screen preview. */
+    val hasContent: Boolean
+        get() = processingStatus != null || queuePaused || visibleError != null ||
+            answerText.isNotEmpty() || pendingTool != null || generating
+}
+
+/** Reads the panel's [AssistTurn] from what the chat service reports for the conversation. */
+internal fun assistTurnOf(
+    conversation: Conversation?,
+    processingStatus: String?,
+    queueState: MessageQueueState?,
+    generating: Boolean,
+    errors: List<ChatError>,
+    conversationUuid: Uuid?,
+): AssistTurn {
+    val lastAssistant = conversation?.messageNodes
+        ?.lastOrNull { it.role == MessageRole.ASSISTANT }
+        ?.currentMessage
+    val answerText = lastAssistant?.toText()?.trim().orEmpty()
+    val answerFinished = lastAssistant?.finishedAt != null
+    // A call waiting for the owner's yes is answered here, not by going to the app.
+    val pendingTool = lastAssistant?.parts
+        ?.filterIsInstance<me.rerere.ai.ui.UIMessagePart.Tool>()
+        ?.firstOrNull { it.isPending }
+    val visibleError = conversationUuid?.let { visibleErrorsFor(errors, it).lastOrNull() }
+    val queuePaused = queueState?.paused == true
+    return AssistTurn(
+        conversationUuid = conversationUuid,
+        answerText = answerText,
+        answerFinished = answerFinished,
+        pendingTool = pendingTool,
+        processingStatus = processingStatus,
+        generating = generating,
+        visibleError = visibleError,
+        queuePaused = queuePaused,
+    )
+}
+
+/**
+ * Live view of the assist conversation: answers stream in as the model generates. Watches the
+ * conversation, its working line, its queue, whether a reply is being written and the errors,
+ * and reads them through [assistTurnOf].
+ */
+@Composable
+private fun rememberAssistTurn(conversationId: String?, chatService: ChatService): AssistTurn {
+    val conversation by produceState<Conversation?>(initialValue = null, key1 = conversationId) {
+        val id = conversationId
+        if (id == null) {
+            value = null
+            return@produceState
+        }
+        runCatching { chatService.getConversationFlow(Uuid.parse(id)) }
+            .getOrNull()
+            ?.collect { value = it }
+    }
+    val processingStatus by produceState<String?>(initialValue = null, key1 = conversationId) {
+        val id = conversationId
+        if (id == null) {
+            value = null
+            return@produceState
+        }
+        runCatching { chatService.getProcessingStatusFlow(Uuid.parse(id)) }
+            .getOrNull()
+            ?.collect { value = it }
+    }
+
+    // Full-protocol round - the panel previously swallowed every failure: a failed send
+    // showed nothing at all (no error surface, unlike the main chat), and a paused queue
+    // blocked later sends with no way to resume. Surface both.
+    val allErrors by chatService.errors.collectAsStateWithLifecycle()
+    val queueState by produceState<MessageQueueState?>(initialValue = null, key1 = conversationId) {
+        val id = conversationId
+        if (id == null) {
+            value = null
+            return@produceState
+        }
+        runCatching { chatService.getMessageQueueFlow(Uuid.parse(id)) }
+            .getOrNull()
+            ?.collect { value = it }
+    }
+    val generating by produceState(initialValue = false, key1 = conversationId) {
+        val id = parseAssistConversationId(conversationId)
+        if (id == null) {
+            value = false
+            return@produceState
+        }
+        chatService.getGenerationJobStateFlow(id).collect { value = it != null }
+    }
+    return assistTurnOf(
+        conversation = conversation,
+        processingStatus = processingStatus,
+        queueState = queueState,
+        generating = generating,
+        errors = allErrors,
+        conversationUuid = parseAssistConversationId(conversationId),
+    )
 }
 
 
@@ -1185,9 +1059,6 @@ private fun compressScreenshot(bitmap: Bitmap?): ByteArray? {
     }.onFailure { Log.w(TAG, "assist screenshot compression failed", it) }
         .getOrNull()
 }
-
-/** Waiting calls the panel sends to the chat: a question to answer, a job to review. */
-private val ASSIST_CHAT_ONLY_TOOLS = setOf("ask_user", "schedule_job", "workflow_create", "workflow_update")
 
 /** The panel's conversation id, or null (logged) when it is not a valid id. */
 private fun parseAssistConversationId(id: String?): Uuid? = id?.let {

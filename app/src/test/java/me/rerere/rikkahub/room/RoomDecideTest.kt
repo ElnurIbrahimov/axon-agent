@@ -3,7 +3,6 @@ package me.rerere.rikkahub.room
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
-import me.rerere.rikkahub.service.chat.roomReactors
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -28,13 +27,14 @@ class RoomDecideTest {
     }
 
     @Test
-    fun `everyone is woken for a vote, and the cue asks for three lines`() {
-        val plan = RoomWavePlanner.plan(
+    fun `everyone is woken for a vote, each blind, and the cue asks for three lines`() {
+        val plan = RoomInTurn.plan(
             WaveInput(text = "Decide: Bolt or Uber?", members = listOf(sam, ana, bob), hostId = sam, names = mapOf(sam to "Sam", ana to "Ana", bob to "Bob"), ownerName = "Dana"),
         )
-        val wakes = (plan as WavePlan.Wake).wakes
+        val wakes = (plan as RoomTurnPlan.Turns).wakes
         assertEquals(setOf(sam, ana, bob), wakes.map { it.member }.toSet())
         assertTrue(wakes.all { it.reason == WakeReason.EVERYONE })
+        assertTrue("nobody reads the others' votes", wakes.all { RoomInTurn.kindOf(it, first = false) == RoomMemberTurn.Kind.WAVE })
         val cue = RoomPreamble.cue(RoomCue(WakeReason.EVERYONE, ownerName = "Dana", leadName = "Sam", note = RoomDecide.NOTE))
         assertTrue(cue, cue.contains("CHOICE: <the option you pick"))
         assertTrue(cue, cue.contains("do not read or wait for your colleagues"))
@@ -114,31 +114,6 @@ class RoomDecideTest {
     }
 
     @Test
-    fun `no react round after a decide`() {
-        val wave = listOf(sam, ana).map {
-            MemberTurnResult(member = it, wake = RoomWake(it, isLast = false, reason = WakeReason.EVERYONE), outcome = TurnOutcome.Spoke)
-        }
-        fun runs(note: String?) = listOf(sam, ana).map {
-            RoomRoundEngine.MemberRun(wake = RoomWake(it, isLast = false, reason = WakeReason.EVERYONE), note = note)
-        }
-        assertEquals(listOf(sam, ana), roomReactors(reactRound = true, team = false, runs = runs(null), waveResults = wave))
-        assertTrue(roomReactors(reactRound = true, team = false, runs = runs(RoomDecide.NOTE), waveResults = wave).isEmpty())
-    }
-
-    @Test
-    fun `no react round in a chat room or on a hello`() {
-        val wave = listOf(sam, ana).map {
-            MemberTurnResult(member = it, wake = RoomWake(it, isLast = false, reason = WakeReason.WAVE), outcome = TurnOutcome.Spoke)
-        }
-        fun runs(greeting: Boolean) = listOf(sam, ana).map {
-            RoomRoundEngine.MemberRun(wake = RoomWake(it, isLast = false, reason = WakeReason.WAVE, greeting = greeting))
-        }
-        assertEquals("a work room's wave still reacts", listOf(sam, ana), roomReactors(true, team = false, runs = runs(false), waveResults = wave))
-        assertTrue("a chat room never", roomReactors(true, team = false, runs = runs(false), waveResults = wave, social = true).isEmpty())
-        assertTrue("a hello never", roomReactors(true, team = false, runs = runs(true), waveResults = wave).isEmpty())
-    }
-
-    @Test
     fun `the catch-up's pick and the tally card read the votes one way`() {
         val round = listOf(
             vote(sam, "CHOICE: Gabala, closer to Baku\nCONFIDENCE: 70%"),
@@ -167,5 +142,25 @@ class RoomDecideTest {
         assertEquals("Bolt", pick.choice)
         // An untagged reply is the host's.
         assertEquals(listOf(sam), pick.members)
+    }
+
+    @Test
+    fun `an aside's line landing mid-vote ends no vote, and the card sits under the last vote`() {
+        val line = RoomAside.line(Uuid.random(), listOf(ana), "Ana", "Bolt is cheaper after ten")
+        val last = vote(bob, "CHOICE: Uber\nCONFIDENCE: 60%")
+        val messages = listOf(
+            UIMessage.user("Decide: Bolt or Uber?"),
+            vote(sam, "CHOICE: Bolt\nCONFIDENCE: 80%"),
+            line,
+            vote(ana, "CHOICE: bolt\nCONFIDENCE: 70%"),
+            last,
+        )
+        val tallies = RoomDecide.tallies(messages)
+
+        assertEquals(listOf(last.id.toString()), tallies.keys.toList())
+        val tally = tallies.getValue(last.id.toString())
+        assertEquals("Bolt or Uber?", tally.question)
+        assertEquals("every vote counts, the ones after the line too", 3, tally.options.sumOf { it.votes })
+        assertEquals(2, tally.options.first().votes)
     }
 }

@@ -1,14 +1,35 @@
 # `:agent` extraction - dependency analysis and staged plan
 
-**Audit reference:** 2026-10-18 P2.1.1. **Status:** design + dependency gate landed; the
-module move is staged behind an SPI (see "Why it cannot be a `git mv`"). This document is
-the source of truth for the slicing order and the acceptance criteria.
+**Audit reference:** 2026-10-18 P2.1.1. **Status:** PARKED since 2026-12-07 (see "Parked"
+below). The ports and the dependency gate that landed stay; the module move itself is not
+being done. This document stays the source of truth for the slicing order and the acceptance
+criteria, should the move ever be picked up again.
+
+## Parked (2026-12-07)
+
+The separate `:agent` module is parked until build time is the real pain. Measured on
+2026-12-07:
+
+- `GenerationLoop.kt` is about 4,480 lines. `generateText` keeps its public signature and only
+  builds one private per-turn class (`TurnRun`: `runTurn`, `stepGuards`, `buildStepTools`,
+  `runModelStep`, `runToolBatch`, `finishTurn`); the file was restructured in place, not split.
+- The loop names about 75 `:app` symbols from 19 other `:app` packages (tools and their policy,
+  rooms, sub-agents, cost guards, browser, service, datastore, files, ...), plus helpers from its
+  own package. Each would need a new port or would have to move with it.
+- `ChatService` and the loop's tests stay in `:app` either way (about 23 test files read
+  `GenerationLoop.kt` as text), so build and test time would barely change.
+- A safety check (the hardline floor, YOLO's tripwire, the others' safe list) behind an
+  injectable interface can be bound to a no-op by mistake; today they are direct calls.
+
+What stays: the six ports in `:ai` (`AgentStrings`, `ConversationHistory`, `TurnTelemetry`,
+`ToolTracer`, `AgentLogSink`, `AgentMemory`), the `StreamRetryBudget` policy, and
+`ModuleBoundaryTest` with every check below. Nothing was deleted.
 
 ## What "agent" means here
 
 The agent layer is today *inside* `:app`:
 
-- `data/ai/GenerationLoop.kt` (~2.7k lines): the turn loop, streaming, retries, tool
+- `data/ai/GenerationLoop.kt` (~4.5k lines): the turn loop, streaming, retries, tool
   dispatch, budget enforcement.
 - `data/agentrun/` (`AgentRun`, `AgentRunDao`, `AgentRunRepository`,
   `AgentRunBootRecovery`): the run ledger, Room-backed.
@@ -60,7 +81,7 @@ types move.
   `DataSourceModule`; `GenerationLoop` no longer imports `R` and no longer reads
   `BuildConfig.DEBUG` (it uses the injected `LoggingConfig` snapshot). Pinned by
   `ModuleBoundaryTest`.
-- **Stage 1b (in progress):** the loop now reaches its dependencies only through ports:
+- **Stage 1b (stopped where it was; parked 2026-12-07):** the loop now reaches these dependencies only through ports:
   `ConversationHistory` (recent-chats prompt, `Uuid`-keyed), `TurnTelemetry` (one row per
   attempt), `ToolTracer` (tool/turn JSONL rows; DTOs moved to `:ai`), `AgentLogSink`
   (redacted generation log; `AILogging` moved to `me.rerere.ai.logging`) and `AgentMemory`

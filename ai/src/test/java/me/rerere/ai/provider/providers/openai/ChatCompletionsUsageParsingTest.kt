@@ -1,42 +1,23 @@
 package me.rerere.ai.provider.providers.openai
 
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
-import me.rerere.ai.core.TokenUsage
-import me.rerere.ai.util.KeyRoulette
-import okhttp3.OkHttpClient
+import me.rerere.ai.provider.stream.SseEvent
+import me.rerere.ai.ui.StreamChunk
 import org.junit.Assert.assertEquals
-import org.junit.Before
 import org.junit.Test
 
 /**
- * Unit tests for ChatCompletionsAPI token usage parsing.
+ * Token usage parsing for chat completions. The reply and the stream read usage through the
+ * same parser, so the two cannot drift apart.
  */
 class ChatCompletionsUsageParsingTest {
 
-    private lateinit var api: ChatCompletionsAPI
-
-    @Before
-    fun setUp() {
-        api = ChatCompletionsAPI(OkHttpClient(), KeyRoulette.default())
-    }
-
-    // Helper to invoke private parseTokenUsage via reflection
-    private fun parseTokenUsage(usage: JsonObject): TokenUsage? {
-        val method = ChatCompletionsAPI::class.java.getDeclaredMethod(
-            "parseTokenUsage",
-            JsonObject::class.java
-        )
-        method.isAccessible = true
-        return method.invoke(api, usage) as TokenUsage?
-    }
+    private fun usage(jsonStr: String) = parseChatCompletionsUsage(Json.parseToJsonElement(jsonStr).jsonObject)
 
     // #1576: cached tokens 按 provider 方言兜底解析
     @Test
     fun `cached tokens fall back across provider dialects`() {
-        fun usage(jsonStr: String) = parseTokenUsage(Json.parseToJsonElement(jsonStr).jsonObject)
-
         // OpenAI 官方嵌套格式
         assertEquals(
             12,
@@ -62,5 +43,20 @@ class ChatCompletionsUsageParsingTest {
             0,
             usage("""{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}""")?.cachedTokens
         )
+    }
+
+    @Test
+    fun `the streamed usage chunk reads the same as the reply`() {
+        val usageJson = """{"prompt_tokens":40,"completion_tokens":9,"total_tokens":49,""" +
+            """"completion_tokens_details":{"reasoning_tokens":4},"prompt_cache_hit_tokens":30,"cost":0.0021}"""
+
+        val streamed = ChatCompletionsStreamDecoder()
+            .accept(SseEvent(data = """{"id":"c-leonie","choices":[],"usage":$usageJson}"""))
+            .chunks.filterIsInstance<StreamChunk.Usage>().single().usage
+
+        assertEquals(usage(usageJson), streamed)
+        assertEquals(30, streamed.cachedTokens)
+        assertEquals(4, streamed.reasoningTokens)
+        assertEquals(0.0021, streamed.cost ?: 0.0, 1e-9)
     }
 }

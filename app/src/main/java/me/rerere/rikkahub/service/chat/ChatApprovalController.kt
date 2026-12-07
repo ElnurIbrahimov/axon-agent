@@ -323,12 +323,11 @@ internal class ChatApprovalController(private val service: ChatService) {
                 // (handleMessageComplete is a long-running flow collect; holding the mutex
                 // through generation would block every subsequent state mutation for the turn.)
                 val live = session.state.value
-                val parallelRoom = live.roomMode.isRoom && live.roomConfig.parallel &&
-                    parkedSpeaker != null && parkedMessageId != null
-                // In a room where members park on their own, only this member's message counts:
+                val roomMember = live.roomMode.isRoom && parkedSpeaker != null && parkedMessageId != null
+                // In a room, where members park on their own, only this member's message counts:
                 // another member waiting on its own approval must not hold this one back.
                 val pendingNow = live.messageNodes.any { node ->
-                    (!parallelRoom || node.currentMessage.id == parkedMessageId) &&
+                    (!roomMember || node.currentMessage.id == parkedMessageId) &&
                         node.currentMessage.parts.any { part ->
                             part is UIMessagePart.Tool && part.isPending
                         }
@@ -336,7 +335,7 @@ internal class ChatApprovalController(private val service: ChatService) {
                 val notPresent = resumeNotPresent && decisionApplied && !pendingNow
                 if (notPresent) me.rerere.rikkahub.data.ai.tools.HeadlessConversations.beginAppTurn(conversationId)
                 try {
-                    if (decisionApplied && !pendingNow && parallelRoom) {
+                    if (decisionApplied && !pendingNow && roomMember) {
                         service.roomParallel.resume(conversationId, parkedSpeaker!!, parkedMessageId!!)
                     } else if (decisionApplied && !pendingNow) {
                         service.handleMessageComplete(

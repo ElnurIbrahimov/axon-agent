@@ -13,9 +13,6 @@ sealed interface CommitDecision {
     /** Nothing to add: no message. */
     data object Silent : CommitDecision
 
-    /** Nothing now, one line held back for the owner to let in. */
-    data class RaiseHand(val gist: String) : CommitDecision
-
     /** An emoji on another message instead of a reply. [targetId] null = the round's anchor. */
     data class React(val targetId: Uuid?, val emoji: String, val kind: String) : CommitDecision
 
@@ -24,8 +21,9 @@ sealed interface CommitDecision {
 }
 
 /**
- * Decides a finished room turn: PASS first, then a reaction, then a near-copy of an earlier reply
- * in the same round. A turn that used tools always posts (it did work).
+ * Decides a finished room turn: a [ROOM_PASS_TOOL] call or the PASS word first, then a reaction,
+ * then a near-copy of an earlier reply in the same round. A turn that used other tools always
+ * posts (it did work).
  */
 object RoomCommit {
 
@@ -34,42 +32,24 @@ object RoomCommit {
     private val CHAT_WAKES = setOf(
         WakeReason.WAVE, WakeReason.EVERYONE, WakeReason.MENTIONED, WakeReason.REPLY, WakeReason.HOST,
         WakeReason.ADDRESSED, WakeReason.INVITED, WakeReason.OPEN_FLOOR, WakeReason.RAISED_HAND,
-        // The react round: "REACT 👍" or "agreed" is a reaction, never a bubble.
+        // The older react round: "REACT 👍" or "agreed" is a reaction, never a bubble.
         WakeReason.REACT,
     )
 
-    /** Where an unnamed reaction lands: the message the turn answers (a hand-off's source, a react round's lead answer). */
+    /** Where an unnamed reaction lands: the message the turn answers (the answer it read, a hand-off's source). */
     private val REACTS_ON_SOURCE = setOf(WakeReason.ADDRESSED, WakeReason.INVITED, WakeReason.REACT)
     private val DUPLICATE_WAKES = setOf(WakeReason.WAVE, WakeReason.EVERYONE, WakeReason.ADDRESSED, WakeReason.INVITED)
 
     /**
-     * How a turn is judged: a chime-in like a hand-off from the lead, the lead's comeback like a
-     * hand-off from the member who pushed back, and an answer to a dissenter's case like a hand-off
-     * from the dissenter (PASS allowed, "agreed" or a 👍 a reaction on the message it answers).
+     * How a turn is judged: a member taking its own turn like a hand-off from the first answer it
+     * read, and an answer to a dissenter's case like a hand-off from the dissenter (it may stay
+     * quiet; "agreed" or a 👍 is a reaction on the message it answers). An older comeback reads
+     * the same.
      */
     fun judged(wake: RoomWake): RoomWake =
         if (wake.reason in JUDGED_AS_HANDOFF) wake.copy(reason = WakeReason.ADDRESSED) else wake
 
     private val JUDGED_AS_HANDOFF = setOf(WakeReason.CHIME, WakeReason.COMEBACK, WakeReason.HEAR_OUT_REPLY)
-
-    /**
-     * Whether a finished turn's [text] will show as words: not a pass, a raised hand or a
-     * reaction (a repeat still shows, folded). Known as soon as the turn ends, before its turn to
-     * be shown. [wake] as [judged].
-     */
-    fun speaks(
-        text: String,
-        usedTools: Boolean,
-        wake: RoomWake,
-        selfName: String,
-        names: Map<Uuid, String>,
-        /** A chat room: a short agreement ("yes!", "same") is a message, not a 👍 ([decide]). */
-        keepsAgreement: Boolean = false,
-    ): Boolean {
-        if (usedTools) return true
-        if (RoomPass.classify(text, selfName, wake.passOffered) != RoomPass.Verdict.Speech) return false
-        return wake.reason !in CHAT_WAKES || reaction(text.trim(), wake, names, emptyList(), null, keepsAgreement) == null
-    }
 
     fun decide(
         text: String,
@@ -89,13 +69,16 @@ object RoomCommit {
          * say agreeing can be a message. A bare emoji or an explicit REACT is still a reaction.
          */
         keepsAgreement: Boolean = false,
+        /**
+         * The turn's [ROOM_PASS_TOOL] call ([RoomPass.call]). Honoured on any wake, like an
+         * uppercase PASS: silence, or its emoji as a reaction where a reaction can land.
+         */
+        passCall: RoomPass.Call? = null,
     ): CommitDecision {
         if (usedTools) return CommitDecision.Post
-        when (val verdict = RoomPass.classify(text, selfName, wake.passOffered)) {
-            RoomPass.Verdict.Silent -> return CommitDecision.Silent
-            is RoomPass.Verdict.RaisedHand -> return CommitDecision.RaiseHand(verdict.gist)
-            RoomPass.Verdict.Speech -> Unit
-        }
+        passCall?.let { call -> return passed(call, wake, hopSource) }
+        // "PASS: <line>" is a plain pass too: nothing waits as a raised hand any more.
+        if (RoomPass.isSilence(text, selfName, wake.passOffered)) return CommitDecision.Silent
         val body = text.trim()
         if (wake.reason in CHAT_WAKES) {
             reaction(body, wake, names, committed, hopSource, keepsAgreement)?.let { return it }
@@ -123,13 +106,27 @@ object RoomCommit {
             val target = named.takeIf { it.isNotBlank() }?.let { name -> latestBy(name, names, committed) } ?: defaultTarget
             return CommitDecision.React(target, emoji, "react")
         }
-        // A bare emoji or "Yes!" becomes a reaction only on a turn that may PASS: from someone he
-        // asked (the host, a member named or replied to, @everyone) it is the answer, and a lead's
-        // 👍 used to end the round.
+        // A bare emoji or "Yes!" becomes a reaction only on a turn that may stay quiet: from
+        // someone he asked (the host, a member named or replied to, @everyone) it is the answer,
+        // and a host's 👍 used to end the round.
         if (!wake.reason.offersPass) return null
         EmojiText.onlyEmoji(body)?.let { clusters -> return CommitDecision.React(defaultTarget, clusters.first(), "react") }
         if (!keepsAgreement && RoomHop.isAgreeOnly(body)) return CommitDecision.React(defaultTarget, AGREE_EMOJI, "agree")
         return null
+    }
+
+    /**
+     * A [ROOM_PASS_TOOL] call: its emoji lands where an unnamed reaction does (the message the turn
+     * answers, else the round's anchor) on a wake that may react; anywhere else, and without an
+     * emoji, the member simply stays quiet.
+     */
+    private fun passed(call: RoomPass.Call, wake: RoomWake, hopSource: Uuid?): CommitDecision {
+        // The host answering alone: an emoji would be all he gets. It is asked once more first.
+        if (RoomPass.answerAlone(wake) != null) return CommitDecision.Silent
+        val emoji = call.emoji ?: return CommitDecision.Silent
+        if (wake.reason !in CHAT_WAKES) return CommitDecision.Silent
+        val target = if (wake.reason in REACTS_ON_SOURCE) hopSource else null
+        return CommitDecision.React(target, emoji, "react")
     }
 
     private fun latestBy(name: String, names: Map<Uuid, String>, committed: List<CommittedReply>): Uuid? {

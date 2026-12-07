@@ -376,7 +376,7 @@ object RoomTaskFlow {
         state.reviewNotes?.let { append("Review notes:\n").append(it).append('\n') }
         append("Write the answer as your reply: lead with the answer; then what was done; then what is still open. ")
         append("Cite the board item behind every fact as [#id]. Mark any fact without an item as (unverified). ")
-        append("Add nothing that is not on the board. Do not PASS.")
+        append("Add nothing that is not on the board. ").append(RoomPreamble.MUST_ANSWER)
     }
 
     /** How well each item the answer cites is backed. */

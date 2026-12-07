@@ -62,6 +62,7 @@ import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.ui.finishPendingTools
 import me.rerere.rikkahub.data.model.finishReasoningOn
 import me.rerere.rikkahub.data.model.stampFailedById
+import me.rerere.rikkahub.data.model.updateRoomMessage
 import me.rerere.ai.ui.canResumeToolExecution
 import me.rerere.ai.ui.finishToolsWhere
 import me.rerere.ai.ui.isEmptyInputMessage
@@ -1193,8 +1194,9 @@ class ChatService(
                 val newConversation = Conversation.ofId(
                     id = conversationId,
                     assistantId = assistant.id,
+                    messages = assistant.presetMessages.map { it.toMessageNode() },
                     newConversation = true
-                ).updateCurrentMessages(assistant.presetMessages)
+                )
                 mutations.updateConversation(conversationId, newConversation)
             }
             repairDanglingGenerationArtifacts(conversationId)
@@ -1469,7 +1471,7 @@ class ChatService(
             // writing finish), and approvals still waiting in the room are closed, so the new
             // message is never held behind an approval card.
             val state = session.state.value
-            if (appOrigin == null && !workerResult && !whispered && state.roomMode.isRoom && state.roomConfig.parallel) {
+            if (appOrigin == null && !workerResult && !whispered && state.roomMode.isRoom) {
                 roomParallel.interrupt(conversationId, roundActive = session.getJob() != null)
             }
             dispatchNextQueuedMessage(conversationId)
@@ -1484,7 +1486,7 @@ class ChatService(
         val state = session.state.value
         val queue = session.messageQueue.state.value
         return appOrigin == null && ticket == null && answer && session.getJob() != null &&
-            state.roomMode.isRoom && state.roomConfig.parallel &&
+            state.roomMode.isRoom &&
             state.roomConfig.kindOf() == me.rerere.rikkahub.room.RoomKind.SOCIAL &&
             !queue.paused && queue.messages.none { !it.restored && it.parts.none { p -> p is UIMessagePart.SubAgentResult } }
     }
@@ -1616,7 +1618,7 @@ class ChatService(
                     session.messageQueue.state.value.messages.any { m ->
                         m.appOrigin == null && !m.restored && m.parts.none { it is UIMessagePart.SubAgentResult }
                     }
-                if (ownerWaiting && state.roomMode.isRoom && state.roomConfig.parallel && roomRepairing.add(conversationId)) {
+                if (ownerWaiting && state.roomMode.isRoom && roomRepairing.add(conversationId)) {
                     appScope.launch {
                         try {
                             approval.repairPendingTools(conversationId)
@@ -1958,10 +1960,10 @@ class ChatService(
                         after = conversation.messageNodes.take(indexAt + 1),
                         reason = "regenerate from user message",
                     )
-                    // A room where everyone answers at once re-runs the whole round, as a send
-                    // does: it used to re-answer with the first member who had spoken only. The
-                    // owner's message gets a new version; the earlier round stays with the old one.
-                    if (conversation.roomMode.isRoom && conversation.roomConfig.parallel) {
+                    // A room re-runs the whole round, as a send does: it used to re-answer with the
+                    // first member who had spoken only. The owner's message gets a new version;
+                    // the earlier round stays with the old one.
+                    if (conversation.roomMode.isRoom) {
                         saveConversation(conversationId, conversation.addVariant(indexAt, message.copy(id = Uuid.random())))
                         if (!roomRound.runIfRoom(conversationId, session.state.value)) {
                             handleMessageComplete(conversationId, TurnAttempt(modelOverrideId = modelOverrideId))
@@ -1997,11 +1999,19 @@ class ChatService(
                             reason = "regenerate assistant message",
                         )
                         // The new answer becomes another version; the old one keeps what followed it.
-                        // Not in a room where everyone answers at once: what follows a member's
-                        // answer is the rest of the SAME round, which a branch put away as the old
-                        // version's continuation, so the round shrank to the one new reply.
-                        val parallelRoom = conversation.roomMode.isRoom && conversation.roomConfig.parallel
-                        saveConversation(conversationId, if (parallelRoom) conversation else conversation.markBranched(indexAt))
+                        // Not in a room: what follows a member's answer is the rest of the SAME
+                        // round, which a branch put away as the old version's continuation, so the
+                        // round shrank to the one new reply.
+                        val room = conversation.roomMode.isRoom
+                        saveConversation(conversationId, if (room) conversation else conversation.markBranched(indexAt))
+                        // With the cue it was woken under. A regenerate without it re-runs the
+                        // member under different instructions, so the answer is a different
+                        // question's answer. Asked as another member, it answers as if asked by name.
+                        val wake = if (speakerOverride != null) {
+                            me.rerere.rikkahub.room.RoomWake(speakerOverride, isLast = false, reason = me.rerere.rikkahub.room.WakeReason.MENTIONED)
+                        } else {
+                            regenerateWake(conversation, indexAt, message.speakerId)
+                        }
                         handleMessageComplete(
                             conversationId,
                             TurnAttempt(
@@ -2010,20 +2020,14 @@ class ChatService(
                                 // Regenerating a member's turn re-runs it as that member, not as
                                 // the conversation's host.
                                 speakerAssistantId = speakerOverride ?: message.speakerId,
-                                // And with the cue it was woken under. A
-                                // regenerate without it re-runs the member under different
-                                // instructions, so the answer is a different question's answer.
-                                // Asked as another member, it answers as if asked by name.
-                                roomWake = if (speakerOverride != null) {
-                                    me.rerere.rikkahub.room.RoomWake(speakerOverride, isLast = false, reason = me.rerere.rikkahub.room.WakeReason.MENTIONED)
-                                } else {
-                                    regenerateWake(conversation, indexAt, message.speakerId)
-                                },
+                                roomWake = wake,
                             ),
                         )
-                        // A room's regenerate and "ask as" spend like a round turn does.
-                        if (conversation.roomMode.isRoom) {
-                            getConversationFlow(conversationId).value.messageNodes.getOrNull(indexAt)?.currentMessage
+                        // A room's regenerate and "ask as" spend like a round turn does, and one
+                        // that called room_pass shows as a pass (or its emoji), never a tool card.
+                        if (room) {
+                            val nodeId = node?.id
+                            getConversationFlow(conversationId).value.messageNodes.firstOrNull { it.id == nodeId }?.currentMessage
                                 ?.takeIf { it.id != message.id }
                                 ?.let { fresh ->
                                     roomParallel.recordSpend(
@@ -2031,6 +2035,7 @@ class ChatService(
                                         listOf(fresh),
                                         me.rerere.rikkahub.data.datastore.loadedSettings(settingsStore.settingsFlow),
                                     )
+                                    roomParallel.settleRegenerated(conversationId, fresh, wake)
                                 }
                         }
                     } else {
@@ -2364,7 +2369,6 @@ class ChatService(
     private val roomRepairing get() = rooms.roomRepairing
     fun continueRoomHops(conversationId: Uuid): Boolean = rooms.continueRoomHops(conversationId)
     fun dismissRoomHops(conversationId: Uuid) = rooms.dismissRoomHops(conversationId)
-    fun letRaisedHandSpeak(conversationId: Uuid, member: Uuid): Boolean = rooms.letRaisedHandSpeak(conversationId, member)
     fun allowRoomOnce(conversationId: Uuid) = rooms.allowRoomOnce(conversationId)
 
     /** Rooms (C2): what changed the mind marked on [messageId]; kept once found, null when it can't be told. */
@@ -2470,44 +2474,6 @@ class ChatService(
             me.rerere.rikkahub.data.ai.memory.RecallSignalCache.shared.signalFor(conversationKey, id)?.detail ==
                 me.rerere.rikkahub.data.ai.memory.STAND_IN_DETAIL
         }
-
-    /**
-     * Rooms: how many of each member's own memories match [message], for the room's pick (a
-     * member that knows something here the others don't is preferred; see
-     * RoomSelector.preferPrivate). Members without memory, or on the shared pool only, count 0.
-     * The query embedding is shared with the members' recall that follows.
-     */
-    internal suspend fun roomPrivateHits(conversationId: Uuid, members: List<Uuid>, message: String): Map<Uuid, Int> {
-        val query = message.take(2_000)
-        if (members.isEmpty() || isTrivialRecallQuery(query)) return emptyMap()
-        val settings = me.rerere.rikkahub.data.datastore.loadedSettings(settingsStore.settingsFlow)
-        val conversation = getConversationFlow(conversationId).value
-        shareRoomQueryEmbedding(conversationId, query)
-        return members.associateWith { member ->
-            val assistant = settings.getAssistantById(member)
-            if (assistant == null || assistant.useGlobalMemory ||
-                !resolveMemoryEnabled(conversation.memoryEnabled, assistant.enableMemory)
-            ) {
-                0
-            } else {
-                try {
-                    roomPrivateHitsOf(
-                        memoryRepository.getMemoriesForInjectionSemantic(
-                            member.toString(),
-                            query,
-                            conversationKey = conversationId.toString(),
-                        ),
-                        conversationId.toString(),
-                    ).size
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (failed: Exception) {
-                    Log.w(TAG, "room private hits failed for a member; counted as none", failed)
-                    0
-                }
-            }
-        }
-    }
 
     /**
      * D5: one fast-model call keeps the recalled memories that would help with [message]. Pinned
@@ -2783,7 +2749,6 @@ class ChatService(
             wake = roomWake,
             hostId = roomHostId,
             members = roomMembers,
-            mode = initialConversation.roomMode,
             names = roomNames,
             roles = settings.assistants.associate { it.id to it.roomRole },
             ownerName = roomOwner,
@@ -2792,7 +2757,6 @@ class ChatService(
             openClaims = roomCarriesWork && me.rerere.rikkahub.room.RoomClaims.open(roomClaimRows),
             teamTask = initialConversation.roomConfig.teamTask?.active == true,
             sealed = sealedForWake.orEmpty(),
-            wave = initialConversation.roomConfig.parallel,
             extras = roomTurn?.cue ?: me.rerere.rikkahub.room.RoomCueExtras(),
             purpose = initialConversation.roomConfig.purpose,
             // Only the standing of the room's last round: an older one would describe a
@@ -2915,6 +2879,8 @@ class ChatService(
         }
         val useExternalWebSearch = shouldUseExternalWebSearch(assistant, model)
 
+        // The newest message this turn wrote (1:1, Regenerate, Continue): set by the write-back.
+        var turnReplyId: Uuid? = null
         val generationResult = runCatching {
             // Clears any reply chips an older build stored on the conversation.
             // A room round clears these once; a member writing a stale snapshot would erase a peer.
@@ -3038,12 +3004,15 @@ class ChatService(
                 unshapedMessages
             }
             val messagesForGeneration = roomTurn?.shapeInput(roomMessages) ?: roomMessages
-            // The per-speaker view is no longer computed here. It is a
-            // REQUEST shape (peers labelled, silent turns dropped) and this list is also what
-            // the loop emits and what `applyStreamedMessages` writes back through the positional
-            // `updateCurrentMessages`, so applying it here corrupted the transcript after any
-            // non-last pass. GenerationLoop applies it inside buildWireMessages instead; the
-            // specification travels in the room context below.
+            // A regenerate's new answer becomes a version of the node right after the range it was
+            // cut from. Named by id here, from the snapshot the context was cut from, so a chat
+            // that changes while the answer is written cannot move it to another node.
+            val regenerateNodeId = messageRange?.let { range -> conversation.messageNodes.getOrNull(range.endInclusive + 1)?.id }
+            // The per-speaker view is not computed here. It is a REQUEST shape (peers labelled,
+            // silent turns dropped) and this list is also what the loop emits and what
+            // `applyStreamedMessages` writes back, so it must hold the stored messages as they
+            // are. GenerationLoop applies it inside buildWireMessages instead; the specification
+            // travels in the room context below.
             // F11: persistent continuity context for interactive chats (headless runs skip
             // it — a cron job must not be told it "knows" the user). Combined with the
             // runtime addendum so both reach the system prompt through one channel. Not for
@@ -3150,21 +3119,18 @@ class ChatService(
                     roomTurn.apply(pending)
                     return
                 }
-                // Snapshot the view: the outer var is reassigned by the compaction path and
-                // cannot smart-cast through two closure layers.
-                val view = compactedMessageView
+                // Every other turn (1:1, Regenerate, Continue, an approval resume, every retry)
+                // writes back by id. The input is the list the loop started from: the view, which
+                // a compaction during the turn replaces, else the regenerate's slice.
+                val inputSize = (compactedMessageView?.messages ?: messagesForGeneration).size
+                pending.drop(inputSize).lastOrNull()?.let { turnReplyId = it.id }
                 updateConversationState(conversationId) { current ->
-                    if (view?.compaction != null) {
-                        ContextCompactionView.mergeGeneratedMessages(
-                            conversation = current,
-                            view = view,
-                            generatedMessages = pending,
-                        )
-                    } else {
-                        // An equal copy keeps the held message, so its node (and its row on
-                        // screen) survives the end-of-step passes that copy every message.
-                        current.updateCurrentMessages(reuseUnchangedMessages(current.currentMessages, pending))
-                    }
+                    ContextCompactionView.mergeGeneratedMessages(
+                        conversation = current,
+                        generatedMessages = pending,
+                        inputSize = inputSize,
+                        versionOfNodeId = regenerateNodeId,
+                    )
                 }
             }
             // Rooms: this member's own memories that matched the message (set by recall below).
@@ -3279,8 +3245,8 @@ withContext(Dispatchers.IO) {
             roomPrivateIds = roomPrivateShown.map { it.id }
             // A room bridged to someone else's chat: the wire leaves out the standup rounds (judged
             // on the whole room) and a stored summary made over one in every member turn, also the
-            // ones without a round plan (taking turns, Regenerate, Continue, the context-limit
-            // retry), whose list is written back by position and so keeps every message.
+            // ones without a round plan (Regenerate, Continue, the context-limit retry), whose list
+            // holds every message as stored.
             val roomHidden = if (othersTurn) {
                 me.rerere.rikkahub.room.RoomHistory.standupRoundIds(conversation.currentMessages) +
                     listOfNotNull(ContextCompactionView.standupSummaryId(compactedMessageView, conversation))
@@ -3563,7 +3529,12 @@ withContext(Dispatchers.IO) {
                 // flow refuses any further emission, so the stopped reply would be saved with no
                 // stop mark and read as a finished answer.
                 val updatedConversation = if (completionCause is CancellationException) {
-                    withStopMark(finished, messagesForGeneration.mapTo(HashSet()) { it.id }, continueReplyId ?: attempt.ownReplyId)
+                    withStopMark(
+                        finished,
+                        messagesForGeneration.mapTo(HashSet()) { it.id },
+                        continueReplyId ?: attempt.ownReplyId,
+                        replyId = turnReplyId ?: continueReplyId ?: attempt.ownReplyId,
+                    )
                 } else {
                     finished
                 }
@@ -3715,8 +3686,14 @@ withContext(Dispatchers.IO) {
             throw (generationFailure as? CancellationException) ?: CancellationException("chat $conversationId was deleted")
         }
         // Rooms: the member's own last message, never a peer's.
+        // A room's regenerate writes mid-chat: its reply, by id, not the round's last message.
         val lastMessage = getConversationFlow(conversationId).value.let { live ->
-            if (roomTurn != null) roomTurn.ownLast(live) else live.currentMessages.lastOrNull()
+            when {
+                roomTurn != null -> roomTurn.ownLast(live)
+                messageRange != null && initialConversation.roomMode.isRoom ->
+                    turnReplyId?.let { id -> live.currentMessages.firstOrNull { it.id == id } } ?: live.currentMessages.lastOrNull()
+                else -> live.currentMessages.lastOrNull()
+            }
         }
         // The messages present when this attempt began (a regenerate's old answer among them).
         val turnStartIds = initialConversation.currentMessages.mapTo(HashSet()) { it.id }
@@ -4345,15 +4322,13 @@ withContext(Dispatchers.IO) {
         note: String,
     ) {
         updateConversationState(conversationId) { current ->
-            current.updateCurrentMessages(
-                current.currentMessages.map { msg ->
-                    if (msg.id == messageId && msg.annotations.none { it is UIMessageAnnotation.Reflection }) {
-                        msg.copy(annotations = msg.annotations + UIMessageAnnotation.Reflection(gaveUp, note))
-                    } else {
-                        msg
-                    }
+            current.updateRoomMessage(messageId) { msg ->
+                if (msg.annotations.none { it is UIMessageAnnotation.Reflection }) {
+                    msg.copy(annotations = msg.annotations + UIMessageAnnotation.Reflection(gaveUp, note))
+                } else {
+                    msg
                 }
-            )
+            }
         }
         saveLiveState(conversationId)
     }

@@ -127,7 +127,7 @@ class ChatBinWiringTest {
         val drawerDialog = drawer.substringAfter("pendingDeleteConversation?.let { conv ->").substringBefore("folderToDelete?.let")
         assertTrue("the drawer's delete dialog", SourcePin.contains(drawerDialog, "conv.$untitled"))
         val page = SourcePin.text("app/src/main/java/me/rerere/rikkahub/ui/pages/chat/ChatPage.kt")
-        val pageDialog = page.substringAfter("onDismiss = { confirmDeleteChat = false },").substringBefore("if (roomSheetVisible)")
+        val pageDialog = page.substringAfter("onDismiss = { confirmDeleteChat = false },").substringBefore("RoomChatSheets(")
         assertTrue("the chat's own delete dialog", SourcePin.contains(pageDialog, "conversation.$untitled"))
         assertTrue("Recently deleted", SourcePin.contains(sheet, "val untitled = stringResource(R.string.chat_page_new_message)"))
         for ((where, code) in listOf("drawer dialog" to drawerDialog, "chat dialog" to pageDialog, "bin" to sheet)) {

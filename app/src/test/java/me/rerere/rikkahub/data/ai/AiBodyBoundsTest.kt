@@ -43,6 +43,16 @@ class AiBodyBoundsTest {
     }
 
     @Test
+    fun `the shared stream transport reads error bodies bounded`() {
+        // Every provider stream maps its failures here, so its error-body read must stay capped.
+        val relative = "ai/src/main/java/me/rerere/ai/provider/stream/SseChunkFlow.kt"
+        val src = repoFile(relative).readText().replace("\r\n", "\n")
+        val raw = Regex(""".body\??.string\(\)""").findAll(src).count()
+        assertTrue("$relative reads a body unbounded ($raw sites)", raw == 0)
+        assertTrue("$relative must use the capped reader", src.contains("HttpBodyLimit.readCappedStringOrEmpty("))
+    }
+
+    @Test
     fun `deep-10 02 parity branches are present`() {
         val claude = repoFile("ai/src/main/java/me/rerere/ai/provider/providers/claude/ClaudeProvider.kt").readText().replace("\r\n", "\n")
         assertTrue(claude.contains("shouldRetryClaudeMaxTokens"))

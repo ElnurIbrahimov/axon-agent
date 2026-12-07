@@ -71,9 +71,11 @@ internal val TOOL_FAMILIES: Map<String, Set<String>> = mapOf(
         // His mail over IMAP, read-only (batch 6).
         "email_list_unread", "email_search", "email_read",
     ),
-    "web egress" to setOf("web_fetch", "web_extract", "scrape_web"),
+    // The web-read tools, as OutwardActions defines them (web_fetch, web_extract, scrape_web).
+    "web egress" to OutwardActions.WEB_GETS,
     // Offline document files (batch 7): each only adds a NEW file to Documents/Axon.
-    "document makers" to setOf("make_document", "make_slides", "make_spreadsheet"),
+    // The makers as their own file lists them (make_document, make_slides, make_spreadsheet).
+    "document makers" to me.rerere.rikkahub.data.ai.tools.local.DOCUMENT_MAKER_TOOLS,
     // His clock app's alarms and timers (batch 8): ring his phone, only in a turn he is present for.
     "alarm clock" to setOf("set_alarm", "set_timer"),
 )
@@ -380,6 +382,9 @@ internal val TOOL_POLICY_CLASSES: Map<String, ToolPolicyClass> = mapOf(
         "room_claims" to ToolPolicyClass.WRITE_LOCAL,
         // Starts a sub-agent with the assistant's tools - the same class as subagent_dispatch.
         "room_delegate" to ToolPolicyClass.PRIVILEGED,
+        // A room member staying quiet (optionally with an emoji): it reads and changes nothing, the
+        // room reads the call itself, so it needs no effect readback.
+        "room_pass" to ToolPolicyClass.READ_ONLY,
         "subagent_get" to ToolPolicyClass.READ_ONLY,
         "subagent_list" to ToolPolicyClass.READ_ONLY,
         "swipe" to ToolPolicyClass.PRIVILEGED,

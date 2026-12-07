@@ -96,7 +96,7 @@ class AgentFaceTest {
 
     @Test
     fun `a face at rest turns slowly only while it is on screen`() {
-        for (rest in listOf(RingPresence.IDLE, RingPresence.QUEUED, RingPresence.RAISED_HAND, RingPresence.DONE)) {
+        for (rest in listOf(RingPresence.IDLE, RingPresence.QUEUED, RingPresence.DONE)) {
             assertTrue("$rest on screen", faceTurnsAtRest(visible = true, reduced = false, presence = rest))
             assertFalse("$rest off screen", faceTurnsAtRest(visible = false, reduced = false, presence = rest))
         }

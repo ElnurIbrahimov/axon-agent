@@ -5,10 +5,10 @@ import me.rerere.ai.ui.finishReasoning
 import kotlin.uuid.Uuid
 
 /*
- * Rooms: several members write into one conversation at the same time. The positional merge
- * (`updateCurrentMessages`) maps "the message at index N" to node N, so two members starting from
- * the same history both wrote index N and the second reply became a VERSION of the first. These
- * writes go by message id instead: a member only ever touches its own messages.
+ * Rooms: several members write into one conversation at the same time. Two members starting from
+ * the same history would both write "the next message", and a write by place made the second reply
+ * a VERSION of the first. These writes go by message id: a member only ever touches its own
+ * messages.
  */
 
 /**

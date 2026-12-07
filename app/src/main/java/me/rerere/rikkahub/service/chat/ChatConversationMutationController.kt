@@ -398,9 +398,10 @@ internal class ChatConversationMutationController(private val service: ChatServi
     // ---- 消息操作 ----
 
     /**
-     * Edit and delete rewrite the message tree, but a running reply writes its chunks back by
-     * position, so the two interleaved: the next chunk re-appended what the edit had stashed and
-     * the same message id ended up twice in the tree, cutting the old branch off. The reply is
+     * Edit and delete rewrite the message tree, but a running reply writes back every message it
+     * holds, so the two interleaved: a message the edit had stashed under another version is no
+     * longer shown, the next chunk wrote it again and the same message id ended up twice in the
+     * tree, cutting the old branch off. The reply is
      * stopped first, exactly as the Stop button does (it keeps what it wrote and its stop reason),
      * and the change then applies to the settled tree.
      */

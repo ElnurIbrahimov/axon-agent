@@ -84,6 +84,12 @@ class StreamChunkHandler(
     private val continueLastText: Boolean = false,
     /** Rooms: only a message this member owns is extended; otherwise a new one starts. Null in 1:1. */
     private val replyOwner: ReplyOwner? = null,
+    /**
+     * The id a message this stream starts gets (null = a fresh one). A retried stream of the same
+     * model step passes the same id, so its reply replaces the failed attempt's empty start where
+     * the chat stored it instead of landing beside it.
+     */
+    private val newMessageId: Uuid? = null,
 ) {
     private var joinedLastText = false
     // Map 的值是对应 part 在当前助手消息 parts 列表中的下标。
@@ -108,6 +114,7 @@ class StreamChunkHandler(
         val startNew = last.role != MessageRole.ASSISTANT || (replyOwner != null && !replyOwner.owns(last))
         val targetMessages = if (startNew) {
             messages + UIMessage(
+                id = newMessageId ?: Uuid.random(),
                 modelId = model?.id,
                 role = MessageRole.ASSISTANT,
                 parts = emptyList(),

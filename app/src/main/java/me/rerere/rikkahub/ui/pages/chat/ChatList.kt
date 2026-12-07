@@ -43,6 +43,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyItemScope
 import androidx.compose.foundation.lazy.LazyListItemInfo
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
@@ -139,16 +140,18 @@ import kotlin.math.roundToInt
 import kotlin.uuid.Uuid
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import me.rerere.rikkahub.ui.components.room.showsLiveTray
+import me.rerere.rikkahub.ui.pages.chat.room.RoomAsideRow
+import me.rerere.rikkahub.ui.pages.chat.room.RoomMessageRow
+import me.rerere.rikkahub.ui.pages.chat.room.RoomRowFooter
+import me.rerere.rikkahub.ui.pages.chat.room.RoomSideTalkHeader
+import me.rerere.rikkahub.ui.pages.chat.room.rememberRoomListState
+import me.rerere.rikkahub.ui.pages.chat.room.roomClosingItems
+import me.rerere.rikkahub.ui.pages.chat.room.roomLiveItems
 
 private const val TAG = "ChatList"
 private const val LoadingIndicatorKey = "LoadingIndicator"
 private const val ScrollBottomKey = "ScrollBottomKey"
 private const val StreamHealthKey = "StreamHealth"
-
-/** Rooms: the links a reply's search and research results carry (what its "Sources" chip lists). */
-private fun roomToolLinks(message: UIMessage): List<String> =
-    me.rerere.rikkahub.ui.components.message.collectToolCitationSources(message.parts).map { it.url }
 
 @Composable
 fun ChatList(
@@ -262,7 +265,6 @@ fun ChatList(
                 composerHasText = composerHasText,
                 onTranslate = onTranslate,
                 onClearTranslation = onClearTranslation,
-                animatedVisibilityScope = this@AnimatedContent,
                 onToolApproval = onToolApproval,
                 onToolAnswer = onToolAnswer,
                 onRerunTool = onRerunTool,
@@ -315,7 +317,6 @@ private fun ChatListNormal(
     composerHasText: Boolean = false,
     onTranslate: ((UIMessage, java.util.Locale) -> Unit)?,
     onClearTranslation: (UIMessage) -> Unit,
-    animatedVisibilityScope: AnimatedVisibilityScope,
     onToolApproval: ((toolCallId: String, approved: Boolean, reason: String, scope: me.rerere.rikkahub.service.ChatService.ApprovalScope, toolName: String) -> Unit)? = null,
     onToolAnswer: ((toolCallId: String, answer: String) -> Unit)? = null,
     onRerunTool: (suspend (toolCallId: String) -> me.rerere.rikkahub.service.ChatService.RerunToolResult)? = null,
@@ -480,14 +481,12 @@ private fun ChatListNormal(
     val assistant = remember(settings.assistants, conversation.assistantId) {
         settings.getAssistantById(conversation.assistantId)
     }
-    // audit/rooms P4 - the avatar, name and model on a turn belong to the member that produced
-    // it. An untagged turn (every message written before rooms existed, and any non-room chat)
-    // still belongs to the conversation's own assistant, so nothing changes outside a room.
+    // The avatar, name and model on a turn belong to the member that produced it ([speakerAssistantOf]).
     val assistantById = remember(settings.assistants) {
         settings.assistants.associateBy { it.id }
     }
     val assistantFor = remember(assistantById, conversation.assistantId) {
-        { message: UIMessage -> assistantById[message.speakerId ?: conversation.assistantId] }
+        { message: UIMessage -> speakerAssistantOf(message, assistantById, conversation.assistantId) }
     }
     val modelById = remember(settings.providers) {
         settings.providers
@@ -511,169 +510,29 @@ private fun ChatListNormal(
     val briefTurns = rememberByReference(conversation.messageNodes) {
         conversation.messageNodes.dailyBriefTurnsBefore(displayGroups)
     }
-    // M7e - rooms: each blind vote's tally, keyed by the round's last answer.
-    val decideTallies = rememberByReference(conversation.messageNodes) {
-        if (roomRoster == null) emptyMap() else me.rerere.rikkahub.room.RoomDecide.tallies(conversation.currentMessages)
-    }
-    // Rooms: hand-off connectors and folded side talk. Only the running round's talk is live:
-    // what follows its owner message (the round's anchor, else the owner's latest message).
-    val sideTalkOpened = remember(conversation.id) { androidx.compose.runtime.mutableStateMapOf<Uuid, Boolean>() }
-    val roomRoundRunning = roomRoster != null && (roomPresence.active || loading)
-    val roomLiveFrom = if (!roomRoundRunning) {
-        Int.MAX_VALUE
-    } else {
-        roomPresence.anchorId?.let { anchor -> displayGroups.indexOfFirst { it.displayMessage.id == anchor } }?.takeIf { it >= 0 }
-            ?: displayGroups.indexOfLast { me.rerere.rikkahub.room.RoomAside.opensRound(it.displayMessage) }
-    }
-    val roomLiveIds = roomPresence.streamingMessageIds
-    // Rooms: where the room stands, under the last reply of the round it describes; only when they
-    // really disagree, or once he asked for a sum-up of that round.
-    var roomSumUpAsked by remember(conversation.id) { mutableStateOf<String?>(null) }
-    val roomStanding = remember(conversation.messageNodes, conversation.roomConfig.standing, roomRoster, roomSumUpAsked, roomSocial) {
-        conversation.roomConfig.standing?.takeIf { standing ->
-            roomRoster != null && !roomSocial && me.rerere.rikkahub.ui.components.room.roomStandingShows(
-                standing,
-                summedUp = roomSumUpAsked == standing.anchorId ||
-                    me.rerere.rikkahub.room.RoomSumUp.summedUp(conversation.currentMessages, standing.anchorId),
-            )
-        }
-    }
-    val roomNames = remember(roomRoster) { roomRoster?.members?.associate { it.id to it.name }.orEmpty() }
-    // Rooms: once a round settles, one quiet closing line under it (none while one runs).
-    val roomClosing = remember(
-        conversation.messageNodes,
-        conversation.roomConfig.lastRound,
-        conversation.roomConfig.standing,
-        roomRoster,
-        roomRoundRunning,
-        roomSocial,
-    ) {
-        // A chat room has no closing line (nor its chips and round line): it is a chat, not a meeting.
-        if (roomRoster == null || roomRoundRunning || roomSocial) {
-            null
-        } else {
-            me.rerere.rikkahub.room.RoomRoundSummary.of(
-                conversation.roomConfig.lastRound,
-                conversation.currentMessages,
-                roomRoster.hostId,
-                standing = conversation.roomConfig.standing,
-                names = roomNames,
-            )
-        }
-    }?.takeIf { !roomPresence.continueOffer && !roomPresence.needsYou && conversation.roomConfig.teamTask?.active != true }
-    // Rooms (C1): each round's lone dissent (its reply never folds and says "dissents"), and how
-    // each "agrees" came about. Read again as messages come and go and when a round ends, not on
-    // every streamed chunk (the sources mean parsing search results).
-    val roomDissents = remember(conversation.messageNodes.size, roomRoundRunning, conversation.roomConfig.standing, roomRoster) {
-        if (roomRoster == null) {
-            emptyMap()
-        } else {
-            me.rerere.rikkahub.room.RoomDissent.marks(conversation.currentMessages, roomRoster.hostId, conversation.roomConfig.standing, roomNames)
-        }
-    }
-    // Rooms (C2): each changed mind, by the reply that carries its line ("Vera changed their mind").
-    val roomMindChanges = remember(conversation.messageNodes.size, roomRoundRunning, roomRoster) {
-        if (roomRoster == null) {
-            emptyMap()
-        } else {
-            me.rerere.rikkahub.room.RoomMindChange.marks(conversation.currentMessages, roomRoster.hostId)
-        }
-    }
-    // Kept per round: a new message reads only its own round, not the whole transcript.
-    val roomAgreementCache = remember(conversation.id) { me.rerere.rikkahub.room.RoomAgreementCache() }
-    val roomAgreements = remember(conversation.messageNodes.size, roomRoundRunning, roomClaims, roomRoster) {
-        if (roomRoster == null) {
-            emptyMap()
-        } else {
-            roomAgreementCache.agreements(conversation.currentMessages, roomRoster.hostId, roomClaims, ::roomToolLinks)
-        }
-    }
-    // Rooms: the round's line under the closing line: who agrees, on how many makers and sources.
-    val roomRoundLine = remember(roomClosing, roomClaims, modelById) {
-        val closing = roomClosing ?: return@remember null
-        val hostId = roomRoster?.hostId ?: return@remember null
-        val messages = conversation.currentMessages
-        val sources = me.rerere.rikkahub.room.RoomIndependence.roundSources(messages, closing.anchorId, hostId, roomClaims, ::roomToolLinks)
-        val round = messages.dropWhile { it.id != closing.anchorId }.drop(1)
-        me.rerere.rikkahub.room.RoomRoundLine.of(
-            agreeing = closing.agreeing,
-            dissenter = closing.dissenter,
-            // Only what a member wrote this round names its maker; a 👍 alone adds none.
-            makerOf = me.rerere.rikkahub.room.RoomIndependence.writtenMaker(round, hostId) { modelId ->
-                modelById[modelId]?.let { me.rerere.rikkahub.ui.components.room.ModelFamily.of(it.modelId, it.displayName)?.key }
-            },
-            sourcesOf = { sources[it].orEmpty() },
-        )
-    }
-    // One soft tick when a round settles into that line (not when the chat opens on an old one).
-    val settleHaptics = me.rerere.rikkahub.ui.components.ui.rememberAppHaptics()
-    var roomRoundSeen by remember(conversation.id) { mutableStateOf(false) }
-    LaunchedEffect(roomRoundRunning) {
-        if (roomRoundRunning) roomRoundSeen = true
-    }
-    LaunchedEffect(roomClosing) {
-        if (me.rerere.rikkahub.room.RoomRoundSummary.settleBeat(roomRoundSeen, roomClosing)) {
-            settleHaptics.tick()
-            roomRoundSeen = false
-        }
-    }
-    // Rooms (C4): "Since you left": what the room did while he was away, from this visit's mark.
-    // Read again as messages come and go and when a round ends, not on every streamed chunk.
-    val roomCatchUpCard = remember(
-        roomCatchUp,
-        conversation.messageNodes.size,
-        roomRoundRunning,
-        conversation.roomConfig.lastRound,
-        conversation.roomConfig.standing,
-        roomRoster,
-    ) {
-        val visit = roomCatchUp
-        val roster = roomRoster
-        if (visit == null || roster == null || conversation.roomConfig.asideOf != null) {
-            null
-        } else {
-            me.rerere.rikkahub.room.RoomCatchUp.card(
-                conversation.currentMessages,
-                visit,
-                roster.hostId,
-                roomNames,
-                conversation.roomConfig.lastRound,
-                conversation.roomConfig.standing,
-            )
-        }
-    }
-    // His first scroll gesture puts it away.
-    val latestCatchUpDone by rememberUpdatedState(onRoomCatchUpDone)
-    LaunchedEffect(state, roomCatchUpCard != null) {
-        if (roomCatchUpCard == null) return@LaunchedEffect
-        state.interactionSource.interactions.first { it is androidx.compose.foundation.interaction.DragInteraction.Start }
-        latestCatchUpDone()
-    }
-    val roomStandingAt = remember(displayGroups, roomStanding?.anchorId) {
-        if (roomStanding == null) {
-            -1
-        } else {
-            me.rerere.rikkahub.ui.components.room.roomStandingIndex(displayGroups.map { it.displayMessage }, roomStanding.anchorId)
-        }
-    }
-    // Rooms: a long reply folds at about eight lines of text (its name sits above the fold).
-    val roomFoldHeight = with(LocalDensity.current) {
-        val line = MaterialTheme.typography.bodyLarge.lineHeight.takeIf { it.isSp } ?: 24.sp
-        (line * settings.displaySetting.fontSizeRatio).toDp() * ROOM_FOLD_LINES
-    }
-    val threadDecor = remember(displayGroups, roomRoster, roomLiveFrom, roomLiveIds, sideTalkOpened.toMap(), roomDissents) {
-        if (roomRoster == null) {
-            emptyList()
-        } else {
-            me.rerere.rikkahub.ui.components.room.RoomThread.decorate(
-                messages = displayGroups.map { it.displayMessage },
-                liveFrom = roomLiveFrom,
-                liveIds = roomLiveIds,
-                opened = sideTalkOpened.filterValues { it }.keys,
-                keep = roomDissents.keys,
-            )
-        }
-    }
+    // Rooms: what the transcript shows besides the messages (tallies, side talk, where the room
+    // stands, the closing line, dissents, changed minds, agreements, the catch-up card, each
+    // row's connector and fold), with its effects; null in a 1:1 chat.
+    val roomList = rememberRoomListState(
+        conversation = conversation,
+        displayGroups = displayGroups,
+        roomRoster = roomRoster,
+        roomPresence = roomPresence,
+        loading = loading,
+        roomSocial = roomSocial,
+        roomClaims = roomClaims,
+        modelById = modelById,
+        roomCatchUp = roomCatchUp,
+        state = state,
+        settings = settings,
+        onRoomCatchUpDone = onRoomCatchUpDone,
+    )
+    // What a 1:1 chat reads in their place: nothing to show.
+    val decideTallies = roomList?.decideTallies.orEmpty()
+    val roomStanding = roomList?.standing
+    val roomStandingAt = roomList?.standingAt ?: -1
+    val roomClosing = roomList?.closing
+    val threadDecor = roomList?.threadDecor.orEmpty()
     val lastMessageNodeId = displayGroups.lastOrNull()?.terminalNode?.id
     // Each reply is told the model of the reply before it (a switch is named once). Not in
     // rooms, where every member already carries its own header.
@@ -911,8 +770,8 @@ private fun ChatListNormal(
         val topFadeScrim = if (topFadeNeedsLayer(fadeWallpaper)) null else MaterialTheme.colorScheme.background
         androidx.compose.runtime.CompositionLocalProvider(
             me.rerere.rikkahub.ui.components.message.LocalShareReplyImage provides shareReplyImage,
-            me.rerere.rikkahub.ui.components.room.LocalRoomAgreements provides roomAgreements,
-            me.rerere.rikkahub.ui.components.room.LocalRoomMindChanges provides roomMindChanges,
+            me.rerere.rikkahub.ui.components.room.LocalRoomAgreements provides roomList?.agreements.orEmpty(),
+            me.rerere.rikkahub.ui.components.room.LocalRoomMindChanges provides roomList?.mindChanges.orEmpty(),
         ) {
         ChatFontProvider(displaySetting = settings.displaySetting) {
             val today = rememberChatToday()
@@ -923,23 +782,8 @@ private fun ChatListNormal(
                     }
                 )
             }
-            // Rooms (C3): an aside's line, one quiet centred line; "open" goes back into the aside.
+            // Rooms: the separator in an aside's list of names ("Rex, Vera").
             val asideSeparator = stringResource(R.string.room_list_separator)
-            val asideLine: @Composable (UIMessage, Modifier) -> Unit = { line, lineModifier ->
-                val actions = me.rerere.rikkahub.ui.components.room.LocalRoomActions.current
-                // An aside deleted since keeps its line, without "open".
-                val aside = me.rerere.rikkahub.room.RoomAside.asideOf(line)?.takeIf { it !in actions?.goneAsides.orEmpty() }
-                val openAside = actions?.openAside
-                me.rerere.rikkahub.ui.components.room.RoomAsideLine(
-                    together = me.rerere.rikkahub.room.RoomAside.names(
-                        me.rerere.rikkahub.room.RoomAside.membersOf(line).mapNotNull { assistantById[it]?.name },
-                        asideSeparator,
-                    ),
-                    result = me.rerere.rikkahub.room.RoomAside.resultOf(line),
-                    onOpen = if (aside != null && openAside != null) ({ openAside(aside) }) else null,
-                    modifier = lineModifier,
-                )
-            }
             // The lines that end the chat come after the round's closing line, which belongs to
             // the replies above them.
             val asideTail = if (roomClosing == null) {
@@ -1045,17 +889,7 @@ private fun ChatListNormal(
                         NewRepliesDivider(count = newReplies.count)
                     }
                     decor?.foldHeader?.let { talk ->
-                        if (roomRoster != null) {
-                            val held = talk.live || talk.pinned
-                            val open = held || sideTalkOpened[talk.key] == true
-                            me.rerere.rikkahub.ui.components.room.SideTalkRow(
-                                talk = talk,
-                                roster = roomRoster,
-                                open = open,
-                                live = talk.live,
-                                onToggle = { if (!held) sideTalkOpened[talk.key] = !open },
-                            )
-                        }
+                        if (roomList != null) RoomSideTalkHeader(talk = talk, list = roomList)
                     }
                     // A brief's divider carries its own day, so it stands in for the date pill.
                     val briefTurn = briefTurns.getOrNull(index)
@@ -1072,7 +906,7 @@ private fun ChatListNormal(
                         )
                     }
                     if (me.rerere.rikkahub.room.RoomAside.isLine(group.displayMessage)) {
-                        asideLine(group.displayMessage, Modifier)
+                        RoomAsideRow(line = group.displayMessage, assistantById = assistantById, separator = asideSeparator)
                     } else if (decor?.folded != true) ListSelectableItem(
                         key = group.id,
                         onSelectChange = {
@@ -1085,11 +919,11 @@ private fun ChatListNormal(
                         selectedKeys = selectedItems,
                         enabled = selecting,
                     ) {
-                        val replySpeaker = node.currentMessage.takeIf {
-                            roomRoster != null && onReplyTo != null && conversation.roomConfig.parallel &&
-                                it.role == me.rerere.ai.core.MessageRole.ASSISTANT &&
-                                it.id !in roomPresence.streamingMessageIds
-                        }?.let { roomRoster?.peer(it.speakerId) }
+                        val replySpeaker = if (onReplyTo == null) {
+                            null
+                        } else {
+                            swipeReplyPeer(node.currentMessage, roomRoster, roomPresence.streamingMessageIds)
+                        }
                         me.rerere.rikkahub.ui.components.room.SwipeToReply(
                             enabled = replySpeaker != null,
                             label = replySpeaker?.let { androidx.compose.ui.res.stringResource(R.string.room_reply_to, it.name) }.orEmpty(),
@@ -1168,133 +1002,44 @@ private fun ChatListNormal(
                             typingIn = typingIn,
                         )
                         }
-                        // Rooms: a long chime-in, hand-off or team step folds at about eight
-                        // lines ("Show all"), from its first word; the host's answer never folds,
-                        // nor does a lone dissent.
-                        val dissents = group.displayMessage.id in roomDissents
-                        val roomFold: @Composable () -> Unit = {
-                            me.rerere.rikkahub.ui.components.room.RoomReplyFold(
-                                enabled = me.rerere.rikkahub.ui.components.room.roomReplyFolds(group.displayMessage) && !dissents,
-                                key = group.displayMessage.id,
-                                maxHeight = roomFoldHeight,
-                                live = messageLoading || typingIn || group.displayMessage.finishedAt == null,
+                        // Rooms: a member's message beside its face, folded when long.
+                        if (roomList != null) {
+                            RoomMessageRow(
+                                list = roomList,
+                                message = group.displayMessage,
+                                run = roomRun,
+                                model = messageModel,
+                                loading = messageLoading,
+                                typingIn = typingIn,
+                                assistantFor = assistantFor,
                                 content = chatMessage,
                             )
-                        }
-                        // Rooms: a member's message sits beside the gutter that holds its face (a
-                        // group chat); the model is long-press info on the face or the name.
-                        val roomSpeaker = group.displayMessage
-                            .takeIf { roomRoster != null && it.role == me.rerere.ai.core.MessageRole.ASSISTANT }
-                            ?.let { roomRoster?.peer(it.speakerId) }
-                        if (roomRoster != null && roomSpeaker != null) {
-                            val modelLine = remember(messageModel) {
-                                messageModel?.let {
-                                    me.rerere.rikkahub.ui.components.room.ModelFamily.headerLine(
-                                        me.rerere.rikkahub.ui.components.message.tools.prettyModelName(it.displayName, it.modelId),
-                                        it.modelId,
-                                    )
-                                }
-                            }
-                            me.rerere.rikkahub.ui.components.room.RoomRunRow(
-                                speaker = roomSpeaker,
-                                head = roomRun == me.rerere.rikkahub.ui.components.room.RoomRun.HEAD &&
-                                    !group.displayMessage.parts.isEmptyUIMessage(),
-                                working = messageLoading || typingIn,
-                                answering = me.rerere.rikkahub.ui.components.room.RoomThread.asker(group.displayMessage)
-                                    ?.let { roomRoster.peer(it) },
-                                modelLine = modelLine,
-                                dissents = dissents,
-                                content = roomFold,
-                            )
-                        } else if (roomRoster != null && group.displayMessage.role == me.rerere.ai.core.MessageRole.ASSISTANT) {
-                            // Someone no longer in the room (taken out, or deleted): the same
-                            // gutter, empty, and its name at the top of its run.
-                            me.rerere.rikkahub.ui.components.room.RoomFormerRunRow(
-                                name = assistantFor(group.displayMessage)?.name?.takeIf { it.isNotBlank() }
-                                    ?: stringResource(R.string.room_former_member),
-                                head = roomRun == me.rerere.rikkahub.ui.components.room.RoomRun.HEAD &&
-                                    !group.displayMessage.parts.isEmptyUIMessage(),
-                                content = roomFold,
-                            )
-                        } else if (roomRoster != null) {
-                            roomFold()
                         } else {
                             chatMessage()
                         }
                         }
                     }
-                    // M7e - the end of a room's blind vote: the tally, and the owner's pick.
-                    if (decor?.folded != true) decideTallies[node.currentMessage.id.toString()]?.let { tally ->
-                        me.rerere.rikkahub.ui.components.room.DecideTallyCard(
-                            tally = tally,
+                    // Rooms: a blind vote's tally, and where the round left things.
+                    if (roomList != null && decor?.folded != true) {
+                        RoomRowFooter(
+                            list = roomList,
+                            messageId = node.currentMessage.id,
+                            index = index,
                             conversationId = conversation.id.toString(),
-                            modifier = Modifier.padding(top = 8.dp),
-                        )
-                    }
-                    // Rooms: where the round left things ("Agreed · Disputed · Waiting on").
-                    if (roomRoster != null && roomStanding != null && index == roomStandingAt && decor?.folded != true) {
-                        me.rerere.rikkahub.ui.components.room.RoomStandingStrip(
-                            agreed = roomStanding.agreed,
-                            disputed = roomStanding.disputed,
-                            open = roomStanding.open,
-                            roster = roomRoster,
-                            modifier = Modifier.padding(top = 10.dp),
                         )
                     }
                 }
             }
 
-            // Rooms: the round settled: "Settled · Rex and Axon agree · 38s", Sum up, Decide.
-            if (roomRoster != null && roomClosing != null) {
-                item(key = "RoomClosing") {
-                    val actions = me.rerere.rikkahub.ui.components.room.LocalRoomActions.current
-                    val disagree = conversation.roomConfig.standing
-                        ?.takeIf { it.anchorId == roomClosing.anchorId.toString() }
-                        ?.disagrees == true
-                    me.rerere.rikkahub.ui.components.room.RoomClosingLine(
-                        summary = roomClosing,
-                        roster = roomRoster,
-                        // Hear X out only while X is still in the room.
-                        chips = roomClosing.chips(disagreement = disagree, members = roomRoster.members.map { it.id }).filter {
-                            when (it) {
-                                me.rerere.rikkahub.room.RoomClosingChip.SUM_UP -> actions?.sumUp != null
-                                me.rerere.rikkahub.room.RoomClosingChip.HEAR_OUT -> actions?.hearOut != null
-                                me.rerere.rikkahub.room.RoomClosingChip.DECIDE -> true
-                            }
-                        },
-                        onChip = { chip ->
-                            when (chip) {
-                                me.rerere.rikkahub.room.RoomClosingChip.SUM_UP -> {
-                                    roomSumUpAsked = roomClosing.anchorId.toString()
-                                    actions?.sumUp?.invoke()
-                                }
-                                // A blind vote on the same question: Decide armed, the question in the composer; he sends it.
-                                me.rerere.rikkahub.room.RoomClosingChip.DECIDE -> onRoomDecide(
-                                    me.rerere.rikkahub.room.RoomText.readdress(
-                                        draft = roomClosing.question,
-                                        members = roomRoster.members.map { it.id },
-                                        names = roomRoster.members.associate { it.id to it.name },
-                                        recipient = null,
-                                    ),
-                                )
-                                // "Hear X out": sent at once, as his own message.
-                                me.rerere.rikkahub.room.RoomClosingChip.HEAR_OUT ->
-                                    roomClosing.dissenter?.let { actions?.hearOut?.invoke(it) }
-                            }
-                        },
-                        modifier = Modifier
-                            .animateItem(fadeInSpec = tween(160), fadeOutSpec = tween(120), placementSpec = null)
-                            .padding(top = 12.dp),
-                        roundLine = roomRoundLine,
-                    )
-                }
-            }
-            // Rooms (C3): the asides' lines posted since the round settled, under its closing line.
-            if (asideTail > 0) {
-                items(items = displayGroups.takeLast(asideTail), key = { it.id }) { group ->
-                    asideLine(group.displayMessage, Modifier.padding(top = 10.dp))
-                }
-            }
+            // Rooms: the settled round's closing line, then the asides' lines posted since.
+            roomClosingItems(
+                list = roomList,
+                conversation = conversation,
+                asideTail = if (asideTail > 0) displayGroups.takeLast(asideTail) else emptyList(),
+                assistantById = assistantById,
+                asideSeparator = asideSeparator,
+                onRoomDecide = onRoomDecide,
+            )
 
             if (!loading && conversationLoaded && assistant?.allowConversationSystemPrompt == true && onConversationSystemPromptChange != null) {
                 item(key = "ConversationSystemPrompt") {
@@ -1336,185 +1081,26 @@ private fun ChatListNormal(
                                 .fillMaxWidth()
                                 .fillParentMaxHeight(1f),
                         )
-                    } else Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .fillParentMaxHeight(1f)
-                            .padding(horizontal = 24.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                    ) {
-                        // The optical centre, a little above the middle (38% from the top).
-                        Spacer(Modifier.weight(0.38f))
-                        Column(
-                            modifier = Modifier.widthIn(max = 360.dp),
-                            horizontalAlignment = Alignment.Start,
-                            verticalArrangement = Arrangement.spacedBy(20.dp),
-                        ) {
-                            // Axon's mark, as Claude shows its spark: the same orb that will carry
-                            // the reply. It sits on the one left edge with the greeting.
-                            me.rerere.rikkahub.ui.overlay.AxonOrb(
-                                state = me.rerere.rikkahub.ui.overlay.OrbState.IDLE,
-                                size = JourneyOrbSize,
-                                breathing = true,
-                                modifier = Modifier
-                                    .padding(start = 12.dp)
-                                    .onGloballyPositioned { journey.placeHero(it) },
-                            )
-                            // One left edge: the greeting starts where the suggestion icons do.
-                            NamedGreeting(
-                                name = settings.displaySetting.userNickname
-                                    .ifBlank { stringResource(R.string.user_default_name) },
-                                style = MaterialTheme.typography.headlineMedium.copy(fontSize = 32.sp, lineHeight = 40.sp),
-                                textAlign = androidx.compose.ui.text.style.TextAlign.Start,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 12.dp),
-                            )
-                            Column(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalArrangement = Arrangement.spacedBy(2.dp),
-                            ) {
-                                // U7 - what waits, is due or runs comes first, in the suggestions' places.
-                                startRows.forEach { row ->
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .heightIn(min = 48.dp)
-                                            .clip(MaterialTheme.shapes.small)
-                                            .clickable { onOpenStartRow(row) }
-                                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                    ) {
-                                        if (row.kind == StartRow.Kind.WAITING) {
-                                            me.rerere.rikkahub.ui.overlay.AxonOrb(
-                                                state = me.rerere.rikkahub.ui.overlay.OrbState.NEEDS_YOU,
-                                                size = 18.dp,
-                                            )
-                                        } else {
-                                            Icon(
-                                                imageVector = if (row.kind == StartRow.Kind.DUE) HugeIcons.Task01 else HugeIcons.Loading03,
-                                                contentDescription = null,
-                                                modifier = Modifier.size(18.dp),
-                                                tint = MaterialTheme.colorScheme.primary,
-                                            )
-                                        }
-                                        Text(
-                                            text = row.text,
-                                            style = MaterialTheme.typography.bodyLarge,
-                                            color = MaterialTheme.colorScheme.onSurface,
-                                            maxLines = 2,
-                                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                                        )
-                                    }
-                                }
-                                // One of his own active ideas leads the starters: a local read of
-                                // his idea memories, no model call. A new one each day.
-                                val ideaMemory = org.koin.compose.koinInject<me.rerere.rikkahub.data.ai.memory.ideas.IdeaMemory>()
-                                val idea by androidx.compose.runtime.produceState<String?>(initialValue = null, ideaMemory) {
-                                    value = try {
-                                        pickIdeaStarter(
-                                            ideas = ideaMemory.ideas(me.rerere.rikkahub.data.ai.memory.ideas.IdeaStatus.ACTIVE).map { it.text },
-                                            epochDay = java.time.LocalDate.now().toEpochDay(),
-                                        )
-                                    } catch (e: kotlinx.coroutines.CancellationException) {
-                                        throw e
-                                    } catch (e: Exception) {
-                                        android.util.Log.w(TAG, "no idea starter", e)
-                                        null
-                                    }
-                                }
-                                // Hide the starters while the composer
-                                // already holds a draft (a tap would have replaced it).
-                                val starterPrompts = if (composerHasText) {
-                                    emptyList()
-                                } else {
-                                    emptyChatStarters(
-                                        idea = idea?.let {
-                                            EmptyStarter(
-                                                label = it,
-                                                prompt = stringResource(R.string.chat_starter_idea_prompt, it),
-                                                icon = HugeIcons.Idea01,
-                                            )
-                                        },
-                                        generic = listOf(
-                                            stringResource(R.string.chat_starter_prompt_1),
-                                            stringResource(R.string.chat_starter_prompt_2),
-                                            stringResource(R.string.chat_starter_prompt_3),
-                                        ).mapIndexed { index, prompt -> EmptyStarter(label = prompt, prompt = prompt, icon = starterIcon(index)) },
-                                        room = MAX_START_ROWS - startRows.size,
-                                    )
-                                }
-                                val starterReducedMotion = me.rerere.rikkahub.ui.hooks.rememberReducedMotion()
-                                starterPrompts.forEachIndexed { index, starter ->
-                                    // Each row rises in a beat after the one above it.
-                                    androidx.compose.runtime.key(starter.prompt) {
-                                    val appear = remember { androidx.compose.animation.core.Animatable(if (starterReducedMotion) 1f else 0f) }
-                                    LaunchedEffect(Unit) {
-                                        delay(index * 40L)
-                                        appear.animateTo(1f, tween(220, easing = androidx.compose.animation.core.FastOutSlowInEasing))
-                                    }
-                                    // A quiet row with an icon, not a pill: the empty chat stays calm.
-                                    Row(
-                                        modifier = Modifier
-                                            .graphicsLayer {
-                                                alpha = appear.value
-                                                translationY = (1f - appear.value) * 6.dp.toPx()
-                                            }
-                                            .fillMaxWidth()
-                                            .heightIn(min = 48.dp)
-                                            .clip(MaterialTheme.shapes.small)
-                                            .clickable { onClickStarterPrompt(starter.prompt) }
-                                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                    ) {
-                                        Icon(
-                                            imageVector = starter.icon,
-                                            contentDescription = null,
-                                            modifier = Modifier.size(18.dp),
-                                            tint = MaterialTheme.colorScheme.primary,
-                                        )
-                                        Text(
-                                            text = starter.label,
-                                            style = MaterialTheme.typography.bodyLarge,
-                                            color = MaterialTheme.colorScheme.onSurface,
-                                            maxLines = 2,
-                                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                                        )
-                                    }
-                                    }
-                                }
-                            }
-                        }
-                        Spacer(Modifier.weight(0.62f))
-                    }
+                    } else EmptyChatGreeting(
+                        settings = settings,
+                        startRows = startRows,
+                        composerHasText = composerHasText,
+                        onOpenStartRow = onOpenStartRow,
+                        onClickStarterPrompt = onClickStarterPrompt,
+                        journey = journey,
+                    )
                 }
             }
 
             // The loader yields to the in-text caret once text streams (lastStreamsText, above).
-            // Rooms: "Picking who answers…", who is working with nothing on screen yet, who is up next.
-            if (roomRoster != null && roomPresence.showsLiveTray()) {
-                item("RoomLiveTray") {
-                    me.rerere.rikkahub.ui.components.room.RoomLiveTray(
-                        roster = roomRoster,
-                        presence = roomPresence,
-                        social = roomSocial,
-                        modifier = Modifier
-                            .animateItem(fadeInSpec = tween(160), fadeOutSpec = tween(120), placementSpec = null)
-                            .padding(top = 16.dp),
-                    )
-                }
-            }
-            if (roomRoster != null && roomPresence.continueOffer && onRoomContinue != null) {
-                item("RoomHopCap") {
-                    me.rerere.rikkahub.ui.components.room.RoomHopCapRow(
-                        onContinue = onRoomContinue,
-                        onStop = { onRoomStop?.invoke() },
-                        modifier = Modifier.padding(top = 12.dp),
-                    )
-                }
-            }
+            // Rooms: the live tray (who is working with nothing on screen yet) and the hand-off cap.
+            roomLiveItems(
+                roster = roomRoster,
+                presence = roomPresence,
+                social = roomSocial,
+                onRoomContinue = onRoomContinue,
+                onRoomStop = onRoomStop,
+            )
             if (loading && !lastStreamsText) {
                 item(LoadingIndicatorKey) {
                     Row(
@@ -1604,7 +1190,7 @@ private fun ChatListNormal(
             // where it is); a tap opens the first new message (a folded one: its round's opener, else
             // the next row) and puts it away.
             me.rerere.rikkahub.ui.components.room.CatchUpCardSlot(
-                card = roomCatchUpCard,
+                card = roomList?.catchUpCard,
                 roster = roomRoster,
                 onOpen = { card ->
                     onRoomCatchUpDone()
@@ -1634,91 +1220,13 @@ private fun ChatListNormal(
             )
 
             // 完成选择
-            AnimatedVisibility(
-                visible = selecting,
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .offset(y = -(48).dp),
-                enter = slideInVertically(
-                    initialOffsetY = { it * 2 },
-                ),
-                exit = slideOutVertically(
-                    targetOffsetY = { it * 2 },
-                ),
-            ) {
-                HorizontalFloatingToolbar(
-                    expanded = true,
-                ) {
-                    // Phase 10 D4: localized tooltips + content descriptions (were hardcoded
-                    // English strings and null contentDescriptions).
-                    val clearSelectionLabel = stringResource(R.string.chat_selection_clear)
-                    val selectAllLabel = stringResource(R.string.chat_selection_select_all)
-                    val confirmLabel = stringResource(R.string.confirm)
-                    Tooltip(
-                        tooltip = {
-                            Text(clearSelectionLabel)
-                        }
-                    ) {
-                        IconButton(
-                            onClick = {
-                                selecting = false
-                                selectedItems.clear()
-                            }
-                        ) {
-                            Icon(HugeIcons.Cancel01, clearSelectionLabel)
-                        }
-                    }
-                    Tooltip(
-                        tooltip = {
-                            Text(selectAllLabel)
-                        }
-                    ) {
-                        IconButton(
-                            onClick = {
-                                val next = selectAllResult(selectedItems, conversation.messageNodes.map { it.id })
-                                selectedItems.clear()
-                                selectedItems.addAll(next)
-                            }
-                        ) {
-                            Icon(HugeIcons.CheckList, selectAllLabel)
-                        }
-                    }
-                    Tooltip(
-                        tooltip = {
-                            Text(confirmLabel)
-                        }
-                    ) {
-                        FilledIconButton(
-                            onClick = {
-                                selecting = false
-                                val messages = conversation.messageNodes.filter { it.id in selectedItems }
-                                if (messages.isNotEmpty()) {
-                                    showExportSheet = true
-                                }
-                            },
-                            // Nothing picked, nothing to share: the tick waits instead of closing the bar.
-                            enabled = selectedItems.isNotEmpty(),
-                        ) {
-                            Icon(HugeIcons.Tick01, confirmLabel)
-                        }
-                    }
-                }
-            }
-
-            // 导出对话框
-            ChatExportSheet(
-                visible = showExportSheet,
-                onDismissRequest = {
-                    showExportSheet = false
-                    selectedItems.clear()
-                },
+            MessageSelectionBar(
+                selecting = selecting,
+                selectedItems = selectedItems,
+                showExportSheet = showExportSheet,
                 conversation = conversation,
-                // Only while the sheet shows: the filter walks the whole chat on every streamed tick.
-                selectedMessages = if (showExportSheet) {
-                    conversation.messageNodes.filter { it.id in selectedItems }.map { it.currentMessage }
-                } else {
-                    emptyList()
-                },
+                onSelectingChange = { selecting = it },
+                onShowExportSheetChange = { showExportSheet = it },
             )
 
             val captureProgress = LocalScrollCaptureInProgress.current
@@ -1834,6 +1342,275 @@ private fun ChatListNormal(
                 }
             }
         }
+    }
+}
+
+/**
+ * Picking messages to share: the floating bar (clear, select all, done) over the bottom of the
+ * list while [selecting], and the export sheet the done tick opens for the picked messages.
+ */
+@Composable
+private fun BoxScope.MessageSelectionBar(
+    selecting: Boolean,
+    selectedItems: androidx.compose.runtime.snapshots.SnapshotStateList<Uuid>,
+    showExportSheet: Boolean,
+    conversation: Conversation,
+    onSelectingChange: (Boolean) -> Unit,
+    onShowExportSheetChange: (Boolean) -> Unit,
+) {
+    AnimatedVisibility(
+        visible = selecting,
+        modifier = Modifier
+            .align(Alignment.BottomCenter)
+            .offset(y = -(48).dp),
+        enter = slideInVertically(
+            initialOffsetY = { it * 2 },
+        ),
+        exit = slideOutVertically(
+            targetOffsetY = { it * 2 },
+        ),
+    ) {
+        HorizontalFloatingToolbar(
+            expanded = true,
+        ) {
+            // Phase 10 D4: localized tooltips + content descriptions (were hardcoded
+            // English strings and null contentDescriptions).
+            val clearSelectionLabel = stringResource(R.string.chat_selection_clear)
+            val selectAllLabel = stringResource(R.string.chat_selection_select_all)
+            val confirmLabel = stringResource(R.string.confirm)
+            Tooltip(
+                tooltip = {
+                    Text(clearSelectionLabel)
+                }
+            ) {
+                IconButton(
+                    onClick = {
+                        onSelectingChange(false)
+                        selectedItems.clear()
+                    }
+                ) {
+                    Icon(HugeIcons.Cancel01, clearSelectionLabel)
+                }
+            }
+            Tooltip(
+                tooltip = {
+                    Text(selectAllLabel)
+                }
+            ) {
+                IconButton(
+                    onClick = {
+                        val next = selectAllResult(selectedItems, conversation.messageNodes.map { it.id })
+                        selectedItems.clear()
+                        selectedItems.addAll(next)
+                    }
+                ) {
+                    Icon(HugeIcons.CheckList, selectAllLabel)
+                }
+            }
+            Tooltip(
+                tooltip = {
+                    Text(confirmLabel)
+                }
+            ) {
+                FilledIconButton(
+                    onClick = {
+                        onSelectingChange(false)
+                        val messages = conversation.messageNodes.filter { it.id in selectedItems }
+                        if (messages.isNotEmpty()) {
+                            onShowExportSheetChange(true)
+                        }
+                    },
+                    // Nothing picked, nothing to share: the tick waits instead of closing the bar.
+                    enabled = selectedItems.isNotEmpty(),
+                ) {
+                    Icon(HugeIcons.Tick01, confirmLabel)
+                }
+            }
+        }
+    }
+
+    // 导出对话框
+    ChatExportSheet(
+        visible = showExportSheet,
+        onDismissRequest = {
+            onShowExportSheetChange(false)
+            selectedItems.clear()
+        },
+        conversation = conversation,
+        // Only while the sheet shows: the filter walks the whole chat on every streamed tick.
+        selectedMessages = if (showExportSheet) {
+            conversation.messageNodes.filter { it.id in selectedItems }.map { it.currentMessage }
+        } else {
+            emptyList()
+        },
+    )
+}
+
+/**
+ * A brand-new chat's greeting, filling the list's height: the breathing orb the reply will carry,
+ * his name, the live rows (what waits, is due or runs) and up to three starters.
+ */
+@Composable
+private fun LazyItemScope.EmptyChatGreeting(
+    settings: Settings,
+    startRows: List<StartRow>,
+    composerHasText: Boolean,
+    onOpenStartRow: (StartRow) -> Unit,
+    onClickStarterPrompt: (String) -> Unit,
+    journey: OrbJourney,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .fillParentMaxHeight(1f)
+            .padding(horizontal = 24.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        // The optical centre, a little above the middle (38% from the top).
+        Spacer(Modifier.weight(0.38f))
+        Column(
+            modifier = Modifier.widthIn(max = 360.dp),
+            horizontalAlignment = Alignment.Start,
+            verticalArrangement = Arrangement.spacedBy(20.dp),
+        ) {
+            // Axon's mark, as Claude shows its spark: the same orb that will carry
+            // the reply. It sits on the one left edge with the greeting.
+            me.rerere.rikkahub.ui.overlay.AxonOrb(
+                state = me.rerere.rikkahub.ui.overlay.OrbState.IDLE,
+                size = JourneyOrbSize,
+                breathing = true,
+                modifier = Modifier
+                    .padding(start = 12.dp)
+                    .onGloballyPositioned { journey.placeHero(it) },
+            )
+            // One left edge: the greeting starts where the suggestion icons do.
+            NamedGreeting(
+                name = settings.displaySetting.userNickname
+                    .ifBlank { stringResource(R.string.user_default_name) },
+                style = MaterialTheme.typography.headlineMedium.copy(fontSize = 32.sp, lineHeight = 40.sp),
+                textAlign = androidx.compose.ui.text.style.TextAlign.Start,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp),
+            )
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                // U7 - what waits, is due or runs comes first, in the suggestions' places.
+                startRows.forEach { row ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .clip(MaterialTheme.shapes.small)
+                            .clickable { onOpenStartRow(row) }
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        if (row.kind == StartRow.Kind.WAITING) {
+                            me.rerere.rikkahub.ui.overlay.AxonOrb(
+                                state = me.rerere.rikkahub.ui.overlay.OrbState.NEEDS_YOU,
+                                size = 18.dp,
+                            )
+                        } else {
+                            Icon(
+                                imageVector = if (row.kind == StartRow.Kind.DUE) HugeIcons.Task01 else HugeIcons.Loading03,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                                tint = MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                        Text(
+                            text = row.text,
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 2,
+                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                // One of his own active ideas leads the starters: a local read of
+                // his idea memories, no model call. A new one each day.
+                val ideaMemory = org.koin.compose.koinInject<me.rerere.rikkahub.data.ai.memory.ideas.IdeaMemory>()
+                val idea by androidx.compose.runtime.produceState<String?>(initialValue = null, ideaMemory) {
+                    value = try {
+                        pickIdeaStarter(
+                            ideas = ideaMemory.ideas(me.rerere.rikkahub.data.ai.memory.ideas.IdeaStatus.ACTIVE).map { it.text },
+                            epochDay = java.time.LocalDate.now().toEpochDay(),
+                        )
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        android.util.Log.w(TAG, "no idea starter", e)
+                        null
+                    }
+                }
+                // Hide the starters while the composer
+                // already holds a draft (a tap would have replaced it).
+                val starterPrompts = if (composerHasText) {
+                    emptyList()
+                } else {
+                    emptyChatStarters(
+                        idea = idea?.let {
+                            EmptyStarter(
+                                label = it,
+                                prompt = stringResource(R.string.chat_starter_idea_prompt, it),
+                                icon = HugeIcons.Idea01,
+                            )
+                        },
+                        generic = listOf(
+                            stringResource(R.string.chat_starter_prompt_1),
+                            stringResource(R.string.chat_starter_prompt_2),
+                            stringResource(R.string.chat_starter_prompt_3),
+                        ).mapIndexed { index, prompt -> EmptyStarter(label = prompt, prompt = prompt, icon = starterIcon(index)) },
+                        room = MAX_START_ROWS - startRows.size,
+                    )
+                }
+                val starterReducedMotion = me.rerere.rikkahub.ui.hooks.rememberReducedMotion()
+                starterPrompts.forEachIndexed { index, starter ->
+                    // Each row rises in a beat after the one above it.
+                    androidx.compose.runtime.key(starter.prompt) {
+                    val appear = remember { androidx.compose.animation.core.Animatable(if (starterReducedMotion) 1f else 0f) }
+                    LaunchedEffect(Unit) {
+                        delay(index * 40L)
+                        appear.animateTo(1f, tween(220, easing = androidx.compose.animation.core.FastOutSlowInEasing))
+                    }
+                    // A quiet row with an icon, not a pill: the empty chat stays calm.
+                    Row(
+                        modifier = Modifier
+                            .graphicsLayer {
+                                alpha = appear.value
+                                translationY = (1f - appear.value) * 6.dp.toPx()
+                            }
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .clip(MaterialTheme.shapes.small)
+                            .clickable { onClickStarterPrompt(starter.prompt) }
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Icon(
+                            imageVector = starter.icon,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                            tint = MaterialTheme.colorScheme.primary,
+                        )
+                        Text(
+                            text = starter.label,
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 2,
+                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                        )
+                    }
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.weight(0.62f))
     }
 }
 
@@ -2308,9 +2085,6 @@ private fun Modifier.topEdgeFade(height: androidx.compose.ui.unit.Dp, scrim: Col
             }
     }
 
-/** Rooms: a long reply folds at about this many lines of text. */
-private const val ROOM_FOLD_LINES = 8
-
 /** Rooms: the gap above a message that continues the same agent's turn. */
 private val ROOM_CONTINUATION_GAP = 6.dp
 
@@ -2331,3 +2105,28 @@ private const val REPLY_FINISH_BEAT_MS = 260L
 
 /** After the finish beat the list follows a little longer, so the opened buttons come fully into view. */
 private const val REPLY_FOLLOW_TAIL_MS = 400L
+
+/**
+ * Whose face, name and model a message shows: in a room, the member that wrote it
+ * ([UIMessage.speakerId]). A message with no speaker (any 1:1 chat, and every message written
+ * before rooms existed) belongs to the chat's own assistant, so nothing changes outside a room.
+ */
+internal fun speakerAssistantOf(
+    message: UIMessage,
+    assistantById: Map<Uuid, me.rerere.rikkahub.data.model.Assistant>,
+    chatAssistantId: Uuid,
+): me.rerere.rikkahub.data.model.Assistant? = assistantById[message.speakerId ?: chatAssistantId]
+
+/**
+ * The member a swipe on [message] replies to: in a room ([roster] not null), the member who wrote
+ * an answer that is no longer being written ([streaming]). Null for his own messages and outside
+ * a room. Every room offers it, a room saved to take turns too.
+ */
+internal fun swipeReplyPeer(
+    message: UIMessage,
+    roster: me.rerere.rikkahub.ui.components.room.RoomRoster?,
+    streaming: Set<Uuid>,
+): me.rerere.rikkahub.ui.components.room.RoomPeer? {
+    if (roster == null || message.role != MessageRole.ASSISTANT || message.id in streaming) return null
+    return roster.peer(message.speakerId)
+}

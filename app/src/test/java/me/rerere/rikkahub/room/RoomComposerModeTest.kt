@@ -25,7 +25,7 @@ class RoomComposerModeTest {
     private fun textOf(outgoing: RoomOutgoing) =
         outgoing.parts.filterIsInstance<UIMessagePart.Text>().joinToString("") { it.text }
 
-    private fun plan(outgoing: RoomOutgoing) = RoomWavePlanner.plan(
+    private fun plan(outgoing: RoomOutgoing) = RoomInTurn.plan(
         WaveInput(
             text = textOf(outgoing),
             members = members,
@@ -33,7 +33,6 @@ class RoomComposerModeTest {
             names = names,
             ownerName = "Sam",
             whisperTo = outgoing.whisperTo,
-            leadFirst = true,
         )
     )
 
@@ -52,7 +51,7 @@ class RoomComposerModeTest {
         assertTrue(RoomDecide.isQuestion(textOf(armed)))
         assertEquals("Gabala or Sheki?", RoomDecide.question(textOf(armed)))
         assertEquals(plan(sent(null, "Decide: Gabala or Sheki?")), plan(armed))
-        val wakes = (plan(armed) as WavePlan.Wake).wakes
+        val wakes = (plan(armed) as RoomTurnPlan.Turns).wakes
         assertEquals(members.toSet(), wakes.map { it.member }.toSet())
         assertTrue(wakes.all { it.reason == WakeReason.EVERYONE })
     }
@@ -70,7 +69,7 @@ class RoomComposerModeTest {
         val armed = sent(RoomComposerMode.Everyone, "where do we eat tonight?")
         assertEquals(sent(null, "@everyone where do we eat tonight?"), armed)
         assertEquals(plan(sent(null, "@everyone where do we eat tonight?")), plan(armed))
-        val wakes = (plan(armed) as WavePlan.Wake).wakes
+        val wakes = (plan(armed) as RoomTurnPlan.Turns).wakes
         assertEquals(members, wakes.map { it.member })
         assertTrue(wakes.all { it.reason == WakeReason.EVERYONE })
     }
@@ -79,7 +78,7 @@ class RoomComposerModeTest {
     fun `Whisper keeps the text and goes to its member alone, as the To-line whisper does`() {
         val armed = sent(RoomComposerMode.Whisper(rex), "is Axon right about the budget?")
         assertEquals(RoomOutgoing(text("is Axon right about the budget?"), whisperTo = rex), armed)
-        val wakes = (plan(armed) as WavePlan.Wake).wakes
+        val wakes = (plan(armed) as RoomTurnPlan.Turns).wakes
         assertEquals(listOf(rex), wakes.map { it.member })
         assertEquals(WakeReason.WHISPER, wakes.single().reason)
     }
@@ -121,7 +120,7 @@ class RoomComposerModeTest {
         val vote = sent(RoomComposerMode.Everyone, "Decide: Gabala or Sheki?")
         assertEquals("@everyone Decide: Gabala or Sheki?", textOf(vote))
         assertFalse(RoomDecide.isQuestion(textOf(vote)))
-        assertTrue((plan(vote) as WavePlan.Wake).wakes.all { it.reason == WakeReason.EVERYONE })
+        assertTrue((plan(vote) as RoomTurnPlan.Turns).wakes.all { it.reason == WakeReason.EVERYONE })
 
         val task = sent(RoomComposerMode.Everyone, "Team task: plan the weekend")
         assertNull(RoomTaskFlow.goalOf(textOf(task)))
@@ -138,10 +137,10 @@ class RoomComposerModeTest {
     fun `Whisper armed with a prefix typed stays a whisper to its member`() {
         val vote = sent(RoomComposerMode.Whisper(rex), "Decide: Gabala or Sheki?")
         assertEquals(RoomOutgoing(text("Decide: Gabala or Sheki?"), whisperTo = rex), vote)
-        assertEquals(listOf(rex), (plan(vote) as WavePlan.Wake).wakes.map { it.member })
+        assertEquals(listOf(rex), (plan(vote) as RoomTurnPlan.Turns).wakes.map { it.member })
 
         val everyone = sent(RoomComposerMode.Whisper(rex), "@everyone hello")
-        assertEquals(listOf(rex), (plan(everyone) as WavePlan.Wake).wakes.map { it.member })
+        assertEquals(listOf(rex), (plan(everyone) as RoomTurnPlan.Turns).wakes.map { it.member })
     }
 
     @Test
@@ -150,19 +149,18 @@ class RoomComposerModeTest {
         assertEquals(RoomOutgoing(text("Team task: plan the weekend"), whisperTo = rex), task)
         // The text still reads as a goal, but a whisper never starts the team's work
         // (runIfTeamTask returns before reading it) and only Rex is woken.
-        assertEquals(listOf(rex), (plan(task) as WavePlan.Wake).wakes.map { it.member })
-        assertEquals(WakeReason.WHISPER, (plan(task) as WavePlan.Wake).wakes.single().reason)
+        assertEquals(listOf(rex), (plan(task) as RoomTurnPlan.Turns).wakes.map { it.member })
+        assertEquals(WakeReason.WHISPER, (plan(task) as RoomTurnPlan.Turns).wakes.single().reason)
     }
 
     // ---- which chips a room offers ----
 
     @Test
-    fun `a room where everyone answers at once offers all four chips, a room that takes turns only Everyone`() {
+    fun `a work room offers all four chips, in order`() {
         assertEquals(
             listOf(RoomComposerChip.EVERYONE, RoomComposerChip.DECIDE, RoomComposerChip.WHISPER, RoomComposerChip.TEAM_TASK),
-            RoomComposer.chips(parallel = true),
+            RoomComposer.chips(),
         )
-        assertEquals(listOf(RoomComposerChip.EVERYONE), RoomComposer.chips(parallel = false))
     }
 
     // ---- arming ----

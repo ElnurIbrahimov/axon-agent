@@ -21,6 +21,7 @@ import me.rerere.ai.ui.StreamChunk
 import me.rerere.ai.ui.toMetadata
 import me.rerere.ai.util.json
 import me.rerere.ai.util.parseErrorDetail
+import me.rerere.common.http.jsonPrimitiveOrNull
 
 private const val TAG = "ClaudeStreamDecoder"
 
@@ -101,7 +102,7 @@ internal class ClaudeStreamDecoder : StreamChunkDecoder {
         }
 
         val chunks = buildList {
-            parseTokenUsage(dataJson)?.let { reported ->
+            parseClaudeUsage(dataJson)?.let { reported ->
                 // Claude never sends a total, and each event carries only part of the usage
                 // (input in message_start, final output in message_delta): total what is known.
                 val merged = usage.merge(reported).let { it.copy(totalTokens = it.promptTokens + it.completionTokens) }
@@ -292,35 +293,43 @@ internal class ClaudeStreamDecoder : StreamChunkDecoder {
         }
     }
 
-    private fun parseTokenUsage(bodyJson: JsonObject): TokenUsage? {
-        val usageJson = bodyJson["usage"]?.jsonObject
-            ?: bodyJson["message"]?.jsonObject?.get("usage")?.jsonObject
-            ?: return null
-        val inputTokens = usageJson["input_tokens"]?.jsonPrimitive?.intOrNull ?: 0
-        val cachedInputTokens = usageJson["cache_read_input_tokens"]?.jsonPrimitive?.intOrNull ?: 0
-        val cachedCreationTokens = usageJson["cache_creation_input_tokens"]?.jsonPrimitive?.intOrNull ?: 0
-        val completionTokens = usageJson["output_tokens"]?.jsonPrimitive?.intOrNull ?: 0
-        val promptTokens = inputTokens + cachedInputTokens + cachedCreationTokens
-        return TokenUsage(
-            promptTokens = promptTokens,
-            completionTokens = completionTokens,
-            totalTokens = promptTokens + completionTokens,
-            cachedTokens = cachedInputTokens,
-            // Surfaced so cost accounting can flag the write-token premium.
-            cacheWriteTokens = cachedCreationTokens,
-            reasoningTokens = (usageJson["output_tokens_details"] as? JsonObject)
-                ?.get("thinking_tokens")?.jsonPrimitive?.intOrNull ?: 0,
-            cacheWrite1hTokens = (usageJson["cache_creation"] as? JsonObject)
-                ?.get("ephemeral_1h_input_tokens")?.jsonPrimitive?.intOrNull ?: 0,
-            // OpenRouter's Anthropic-protocol endpoint reports the generation cost in the
-            // same usage object (usage.cost, USD); native Anthropic omits the field.
-            cost = usageJson["cost"]?.jsonPrimitive?.doubleOrNull,
-        )
-    }
-
     private data class ClaudeStreamBlock(
         val kind: String,
         val id: String,
         val metadata: JsonObject? = null,
+    )
+}
+
+/**
+ * Token usage of a Messages response or stream event: the top-level `usage`, or the one inside
+ * `message` (message_start). The cache counts are read leniently: a gateway that sends something
+ * other than a number there counts as zero instead of failing the reply.
+ */
+internal fun parseClaudeUsage(bodyJson: JsonObject?): TokenUsage? {
+    if (bodyJson == null) return null
+
+    // 回退到标准 usage 字段
+    val usageJson = bodyJson["usage"]?.jsonObject
+        ?: bodyJson["message"]?.jsonObject?.get("usage")?.jsonObject
+        ?: return null
+    val inputTokens = usageJson["input_tokens"]?.jsonPrimitive?.intOrNull ?: 0
+    val cachedInputTokens = usageJson["cache_read_input_tokens"]?.jsonPrimitiveOrNull?.intOrNull ?: 0
+    val cachedCreationTokens = usageJson["cache_creation_input_tokens"]?.jsonPrimitiveOrNull?.intOrNull ?: 0
+    val completionTokens = usageJson["output_tokens"]?.jsonPrimitive?.intOrNull ?: 0
+    val promptTokens = inputTokens + cachedInputTokens + cachedCreationTokens
+    return TokenUsage(
+        promptTokens = promptTokens,
+        completionTokens = completionTokens,
+        totalTokens = promptTokens + completionTokens,
+        cachedTokens = cachedInputTokens,
+        // Surfaced so cost accounting can flag the write-token premium.
+        cacheWriteTokens = cachedCreationTokens,
+        reasoningTokens = (usageJson["output_tokens_details"] as? JsonObject)
+            ?.get("thinking_tokens")?.jsonPrimitive?.intOrNull ?: 0,
+        cacheWrite1hTokens = (usageJson["cache_creation"] as? JsonObject)
+            ?.get("ephemeral_1h_input_tokens")?.jsonPrimitive?.intOrNull ?: 0,
+        // OpenRouter's Anthropic-protocol endpoint reports the generation cost in the
+        // same usage object (usage.cost, USD); native Anthropic omits the field.
+        cost = usageJson["cost"]?.jsonPrimitive?.doubleOrNull,
     )
 }

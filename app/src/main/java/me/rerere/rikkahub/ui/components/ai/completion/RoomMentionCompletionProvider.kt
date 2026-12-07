@@ -2,6 +2,7 @@ package me.rerere.rikkahub.ui.components.ai.completion
 
 import me.rerere.hugeicons.HugeIcons
 import me.rerere.hugeicons.stroke.UserAccount
+import me.rerere.rikkahub.data.model.Assistant
 import kotlin.uuid.Uuid
 
 /**
@@ -48,6 +49,13 @@ class RoomMentionCompletionProvider(
         )
     }
 }
+
+/**
+ * The `@` palette over a room's [members], or null outside a room ([inRoom] false) or while it
+ * has nobody to name, so a 1:1 chat never suggests room members.
+ */
+fun roomMentionProvider(inRoom: Boolean, members: List<Assistant>): ChatCompletionProvider? =
+    if (!inRoom || members.isEmpty()) null else RoomMentionCompletionProvider(members.map { RoomMentionCandidate(it.id, it.name) })
 
 /** A room member as the palette needs it: stable id + the name the parser will match. */
 data class RoomMentionCandidate(val id: Uuid, val name: String)

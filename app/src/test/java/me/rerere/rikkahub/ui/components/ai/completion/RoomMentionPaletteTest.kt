@@ -1,6 +1,11 @@
 package me.rerere.rikkahub.ui.components.ai.completion
 
+import androidx.compose.ui.text.TextRange
+import kotlinx.coroutines.runBlocking
+import me.rerere.rikkahub.data.model.Assistant
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlin.uuid.Uuid
@@ -69,5 +74,34 @@ class RoomMentionPaletteTest {
     fun `a member with no name is skipped`() {
         val items = RoomMentionPalette.items(members + RoomMentionCandidate(coder, "  "), "")
         assertEquals(listOf("Aura", "Coder", "Writer Bot", "@everyone"), items.map { it.label })
+    }
+
+    // ---- where the palette is offered ----
+
+    private val sam = Assistant(name = "Sam")
+    private val dana = Assistant(name = "Dana Lee")
+
+    @Test
+    fun `in a room a bare @ suggests its members and everyone`() = runBlocking {
+        val provider = roomMentionProvider(inRoom = true, members = listOf(sam, dana))
+        assertNotNull(provider)
+        val list = provider!!.complete(ChatCompletionContext("@", TextRange(1)))
+        assertEquals(listOf("Sam", "Dana Lee", "@everyone"), list!!.items.map { it.label })
+        assertEquals(listOf(sam.id, dana.id, null), list.items.map { it.agentId })
+    }
+
+    @Test
+    fun `a member's two-word name completes whole from the room palette`() = runBlocking {
+        val provider = roomMentionProvider(inRoom = true, members = listOf(sam, dana))!!
+        val text = "ask @Dana L"
+        val list = provider.complete(ChatCompletionContext(text, TextRange(text.length)))
+        assertEquals(listOf("@Dana Lee "), list!!.items.map { it.insertText })
+        assertEquals(4, list.replacementRange.min)
+    }
+
+    @Test
+    fun `no member palette outside a room, or in a room with nobody to name`() {
+        assertNull(roomMentionProvider(inRoom = false, members = listOf(sam, dana)))
+        assertNull(roomMentionProvider(inRoom = true, members = emptyList()))
     }
 }

@@ -46,6 +46,8 @@ internal class GenerationLoopHarness(
     stream: Boolean = false,
     /** Memory ids the memory block "carries" each step; non-empty turns memory on. */
     memoryUsedIds: List<Int> = emptyList(),
+    /** The assistant's hard token cap for the conversation; null for none. */
+    tokenBudgetHardCap: Int? = null,
 ) {
 
     /** Every id the loop stamped as used, in order. */
@@ -58,7 +60,11 @@ internal class GenerationLoopHarness(
     val model = Model(modelId = "scripted-model", abilities = listOf(ModelAbility.TOOL))
     private val providerSetting = ProviderSetting.OpenAI(models = listOf(model))
     val settings = Settings().copy(providers = listOf(providerSetting))
-    val assistant = Assistant(streamOutput = stream, enableMemory = memoryUsedIds.isNotEmpty())
+    val assistant = Assistant(
+        streamOutput = stream,
+        enableMemory = memoryUsedIds.isNotEmpty(),
+        tokenBudgetHardCap = tokenBudgetHardCap,
+    )
 
     private val providerManager = ProviderManager(OkHttpClient(), context).apply {
         registerProvider("openai", provider)
@@ -159,6 +165,12 @@ internal class GenerationLoopHarness(
         turnClock: TurnClock? = null,
         /** What a screen call would press (name, input, cautious); the real probe reads no screen on the JVM. */
         probeTarget: (String, JsonElement, Boolean) -> me.rerere.rikkahub.data.ai.tools.SensitiveTargets.Target? = { _, _, _ -> null },
+        /** Someone other than the owner started the turn: only his safe list. */
+        othersTurn: Boolean = false,
+        /** What a call refused in such a turn is told. */
+        othersRefusal: String = me.rerere.rikkahub.data.ai.tools.OTHERS_REFUSAL,
+        /** Tokens the conversation spent outside [messages], counted by the hard cap. */
+        tokenBudgetBaseline: Long = 0L,
     ): List<UIMessage> = loop.generateText(
         settings = settings,
         model = model,
@@ -180,6 +192,9 @@ internal class GenerationLoopHarness(
         onAfterToolExecution = onAfterToolExecution,
         turnClock = turnClock,
         probeTarget = probeTarget,
+        othersTurn = othersTurn,
+        othersRefusal = othersRefusal,
+        tokenBudgetBaseline = tokenBudgetBaseline,
     ).toList().filterIsInstance<GenerationChunk.Messages>().last().messages
 
     companion object {
@@ -209,6 +224,14 @@ internal class ScriptedProvider(replies: List<UIMessage>) : Provider<ProviderSet
     val requests = mutableListOf<List<UIMessage>>()
     /** The provider cache key each request carried. */
     val sessionIds = mutableListOf<String?>()
+    /** The tools each request carried, by name. */
+    val toolNames = mutableListOf<List<String>>()
+
+    /**
+     * A failure the provider throws instead of answering, by request number (1 = the first
+     * request). A failed request uses up no scripted reply.
+     */
+    val failures = mutableMapOf<Int, Throwable>()
 
     override suspend fun listModels(providerSetting: ProviderSetting.OpenAI) = emptyList<Model>()
 
@@ -219,6 +242,8 @@ internal class ScriptedProvider(replies: List<UIMessage>) : Provider<ProviderSet
     ): TextGenerationResult {
         requests += messages
         sessionIds += params.sessionId
+        toolNames += params.tools.map { it.name }
+        failures[requests.size]?.let { throw it }
         val reply = queue.removeFirstOrNull() ?: error("the script ran out after ${requests.size - 1} replies")
         val callsTool = reply.parts.any { it is UIMessagePart.Tool }
         return TextGenerationResult(
@@ -240,6 +265,8 @@ internal class ScriptedProvider(replies: List<UIMessage>) : Provider<ProviderSet
     ): Flow<StreamChunk> {
         requests += messages
         sessionIds += params.sessionId
+        toolNames += params.tools.map { it.name }
+        failures[requests.size]?.let { throw it }
         val reply = queue.removeFirstOrNull() ?: error("the script ran out after ${requests.size - 1} replies")
         val chunks = me.rerere.rikkahub.testsupport.chat.scriptedChunks(reply, "reply-${requests.size}")
         return chunks.asFlow()

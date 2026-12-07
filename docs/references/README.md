@@ -5,12 +5,12 @@ index (or a link points at a file that no longer exists), so add the line with t
 
 ## Agent loop, tools, runs
 
-- [chat-generation-pipeline.md](chat-generation-pipeline.md) — end-to-end chat generation pipeline (Chinese; updated for `GenerationLoop` + ports).
+- [chat-generation-pipeline.md](chat-generation-pipeline.md) — end-to-end chat generation pipeline (Chinese; `GenerationLoop` + ports, and one turn's `TurnRun` steps).
 - [generation-loop-internals.md](generation-loop-internals.md) — cross-provider fallback, parallel tool batches, cache-friendly placeholders.
-- [agent-module-extraction.md](agent-module-extraction.md) — the `:agent` extraction plan, port map and current status.
+- [agent-module-extraction.md](agent-module-extraction.md) — the `:agent` extraction plan and port map; parked since 2026-12-07 (why, and what stays).
 - [context-auto-compaction-guide.md](context-auto-compaction-guide.md) — automatic context compaction.
 - [tool-search.md](tool-search.md) — deferred tool loading / tool search.
-- [rooms.md](rooms.md) — several assistants in one conversation: modes and their per-message cost, `@mention` parsing, why silence is recorded, and the two prompt slots that keep the cache intact.
+- [rooms.md](rooms.md) — several assistants in one conversation: the hard rules and the router that decide who answers, the in-turn round, staying quiet with `room_pass`, the kept extras, chat and work rooms, and the two prompt slots that keep the cache intact.
 - [team.md](team.md) — each assistant's own sub-agents: the roster record and shared library, one approval for a parallel team with a single join, caps, `@mention` consent, the live card, read-only transcripts, retention and the safety rules.
 - [tool-surface.md](tool-surface.md) — tool naming scheme, per-family disambiguation and the 220-tool budget.
 - [termux.md](termux.md) — running commands in Termux: approvals, grants, process groups and Stop, output, files, sessions and setup.
@@ -45,11 +45,11 @@ index (or a link points at a file that no longer exists), so add the line with t
 - [search-reliability.md](search-reliability.md) — per-engine gating and retries.
 - [search-date-filters.md](search-date-filters.md) — the documented date-filter deviation.
 - [chat-engine-test-rig.md](chat-engine-test-rig.md) — how to run the real ChatService in a JVM test (scripted model that can pause, approvals, stop, edit mid-reply).
-- [generation-loop-test-harness.md](generation-loop-test-harness.md) — how to drive the generation loop in a JVM test (audit 6.2, recipe; not yet implemented).
+- [generation-loop-test-harness.md](generation-loop-test-harness.md) — how to drive the generation loop in a JVM test: the harness, its knobs and the loop tests built on it.
 - [research-digests.md](research-digests.md) — research digest rendering.
 - [research-evals.md](research-evals.md) — the research test bench and its results.
 - [memory-evals.md](memory-evals.md) — the memory exam and the live life-changes eval.
-- [rooms-evals.md](rooms-evals.md) — the opt-in room quality bench: one agent vs blind wave vs lead + chime-in vs a mixed-model room, judged by another family.
+- [rooms-evals.md](rooms-evals.md) — the opt-in room quality bench: one agent vs a blind round vs the in-turn round vs a mixed-model room, judged by another family.
 - [daily-brief.md](daily-brief.md) — the daily brief flow.
 - [assist.md](assist.md) — assist mode.
 - [companion.md](companion.md) — per-assistant continuity (days, turns, milestones) and the Companion page.

@@ -17,10 +17,13 @@ import me.rerere.rikkahub.room.MemberState
 import me.rerere.rikkahub.room.RoomPass
 import me.rerere.rikkahub.room.RoomPresence
 import me.rerere.rikkahub.room.RoomReplyLength
+import me.rerere.rikkahub.room.RoomRouter
+import me.rerere.rikkahub.room.RoomInTurn
 import me.rerere.rikkahub.room.RoomStanding
+import me.rerere.rikkahub.room.RoomTurnPlan
 import me.rerere.rikkahub.room.RoomVoice
-import me.rerere.rikkahub.room.RoomWavePlanner
 import me.rerere.rikkahub.room.RoundPhase
+import me.rerere.rikkahub.room.WakeReason
 import me.rerere.rikkahub.room.WaveInput
 import me.rerere.rikkahub.ui.theme.AgentInk
 import kotlin.uuid.Uuid
@@ -37,14 +40,12 @@ fun agentMonogramColors(ink: AgentInk): Pair<Color, Color> {
 }
 
 /** What the ring around a member's face shows for where its turn stands. */
-fun ringPresenceOf(member: MemberPresence?, picking: Boolean = false, ready: Boolean = false): RingPresence {
+fun ringPresenceOf(member: MemberPresence?, picking: Boolean = false): RingPresence {
     if (member == null) return if (picking) RingPresence.QUEUED else RingPresence.IDLE
-    // Its turn is over and its reply is shown next ([RoomPresence.readyNext]): a lit rim.
-    if (ready && member.live) return RingPresence.READY
     return when (member.state) {
         MemberState.NEEDS_YOU -> RingPresence.NEEDS_YOU
         MemberState.FAILED -> RingPresence.FAILED
-        MemberState.PASSED -> if (member.gist != null) RingPresence.RAISED_HAND else RingPresence.PASSED
+        MemberState.PASSED -> RingPresence.PASSED
         MemberState.QUEUED -> RingPresence.QUEUED
         MemberState.THINKING -> RingPresence.THINKING
         MemberState.TOOL, MemberState.WRITING -> RingPresence.WORKING
@@ -94,9 +95,9 @@ fun roomNamesShown(names: List<String>, max: Int = 2): Pair<List<String>, Int> =
 /** The round is choosing who answers and nobody has started. */
 val RoomPresence.picking: Boolean get() = phase == RoundPhase.PICKING
 
-/** The list's live tray has something to show: a pick under way, a member with nothing on screen yet, or replies to come. */
+/** The list's live tray has something to show: a pick under way, or a member with nothing on screen yet. */
 fun RoomPresence.showsLiveTray(): Boolean =
-    picking || members.values.any { it.live && it.messageIds.isEmpty() } || (active && upNext.isNotEmpty())
+    picking || members.values.any { it.live && it.messageIds.isEmpty() }
 
 // ---- who the draft goes to ----
 
@@ -108,24 +109,18 @@ sealed interface RoomAudience {
     /** These members, and only they (named, replied to, or the one voice left). */
     data class Named(val members: List<Uuid>) : RoomAudience
 
-    /** Everyone answers on their own, without reading each other (@everyone, "Decide:", lead first off). */
+    /** Everyone answers, each in turn without reading the others first (@everyone, "Decide:"). */
     data class Everyone(val members: List<Uuid>) : RoomAudience
 
-    /**
-     * [lead] answers first; then the others named ([then]) answer having read it; [maybe]: the
-     * rest, who add something only if they have it.
-     */
-    data class LeadFirst(val lead: Uuid, val then: List<Uuid>, val maybe: List<Uuid>) : RoomAudience
-
-    /** Everyone at once, but only those of [pool] with something to add. */
+    /** Whoever of [pool] has something to add: the room's router reads whom the message is for once it is sent. */
     data class Picked(val pool: List<Uuid>) : RoomAudience
 }
 
 /**
- * The audience of [draft] from the same plan the round will run ([RoomWavePlanner.audience]):
- * @names, replies, @everyone and "Decide:" as written; otherwise the voiced members, lead first or
- * all at once as the room is set, narrowed by the pick when it will run. A blank draft reads as an
- * ordinary message to the room.
+ * The audience of [draft] by the hard rules alone, from the same plan the round will run
+ * ([RoomInTurn.plan]): @names, @everyone, "Decide:", today's budget and a plain "thanks" as
+ * written. Whom anything else is for, the room's router reads once it is sent ([RoomRouter]):
+ * the line then says whoever has something to add may answer. A blank draft reads the same way.
  */
 fun roomAudience(
     draft: String,
@@ -133,34 +128,26 @@ fun roomAudience(
     hostId: Uuid,
     names: Map<Uuid, String>,
     voiceOf: (Uuid) -> RoomVoice,
-    leadFirst: Boolean,
-    smartPick: Boolean,
-    /** A chat room: a hello is answered by everyone, and a small one has no pick ([RoomConfig.SOCIAL_OPEN_MAX]). */
-    social: Boolean = false,
-    /** The member he was just talking to ([me.rerere.rikkahub.room.RoomFollowUp.target]). */
-    followUp: Uuid? = null,
-    /** The last member message with words ([me.rerere.rikkahub.room.RoomFollowUp.lastAgent]). */
+    /** The last member message with words ([RoomInTurn.lastAgent]): an "ok" answers its question. */
     lastAgent: Pair<Uuid, String>? = null,
     /** Today's budget is used up: the host answers alone. */
     capReached: Boolean = false,
 ): RoomAudience {
-    val planned = RoomWavePlanner.audience(
-        WaveInput(
-            text = draft, members = members, hostId = hostId, names = names, ownerName = "", voiceOf = voiceOf,
-            leadFirst = leadFirst, social = social, followUp = followUp, lastAgent = lastAgent, capReached = capReached,
-        ),
-        smartPick = smartPick && !(social && members.size <= me.rerere.rikkahub.room.RoomConfig.SOCIAL_OPEN_MAX),
+    val input = WaveInput(
+        text = draft, members = members, hostId = hostId, names = names, ownerName = "", voiceOf = voiceOf,
+        lastAgent = lastAgent, capReached = capReached,
     )
-    val answer = planned.answer
+    if (!RoomRouter.hardRule(input) && !RoomInTurn.ackOnly(input)) {
+        return RoomAudience.Picked(members.filter { voiceOf(it) != RoomVoice.NAMED_ONLY }.ifEmpty { listOf(hostId) })
+    }
+    val wakes = when (val plan = RoomInTurn.plan(input)) {
+        is RoomTurnPlan.Ack -> return RoomAudience.NoReply
+        is RoomTurnPlan.Turns -> plan.wakes
+    }
+    val answer = wakes.map { it.member }.distinct()
     if (answer.isEmpty()) return RoomAudience.NoReply
-    val lead = planned.lead
-    if (lead != null) {
-        val then = answer.filter { it != lead && it !in planned.mayChimeIn }
-        return RoomAudience.LeadFirst(lead, then, maybe = planned.mayChimeIn.filter { it != lead })
-    }
-    if (planned.blind && answer.size > 1) {
-        return if (planned.pickMayNarrow) RoomAudience.Picked(answer) else RoomAudience.Everyone(answer)
-    }
+    // @everyone and "Decide:": every member answers on its own.
+    if (answer.size > 1 && wakes.all { it.reason == WakeReason.EVERYONE }) return RoomAudience.Everyone(answer)
     return RoomAudience.Named(answer)
 }
 

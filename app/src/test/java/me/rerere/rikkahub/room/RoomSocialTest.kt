@@ -22,29 +22,23 @@ class RoomSocialTest {
     // ---- which kind a room is ----
 
     @Test
-    fun `a room with no purpose, or one that reads like a hangout, is a chat room`() {
-        listOf("", "  ", "Late chat", "Night owls", "planet talk", "Болтовня", "Gecə söhbəti").forEach { purpose ->
+    fun `a room saved without his pick keeps the kind its purpose gave it`() {
+        listOf("", "  ", "Late chat", "Night owls").forEach { purpose ->
             assertEquals(purpose, RoomKind.SOCIAL, RoomConfig(purpose = purpose).kindOf())
         }
-    }
-
-    @Test
-    fun `a purpose that reads like a task or a goal makes a work room, in English, Russian and Azerbaijani`() {
-        listOf(
-            "plan the Lisbon trip", "Board of advisors", "Research crew", "budget review", "Launch strategy",
-            "decide on the car", "Side project", "Планируем отпуск", "Бюджет семьи", "Layihə müzakirəsi", "Büdcə",
-        ).forEach { purpose ->
+        listOf("plan the Oakmere trip", "Board of advisors", "budget review", "Планируем отпуск", "Layihə müzakirəsi").forEach { purpose ->
             assertEquals(purpose, RoomKind.WORK, RoomConfig(purpose = purpose).kindOf())
+            assertEquals("his pick wins: $purpose", RoomKind.SOCIAL, RoomConfig(purpose = purpose, kind = RoomKind.SOCIAL).kindOf())
         }
     }
 
     @Test
-    fun `a running team task makes a work room, and his own pick wins over everything`() {
-        // N4: open board items no longer count (RoomNaturalTurnsTest).
+    fun `his own pick is the kind, a running team task included`() {
         val running = RoomConfig(teamTask = TeamTaskState(id = "t1", goal = "compare hotels", lead = marianne.toString()))
-        assertEquals(RoomKind.WORK, running.kindOf())
+        assertEquals("a team task does not turn the room into a work room", RoomKind.SOCIAL, running.kindOf())
         assertEquals(RoomKind.SOCIAL, RoomConfig(purpose = "plan the trip", kind = RoomKind.SOCIAL).kindOf())
         assertEquals(RoomKind.WORK, RoomConfig(kind = RoomKind.WORK).kindOf())
+        assertEquals(RoomKind.WORK, RoomConfig(purpose = "Late chat", kind = RoomKind.WORK).kindOf())
     }
 
     @Test
@@ -55,12 +49,15 @@ class RoomSocialTest {
         val picked = RoomConfig.decode(RoomConfig.encode(old.copy(kind = RoomKind.WORK)))
         assertEquals(RoomKind.WORK, picked.kind)
         assertFalse("nothing is stored until he picks", RoomConfig.encode(RoomConfig(purpose = "Late chat")).contains("kind"))
+        val oldWork = RoomConfig.decode("""{"purpose":"plan the trip","kind":"work"}""")
+        assertEquals("a stored work room stays one", RoomKind.WORK, oldWork.kindOf())
     }
 
     @Test
     fun `the work tools ride a work room or a running team task, never a chat room`() {
         assertFalse(RoomConfig().carriesWork())
-        assertTrue(RoomConfig(purpose = "plan the trip").carriesWork())
+        assertFalse(RoomConfig(purpose = "plan the trip", kind = RoomKind.SOCIAL).carriesWork())
+        assertTrue(RoomConfig(purpose = "plan the trip", kind = RoomKind.WORK).carriesWork())
         val running = RoomConfig(kind = RoomKind.SOCIAL, teamTask = TeamTaskState(id = "t1", goal = "compare hotels", lead = marianne.toString()))
         assertTrue(running.carriesWork())
     }
@@ -70,14 +67,15 @@ class RoomSocialTest {
     @Test
     fun `a chat room's default daily limit is double, and a limit he set still wins`() {
         assertEquals(1.0, RoomConfig().capUsd!!, 0.0001)
-        assertEquals(0.5, RoomConfig(purpose = "plan the trip").capUsd!!, 0.0001)
+        assertEquals(1.0, RoomConfig(purpose = "plan the trip", kind = RoomKind.SOCIAL).capUsd!!, 0.0001)
+        assertEquals(0.5, RoomConfig(kind = RoomKind.WORK).capUsd!!, 0.0001)
         assertEquals("a limit set before this build", 2.0, RoomConfig(dailyCapUsd = 2.0).capUsd!!, 0.0001)
         assertEquals(0.5, RoomConfig().withCap(0.5).capUsd!!, 0.0001)
         assertNull(RoomConfig().withCap(0.0).capUsd)
         assertTrue(RoomConfig().overBudget("2026-11-28").not())
         val spent = RoomConfig(spend = RoomSpend(day = "2026-11-28", usd = 0.7))
         assertFalse("a chat room is not stopped at the work limit", spent.overBudget("2026-11-28"))
-        assertTrue(spent.copy(purpose = "plan the trip").overBudget("2026-11-28"))
+        assertTrue(spent.copy(kind = RoomKind.WORK).overBudget("2026-11-28"))
     }
 
     // ---- his name ----
@@ -114,10 +112,8 @@ class RoomSocialTest {
             wake = RoomWake(leonie, isLast = false, reason = WakeReason.CHIME),
             hostId = marianne,
             members = listOf(marianne, leonie),
-            mode = RoomMode.MENTION,
             names = mapOf(marianne to "Marianne", leonie to "Leonie"),
             ownerName = "",
-            wave = true,
         )
         listOf(inputs, inputs.copy(social = true)).forEach { turn ->
             val context = buildRoomPromptContext(turn)!!
@@ -126,10 +122,8 @@ class RoomSocialTest {
             assertTrue(all, all.contains("call him \"you\""))
             assertEquals(label, context.projection!!.ownerName)
         }
-        val picks = RoomSelector.readPrompt("", "hey", "Marianne", "Hey you!", emptyList(), listOf(RoomSelector.Candidate("Leonie", "", RoomVoice.NORMAL, 0)))
-        assertFalse(picks, Regex("(?i)\\bowner\\b").containsMatchIn(picks))
-        val pick = RoomSelector.prompt("", "hey all", emptyList(), listOf(RoomSelector.Candidate("Leonie", "", RoomVoice.NORMAL, 0)))
-        assertFalse(pick, Regex("(?i)\\bowner\\b").containsMatchIn(pick))
+        val routed = RoomRouter.prompt("", "hey all", listOf(RoomRouter.Member("Leonie"), RoomRouter.Member("Marianne")), listOf("Marianne" to "Hey you!"))
+        assertFalse(routed, Regex("(?i)\\bowner\\b").containsMatchIn(routed))
         listOf(RoomSumUp.note(""), RoomStanding.prompt("", "q", listOf("A" to "x", "B" to "y"), null), RoomDaily.minutesPrompt("", "t", emptyList()))
             .forEach { text -> assertFalse(text, Regex("(?i)\\bowner\\b").containsMatchIn(text)) }
     }
@@ -138,7 +132,7 @@ class RoomSocialTest {
 
     private fun socialRules(self: Uuid = leonie, owner: String = "Dana", purpose: String = "", liveTask: Boolean = false, liveBoard: Boolean = false) =
         RoomPreamble.build(
-            self = self, roster = roster, ownerName = owner, mode = RoomMode.MENTION, wave = true,
+            self = self, roster = roster, ownerName = owner,
             purpose = purpose, liveTask = liveTask, liveBoard = liveBoard, social = true,
         )
 
@@ -192,7 +186,7 @@ class RoomSocialTest {
         val sentenceCount = Regex("""\d+\s*-\s*\d+ sentences|\b\d+ sentences|one or two sentences""")
         val cues = listOf(
             socialCue(WakeReason.HOST, othersDue = true), socialCue(WakeReason.HOST), socialCue(WakeReason.HOST, passedAlone = true),
-            socialCue(WakeReason.MENTIONED), socialCue(WakeReason.CHIME), socialCue(WakeReason.CHIME, note = "say hi back"),
+            socialCue(WakeReason.MENTIONED), socialCue(WakeReason.CHIME), socialCue(WakeReason.STANDUP), socialCue(WakeReason.CONTINUED),
             socialCue(WakeReason.WAVE), socialCue(WakeReason.OPEN_FLOOR), socialCue(WakeReason.ADDRESSED, request = "Leonie, back me up?"),
             socialCue(WakeReason.ADDRESSED), socialCue(WakeReason.COMEBACK, note = "Too loud."), socialCue(WakeReason.EVERYONE),
             socialCue(WakeReason.REPLY, note = "Which one?"), socialCue(WakeReason.WHISPER), socialCue(WakeReason.RAISED_HAND, note = "x"),
@@ -217,30 +211,29 @@ class RoomSocialTest {
     fun `the chat host leaves the others their part, and a lone host must reply`() {
         val shared = socialCue(WakeReason.HOST, othersDue = true)
         assertTrue(shared, shared.contains("leave their part to them"))
-        assertTrue(shared, shared.contains("reply with just PASS"))
+        assertTrue(shared, shared.contains("If the message is clearly for one of them, call room_pass and write nothing."))
         val alone = socialCue(WakeReason.HOST)
-        assertTrue(alone, alone.contains("Nobody else is answering this message, so reply yourself"))
-        assertTrue(alone, alone.contains("don't PASS"))
+        assertTrue(alone, alone.contains("Nobody else is answering this message, so reply yourself; don't call room_pass."))
         val again = socialCue(WakeReason.HOST, passedAlone = true)
-        assertTrue(again, again.contains("nobody else will answer"))
+        assertTrue(again, again.contains("nobody else will answer Dana this time, so reply to Dana yourself now"))
+        assertFalse(again, again.contains(ROOM_PASS_TOOL))
         listOf(shared, alone, again).forEach { assertTrue(it, it.contains("speak for", ignoreCase = true)) }
     }
 
     @Test
-    fun `a chat chime-in may just say hi back, and chatty means joining in`() {
+    fun `a chat member's own turn comes after the first reply, and chatty means joining in`() {
         val plain = socialCue(WakeReason.CHIME)
-        assertTrue(plain, plain.contains("Say what you'd naturally say here, in your own voice and length."))
+        assertTrue(plain, plain.contains("Dana wrote to the group and Marianne replied first; now it's your turn."))
+        assertTrue(plain, plain.contains("Say what you'd naturally say here, in your own voice and length"))
+        assertTrue(plain, plain.contains(RoomPreamble.CHAT_QUIET))
         assertFalse(plain, plain.contains("REACT 👍"))
         assertTrue(socialCue(WakeReason.CHIME, voice = RoomVoice.CHATTY).contains("You like to join in"))
         assertTrue(socialCue(WakeReason.CHIME, voice = RoomVoice.QUIET).contains("quiet one"))
-        val hinted = socialCue(WakeReason.CHIME, note = "say hi back")
-        assertTrue(hinted, hinted.contains("something like: \"say hi back\""))
-        assertTrue(hinted, hinted.contains("that, or something better"))
     }
 
     @Test
     fun `a work room keeps its rules and cues`() {
-        val work = RoomPreamble.build(self = leonie, roster = roster, ownerName = "Dana", mode = RoomMode.MENTION, wave = true)
+        val work = RoomPreamble.build(self = leonie, roster = roster, ownerName = "Dana")
         assertTrue(work.contains("one of the AI agents"))
         assertTrue(work.contains("TEAM TASK"))
         val cue = RoomPreamble.cue(RoomCue(WakeReason.MENTIONED, ownerName = "Dana", leadName = "Marianne", selfName = "Leonie", role = "travel"))
@@ -251,9 +244,8 @@ class RoomSocialTest {
 
     @Test
     fun `a chat room's composer offers Everyone and Whisper, a work room all four`() {
-        assertEquals(listOf(RoomComposerChip.EVERYONE, RoomComposerChip.WHISPER), RoomComposer.chips(parallel = true, social = true))
-        assertEquals(RoomComposerChip.entries, RoomComposer.chips(parallel = true, social = false))
-        assertEquals(listOf(RoomComposerChip.EVERYONE), RoomComposer.chips(parallel = false, social = true))
+        assertEquals(listOf(RoomComposerChip.EVERYONE, RoomComposerChip.WHISPER), RoomComposer.chips(social = true))
+        assertEquals(RoomComposerChip.entries, RoomComposer.chips(social = false))
     }
 
     @Test

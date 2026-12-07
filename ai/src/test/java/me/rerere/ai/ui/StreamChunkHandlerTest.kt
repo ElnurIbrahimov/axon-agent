@@ -9,6 +9,7 @@ import me.rerere.ai.core.TokenUsage
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.TextGenerationResult
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Test
 
@@ -203,5 +204,24 @@ class StreamChunkHandlerTest {
         assertEquals("{}", tools[0].input)
         assertEquals("read_file", tools[1].toolName)
         assertEquals("{\"path\":\"a\"}", tools[1].input)
+    }
+
+    @Test
+    fun `a retried stream of the same step starts its reply with the same id`() {
+        val stepReplyId = kotlin.uuid.Uuid.random()
+        val start = listOf(UIMessage.user("When does the ferry leave?"))
+        // The first attempt broke after its opening chunk; the retry starts again from [start].
+        val failed = StreamChunkHandler(model, newMessageId = stepReplyId).handle(start, StreamChunk.TextStart("text-1"))
+        var retried = start
+        val handler = StreamChunkHandler(model, newMessageId = stepReplyId)
+        retried = handler.handle(retried, StreamChunk.TextStart("text-1"))
+        retried = handler.handle(retried, StreamChunk.TextDelta("text-1", "At nine."))
+        assertEquals(stepReplyId, failed.last().id)
+        assertEquals(stepReplyId, retried.last().id)
+        assertEquals("At nine.", retried.last().toText())
+        // Without one, every new reply gets its own id.
+        val a = StreamChunkHandler(model).handle(start, StreamChunk.TextStart("t"))
+        val b = StreamChunkHandler(model).handle(start, StreamChunk.TextStart("t"))
+        assertNotEquals(a.last().id, b.last().id)
     }
 }

@@ -63,10 +63,9 @@ class RoomLookTest {
     }
 
     @Test
-    fun `a pass with a held-back line is a raised hand, a plain pass or a skip is dimmed`() {
-        assertEquals(RingPresence.RAISED_HAND, ringPresenceOf(MemberPresence(MemberState.PASSED, gist = "museum is closed Mondays")))
+    fun `a pass is dimmed, even while the room still picks`() {
         assertEquals(RingPresence.PASSED, ringPresenceOf(MemberPresence(MemberState.PASSED)))
-        assertEquals(RingPresence.PASSED, ringPresenceOf(MemberPresence(MemberState.PASSED, skipped = true)))
+        assertEquals(RingPresence.PASSED, ringPresenceOf(MemberPresence(MemberState.PASSED), picking = true))
     }
 
     // ---- what a member is doing ----
@@ -101,13 +100,16 @@ class RoomLookTest {
     }
 
     @Test
-    fun `the tray shows while the room picks, someone has nothing on screen, or replies are up next`() {
+    fun `the tray shows while the room picks or someone has nothing on screen yet`() {
         assertFalse(RoomPresence().showsLiveTray())
         assertTrue(RoomPresence(phase = RoundPhase.PICKING).picking)
         assertTrue(RoomPresence(phase = RoundPhase.PICKING).showsLiveTray())
         assertTrue(RoomPresence(members = mapOf(rex to MemberPresence(MemberState.THINKING))).showsLiveTray())
-        assertTrue(RoomPresence(phase = RoundPhase.WAVE, upNext = listOf(juno)).showsLiveTray())
-        assertFalse("up next only counts while the round runs", RoomPresence(phase = RoundPhase.ENDED, upNext = listOf(juno)).showsLiveTray())
+        assertFalse(
+            "a member whose words are on screen needs no tray row",
+            RoomPresence(phase = RoundPhase.WAVE, members = mapOf(rex to MemberPresence(MemberState.WRITING, messageIds = listOf(juno)))).showsLiveTray(),
+        )
+        assertFalse("members still waiting their turn need no tray row", RoomPresence(phase = RoundPhase.WAVE, members = mapOf(juno to MemberPresence(MemberState.QUEUED))).showsLiveTray())
     }
 
     // ---- where the room stands ----
@@ -172,15 +174,13 @@ class RoomLookTest {
 
     // ---- who the draft goes to ----
 
-    private fun audience(draft: String, leadFirst: Boolean, smartPick: Boolean = false, members: List<Uuid> = listOf(marianne, rex, juno)) =
+    private fun audience(draft: String, members: List<Uuid> = listOf(marianne, rex, juno)) =
         roomAudience(
             draft = draft,
             members = members,
             hostId = marianne,
             names = names.filterKeys { it in members },
             voiceOf = { RoomVoice.NORMAL },
-            leadFirst = leadFirst,
-            smartPick = smartPick,
         )
 
     /** The To-line's audience after [messages], with the inputs the round itself reads. */
@@ -192,19 +192,17 @@ class RoomLookTest {
             hostId = marianne,
             names = names,
             voiceOf = { RoomVoice.NORMAL },
-            leadFirst = true,
-            smartPick = false,
-            followUp = RoomFollowUp.target(messages, members, marianne, names, ownerName = ""),
-            lastAgent = RoomFollowUp.lastAgent(messages, marianne),
+            lastAgent = RoomInTurn.lastAgent(messages, marianne),
         )
     }
 
     @Test
-    fun `the To-line goes on with the member he was just talking to`() {
+    fun `the To-line never guesses whom an unaddressed message is for - the router reads it once sent`() {
         val talk = listOf(owner("@Rex how was the trip?"), reply(rex, "Long, but fine. Barely slept."))
-        assertEquals(RoomAudience.Named(listOf(rex)), audienceAfter(talk, "why so tired?"))
-        // With nobody in particular before it, the host leads as before.
-        assertTrue(audienceAfter(emptyList(), "why so tired?") is RoomAudience.LeadFirst)
+        val members = listOf(marianne, rex, juno)
+        assertEquals(RoomAudience.Picked(members), audienceAfter(talk, "why so tired?"))
+        assertEquals(RoomAudience.Picked(members), audienceAfter(emptyList(), "why so tired?"))
+        assertEquals("a name without an @ is the router's too", RoomAudience.Picked(members), audienceAfter(talk, "Rex?"))
     }
 
     @Test
@@ -215,20 +213,33 @@ class RoomLookTest {
         assertEquals("an ok to a statement needs no reply", RoomAudience.NoReply, audienceAfter(told, "ok"))
         // A whispered answer is not the last thing the room said.
         val whispered = asked + reply(rex, "Sure?", reason = RoomProjection.WHISPER_REASON)
-        assertEquals(marianne to "Found one in Gabala. Shall I book it?", RoomFollowUp.lastAgent(whispered, marianne))
+        assertEquals(marianne to "Found one in Gabala. Shall I book it?", RoomInTurn.lastAgent(whispered, marianne))
     }
 
     @Test
-    fun `the To-line follows the room's own plan`() {
-        assertEquals(RoomAudience.Everyone(listOf(marianne, rex, juno)), audience("@everyone what do you think?", leadFirst = true))
-        assertEquals(RoomAudience.Everyone(listOf(marianne, rex)), audience("", leadFirst = false, members = listOf(marianne, rex)))
-        assertEquals(RoomAudience.Picked(listOf(marianne, rex, juno)), audience("plan the weekend", leadFirst = false, smartPick = true))
-        assertEquals(RoomAudience.Named(listOf(rex)), audience("@Rex check prices", leadFirst = false))
-        assertEquals(RoomAudience.NoReply, audience("thanks!", leadFirst = true))
-        val lead = audience("plan the weekend", leadFirst = true) as RoomAudience.LeadFirst
-        assertEquals("unaddressed, the host leads", marianne, lead.lead)
-        assertEquals("the others add only if they have something", listOf(rex, juno), lead.maybe)
-        // Naming Rex asks Rex alone, lead first or not.
-        assertEquals(RoomAudience.Named(listOf(rex)), audience("@Rex check prices", leadFirst = true))
+    fun `the To-line shows the hard rules only`() {
+        assertEquals(RoomAudience.Everyone(listOf(marianne, rex, juno)), audience("@everyone what do you think?"))
+        assertEquals(RoomAudience.Everyone(listOf(marianne, rex, juno)), audience("Decide: Gabala or Sheki?"))
+        assertEquals(RoomAudience.NoReply, audience("thanks!"))
+        // Naming Rex asks Rex alone; naming two asks the two, in turn.
+        assertEquals(RoomAudience.Named(listOf(rex)), audience("@Rex check prices"))
+        assertEquals(RoomAudience.Named(listOf(rex, juno)), audience("@Rex @Juno compare"))
+        // Anything else is read once it is sent: whoever has something to add.
+        assertEquals(RoomAudience.Picked(listOf(marianne, rex, juno)), audience("plan the weekend"))
+        assertEquals("a blank draft reads the same", RoomAudience.Picked(listOf(marianne, rex)), audience("", members = listOf(marianne, rex)))
+    }
+
+    @Test
+    fun `over today's budget the To-line shows the host alone, an @name its first member`() {
+        fun spent(draft: String) = roomAudience(
+            draft = draft,
+            members = listOf(marianne, rex, juno),
+            hostId = marianne,
+            names = names,
+            voiceOf = { RoomVoice.NORMAL },
+            capReached = true,
+        )
+        assertEquals(RoomAudience.Named(listOf(marianne)), spent("plan the weekend"))
+        assertEquals(RoomAudience.Named(listOf(rex)), spent("@Rex @Juno compare"))
     }
 }

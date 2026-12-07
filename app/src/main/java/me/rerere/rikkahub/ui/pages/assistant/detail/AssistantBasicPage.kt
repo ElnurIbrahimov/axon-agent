@@ -586,7 +586,7 @@ internal fun AssistantBasicContent(
     }
 }
 
-/** The room prompts cut a role at 120 characters (RoomPreamble, RoomSelector); the field stops there too. */
+/** The room prompts cut a role at 120 characters (RoomPreamble, RoomRouter); the field stops there too. */
 internal const val ROOM_ROLE_MAX_CHARS = 120
 
 /** A room role is one line: pasted line breaks become spaces, and it stops at [ROOM_ROLE_MAX_CHARS]. */

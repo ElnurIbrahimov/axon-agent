@@ -16,6 +16,7 @@ import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.ai.MAX_TOOL_OUTPUT_BYTES
+import me.rerere.rikkahub.data.ai.tools.OutwardActions
 import me.rerere.rikkahub.data.ai.tools.UPDATE_PLAN_TOOL_NAME
 import me.rerere.rikkahub.data.ai.truncateToolOutputInBand
 
@@ -35,8 +36,8 @@ data class SubAgentEvidence(
     companion object {
         val EMPTY = SubAgentEvidence()
 
-        /** Reads of a web page (GET): what "sources read" counts. */
-        internal val PAGE_READS: Set<String> = setOf("web_fetch", "web_extract", "scrape_web")
+        /** Reads of a web page (GET): what "sources read" counts. The web-read tools, as OutwardActions defines them. */
+        internal val PAGE_READS: Set<String> = OutwardActions.WEB_GETS
 
         private val SOURCE_CUES = listOf("http://", "https://", "www.", "according to", "source:", "sources:")
 

@@ -128,7 +128,6 @@ class RoomIdentityTest {
         wake = wake,
         hostId = marianne,
         members = listOf(marianne, rex, juno),
-        mode = RoomMode.MENTION,
         names = names,
         roles = mapOf(rex to "research"),
         ownerName = "Sam",

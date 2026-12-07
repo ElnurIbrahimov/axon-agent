@@ -868,7 +868,7 @@ private fun MessagePartsBlock(
                             rememberPacedText(
                                 displayText,
                                 streaming = loading,
-                                typeInMs = if (typingIn) me.rerere.rikkahub.room.RoomRevealQueue.typeInMs(displayText.length) else 0L,
+                                typeInMs = if (typingIn) me.rerere.rikkahub.room.RoomVisibility.typeInMs(displayText.length) else 0L,
                             )
                         } else {
                             null

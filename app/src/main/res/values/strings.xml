@@ -4558,7 +4558,6 @@
   <string name="room_phase_thinking">Thinking</string>
   <string name="room_live_needs_you">%1$s needs your OK</string>
   <string name="room_live_hop_cap">They want to keep going — your call</string>
-  <string name="room_live_raised_hand">%1$s has a different take — tap to hear it</string>
   <string name="room_live_budget">Today\'s budget is used up</string>
   <string name="room_agrees_suffix">agrees</string>
   <string name="room_said_same">%1$s said much the same:</string>
@@ -4784,8 +4783,6 @@
   <string name="room_standup">Morning standup</string>
   <string name="room_standup_desc">Each agent posts a short update here at %1$d:00; Today shows the minutes</string>
   <string name="room_settings_title">Room</string>
-  <string name="room_mode_panel">Panel</string>
-  <string name="room_mode_panel_cost">Every member answers the same question independently, then the host reconciles.</string>
   <string name="room_board_title">Board</string>
   <string name="room_board_empty">No work on the board yet</string>
   <string name="room_board_more" tools:ignore="PluralsCandidate">+%1$d more</string>
@@ -4796,12 +4793,6 @@
   <string name="room_board_status_blocked">blocked</string>
   <string name="room_board_status_done">done</string>
   <string name="room_board_status_dropped">dropped</string>
-  <string name="room_mode_mention">Mention only</string>
-  <string name="room_mode_host_invites">Host invites</string>
-  <string name="room_mode_open_floor">Open floor</string>
-  <string name="room_mode_mention_cost">One reply: only the assistants you name, or the host</string>
-  <string name="room_mode_host_invites_cost">Up to two replies: the host, then one assistant it names</string>
-  <string name="room_mode_open_floor_cost">Up to three replies: every member may answer</string>
   <string name="room_add_member">Add assistant</string>
   <string name="room_host_badge">Host</string>
   <string name="room_remove_member">Remove</string>
@@ -5050,11 +5041,6 @@
   <string name="chat_message_tool_create_memory_running">Saving a memory</string>
   <string name="chat_message_tool_edit_memory_running">Updating a memory</string>
   <string name="chat_message_tool_delete_memory_running">Deleting a memory</string>
-  <string name="room_smart_pick">Pick who answers</string>
-  <string name="room_smart_pick_desc">Only members with something to add answer; the others react or stay quiet</string>
-  <string name="room_live_done_skipped">%1$s stayed quiet — tap to hear them</string>
-  <string name="room_react_round">React to each other</string>
-  <string name="room_react_round_desc">After everyone answers at once, each reads the others and agrees, disagrees or adds (one more short turn each)</string>
   <!-- Rooms v3: who is speaking, where the room stands, voice cards, templates -->
   <string name="room_phase_searching">Searching the web</string>
   <string name="room_phase_reading">Reading a page</string>
@@ -5072,15 +5058,9 @@
   <string name="room_live_typing">%1$s is typing…</string>
   <string name="room_live_typing_many">%1$s are typing…</string>
   <string name="room_typing">typing…</string>
-  <string name="room_live_up_next">Up next: %1$s</string>
-  <string name="room_live_hands">%1$s have other takes — tap to choose</string>
-  <string name="room_up_next">Up next</string>
-  <string name="room_let_speak">Let %1$s speak</string>
   <string name="room_list_separator">", "</string>
   <string name="room_to_no_reply">No reply needed</string>
   <string name="room_to_all_answer">Everyone answers</string>
-  <string name="room_to_lead_first">%1$s, then maybe %2$s</string>
-  <string name="room_to_lead_then">%1$s, then %2$s</string>
   <string name="room_to_picked">Whoever has something to add</string>
   <string name="room_standing_agreed">Agreed</string>
   <string name="room_standing_disputed">Disputed</string>
@@ -5141,13 +5121,6 @@
   <string name="room_aside_line">Aside · %1$s: %2$s</string>
   <string name="room_aside_open">open</string>
   <string name="room_aside_empty">Ask %1$s about this</string>
-  <string name="room_answers">How the room answers</string>
-  <string name="room_answers_lead">One answers, the others add</string>
-  <string name="room_answers_lead_desc">The one you name, else the host, answers first. The others read it and add only what is new.</string>
-  <string name="room_answers_together">All at once</string>
-  <string name="room_answers_together_desc">Everyone answers on their own, without reading each other.</string>
-  <string name="room_answers_turns">Take turns</string>
-  <string name="room_answers_turns_desc">They answer one after another.</string>
   <plurals name="room_memory_chip">
     <item quantity="one">From %1$s\'s memory</item>
     <item quantity="other">From %1$s\'s memory · %2$d</item>

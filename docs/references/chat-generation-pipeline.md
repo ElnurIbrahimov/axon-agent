@@ -79,6 +79,29 @@ onSuccess
 
 ---
 
+## GenerationLoop 内部：一个回合（`TurnRun`）
+
+`generateText()` 的公开签名、参数与 Flow 算子（`onStart` / `onCompletion` / `flowOn`）不变；`flow {}` 体只构造私有内部类
+`TurnRun` 并调用 `runTurn()`，全部代码仍在 `GenerationLoop.kt` 一个文件里。回合跨步保留的状态（`messages`、`forcedStop`、
+`exitedNaturally`、`deadlineMs`、`turnUsage` 等 21 个变量）是 `TurnRun` 的属性，名称与原来的局部变量相同；`TurnRun` 以
+`FlowCollector by out` 委托给 flow 自己的 collector，所以每次 emit 的内容与顺序都不变。
+
+| 方法 | 作用 |
+|---|---|
+| `runTurn()` | 规划（Planning Pass）→ 规划结束后才启动回合时钟（`turnStartMs` / `deadlineMs`）→ Step 循环 → `finishTurn()` |
+| `stepGuards(stepIndex)` | 每步之前的检查：回合时限（`turn_budget`）、硬 token 上限（`token_budget`）、子代理上限、loop guard 次数（`loop_guard`）；返回 true 即结束循环 |
+| `buildStepTools()` | 本步工具：完整的已限定列表 `toolsFull` 与请求实际展示的部分 `toolsInternal`（tool search）；`StepTools.dispatchable` 让被延迟的工具按名仍可调用 |
+| `runModelStep(stepIndex)` | 一次模型请求及其提出的调用，每个调用经 `decideProposedCall`（安全底线、在场规则、审批卡片或授权） |
+| `runToolBatch(...)` | 执行、拒绝或回答本步调用（运行前由 `refusalBeforeRun` 按固定顺序复查），把结果写回回复，附加步内提示，并可中途压缩 |
+| `finishTurn()` | 记忆使用标记、停止原因、wrap-up 回复、轨迹行、回复上的最终标记 |
+
+`runModelStep` 与 `runToolBatch` 返回 `StepOutcome`（替代原来的 `break` / `continue`）：`Proceed(calls)` 本步继续处理这些调用；
+`Continue` 进入下一步（例如"完成前再看一眼"）；`Stop` 结束 Step 循环（得到回答、回复被截断、等待审批、`room_pass` 等），随后执行
+`finishTurn()`。仍在等待审批且没有可恢复调用的回复在循环内直接结束；有可恢复调用（Approved / Denied / Answered）时跳过模型请求，
+直接进入 `runToolBatch`。
+
+---
+
 ## 阶段一：用户消息预处理
 
 **入口**：`ChatService.preprocessUserInputParts()`
@@ -208,7 +231,7 @@ app/src/main/java/me/rerere/rikkahub/
 │   ├── ChatService.kt              # 编排入口
 │   └── ConversationSession.kt      # 会话状态容器
 └── data/ai/
-    ├── GenerationLoop.kt           # 核心生成逻辑（依赖 AgentMemory/AgentLogSink/TurnTelemetry/ToolTracer 端口）
+    ├── GenerationLoop.kt           # 核心生成逻辑：generateText → TurnRun（依赖 AgentMemory/AgentLogSink/TurnTelemetry/ToolTracer 端口）
     ├── transformers/
     │   ├── Transformer.kt          # 接口定义与扩展函数
     │   ├── PromptInjectionTransformer.kt

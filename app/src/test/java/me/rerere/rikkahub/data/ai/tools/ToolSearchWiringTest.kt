@@ -27,7 +27,8 @@ class ToolSearchWiringTest {
         )
         assertTrue(
             "OFF path must return the full list unchanged",
-            loop.contains("} else {\n                toolsFull\n            }"),
+            // Any indentation: the step's tools are built in their own method of the turn.
+            Regex("""\}\s*else\s*\{\s*toolsFull\s*\}""").containsMatchIn(loop),
         )
         assertTrue(
             "the shell-access truncation check must key off the full list, not the exposed one",

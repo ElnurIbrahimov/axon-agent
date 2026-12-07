@@ -3,6 +3,10 @@ package me.rerere.ai.provider.stream
 import java.io.File
 import java.security.MessageDigest
 import java.util.Base64
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -18,9 +22,15 @@ import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
 import me.rerere.ai.provider.Model
+import me.rerere.ai.provider.ProviderSetting
+import me.rerere.ai.provider.TextGenerationParams
+import me.rerere.ai.provider.providers.claude.ClaudeProvider
 import me.rerere.ai.provider.providers.claude.ClaudeStreamDecoder
+import me.rerere.ai.provider.providers.google.GoogleProvider
 import me.rerere.ai.provider.providers.google.GoogleStreamDecoder
+import me.rerere.ai.provider.providers.openai.ChatCompletionsAPI
 import me.rerere.ai.provider.providers.openai.ChatCompletionsStreamDecoder
+import me.rerere.ai.provider.providers.openai.ResponseAPI
 import me.rerere.ai.provider.providers.openai.ResponseApiStreamDecoder
 import me.rerere.ai.ui.GoogleThoughtMetadata
 import me.rerere.ai.ui.OpenRouterReasoningMetadata
@@ -32,7 +42,13 @@ import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessageAnnotation
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.ui.metadataAs
+import me.rerere.ai.util.KeyRoulette
 import me.rerere.ai.util.json
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -120,6 +136,60 @@ class StreamTraceReplayTest {
     }
 
     @Test
+    fun `the Claude traces replay the same through streamText`() {
+        val setting = ProviderSetting.Claude(apiKey = "sk-trace", baseUrl = "https://claude.example/v1")
+        for (path in listOf("generated/claude/deepseek-anthropic-tool", "generated/claude/openrouter-claude-tool")) {
+            assertStreamTextReplay(path, ClaudeStreamDecoder()) { client ->
+                ClaudeProvider(client).streamText(setting, traceInput, TextGenerationParams(model = Model(modelId = "fixture-model")))
+            }
+        }
+    }
+
+    @Test
+    fun `the Gemini traces replay the same through streamText`() {
+        val setting = ProviderSetting.Google(apiKey = "g-trace", baseUrl = "https://gemini.example/v1beta")
+        mapOf(
+            "generated/google-generateContent/gemini-tool" to "gemini-trace-model",
+            "generated/google-generateContent/gemini-image" to "gemini-3.1-flash-image",
+        ).forEach { (path, modelId) ->
+            assertStreamTextReplay(path, GoogleStreamDecoder(responseId = "google-trace", model = modelId)) { client ->
+                GoogleProvider(client).streamText(setting, traceInput, TextGenerationParams(model = Model(modelId = modelId)))
+            }
+        }
+    }
+
+    @Test
+    fun `the Chat Completions traces replay the same through streamText`() {
+        val setting = ProviderSetting.OpenAI(apiKey = "sk-trace", baseUrl = "https://chat.example/v1")
+        for (path in listOf("generated/openai-chat/deepseek-chat-tool", "generated/openai-chat/openrouter-completions-tool")) {
+            assertStreamTextReplay(path, ChatCompletionsStreamDecoder()) { client ->
+                ChatCompletionsAPI(client, KeyRoulette.default())
+                    .streamText(setting, traceInput, TextGenerationParams(model = Model(modelId = "fixture-model")))
+            }
+        }
+    }
+
+    @Test
+    fun `the Responses traces replay the same through streamText`() {
+        val setting = ProviderSetting.OpenAI(
+            apiKey = "sk-trace",
+            baseUrl = "https://responses.example/v1",
+            useResponseApi = true,
+        )
+        val paths = listOf(
+            "generated/openai-responses/deepseek-responses-tool",
+            "generated/openai-responses/deepseek-responses-server-tool",
+            "generated/openai-responses/openai-responses-tool",
+            "generated/openai-responses/openrouter-gpt-responses-tool",
+        )
+        for (path in paths) {
+            assertStreamTextReplay(path, ResponseApiStreamDecoder()) { client ->
+                ResponseAPI(client).streamText(setting, traceInput, TextGenerationParams(model = Model(modelId = "fixture-model")))
+            }
+        }
+    }
+
+    @Test
     fun `chat completions stream decoder extracts base64 payload for png and jpeg data uris`() {
         assertEquals("AAAA", firstImageDeltaData("data:image/png;base64,AAAA"))
         assertEquals("AAAA", firstImageDeltaData("data:image/jpeg;base64,AAAA"))
@@ -196,6 +266,51 @@ class StreamTraceReplayTest {
             resource("stream-traces/$path/expected.json").let(json::parseToJsonElement)
         }
         assertEquals(expected, actual)
+    }
+
+    private val traceInput = listOf(UIMessage.user("fixture input"))
+
+    /**
+     * Serves [path]'s recorded events as an SSE body to the provider's real streamText and checks
+     * that the reply it builds is the one the decoder builds from the same events directly: the
+     * shared transport neither drops, reorders nor adds anything, and it sees the end marker.
+     */
+    private fun assertStreamTextReplay(
+        path: String,
+        decoder: StreamChunkDecoder,
+        streamText: suspend (OkHttpClient) -> Flow<StreamChunk>,
+    ) {
+        val events = loadEvents(path)
+        val direct = events.flatMap { decoder.accept(it).chunks } + decoder.onClosed()
+        val body = events.joinToString("") { it.toSseText() }
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                .body(body.toResponseBody("text/event-stream".toMediaType()))
+                .build()
+        }.build()
+
+        val streamed = runBlocking { withTimeout(15_000) { streamText(client).toList() } }
+
+        assertEquals("$path finishes once through streamText", 1, streamed.count { it is StreamChunk.Finish })
+        assertEquals(
+            "$path builds the same reply through streamText",
+            replyOf(direct).toTraceSnapshot(),
+            replyOf(streamed).toTraceSnapshot(),
+        )
+    }
+
+    private fun replyOf(chunks: List<StreamChunk>): UIMessage {
+        val handler = StreamChunkHandler(Model(modelId = "fixture-model"))
+        var messages = traceInput
+        chunks.forEach { chunk -> messages = handler.handle(messages, chunk) }
+        return messages.last()
+    }
+
+    private fun SseEvent.toSseText(): String = buildString {
+        id?.let { append("id: ").append(it).append('\n') }
+        event?.let { append("event: ").append(it).append('\n') }
+        data.split('\n').forEach { line -> append("data: ").append(line).append('\n') }
+        append('\n')
     }
 
     private fun assertToolTraceSemantics(path: String, message: UIMessage, chunks: List<StreamChunk>) {

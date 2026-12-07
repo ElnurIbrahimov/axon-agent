@@ -35,8 +35,8 @@ data class RoomWake(
     /** [WakeReason.HOST] only: its second try after it answered PASS with nobody else to answer ([RoomPass.answerAlone]). */
     val passedAlone: Boolean = false,
     /**
-     * N4, a chat room: he said hello or goodbye to the group ([RoomAck.isGreeting]). Everyone says
-     * something back, so the cue never offers PASS.
+     * He said hello or goodbye to the group (the room's router read it, [RoomRouter]). Everyone says
+     * something back, so a chat room's cue never offers PASS.
      */
     val greeting: Boolean = false,
 ) {
@@ -98,9 +98,8 @@ enum class WakeReason {
     ADDRESSED,
 
     /**
-     * The second round, woken because the board says this member owns
-     * work that is still open (or because the host has to decide on parked work). Never more than
-     * one per user message; see [RoomScheduler.planContinuation].
+     * Something this member started came back: a worker's result it sent for, or another report
+     * the app posted. An approved tool's turn resuming carries it too (with no cue).
      */
     CONTINUED,
 
@@ -110,7 +109,7 @@ enum class WakeReason {
     /** The host closing a panel: reconcile the stances into one reply. */
     PANEL_SYNTHESIS,
 
-    /** Nobody was named: every member answers at once, independently, briefly, or passes. */
+    /** A hello or goodbye to the group ([RoomWake.greeting]): each member says something back, in turn. */
     WAVE,
 
     /** The owner wrote @everyone: every member answers, nobody passes. */
@@ -128,19 +127,19 @@ enum class WakeReason {
     /** The morning standup: each member says what is on its plate for the owner today. */
     STANDUP,
 
-    /** The react round: after a blind wave, a member reads the others' answers and reacts once. */
+    /** The older react round after a blind wave. No round wakes it now; stored replies keep reading as it. */
     REACT,
 
     /**
-     * Lead first: the lead answered, and this member has read it. It adds only what is new,
-     * disagrees with a reason, reacts, or passes. [RoomWake.addressedBy] is the lead.
+     * Its own turn in the room: someone answered first, and this member has read what was said.
+     * It adds only what is new, disagrees with a reason, reacts, or stays quiet.
+     * [RoomWake.addressedBy] is the member who answered first ([RoomInTurn]).
      */
     CHIME,
 
     /**
-     * Lead first: a chime-in pushed back on the lead, and the lead answers it once, by name, or
-     * with a 👍 on it ([RoomLeadFirst.comeback]). [RoomWake.addressedBy] is the member who pushed
-     * back. At most one per owner message, and nobody replies to it.
+     * The older lead-first rounds: the lead answering a push back once. No round wakes it now;
+     * stored replies keep reading as it.
      */
     COMEBACK,
 

@@ -167,9 +167,10 @@ class DeleteUndoWiringTest {
         // Each walked the whole chat per tick (keying on messageNodes compares every node), in
         // every chat, rooms or not, read-aloud on or off, export sheet open or not.
         val pin = me.rerere.rikkahub.testsupport.SourcePin
-        val page = pin.text("app/src/main/java/me/rerere/rikkahub/ui/pages/chat/ChatPage.kt")
-        assertTrue(pin.contains(page, "val asideLineIds = if (conversation.roomMode.isRoom) {"))
-        assertTrue(pin.contains(page, "val roomSpeakers = if (conversation.roomMode.isRoom) {"))
+        // The room's page state lives in its own file; the chat page builds it once per pass.
+        val roomState = pin.text("app/src/main/java/me/rerere/rikkahub/ui/pages/chat/room/RoomChatState.kt")
+        assertTrue(pin.contains(roomState, "val asideLineIds = if (conversation.roomMode.isRoom) {"))
+        assertTrue(pin.contains(roomState, "val roomSpeakers = if (conversation.roomMode.isRoom) {"))
         val tts = pin.stripComments(pin.text("app/src/main/java/me/rerere/rikkahub/ui/pages/chat/TTSAutoPlay.kt"))
         val body = tts.substringAfter("fun TTSAutoPlay(vm: ChatVM, setting: Settings, conversation: Conversation) {").trimStart()
         assertTrue(body.take(120), body.startsWith("if (!setting.displaySetting.autoPlayTTSAfterGeneration) return"))

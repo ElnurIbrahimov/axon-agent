@@ -25,17 +25,21 @@ class StreamingNodeReuseTest {
     private val chat = Conversation.ofId(Uuid.random(), messages = listOf(u1, a1, u2, a2).map { it.toMessageNode() })
     private val chunk = listOf(u1, a1, u2, a2.copy(parts = listOf(UIMessagePart.Text("Hello"))))
 
+    /** The turn's list written back: the chat as sent (three messages), then the reply. */
+    private fun Conversation.written(list: List<UIMessage>) =
+        me.rerere.rikkahub.data.ai.ContextCompactionView.mergeGeneratedMessages(this, list, inputSize = 3)
+
     @Test
     fun `a streamed chunk keeps the nodes of the messages it did not change`() {
-        val next = chat.updateCurrentMessages(chunk)
+        val next = chat.written(chunk)
         (0..2).forEach { assertSame("node $it", chat.messageNodes[it], next.messageNodes[it]) }
         assertEquals("Hello", next.messageNodes[3].currentMessage.toText())
     }
 
     @Test
     fun `streamed text leaves the chat's cost key alone, a usage changes it`() {
-        assertEquals(chatCostKey(chat), chatCostKey(chat.updateCurrentMessages(chunk)))
-        val priced = chat.updateCurrentMessages(
+        assertEquals(chatCostKey(chat), chatCostKey(chat.written(chunk)))
+        val priced = chat.written(
             listOf(u1, a1, u2, a2.copy(usage = me.rerere.ai.core.TokenUsage(promptTokens = 10, completionTokens = 5))),
         )
         org.junit.Assert.assertNotEquals(chatCostKey(chat), chatCostKey(priced))
@@ -44,7 +48,7 @@ class StreamingNodeReuseTest {
     @Test
     fun `the chat list keeps the groups a chunk did not touch`() {
         val before = chat.messageNodes.visibleInChat().groupAutomaticCompactionMessages()
-        val after = chat.updateCurrentMessages(chunk).messageNodes.visibleInChat().groupAutomaticCompactionMessages(before)
+        val after = chat.written(chunk).messageNodes.visibleInChat().groupAutomaticCompactionMessages(before)
         (0..2).forEach { assertSame("group $it", before[it], after[it]) }
         assertNotSame(before[3], after[3])
         assertEquals("Hello", after[3].displayMessage.toText())

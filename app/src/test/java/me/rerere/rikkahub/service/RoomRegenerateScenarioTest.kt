@@ -114,6 +114,54 @@ class RoomRegenerateScenarioTest {
     }
 
     @Test
+    fun `a regenerated member that stays quiet shows as passing, its emoji on his message, never as a tool card`() {
+        val rex = Assistant(name = "Rex")
+        val rig = ChatEngineRig { s -> s.copy(assistants = s.assistants + rex) }.also { rig = it }
+        rig.provider.script(
+            MODEL_ID,
+            me.rerere.rikkahub.testsupport.chat.GatedScriptedProvider.toolCall(
+                "p1",
+                me.rerere.rikkahub.room.ROOM_PASS_TOOL,
+                """{"react":"👍"}""",
+                usage = me.rerere.ai.core.TokenUsage(promptTokens = 400, completionTokens = 10, totalTokens = 410),
+            ),
+        )
+
+        val host = rig.settings.settingsFlow.value.assistants.first().id
+        val question = UIMessage.user("@Rex is the Memmo good?")
+        val a1 = UIMessage(role = MessageRole.ASSISTANT, parts = listOf(UIMessagePart.Text("a1")), speakerId = host)
+        val b1 = UIMessage(
+            role = MessageRole.ASSISTANT,
+            parts = listOf(UIMessagePart.Text("Yes, quiet rooms.")),
+            speakerId = rex.id,
+            annotations = listOf(UIMessageAnnotation.RoomTurn(reason = WakeReason.MENTIONED.wire)),
+        )
+        val id = rig.newChat(listOf(question, a1, b1))
+        rig.drive {
+            rig.service.updateConversationState(id) { c ->
+                c.copy(roomMode = RoomMode.OPEN_FLOOR, roomHostId = c.assistantId, participants = listOf(rex.id))
+            }
+            rig.service.persistLiveState(id)
+        }
+
+        rig.service.regenerateAtMessage(id, b1)
+        val live = rig.awaitState(id, timeoutMs = 10_000) { c ->
+            c.messageNodes.getOrNull(2)?.messages?.size == 2 && me.rerere.rikkahub.room.RoomPass.isMarker(c.messageNodes[2].currentMessage)
+        }
+        rig.awaitIdle(id)
+
+        val fresh = live.messageNodes[2].currentMessage
+        assertEquals(rex.id, fresh.speakerId)
+        assertTrue("no card for the call", fresh.parts.isEmpty())
+        assertEquals("its cost is kept", 410, fresh.usage?.totalTokens)
+        val asked = live.currentMessages.first()
+        val reactions = asked.annotations.filterIsInstance<UIMessageAnnotation.Reactions>().flatMap { it.items }
+        assertEquals(listOf("👍"), reactions.filter { it.from == rex.id.toString() }.map { it.emoji })
+        assertEquals("one request: the call ended its turn", 1, rig.provider.requests.count { it.streamed })
+        assertTrue(rig.uncaught.toString(), rig.uncaught.isEmpty())
+    }
+
+    @Test
     fun `regenerating at the owner's message re-answers with every member`() {
         // R3.4: it re-answered with the first member who had spoken, so the round shrank to one.
         val rex = Assistant(name = "Rex")

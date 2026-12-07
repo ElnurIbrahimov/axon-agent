@@ -2,20 +2,8 @@ package me.rerere.ai.provider.providers.openai
 
 import android.util.Log
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.channels.awaitClose
-import kotlinx.coroutines.channels.onFailure
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.buffer
-import kotlinx.coroutines.flow.callbackFlow
-import kotlinx.coroutines.flow.flowOn
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.SerializationException
-import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonArrayBuilder
 import kotlinx.serialization.json.JsonElement
@@ -25,9 +13,7 @@ import kotlinx.serialization.json.add
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.encodeToJsonElement
-import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -36,19 +22,14 @@ import kotlinx.serialization.json.putJsonArray
 import me.rerere.ai.core.InputSchema
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.core.ReasoningLevel
-import me.rerere.ai.core.TokenUsage
 import me.rerere.ai.provider.Modality
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ModelAbility
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.TextGenerationResult
 import me.rerere.ai.provider.TextGenerationParams
-import me.rerere.ai.provider.stream.requireBounded
-import me.rerere.ai.provider.stream.StreamClosedBeforeTerminalException
-import me.rerere.ai.provider.stream.SseEvent
-import me.rerere.ai.provider.stream.StreamLiveness
-import me.rerere.ai.provider.stream.launchByteHeartbeats
-import me.rerere.ai.provider.stream.withByteLiveness
+import me.rerere.ai.provider.stream.SseStream
+import me.rerere.ai.provider.stream.sseChunkFlow
 import me.rerere.ai.provider.providers.PartGroup
 import me.rerere.ai.provider.providers.groupPartsByToolBoundary
 import me.rerere.ai.registry.ModelRegistry
@@ -59,7 +40,6 @@ import me.rerere.ai.ui.UIMessageAnnotation
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.ui.metadataAs
 import me.rerere.ai.ui.toMetadata
-import me.rerere.ai.util.HttpException
 import me.rerere.ai.util.KeyRoulette
 import me.rerere.ai.util.markFailedForHttpStatus
 import me.rerere.ai.util.configureReferHeaders
@@ -70,7 +50,6 @@ import me.rerere.ai.util.mergeCustomBody
 import me.rerere.ai.util.httpErrorFromResponse
 import me.rerere.ai.util.parseErrorDetail
 import me.rerere.ai.util.openAiPromptCacheKey
-import me.rerere.ai.util.withRetryAfter
 import me.rerere.ai.util.redactSecrets
 import me.rerere.ai.util.toHeaders
 import me.rerere.common.android.Logging
@@ -83,10 +62,6 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
-import okhttp3.Response
-import okhttp3.sse.EventSource
-import okhttp3.sse.EventSourceListener
-import okhttp3.sse.EventSources
 import kotlin.time.Clock
 
 private const val TAG = "ChatCompletionsAPI"
@@ -163,7 +138,7 @@ class ChatCompletionsAPI(
             ?.jsonPrimitive
             ?.content
             ?: "unknown"
-        val usage = parseTokenUsage(bodyJson["usage"] as? JsonObject)
+        val usage = parseChatCompletionsUsage(bodyJson["usage"] as? JsonObject)
         val parsed = parseMessage(message)
 
         TextGenerationResult(
@@ -179,7 +154,7 @@ class ChatCompletionsAPI(
         providerSetting: ProviderSetting.OpenAI,
         messages: List<UIMessage>,
         params: TextGenerationParams,
-    ): Flow<StreamChunk> = callbackFlow {
+    ): Flow<StreamChunk> = sseChunkFlow(client, TAG) {
         val requestBody = buildChatCompletionRequest(
             messages = messages,
             params = params,
@@ -203,181 +178,18 @@ class ChatCompletionsAPI(
             Log.i(TAG, "streamText: ${json.encodeToString(redactSecrets(requestBody))}")
         }
 
-        // just for debugging response body
-        // Body reads go through readCappedString (see HttpBodyLimit).
-
         val decoder = ChatCompletionsStreamDecoder()
-
-        fun sendChunks(chunks: Iterable<StreamChunk>) {
-            chunks.forEach { chunk ->
-                trySend(chunk).onFailure { e ->
-                    Log.w(TAG, "onEvent: chunk dropped (${e?.message})")
-                }
-            }
-        }
-
-        // Guarded by the decoder's lock, as every decoder call is: okhttp's callbacks and the
-        // finish grace run on different threads.
-        var finishGrace: Job? = null
-        var streamEnded = false
-
-        /**
-         * Once a finish reason arrived, completes the stream [FINISH_GRACE_MS] after the last event
-         * (a gateway can send the last chunk and hold the socket open). A later event that carries
-         * something, such as the usage chunk, starts the wait again; an empty keep-alive (decoded to
-         * a heartbeat) does not, and a later chunk that blanks the finish reason stops it. The
-         * decoder still fails a DeepSeek interruption.
-         */
-        fun restartFinishGrace(eventSource: EventSource, chunks: List<StreamChunk>) = synchronized(decoder) {
-            if (streamEnded) return@synchronized
-            if (!decoder.sawFinishReason) {
-                finishGrace?.cancel()
-                finishGrace = null
-                return@synchronized
-            }
-            if (finishGrace != null && chunks.all { it is StreamChunk.Heartbeat }) return@synchronized
-            finishGrace?.cancel()
-            finishGrace = launch {
-                delay(FINISH_GRACE_MS)
-                // The flow is closed before the lock is let go (on every path that finishes the
-                // decoder): otherwise another path could take it, find the decoder finished and
-                // close the flow as a success ahead of a DeepSeek interruption thrown here.
-                synchronized(decoder) {
-                    if (!isActive) return@launch
-                    try {
-                        sendChunks(decoder.onClosed())
-                        close()
-                    } catch (e: Throwable) {
-                        Log.w(TAG, "Stream ended with a failure", e)
-                        close(e)
-                    }
-                }
-                eventSource.cancel()
-            }
-        }
-
-        val listener = object : EventSourceListener() {
-            override fun onEvent(
-                eventSource: EventSource,
-                id: String?,
-                type: String?,
-                data: String
-            ) {
-                if (Logging.isDebugLoggingEnabled()) {
-                    Log.d(TAG, "onEvent: $data")
-                }
-                synchronized(decoder) {
-                    try {
-                        val result = decoder.accept(SseEvent(id = id, event = type, data = data).requireBounded())
-                        sendChunks(result.chunks)
-                        if (result.completed) close() else restartFinishGrace(eventSource, result.chunks)
-                    } catch (e: HttpException) {
-                        close(e)
-                    } catch (e: IllegalStateException) {
-                        // A decoder-raised protocol desync (IllegalStateException)
-                        // terminates the stream; only genuinely unparseable single lines may be
-                        // skipped (mirrors GoogleProvider's branch). Skipping desyncs silently
-                        // dropped deltas while the reply still counted as successful.
-                        Log.e(TAG, "Stream terminated", e)
-                        close(e)
-                    } catch (e: SerializationException) {
-                        // The salvage branch is for one undecodable line only.
-                        // Everything else is a protocol failure and closes the stream below:
-                        // the old Throwable branch swallowed decoder bugs (a role outside the
-                        // enum, a non-object reasoning_details element, a non-image Gemini
-                        // inlineData part) and let the turn finish as a truncated "success".
-                        Log.w(TAG, "onEvent: skipping undecodable chunk (${e.message})", e)
-                    } catch (e: Throwable) {
-                        Log.e(TAG, "Stream terminated", e)
-                        close(e)
-                    }
-                }
-            }
-
-            override fun onFailure(eventSource: EventSource, t: Throwable?, response: Response?) {
-                var exception = t
-
-                Log.w(TAG, "onFailure: ${t?.javaClass?.name} ${t?.message} / $response", t)
-
-                if (response != null && !response.isSuccessful) {
-                    // 401/402/403/429 park this key so the next attempt
-                    // (including the retry path, which keeps the same sessionId) rotates.
-                    keyRoulette.markFailedForHttpStatus(providerSetting.id.toString(), key, response.code)
-                }
-
-                // A stripped (EventSource-owned) response is expected
-                // here; the guarded read degrades to "" instead of crashing the process.
-                val bodyRaw = me.rerere.ai.util.HttpBodyLimit.readCappedStringOrEmpty(response, me.rerere.ai.util.HttpBodyLimit.ERROR_BYTES)
-                try {
-                    if (!bodyRaw.isNullOrBlank()) {
-                        val bodyElement = Json.parseToJsonElement(bodyRaw)
-                        if (Logging.isDebugLoggingEnabled()) {
-                            Log.d(TAG, "onFailure: error body $bodyElement")
-                        }
-                        exception = bodyElement.parseErrorDetail(response?.code)
-                            .withRetryAfter(response?.headers, bodyRaw)
-                        if (me.rerere.common.android.Logging.isDebugLoggingEnabled()) {
-                            Log.i(TAG, "onFailure: $exception")
-                        }
-                    } else if (response != null && !response.isSuccessful) {
-                        // An HTTP failure with an empty body must still carry its status; a
-                        // null exception would close the flow as a NORMAL completion and
-                        // mask the error from the retry guards.
-                        exception = HttpException("Failed to get response: ${response.code}", response.code)
-                            .withRetryAfter(response.headers, null)
-                    }
-                } catch (e: Throwable) {
-                    Log.w(TAG, "onFailure: failed to parse from $bodyRaw", e)
-                    exception = if (response != null && !response.isSuccessful) {
-                        httpErrorFromResponse(response.code, bodyRaw.orEmpty(), response.headers)
-                    } else {
-                        e
-                    }
-                } finally {
-                    // Full-protocol round - a null cause (t and response both null) used to
-                    // close the flow as a NORMAL completion: no Finish, no error, and the
-                    // retry guards never saw a failure. Synthesize one, like ResponseAPI
-                    // and GoogleProvider already do.
-                    close(exception ?: java.io.IOException("Stream failed without a cause"))
-                }
-            }
-
-            override fun onClosed(eventSource: EventSource) {
-                synchronized(decoder) {
-                    if (decoder.sawTerminalMarker) {
-                        // The decoder fails the attempt here too (a provider interruption, a cut
-                        // tool call); that must close the flow with the failure, not escape okhttp.
-                        try {
-                            sendChunks(decoder.onClosed())
-                            close()
-                        } catch (e: Throwable) {
-                            Log.w(TAG, "Stream ended with a failure", e)
-                            close(e)
-                        }
-                    } else {
-                        // A clean close without the provider's terminal marker is
-                        // a truncated reply, not success (mirrors the Responses transport).
-                        close(StreamClosedBeforeTerminalException())
-                    }
-                }
-            }
-        }
-
-        // Keep-alive comments never reach the listener; their bytes still prove the host is alive.
-        val liveness = StreamLiveness()
-        val beats = launchByteHeartbeats(liveness)
-        val eventSource = EventSources.createFactory(client.withByteLiveness(liveness)).newEventSource(request, listener)
-
-        awaitClose {
-            synchronized(decoder) {
-                streamEnded = true
-                finishGrace?.cancel()
-            }
-            beats.cancel()
-            eventSource.cancel()
-        }
-        // trySend 在缓冲满时会静默丢弃 delta，导致回复中间缺字 (#1295)，因此缓冲必须无界
-    }.buffer(Channel.UNLIMITED).flowOn(Dispatchers.IO)
+        SseStream(
+            request = request,
+            decoder = decoder,
+            // 401/402/403/429 park this key so the next attempt
+            // (including the retry path, which keeps the same sessionId) rotates.
+            onRejected = { code -> keyRoulette.markFailedForHttpStatus(providerSetting.id.toString(), key, code) },
+            // Some gateways send the last chunk and hold the socket open.
+            finishReasonSeen = { decoder.sawFinishReason },
+            finishGraceMs = FINISH_GRACE_MS,
+        )
+    }
 
     private fun buildChatCompletionRequest(
         messages: List<UIMessage>,
@@ -1204,26 +1016,6 @@ class ChatCompletionsAPI(
                 }
             }
         }
-    }
-
-    private fun parseTokenUsage(jsonObject: JsonObject?): TokenUsage? {
-        if (jsonObject == null) return null
-        return TokenUsage(
-            promptTokens = jsonObject["prompt_tokens"]?.jsonPrimitive?.intOrNull ?: 0,
-            completionTokens = jsonObject["completion_tokens"]?.jsonPrimitive?.intOrNull ?: 0,
-            totalTokens = jsonObject["total_tokens"]?.jsonPrimitive?.intOrNull ?: 0,
-            // 各 provider 汇报缓存命中的字段形状不统一，按方言兜底解析（#1576）：
-            // OpenAI 嵌套 -> Moonshot 顶层 cached_tokens -> DeepSeek prompt_cache_hit_tokens
-            cachedTokens = jsonObject["prompt_tokens_details"]?.jsonObjectOrNull?.get("cached_tokens")?.jsonPrimitive?.intOrNull
-                ?: jsonObject["cached_tokens"]?.jsonPrimitive?.intOrNull
-                ?: jsonObject["prompt_cache_hit_tokens"]?.jsonPrimitive?.intOrNull
-                ?: 0,
-            reasoningTokens = jsonObject["completion_tokens_details"]?.jsonObjectOrNull
-                ?.get("reasoning_tokens")?.jsonPrimitive?.intOrNull ?: 0,
-            // OpenRouter reports the generation cost (USD) here when the request asks for it
-            // via usage:{include:true}. Other OpenAI-compatible providers omit it -> null.
-            cost = jsonObject["cost"]?.jsonPrimitive?.doubleOrNull
-        )
     }
 
     private fun List<UIMessagePart>.isOnlyTextPart(): Boolean {

@@ -45,6 +45,25 @@ internal fun googleStatusToHttp(status: String): Int? = when (status) {
     else -> null
 }
 
+/**
+ * Token usage of a generateContent response or stream event (`usageMetadata`). Thinking tokens
+ * are billed as output, so they count toward the completion.
+ */
+internal fun parseGoogleUsage(usage: JsonObject?): TokenUsage? {
+    if (usage == null) return null
+    val promptTokens = usage["promptTokenCount"]?.jsonPrimitiveOrNull?.intOrNull ?: 0
+    val thoughtTokens = usage["thoughtsTokenCount"]?.jsonPrimitiveOrNull?.intOrNull ?: 0
+    val cachedTokens = usage["cachedContentTokenCount"]?.jsonPrimitiveOrNull?.intOrNull ?: 0
+    val candidateTokens = usage["candidatesTokenCount"]?.jsonPrimitiveOrNull?.intOrNull ?: 0
+    val totalTokens = usage["totalTokenCount"]?.jsonPrimitiveOrNull?.intOrNull ?: 0
+    return TokenUsage(
+        promptTokens = promptTokens,
+        completionTokens = candidateTokens + thoughtTokens,
+        totalTokens = totalTokens,
+        cachedTokens = cachedTokens,
+    )
+}
+
 internal class GoogleStreamDecoder(
     private val responseId: String,
     private val model: String,
@@ -94,7 +113,7 @@ internal class GoogleStreamDecoder(
         }
 
         val chunks = buildList {
-            parseUsage(jsonData["usageMetadata"] as? JsonObject)?.let { add(StreamChunk.Usage(it)) }
+            parseGoogleUsage(jsonData["usageMetadata"] as? JsonObject)?.let { add(StreamChunk.Usage(it)) }
             val candidate = jsonData["candidates"]?.jsonArray?.firstOrNull()?.jsonObject ?: return@buildList
             candidate["finishReason"]?.jsonPrimitive?.contentOrNull?.let { finishReason = it }
             // An output-side block (SAFETY/RECITATION/...) carries a block-type
@@ -214,21 +233,6 @@ internal class GoogleStreamDecoder(
             val title = web["title"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
             UIMessageAnnotation.UrlCitation(title, url)
         }
-
-    private fun parseUsage(usage: JsonObject?): TokenUsage? {
-        if (usage == null) return null
-        val promptTokens = usage["promptTokenCount"]?.jsonPrimitiveOrNull?.intOrNull ?: 0
-        val thoughtTokens = usage["thoughtsTokenCount"]?.jsonPrimitiveOrNull?.intOrNull ?: 0
-        val cachedTokens = usage["cachedContentTokenCount"]?.jsonPrimitiveOrNull?.intOrNull ?: 0
-        val candidateTokens = usage["candidatesTokenCount"]?.jsonPrimitiveOrNull?.intOrNull ?: 0
-        val totalTokens = usage["totalTokenCount"]?.jsonPrimitiveOrNull?.intOrNull ?: 0
-        return TokenUsage(
-            promptTokens = promptTokens,
-            completionTokens = candidateTokens + thoughtTokens,
-            totalTokens = totalTokens,
-            cachedTokens = cachedTokens,
-        )
-    }
 
     private class GoogleStreamState {
         private var sequence = 0

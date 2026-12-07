@@ -33,9 +33,12 @@ object ToolSurfaceBudget {
      * in his clock app; until then a "remind me" had no way to ring) and `calendar_add_event`,
      * `calendar_update_event`, `calendar_delete_event` (direct calendar edits; the intent tool
      * `create_calendar_event` only opens the Calendar app). All five work only in a turn he is
-     * present for, never run unattended, and stay one tool_search away.
+     * present for, never run unattended, and stay one tool_search away. 2026-12-07 raised it to 253
+     * for `room_pass`, how a room member stays quiet (or reacts with one emoji) without writing a
+     * message; it exists only in a room with company, reads and changes nothing, and is never
+     * deferred there. Removing the keyboard tools lowers the ceiling again.
      */
-    const val MAX_REGISTERED_TOOLS = 252
+    const val MAX_REGISTERED_TOOLS = 253
 
     /** Lower-case verb_noun, 3–41 chars (e.g. `read_file`, `browser_click_and_read`). */
     val TOOL_NAME_PATTERN = Regex("^[a-z][a-z0-9_]{2,40}$")

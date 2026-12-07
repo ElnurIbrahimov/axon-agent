@@ -19,6 +19,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.FlowCollector
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
@@ -866,6 +867,22 @@ internal fun withBudgetNote(messages: List<UIMessage>, note: String): List<UIMes
     return messages.dropLast(1) + reply.copy(parts = parts)
 }
 
+/**
+ * The list with [calls] written into its last message (the reply): each tool part whose call id
+ * one of [calls] carries is replaced by that call, every other part stays where it is.
+ */
+internal fun List<UIMessage>.withToolParts(calls: List<UIMessagePart.Tool>): List<UIMessage> {
+    val lastMessage = last()
+    val updatedParts = lastMessage.parts.map { part ->
+        if (part is UIMessagePart.Tool) {
+            calls.find { it.toolCallId == part.toolCallId } ?: part
+        } else {
+            part
+        }
+    }
+    return dropLast(1) + lastMessage.copy(parts = updatedParts)
+}
+
 /** Sent after a partial reply so the model writes only the rest of it. */
 internal const val CONTINUE_REPLY_PROMPT =
     "Continue exactly where your previous reply stopped. Do not repeat anything you already wrote, " +
@@ -1300,10 +1317,8 @@ data class RoomPromptContext(
  *
  * This is a REQUEST shape, never a storage shape. It used to be applied in ChatService to the
  * list handed to [generateText], which is also the list the loop emits and the service writes
- * back through `Conversation.updateCurrentMessages` - a positional merge. Dropping one pass
- * marker therefore shifted every later message into the previous node, and the labels were
- * stored and re-prefixed on the next round. Applying it inside [buildWireMessages] makes the
- * projection unable to reach persistence by construction.
+ * back into the chat, so the labels were stored and re-prefixed on the next round. Applying it
+ * inside [buildWireMessages] makes the projection unable to reach persistence by construction.
  */
 data class RoomProjectionSpec(
     val selfId: Uuid,
@@ -1314,8 +1329,8 @@ data class RoomProjectionSpec(
     /**
      * Messages the view leaves out, by id: in someone else's turn in a bridged room, the app's
      * standup rounds and a stored summary made over one. Left out here, on the wire, because every
-     * member turn reaches it, also the ones whose list is written back by position (taking turns,
-     * Regenerate, Continue, the context-limit retry) and so must keep every message.
+     * member turn reaches it, also the ones that run without a round plan (Regenerate, Continue,
+     * the context-limit retry), whose list holds every message as stored.
      */
     val hidden: Set<Uuid> = emptySet(),
 )
@@ -1857,6 +1872,119 @@ class GenerationLoop(
         probeTarget: (toolName: String, input: JsonElement, cautious: Boolean) -> me.rerere.rikkahub.data.ai.tools.SensitiveTargets.Target? =
             { name, input, cautious -> me.rerere.rikkahub.data.ai.tools.local.probeSensitiveTarget(name, input, cautious) },
     ): Flow<GenerationChunk> = flow {
+        // The turn's state and its steps live in TurnRun; the flow only runs it, and every emit
+        // goes out through this collector.
+        TurnRun(
+            collector = this,
+            settings = settings,
+            model = model,
+            inputMessages = messages,
+            inputTransformers = inputTransformers,
+            outputTransformers = outputTransformers,
+            assistant = assistant,
+            memories = memories,
+            tools = tools,
+            maxSteps = maxSteps,
+            turnDeadlineMs = turnDeadlineMs,
+            turnClock = turnClock,
+            replanNote = replanNote,
+            processingStatus = processingStatus,
+            onAfterToolExecution = onAfterToolExecution,
+            onBeforeModelRequest = onBeforeModelRequest,
+            onModelStepStart = onModelStepStart,
+            tokenBudgetBaseline = tokenBudgetBaseline,
+            isToolAutoApproved = isToolAutoApproved,
+            hostGrantLive = hostGrantLive,
+            pauseHostGrant = pauseHostGrant,
+            hostGrantUsed = hostGrantUsed,
+            steering = steering,
+            isHeadlessPerCallConsentBlock = isHeadlessPerCallConsentBlock,
+            refusesPersonalRead = refusesPersonalRead,
+            parksWhenAway = parksWhenAway,
+            workspaceDownloadOn = workspaceDownloadOn,
+            othersTurn = othersTurn,
+            othersRefusal = othersRefusal,
+            systemAddendum = systemAddendum,
+            room = room,
+            conversationSystemPrompt = conversationSystemPrompt,
+            conversationId = conversationId,
+            ephemeral = ephemeral,
+            conversationModeInjectionIds = conversationModeInjectionIds,
+            conversationLorebookIds = conversationLorebookIds,
+            workspaceCwd = workspaceCwd,
+            continueReply = continueReply,
+            continueTask = continueTask,
+            wrapUpStopReasons = wrapUpStopReasons,
+            decideWrapUp = decideWrapUp,
+            probeTarget = probeTarget,
+        ).runTurn()
+    }
+        .onStart {
+            // Per-turn slot (never the old process-global reset):
+            // a concurrent/headless turn cannot wipe or read this turn's navigation record.
+            AgentTurnTracker.beginTurn(conversationId)
+            // Surface the overlay so the user sees that automation is happening even when the
+            // agent runs from Telegram.
+            AgentOverlay.show(context)
+        }
+        .onCompletion {
+            // Read the record BEFORE dropping the slot, then always release both per-turn
+            // resources (cancellation included).
+            handleAutoReturnAfterTurn(conversationId)
+            AgentTurnTracker.endTurn(conversationId)
+            AgentOverlay.hide(context)
+        }
+        .flowOn(Dispatchers.IO)
+
+    /**
+     * One turn of [generateText]. What the turn carries from step to step is kept in properties
+     * under the names the loop has always used; [runTurn] runs the planning pass, the steps and
+     * the turn's end. Every emit goes through the flow's own collector, in the same order as before.
+     */
+    private inner class TurnRun(
+        collector: FlowCollector<GenerationChunk>,
+        private val settings: Settings,
+        private val model: Model,
+        inputMessages: List<UIMessage>,
+        private val inputTransformers: List<InputMessageTransformer>,
+        private val outputTransformers: List<OutputMessageTransformer>,
+        private val assistant: Assistant,
+        private val memories: List<MemorySnapshot>,
+        private val tools: List<Tool>,
+        private val maxSteps: Int,
+        private val turnDeadlineMs: Long?,
+        private val turnClock: TurnClock?,
+        private val replanNote: String?,
+        private val processingStatus: MutableStateFlow<String?>,
+        private val onAfterToolExecution: suspend (List<UIMessage>) -> List<UIMessage>?,
+        private val onBeforeModelRequest: suspend () -> Unit,
+        private val onModelStepStart: (StepStartMark) -> Unit,
+        tokenBudgetBaseline: Long,
+        private val isToolAutoApproved: suspend (toolName: String, chatGrantSuspended: Boolean, yoloTripwire: Boolean) -> Boolean,
+        private val hostGrantLive: (host: String) -> me.rerere.rikkahub.data.ai.tools.ToolApprovalAllowList.HostGrant?,
+        private val pauseHostGrant: (host: String) -> Unit,
+        private val hostGrantUsed: (host: String) -> Unit,
+        private val steering: (() -> List<String>)?,
+        private val isHeadlessPerCallConsentBlock: suspend (toolName: String, argsJson: String) -> Boolean,
+        private val refusesPersonalRead: suspend (toolName: String, argsJson: String) -> Boolean,
+        private val parksWhenAway: suspend (toolName: String) -> Boolean,
+        private val workspaceDownloadOn: suspend () -> Boolean,
+        private val othersTurn: Boolean,
+        private val othersRefusal: String,
+        private val systemAddendum: String?,
+        private val room: RoomPromptContext?,
+        private val conversationSystemPrompt: String?,
+        private val conversationId: Uuid?,
+        private val ephemeral: Boolean,
+        private val conversationModeInjectionIds: Set<Uuid>,
+        private val conversationLorebookIds: Set<Uuid>,
+        private val workspaceCwd: String?,
+        private val continueReply: Boolean,
+        private val continueTask: Boolean,
+        private val wrapUpStopReasons: Set<String>,
+        private val decideWrapUp: (suspend (stopReason: String, messages: List<UIMessage>) -> Boolean)?,
+        private val probeTarget: (toolName: String, input: JsonElement, cautious: Boolean) -> me.rerere.rikkahub.data.ai.tools.SensitiveTargets.Target?,
+    ) : FlowCollector<GenerationChunk> by collector {
         val provider = model.findProvider(settings.providers) ?: error("Provider not found")
         val providerImpl = providerManager.getProviderByType(provider)
 
@@ -1866,7 +1994,7 @@ class GenerationLoop(
         // them AGAIN on replay — could double-charge a remote, duplicate a message send,
         // re-overwrite a file. Flip them to Denied so the model sees a deterministic
         // envelope and decides whether to retry deliberately.
-        var messages: List<UIMessage> = messages.map { msg ->
+        var messages: List<UIMessage> = inputMessages.map { msg ->
             val newParts = msg.parts.map { part ->
                 if (part is UIMessagePart.Tool && part.isInterruptedAttempt) {
                     Log.w(TAG, "replay: ${part.toolName} (${part.toolCallId}) had executionStartedAt set with empty output → Denied(interrupted_unknown_outcome)")
@@ -1908,7 +2036,9 @@ class GenerationLoop(
         // (F5): a stable daily tool set skips the discovery round-trip, and the tools array
         // stays the same from turn to turn and across restarts.
         val activatedToolNames = mutableSetOf<String>()
-        activatedToolNames += me.rerere.rikkahub.data.ai.tools.activationsFromHistory(messages)
+        init {
+            activatedToolNames += me.rerere.rikkahub.data.ai.tools.activationsFromHistory(messages)
+        }
 
         // SOTA round C - planning pass ("Plan -> Act -> Reflect"). For task-shaped fresh
         // turns on non-reasoning models, one fast-model call drafts a short plan. The text
@@ -1916,60 +2046,12 @@ class GenerationLoop(
         // and the steps are attached to the final assistant message as a Plan annotation.
         // Planning must never break a turn - any failure degrades to plan-less generation.
         var plannedSteps: List<String>? = null
-        // A reflection RETRY tails on the failed assistant turn; planningInput
-        // then falls back to the last user message so the replan note actually gets planned.
-        val lastReal = messages.lastOrNull { !it.isSynthetic && it.role != MessageRole.SYSTEM }
-        val planningText: String? = PlanningPass.planningInput(
-            lastRealIsUser = lastReal?.role == MessageRole.USER,
-            lastRealText = lastReal?.toText(),
-            lastUserText = messages.lastOrNull { m -> !m.isSynthetic && m.role == MessageRole.USER }?.toText(),
-            replanNote = replanNote,
-        )
-        if (
-            planningText != null &&
-            PlanningPass.shouldPlan(
-                text = planningText,
-                isReasoning = model.abilities.contains(ModelAbility.REASONING),
-                enabled = settings.enablePlanningPass,
-                isHeadless = conversationId == null || HeadlessConversations.isHeadless(conversationId),
-            )
-        ) {
-            processingStatus.value = agentStrings.planning
-            try {
-                plannedSteps = planTurn(
-                    PlanningPass.replanUserText(planningText, replanNote),
-                    tools,
-                    settings,
-                    model,
-                    providerManager,
-                )
-            } finally {
-                // This was a plain assignment after the call, so a
-                // plan that threw (or a Stop during planning) left processingStatus = "Planning…"
-                // forever; BrowserMiniChat reads that as isGenerating, so its command bar stayed
-                // disabled until the process restarted.
-                processingStatus.value = null
-            }
-        }
-        // The wall-clock turn budget guards the ACT loop: start
-        // the clock after the planning pass so a slow plan call cannot consume tool budget.
-        val turnStartMs = android.os.SystemClock.elapsedRealtime()
-        // The budget is an ABSOLUTE deadline, not a per-call clock.
-        // A context-limit retry, a failover and a reflection retry each re-enter generateText;
-        // with a clock that restarted per call, a nominal 10-minute turn could run 30+. The
-        // caller passes the first attempt's deadline; a fresh turn passes null and gets one
-        // from now. Callers that don't care (research, study, sub-agent) keep the old shape.
-        // A recording's own time moves it later (deadlineAfterTool), up to one recording's length a
-        // turn in all (recordingGivenBackMs).
-        var deadlineMs = turnClock?.deadlineMs ?: turnDeadlineMs ?: turnDeadlineFrom(turnStartMs)
-        var recordingGivenBackMs = turnClock?.givenBackMs ?: 0L
-        // Prebuilt once for the wire prompts; rides the volatile tail in generateInternal.
-        val planBlockForRequest: String? = plannedSteps
-            ?.takeIf { it.isNotEmpty() }
-            ?.let { steps ->
-                "## Draft plan (adopt, edit or replace it with update_plan)\n" +
-                    steps.mapIndexed { index, step -> "${index + 1}. $step" }.joinToString("\n")
-            }
+        // The turn's clock and the plan block its requests carry: set by runTurn once the
+        // planning pass is done, so a slow plan call does not use up the turn's time.
+        var turnStartMs = 0L
+        var deadlineMs = 0L
+        var recordingGivenBackMs = 0L
+        var planBlockForRequest: String? = null
 
         // The plan card shows the model's own update_plan reports (see turnPlan); the planning
         // pass' steps are only a draft until the model adopts them.
@@ -2017,10 +2099,422 @@ class GenerationLoop(
         // The context block of this turn, built by its first model request and re-sent
         // byte-identical by the rest (prefix caching; see generateInternal).
         var turnContextBlock: String? = null
-        for (stepIndex in 0 until maxSteps) {
-            // ONE output budget per STEP (= one model request). The
-            // per-call cap bounded a single tool, not the request the model actually receives.
-            val stepOutputBudget = ToolOutputBudget()
+
+        // The reply through this turn's output transformers: as stored, as shown, and once a
+        // request has finished.
+        suspend fun List<UIMessage>.outputTransforms(): List<UIMessage> = transforms(outputTransformers, context, model, assistant, settings)
+        suspend fun List<UIMessage>.outputVisualTransforms(): List<UIMessage> = visualTransforms(outputTransformers, context, model, assistant, settings)
+        suspend fun List<UIMessage>.outputFinishTransforms(): List<UIMessage> = onGenerationFinish(outputTransformers, context, model, assistant, settings)
+
+        // One call the model just proposed: the safety floor, the presence rules, a card or a grant,
+        // and the marks its card and its run read. Returns the call as it is stored and, for a
+        // screen call that asks, the spot it would press (its picture is taken after the step's
+        // decisions).
+        suspend fun decideProposedCall(
+            proposed: UIMessagePart.Tool,
+            pressCautious: Boolean,
+            dispatchable: (String) -> Tool?,
+        ): Pair<UIMessagePart.Tool, me.rerere.rikkahub.data.ai.tools.ApprovalPoint?> {
+            // Almost-JSON arguments (trailing commas, single quotes) are repaired HERE,
+            // before any check, and the repaired text is what is stored and run: the
+            // safety floor, needsApproval, the risk review and the card all parse the
+            // input, and each fails open on text that does not parse.
+            val tool = withRepairedInput(proposed)
+            val toolDef = dispatchable(tool.toolName)
+            // HARDLINE check: certain command patterns (rm -rf /, mkfs, shutdown,
+            // fork bomb, …) are blocked unconditionally — even "Always Allow"
+            // can't override. We check BEFORE the auto-approval lookup so a
+            // permanently-allowed termux/ssh tool still can't smuggle one of
+            // these through. Result: tool is marked Denied with the hardline
+            // reason, the regular Denied branch downstream emits an error
+            // envelope to the model without executing.
+            val hardlineReason = me.rerere.rikkahub.data.ai.tools
+                .HardlineCommandGuard.checkTool(tool.toolName, tool.input)
+            // A shell call's review: its risk flags and whether outside text reached this
+            // turn. Either keeps an "Allow for this task" grant from covering it, and the
+            // card names them.
+            val review = if (tool.approvalState is ToolApprovalState.Auto) {
+                me.rerere.rikkahub.data.ai.tools.ShellRisk.reviewFor(tool, messages)
+            } else {
+                null
+            }
+            // The decision itself lives in
+            // [decideApprovalState] so it can be tested as behaviour.
+            // A workspace write to AGENTS.md, ~/.agents or /skills is a standing
+            // instruction for every later chat: it asks even in YOLO mode.
+            val writesPromptFile = me.rerere.rikkahub.data.ai.tools
+                .workspaceCallWritesPromptFile(tool.toolName, tool.inputAsJson())
+            // Fix round 1: writing curl's, wget's or ssh's config changes what a later plain
+            // curl or ssh does; it asks (with a hold) even in YOLO mode.
+            // Fix round 2: known by name, by the folder the chat's shell stands in, or by the
+            // variable that moves where curl and wget look.
+            // Wave 1, B5: every start-up file write by a Termux or workspace writer (any dotfile in
+            // home, $PREFIX/etc, the workspace's /root/.x and /etc/profile.d) asks with a hold too.
+            val writesClientConfig = me.rerere.rikkahub.data.ai.tools.ShellRisk.writesClientConfig(
+                tool.toolName,
+                tool.input,
+                inClientConfigFolder = me.rerere.rikkahub.data.ai.tools.ShellRisk.inClientConfigFolder(tool, messages),
+            ) || tool.toolName in me.rerere.rikkahub.data.ai.tools.ShellRisk.STARTUP_WRITERS &&
+                review?.flags?.contains(me.rerere.rikkahub.data.ai.tools.ShellRisk.Flag.STARTUP_FILE) == true
+            // F8 - a tap on Send, Pay, Delete, Accept or Allow commits something the owner
+            // cannot take back: it asks every time, past YOLO and past a chat grant, and the
+            // card names the button. Read from the live screen, so only proposals look. While
+            // the chat is cautious, OK / Confirm / ... and a control with no label ask too.
+            val sensitive = if (tool.approvalState is ToolApprovalState.Auto) {
+                probeTarget(tool.toolName, tool.inputAsJson(), pressCautious)
+            } else {
+                null
+            }
+            // A keyed web_fetch the tool refuses before sending anything (a key name with no
+            // saved key, or a host the key is not bound to) skips its card and runs into that
+            // refusal; it is marked so the keys are checked again just before it runs.
+            val keyRefusedUnasked = me.rerere.rikkahub.data.ai.tools.local.webFetchKeyCallRefused(tool.toolName, tool.inputAsJson())
+            // Fix round 2: the host when his host grant covered this call; the part is marked
+            // with it, and termux_run_command then runs it clean (hostGrantInvocation).
+            var coveredHost: String? = null
+            val decision = decideApprovalState(
+                approvalState = tool.approvalState,
+                hardlineReason = hardlineReason,
+                othersRefused = othersTurn && me.rerere.rikkahub.data.ai.tools.othersCallRefused(tool.toolName, tool.input),
+                othersRefusal = othersRefusal,
+                personalReadNotPresent = refusesPersonalRead(tool.toolName, tool.input),
+                headlessBlocked = isHeadlessPerCallConsentBlock(tool.toolName, tool.input),
+                parksWhenAway = parksWhenAway(tool.toolName),
+                needsApproval = writesPromptFile || writesClientConfig || sensitive != null ||
+                    // "Remember X" from the owner himself is his consent to that one memory;
+                    // "@Scout ..." naming his own sub-agent, to that one dispatch
+                    // (ToolApprovalDefaults.OWNER_REQUEST_CONSENT lists both and why).
+                    (toolDef?.needsApproval(tool.inputAsJson()) == true &&
+                        !me.rerere.rikkahub.data.ai.tools.ownerAskedToRemember(tool.toolName, tool.inputAsJson(), messages) &&
+                        !me.rerere.rikkahub.subagent.ownerAskedToDelegate(tool.toolName, tool.inputAsJson(), messages, assistant.subAgents) &&
+                        !keyRefusedUnasked) ||
+                    // A workspace command the review flags, or one proposed after outside
+                    // text came in, asks even where the workspace runs commands unasked.
+                    (tool.toolName in me.rerere.rikkahub.data.ai.tools.ShellRisk.WORKSPACE_SHELLS && review?.suspendsGrant == true),
+                isAutoApproved = {
+                    // Outside text anywhere in this chat, until he taps "I trust this chat",
+                    // pauses send / spend / fetch / outward-or-lasting grants; a link the turn
+                    // already showed does not (any link, when this turn read neither outside
+                    // text nor his personal data: ShellRisk.linksSeenInChat).
+                    val untrusted = me.rerere.rikkahub.data.ai.tools.ShellRisk.untrustedSourceInChat(messages)
+                    val seen = if (untrusted != null) {
+                        me.rerere.rikkahub.data.ai.tools.ShellRisk.linksSeenInChat(messages)
+                    } else {
+                        me.rerere.rikkahub.data.ai.tools.OutwardActions.Seen()
+                    }
+                    val outsideText = untrusted != null &&
+                        me.rerere.rikkahub.data.ai.tools.ToolApprovalDefaults.asksAfterOutsideText(tool.toolName, tool.input, seen)
+                    // YOLO's one question: that outside text plus a high-risk call (a risky
+                    // shell command, a send, an outward or lasting call). It pauses the grants
+                    // for this call too.
+                    // A click or keystroke on a page of one of his servers counts too.
+                    val pageOnMyServer = me.rerere.rikkahub.browser.BrowserController.pageHost()
+                        ?.let { me.rerere.rikkahub.data.ai.net.MyServers.matches(myServers, it) } == true
+                    val tripwire = me.rerere.rikkahub.data.ai.tools.YoloTripwire.trips(
+                        tool.toolName, tool.input, review, untrusted, seen, myServers, pageOnMyServer, privateMcp,
+                    )
+                    // C1: his "Allow <host> for this task" covers a grammar read of that host.
+                    // Fix round 1 (I1): the replies of that host's own grammar reads don't pause
+                    // it; any other outside text, and a personal read this turn, do.
+                    // Fix round 2: anything since the grant was made (but that host's own reads)
+                    // pauses it for the rest of its life.
+                    val hostCovered = !othersTurn && me.rerere.rikkahub.data.ai.tools.ToolApprovalDefaults.hostGrantCovers(
+                        tool.toolName, tool.input, review?.flags,
+                        grant = hostGrantLive,
+                        pausedSince = { host, origin -> me.rerere.rikkahub.data.ai.tools.ShellRisk.hostGrantPausedSince(messages, origin, host) },
+                        pause = pauseHostGrant,
+                        personalReadThisTurn = { me.rerere.rikkahub.data.ai.tools.ShellRisk.personalReadThisTurn(messages) },
+                    )
+                    // A web_fetch write (POST, PUT, PATCH, DELETE) is never covered by a chat grant.
+                    val grantPaused = me.rerere.rikkahub.data.ai.tools.ToolApprovalDefaults.grantPaused(
+                        tool.toolName, tool.input, review?.suspendsGrant == true, outsideText, tripwire,
+                    )
+                    val cleared = !writesPromptFile && !writesClientConfig && sensitive == null
+                    if (cleared && hostCovered) {
+                        coveredHost = me.rerere.rikkahub.data.ai.tools.ShellRisk.hostGrantTarget(tool.toolName, tool.input)
+                        coveredHost?.let(hostGrantUsed)
+                    }
+                    cleared && (hostCovered || isToolAutoApproved(tool.toolName, grantPaused, tripwire))
+                },
+            )
+            if (decision is ToolApprovalState.Denied && hardlineReason != null) {
+                Log.w(TAG, "hardline-blocked ${tool.toolName}: $hardlineReason")
+            } else if (decision is ToolApprovalState.Denied && decision.source == me.rerere.ai.ui.DenialSource.NOT_PRESENT) {
+                Log.w(TAG, "not-present: ${tool.toolName} refused (${decision.reason})")
+            } else if (decision is ToolApprovalState.Denied) {
+                Log.w(TAG, "headless-blocked ${tool.toolName}: needs a live approval channel")
+            }
+            // U2 - a screen call that asks says where it lands (the control, the app) and
+            // gets a picture of the spot, taken below while that app is still in front.
+            val point = if (decision is ToolApprovalState.Pending) {
+                me.rerere.rikkahub.data.ai.tools.local.probeApprovalPoint(tool.toolName, tool.inputAsJson())
+            } else {
+                null
+            }
+            val transformed = if (decision == tool.approvalState) {
+                tool
+            } else {
+                tool.copy(approvalState = decision).also { pending ->
+                    if (decision is ToolApprovalState.Pending && (review != null || sensitive != null || point != null)) {
+                        pending.metadata = kotlinx.serialization.json.buildJsonObject {
+                            tool.metadata?.forEach { (k, v) -> put(k, v) }
+                            review?.let { put(me.rerere.rikkahub.data.ai.tools.ShellRisk.Review.METADATA_KEY, it.toJson()) }
+                            sensitive?.let { put(me.rerere.rikkahub.data.ai.tools.SensitiveTargets.METADATA_KEY, it.toJson()) }
+                            point?.let { put(me.rerere.rikkahub.data.ai.tools.ApprovalPoint.METADATA_KEY, it.toJson()) }
+                        }
+                    }
+                    // The parked call carries whether he was present for this turn, so its
+                    // resume runs the rest of the turn the same way (ChatApprovalController).
+                    if (decision is ToolApprovalState.Pending) {
+                        pending.metadata = me.rerere.rikkahub.data.ai.tools.withTurnPresence(
+                            pending.metadata,
+                            present = conversationId?.let { !me.rerere.rikkahub.data.ai.tools.HeadlessConversations.inAppTurn(it) } ?: true,
+                        )
+                    }
+                }
+            }
+            val host = coveredHost
+            val stamped = if (tool.toolName in me.rerere.rikkahub.data.ai.tools.ShellRisk.WORKSPACE_SHELLS) {
+                transformed.copy(
+                    metadata = kotlinx.serialization.json.JsonObject(
+                        transformed.metadata.orEmpty() + (
+                            me.rerere.rikkahub.data.ai.tools.ShellRisk.WORKSPACE_DOWNLOAD_KEY to
+                                kotlinx.serialization.json.JsonPrimitive(workspaceDownloadOn())
+                            ),
+                    ),
+                )
+            } else if (keyRefusedUnasked && decision is ToolApprovalState.Auto) {
+                me.rerere.rikkahub.data.ai.tools.local.markedKeyRefusedUnasked(transformed)
+            } else {
+                transformed
+            }
+            val decided = if (host != null && decision is ToolApprovalState.Auto) {
+                stamped.copy(
+                    metadata = kotlinx.serialization.json.JsonObject(
+                        stamped.metadata.orEmpty() +
+                            (me.rerere.rikkahub.data.ai.tools.HOST_GRANT_KEY to kotlinx.serialization.json.JsonPrimitive(host)),
+                    ),
+                )
+            } else {
+                stamped
+            }
+            return decided to point
+        }
+
+        // The checks made again right before an approved or unasked call runs, in this order:
+        // the safety floor, someone else's turn, an unattended run, his absence, keys changed
+        // since a skipped card, and a press whose target moved. Returns the call as refused
+        // (what the model is told), or null when it may run.
+        suspend fun refusalBeforeRun(tool: UIMessagePart.Tool): UIMessagePart.Tool? {
+            // Defence-in-depth HARDLINE re-check: the primary check (decideProposedCall)
+            // only runs when approvalState is Auto (the generation step that just
+            // proposed the tool). On the resume path (the step loop's pendingTools branch)
+            // tools arrive here with state=Approved and skip that block entirely.
+            // Re-check here so that a hardline-matched tool persisted in Approved
+            // state from an old DB row (pre-hardline schema, direct DB edit) can
+            // never execute via the resume path.
+            val resumeHardlineReason = me.rerere.rikkahub.data.ai.tools
+                .HardlineCommandGuard.checkTool(tool.toolName, tool.input)
+            if (resumeHardlineReason != null) {
+                Log.w(TAG, "generateText: resume-path hardline re-check blocked ${tool.toolName}: $resumeHardlineReason")
+                // Refused like a proposal: same wording, and the card shows it blocked.
+                val denial = hardlineDenial(resumeHardlineReason)
+                return tool.copy(
+                    approvalState = denial,
+                    output = listOf(UIMessagePart.Text(deniedToolEnvelope(denial))),
+                )
+            }
+
+            // A call off his safe list approved before (his own card, an old grant, a
+            // replayed call) in a turn someone else started: refused like a proposal.
+            if (othersTurn && me.rerere.rikkahub.data.ai.tools.othersCallRefused(tool.toolName, tool.input)) {
+                Log.w(TAG, "generateText: resume-path others re-check blocked ${tool.toolName}")
+                return tool.copy(
+                    approvalState = othersTurnDenial(othersRefusal),
+                    output = listOf(UIMessagePart.Text(deniedToolEnvelope(othersTurnDenial(othersRefusal)))),
+                )
+            }
+
+            // Defence-in-depth HEADLESS re-check: the proposal-time deny
+            // (decideProposedCall) only runs while approvalState is
+            // Auto; tools arriving here as Approved skipped it entirely, so an
+            // approval granted in an interactive context could execute in a
+            // headless run (cron / sub-agent / workflow) that has no live
+            // consent channel. Same predicate as the proposal-time check.
+            if (isHeadlessPerCallConsentBlock(tool.toolName, tool.input)) {
+                Log.w(TAG, "generateText: resume-path headless re-check blocked ${tool.toolName}")
+                return tool.copy(
+                    approvalState = headlessDenial(),
+                    output = listOf(UIMessagePart.Text(deniedToolEnvelope(headlessDenial()))),
+                )
+            }
+
+            // A personal read approved before this turn lost his presence (a call
+            // parked in an older build, then resumed not present): refused the same way.
+            if (refusesPersonalRead(tool.toolName, tool.input)) {
+                Log.w(TAG, "generateText: resume-path not-present re-check blocked ${tool.toolName}")
+                return tool.copy(
+                    approvalState = personalReadNotPresentDenial(),
+                    output = listOf(UIMessagePart.Text(deniedToolEnvelope(personalReadNotPresentDenial()))),
+                )
+            }
+
+            // A keyed web_fetch that skipped its card because the tool refuses it: if
+            // Settings › Keys changed while it waited (a sibling's card), it would now be
+            // sent unasked, so it is refused here instead.
+            me.rerere.rikkahub.data.ai.tools.local.keyRefusedUnaskedRecheck(tool)?.let { refusal ->
+                Log.w(TAG, "generateText: ${tool.toolName} keys changed since its card was skipped")
+                return tool.copy(output = listOf(UIMessagePart.Text(refusal)))
+            }
+
+            // F8 - the owner approved pressing a named button in a named app. The
+            // screen may have moved on while the card waited: the target is read again
+            // and must still be the same button in the same app, or the call is refused.
+            // An approved OK / Confirm stays judged with the wider list (cautiousFor), so
+            // his "I trust this chat" while the card waited does not refuse it.
+            me.rerere.rikkahub.data.ai.tools.SensitiveTargets.of(tool)?.let { approved ->
+                val now = probeTarget(
+                    tool.toolName,
+                    tool.inputAsJson(),
+                    me.rerere.rikkahub.data.ai.tools.SensitiveTargets.cautiousFor(approved, messages),
+                )
+                if (now == null || now.label != approved.label || now.packageName != approved.packageName) {
+                    Log.w(TAG, "generateText: ${tool.toolName} target changed while waiting for approval")
+                    return tool.copy(
+                        output = listOf(
+                            UIMessagePart.Text(
+                                json.encodeToString(buildJsonObject {
+                                    put("error", JsonPrimitive("target_changed"))
+                                    put("detail", JsonPrimitive(
+                                        "The owner approved pressing \"${approved.label}\", but that is no longer what " +
+                                            "this call would press. Read the screen again and ask again if needed."
+                                    ))
+                                })
+                            )
+                        )
+                    )
+                }
+            }
+            return null
+        }
+
+        /** The planning pass, then the steps, then the turn's end. */
+        suspend fun runTurn() {
+            // A reflection RETRY tails on the failed assistant turn; planningInput
+            // then falls back to the last user message so the replan note actually gets planned.
+            val lastReal = messages.lastOrNull { !it.isSynthetic && it.role != MessageRole.SYSTEM }
+            val planningText: String? = PlanningPass.planningInput(
+                lastRealIsUser = lastReal?.role == MessageRole.USER,
+                lastRealText = lastReal?.toText(),
+                lastUserText = messages.lastOrNull { m -> !m.isSynthetic && m.role == MessageRole.USER }?.toText(),
+                replanNote = replanNote,
+            )
+            if (
+                planningText != null &&
+                PlanningPass.shouldPlan(
+                    text = planningText,
+                    isReasoning = model.abilities.contains(ModelAbility.REASONING),
+                    enabled = settings.enablePlanningPass,
+                    isHeadless = conversationId == null || HeadlessConversations.isHeadless(conversationId),
+                )
+            ) {
+                processingStatus.value = agentStrings.planning
+                try {
+                    plannedSteps = planTurn(
+                        PlanningPass.replanUserText(planningText, replanNote),
+                        tools,
+                        settings,
+                        model,
+                        providerManager,
+                    )
+                } finally {
+                    // This was a plain assignment after the call, so a
+                    // plan that threw (or a Stop during planning) left processingStatus = "Planning…"
+                    // forever; BrowserMiniChat reads that as isGenerating, so its command bar stayed
+                    // disabled until the process restarted.
+                    processingStatus.value = null
+                }
+            }
+            // The wall-clock turn budget guards the ACT loop: start
+            // the clock after the planning pass so a slow plan call cannot consume tool budget.
+            turnStartMs = android.os.SystemClock.elapsedRealtime()
+            // The budget is an ABSOLUTE deadline, not a per-call clock.
+            // A context-limit retry, a failover and a reflection retry each re-enter generateText;
+            // with a clock that restarted per call, a nominal 10-minute turn could run 30+. The
+            // caller passes the first attempt's deadline; a fresh turn passes null and gets one
+            // from now. Callers that don't care (research, study, sub-agent) keep the old shape.
+            // A recording's own time moves it later (deadlineAfterTool), up to one recording's length a
+            // turn in all (recordingGivenBackMs).
+            deadlineMs = turnClock?.deadlineMs ?: turnDeadlineMs ?: turnDeadlineFrom(turnStartMs)
+            recordingGivenBackMs = turnClock?.givenBackMs ?: 0L
+            // Prebuilt once for the wire prompts; rides the volatile tail in generateInternal.
+            planBlockForRequest = plannedSteps
+                ?.takeIf { it.isNotEmpty() }
+                ?.let { steps ->
+                    "## Draft plan (adopt, edit or replace it with update_plan)\n" +
+                        steps.mapIndexed { index, step -> "${index + 1}. $step" }.joinToString("\n")
+                }
+
+            for (stepIndex in 0 until maxSteps) {
+                // ONE output budget per STEP (= one model request). The
+                // per-call cap bounded a single tool, not the request the model actually receives.
+                val stepOutputBudget = ToolOutputBudget()
+                if (stepGuards(stepIndex)) break
+
+                Log.i(TAG, "streamText: start step #$stepIndex (${model.id})")
+
+                val stepTools = buildStepTools()
+
+                // Check if we have tool calls ready to continue after user interaction.
+                val pendingTools = messages.lastOrNull()?.getTools()?.filter {
+                    it.canResumeExecution
+                } ?: emptyList()
+
+                // Mixed-state guard: if the last message has tools STILL in Pending (waiting
+                // on user approval keyboard) but nothing canResumeExecution, the existing
+                // path would call generateInternal and start a brand-new assistant turn,
+                // orphaning the Pending tool. Bail out instead and let handleToolApproval
+                // re-enter when the user taps the keyboard.
+                if (pendingTools.isEmpty()) {
+                    val lastHasPending = messages.lastOrNull()?.parts?.any { p ->
+                        p is UIMessagePart.Tool && p.isPending
+                    } == true
+                    if (lastHasPending) {
+                        Log.i(TAG, "generateText: last message has Pending tools; waiting for approval, not regenerating")
+                        exitedNaturally = true
+                        break
+                    }
+                }
+
+                val toolsToProcess: List<UIMessagePart.Tool>
+
+                // Skip generation if we have approved/denied tool calls to handle
+                if (pendingTools.isEmpty()) {
+                    when (val outcome = stepTools.runModelStep(stepIndex)) {
+                        StepOutcome.Continue -> continue
+                        StepOutcome.Stop -> break
+                        is StepOutcome.Proceed -> toolsToProcess = outcome.toolsToProcess
+                    }
+                } else {
+                    // Resuming after user interaction - use the resumable tools, plus any Auto
+                    // sibling from the same step that never executed because the step broke early
+                    // on a Pending tool (#107).
+                    toolsToProcess = resumableToolsIncludingUnexecutedAuto(messages.last().getTools())
+                    Log.i(TAG, "generateText: resuming with ${toolsToProcess.size} resumable tools")
+                }
+
+                if (stepTools.runToolBatch(stepIndex, stepOutputBudget, toolsToProcess) == StepOutcome.Stop) break
+            }
+
+            finishTurn()
+        }
+
+        /**
+         * The checks before each step: the turn's time, the hard token cap, a sub-agent's own caps
+         * and the loop guard's trips. True when one of them ends the turn here, with its reason in
+         * forcedStop.
+         */
+        private fun stepGuards(stepIndex: Int): Boolean {
             // Wall-clock cap: any single user turn that has been running longer than the
             // budget is force-ended, regardless of whether the model wants more steps.
             // This is the second line of defence after maxSteps; without it a model that
@@ -2031,7 +2525,7 @@ class GenerationLoop(
                 Log.w(TAG, "generateText: wall-clock deadline hit at step #$stepIndex " +
                     "(elapsed ${elapsedMs}ms of a ${ToolRuntimeLimits.turnBudgetMs}ms turn); force-ending turn")
                 forcedStop = "turn_budget"
-                break
+                return true
             }
             // The documented v2 auto-stop: a conversation at
             // or over its hard token cap force-ends the turn instead of only notifying
@@ -2045,7 +2539,7 @@ class GenerationLoop(
                 if (status == me.rerere.rikkahub.costguards.TokenBudgetTracker.BudgetStatus.OVER_HARD) {
                     Log.w(TAG, "generateText: token hard cap hit at step #$stepIndex; force-ending turn")
                     forcedStop = "token_budget"
-                    break
+                    return true
                 }
             }
             // A sub-agent child: its agent's per-run token cap, and today's sub-agent budget
@@ -2063,7 +2557,7 @@ class GenerationLoop(
             if (childCapStop != null) {
                 Log.w(TAG, "generateText: sub-agent $childCapStop at step #$stepIndex; force-ending turn")
                 forcedStop = "token_budget"
-                break
+                return true
             }
             // Repeated loop-guard trips mean the model is flailing: it bumps into the
             // guard, picks a different tool, that one also gets guarded, and so on. After
@@ -2072,11 +2566,13 @@ class GenerationLoop(
             if (loopGuardTripCount >= MAX_LOOP_GUARD_TRIPS_PER_TURN) {
                 Log.w(TAG, "generateText: loop-guard tripped $loopGuardTripCount times this turn; force-ending")
                 forcedStop = "loop_guard"
-                break
+                return true
             }
+            return false
+        }
 
-            Log.i(TAG, "streamText: start step #$stepIndex (${model.id})")
-
+        /** This step's tools: the whole scoped list, and what the request shows of it (tool search). */
+        private fun buildStepTools(): StepTools {
             val toolsFull = buildList {
                 // The Assistant interpolation was built eagerly on every
                 // step; this line is debug material.
@@ -2096,8 +2592,11 @@ class GenerationLoop(
                     )
                 }
                 addAll(tools)
-                // The model's task list: offered whenever the turn has tools to work with.
-                if (tools.isNotEmpty() && tools.none { it.name == me.rerere.rikkahub.data.ai.tools.UPDATE_PLAN_TOOL_NAME }) {
+                // The model's task list: offered whenever the turn has tools to work with (a room
+                // member's way to stay quiet alone is not work to plan).
+                if (tools.any { it.name != me.rerere.rikkahub.room.ROOM_PASS_TOOL } &&
+                    tools.none { it.name == me.rerere.rikkahub.data.ai.tools.UPDATE_PLAN_TOOL_NAME }
+                ) {
                     add(me.rerere.rikkahub.data.ai.tools.updatePlanTool())
                 }
             }.let { full ->
@@ -2146,488 +2645,249 @@ class GenerationLoop(
                 toolsFull
             }
             lastStepTools = toolsInternal
-            // A deferred tool the model calls by name still resolves - with its own approval
-            // rules - instead of failing as "not found": deferral only keeps its schema out of
-            // the prompt. toolsFull is already scoped (sub-agent, unattended) and policy-wrapped.
-            fun dispatchable(name: String): Tool? =
-                toolsInternal.find { it.name == name } ?: toolsFull.find { it.name == name }
+            return StepTools(toolsFull, toolsInternal)
+        }
 
-            // Check if we have tool calls ready to continue after user interaction.
-            val pendingTools = messages.lastOrNull()?.getTools()?.filter {
-                it.canResumeExecution
-            } ?: emptyList()
-
-            // Mixed-state guard: if the last message has tools STILL in Pending (waiting
-            // on user approval keyboard) but nothing canResumeExecution, the existing
-            // path would call generateInternal and start a brand-new assistant turn,
-            // orphaning the Pending tool. Bail out instead and let handleToolApproval
-            // re-enter when the user taps the keyboard.
-            if (pendingTools.isEmpty()) {
-                val lastHasPending = messages.lastOrNull()?.parts?.any { p ->
-                    p is UIMessagePart.Tool && p.isPending
-                } == true
-                if (lastHasPending) {
-                    Log.i(TAG, "generateText: last message has Pending tools; waiting for approval, not regenerating")
-                    exitedNaturally = true
-                    break
+        /**
+         * One model request and the calls it proposed, each through the safety floor and the
+         * approval rules. Proceed carries the calls to handle next; Stop ends the step loop (an
+         * answer, a cut-off reply, a call waiting for him); Continue starts the extra look before
+         * "done".
+         */
+        private suspend fun StepTools.runModelStep(stepIndex: Int): StepOutcome {
+            try {
+                // E1 - notes the owner sent while this turn ran land on the reply here, at a
+                // step boundary, and this request is the first to read them.
+                if (room == null && steering != null) {
+                    messages.lastOrNull()?.takeIf { it.role == MessageRole.ASSISTANT }?.let { reply ->
+                        val notes = steering.invoke()
+                        if (notes.isNotEmpty()) {
+                            messages = messages.dropLast(1) + reply.withSteers(notes, System.currentTimeMillis())
+                        }
+                    }
                 }
-            }
-
-            val toolsToProcess: List<UIMessagePart.Tool>
-
-            // Skip generation if we have approved/denied tool calls to handle
-            if (pendingTools.isEmpty()) {
-                try {
-                    // E1 - notes the owner sent while this turn ran land on the reply here, at a
-                    // step boundary, and this request is the first to read them.
-                    if (room == null && steering != null) {
-                        messages.lastOrNull()?.takeIf { it.role == MessageRole.ASSISTANT }?.let { reply ->
-                            val notes = steering.invoke()
-                            if (notes.isNotEmpty()) {
-                                messages = messages.dropLast(1) + reply.withSteers(notes, System.currentTimeMillis())
-                            }
+                // Each request of the extra look starts from here: if it fails, only its own
+                // half-written output goes, and what the look already did and his notes stay.
+                if (verifyActive) preVerifyMessages = messages
+                val tail = messages.lastOrNull()?.takeIf { it.role == MessageRole.ASSISTANT }
+                // A continuation's first step writes into the existing last part, so none of
+                // that part counts as "earlier" text.
+                onModelStepStart(
+                    StepStartMark(
+                        tailId = tail?.id,
+                        partCount = if (continueReply && stepIndex == 0) 0 else tail?.parts?.size ?: 0,
+                    ),
+                )
+                onBeforeModelRequest()
+                generateInternal(
+                    reasoningOverride = stepReasoningLevel(
+                        base = assistant.reasoningLevel,
+                        stepIndex = stepIndex,
+                        enabled = settings.stepEffortRouting,
+                        perRequestEffort = provider is ProviderSetting.OpenAI && stepEffortHostAllowed(provider.baseUrl),
+                    ),
+                    othersTurn = othersTurn,
+                    assistant = assistant,
+                    onMemoriesSelected = { ids -> turnUsedMemories += ids },
+                    settings = settings,
+                    systemAddendum = systemAddendum,
+                    room = room?.withNudges(),
+                    planBlock = planBlockForRequest,
+                    frozenVolatileBlock = turnContextBlock,
+                    onVolatileBlockBuilt = { turnContextBlock = it },
+                    messages = messages,
+                    onUpdateMessages = {
+                        messages = it.outputTransforms()
+                        emit(GenerationChunk.Messages(withPlanAnnotation(messages.outputVisualTransforms(), currentPlanAnnotation())))
+                    },
+                    transformers = inputTransformers,
+                    model = model,
+                    providerImpl = providerImpl,
+                    provider = provider,
+                    tools = toolsInternal,
+                    memories = memories,
+                    stream = assistant.streamOutput,
+                    processingStatus = processingStatus,
+                    conversationSystemPrompt = conversationSystemPrompt,
+                    conversationId = conversationId,
+                    conversationModeInjectionIds = conversationModeInjectionIds,
+                    conversationLorebookIds = conversationLorebookIds,
+                    workspaceCwd = workspaceCwd,
+                    continueReply = continueReply && stepIndex == 0,
+                    tailRequest = (if (continueTask && stepIndex == 0) CONTINUE_TASK_PROMPT else null)
+                        ?: VERIFY_BEFORE_DONE_PROMPT.takeIf { verifyActive },
+                    turnDeadlineElapsedMs = deadlineMs,
+                )
+            } catch (t: Throwable) {
+                // CancellationException is honoured verbatim — stopGeneration has its
+                // own cancelToolByUser path that marks tools cancelled, and ChatService
+                // marks the stopped reply (this flow cannot emit once cancelled). We only
+                // need to handle non-cancel failures here.
+                if (t !is CancellationException) {
+                    // Server 5xx, JSON parse failure, OOM during chunk-merge, etc. Without
+                    // this transition, any tool already at Auto/Pending in the just-built
+                    // assistant message is stranded — the next user turn replays the
+                    // conversation with tool parts in an in-between state and downstream
+                    // filtering misbehaves. We mark them Denied with a generation_failed
+                    // envelope so the shape is deterministic on replay.
+                    val lastMsg = messages.lastOrNull()
+                    if (lastMsg != null) {
+                        val newParts = lastMsg.parts.map { part ->
+                            // A tool that already RAN keeps its result: the reply message is
+                            // shared by every step, so earlier steps' executed Auto tools used
+                            // to be relabelled "Not run" for actions that did happen.
+                            if (part is UIMessagePart.Tool && !part.isExecuted &&
+                                (part.approvalState is ToolApprovalState.Auto ||
+                                    part.approvalState is ToolApprovalState.Pending)) {
+                                part.copy(approvalState = ToolApprovalState.Denied(
+                                    "generation_failed: ${t.javaClass.simpleName}: ${t.message.orEmpty()}",
+                                    source = me.rerere.ai.ui.DenialSource.GENERATION_FAILED,
+                                ))
+                            } else part
                         }
-                    }
-                    // Each request of the extra look starts from here: if it fails, only its own
-                    // half-written output goes, and what the look already did and his notes stay.
-                    if (verifyActive) preVerifyMessages = messages
-                    val tail = messages.lastOrNull()?.takeIf { it.role == MessageRole.ASSISTANT }
-                    // A continuation's first step writes into the existing last part, so none of
-                    // that part counts as "earlier" text.
-                    onModelStepStart(
-                        StepStartMark(
-                            tailId = tail?.id,
-                            partCount = if (continueReply && stepIndex == 0) 0 else tail?.parts?.size ?: 0,
-                        ),
-                    )
-                    onBeforeModelRequest()
-                    generateInternal(
-                        reasoningOverride = stepReasoningLevel(
-                            base = assistant.reasoningLevel,
-                            stepIndex = stepIndex,
-                            enabled = settings.stepEffortRouting,
-                            perRequestEffort = provider is ProviderSetting.OpenAI && stepEffortHostAllowed(provider.baseUrl),
-                        ),
-                        othersTurn = othersTurn,
-                        assistant = assistant,
-                        onMemoriesSelected = { ids -> turnUsedMemories += ids },
-                        settings = settings,
-                        systemAddendum = systemAddendum,
-                        room = room?.withNudges(),
-                        planBlock = planBlockForRequest,
-                        frozenVolatileBlock = turnContextBlock,
-                        onVolatileBlockBuilt = { turnContextBlock = it },
-                        messages = messages,
-                        onUpdateMessages = {
-                            messages = it.transforms(
-                                transformers = outputTransformers,
-                                context = context,
-                                model = model,
-                                assistant = assistant,
-                                settings = settings
-                            )
-                            emit(
-                                GenerationChunk.Messages(
-                                    withPlanAnnotation(
-                                        messages.visualTransforms(
-                                            transformers = outputTransformers,
-                                            context = context,
-                                            model = model,
-                                            assistant = assistant,
-                                            settings = settings
-                                        ),
-                                        currentPlanAnnotation(),
-                                    )
-                                )
-                            )
-                        },
-                        transformers = inputTransformers,
-                        model = model,
-                        providerImpl = providerImpl,
-                        provider = provider,
-                        tools = toolsInternal,
-                        memories = memories,
-                        stream = assistant.streamOutput,
-                        processingStatus = processingStatus,
-                        conversationSystemPrompt = conversationSystemPrompt,
-                        conversationId = conversationId,
-                        conversationModeInjectionIds = conversationModeInjectionIds,
-                        conversationLorebookIds = conversationLorebookIds,
-                        workspaceCwd = workspaceCwd,
-                        continueReply = continueReply && stepIndex == 0,
-                        tailRequest = (if (continueTask && stepIndex == 0) CONTINUE_TASK_PROMPT else null)
-                            ?: VERIFY_BEFORE_DONE_PROMPT.takeIf { verifyActive },
-                        turnDeadlineElapsedMs = deadlineMs,
-                    )
-                } catch (t: Throwable) {
-                    // CancellationException is honoured verbatim — stopGeneration has its
-                    // own cancelToolByUser path that marks tools cancelled, and ChatService
-                    // marks the stopped reply (this flow cannot emit once cancelled). We only
-                    // need to handle non-cancel failures here.
-                    if (t !is CancellationException) {
-                        // Server 5xx, JSON parse failure, OOM during chunk-merge, etc. Without
-                        // this transition, any tool already at Auto/Pending in the just-built
-                        // assistant message is stranded — the next user turn replays the
-                        // conversation with tool parts in an in-between state and downstream
-                        // filtering misbehaves. We mark them Denied with a generation_failed
-                        // envelope so the shape is deterministic on replay.
-                        val lastMsg = messages.lastOrNull()
-                        if (lastMsg != null) {
-                            val newParts = lastMsg.parts.map { part ->
-                                // A tool that already RAN keeps its result: the reply message is
-                                // shared by every step, so earlier steps' executed Auto tools used
-                                // to be relabelled "Not run" for actions that did happen.
-                                if (part is UIMessagePart.Tool && !part.isExecuted &&
-                                    (part.approvalState is ToolApprovalState.Auto ||
-                                        part.approvalState is ToolApprovalState.Pending)) {
-                                    part.copy(approvalState = ToolApprovalState.Denied(
-                                        "generation_failed: ${t.javaClass.simpleName}: ${t.message.orEmpty()}",
-                                        source = me.rerere.ai.ui.DenialSource.GENERATION_FAILED,
-                                    ))
-                                } else part
-                            }
-                            messages = messages.dropLast(1) + lastMsg.copy(parts = newParts)
-                            emit(GenerationChunk.Messages(messages))
-                        }
-                    }
-                    // The extra look before "done" failed: the answer, and what the look did before
-                    // this request, stand.
-                    val answered = preVerifyMessages
-                    if (t !is CancellationException && verifyActive && answered != null) {
-                        Log.w(TAG, "generateText: the verify look failed; keeping the finished answer", t)
-                        messages = answered
+                        messages = messages.dropLast(1) + lastMsg.copy(parts = newParts)
                         emit(GenerationChunk.Messages(messages))
-                        verifyActive = false
-                        exitedNaturally = true
-                        break
                     }
-                    throw t
                 }
-                messages = messages.visualTransforms(
-                    transformers = outputTransformers,
-                    context = context,
-                    model = model,
-                    assistant = assistant,
-                    settings = settings
-                )
-                messages = messages.onGenerationFinish(
-                    transformers = outputTransformers,
-                    context = context,
-                    model = model,
-                    assistant = assistant,
-                    settings = settings
-                )
-                messages = messages.slice(0 until messages.lastIndex) + messages.last().copy(
-                    finishedAt = Clock.System.now()
-                        .toLocalDateTime(TimeZone.currentSystemDefault())
-                )
-                emit(GenerationChunk.Messages(messages))
-
-                // Fold THIS step's usage into the turn total before
-                // the next iteration overwrites the same assistant message's usage field.
-                val stepUsage = messages.lastOrNull { it.role == MessageRole.ASSISTANT }?.usage
-                // DeepSeek bills by the hour the request ran (peak is twice off-peak).
-                turnUsage = accumulateStepUsage(
-                    turnUsage,
-                    me.rerere.rikkahub.data.ai.cost.CostEngine.withDeepSeekHourCost(provider, model, stepUsage),
-                )
-                val stepToolNames = lastStepTools?.map { it.name }
-                val nowMs = android.os.SystemClock.elapsedRealtime()
-                stepUsageOf(
-                    usage = stepUsage,
-                    toolsChanged = previousStepToolNames != null && stepToolNames != previousStepToolNames,
-                    compacted = compactedSinceLastStep,
-                    idleMs = previousStepAtMs?.let { nowMs - it },
-                )?.let(stepUsages::add)
-                previousStepToolNames = stepToolNames
-                previousStepAtMs = nowMs
-                compactedSinceLastStep = false
-
-                val toolCalls = messages.last().getTools().filter { !it.isExecuted }
-                if (toolCalls.isEmpty()) {
-                    // no tool calls, break - but a reply the provider ended early says so,
-                    // and so does one the turn's time limit cut off mid-stream.
-                    if (isTurnExpired(deadlineMs, android.os.SystemClock.elapsedRealtime())) forcedStop = forcedStop ?: "turn_budget"
-                    forcedStop = forcedStop ?: plainReplyStopReason(messages.last().finishReason)
-                    verifyActive = false
-                    // The reply ends on a screen action nobody saw land: one more look first, if
-                    // there is room for the look and an answer (two steps, a fifth of the time).
-                    val roomToLook = stepIndex < maxSteps - 2 &&
-                        remainingTurnMs(deadlineMs, android.os.SystemClock.elapsedRealtime()) > (deadlineMs - turnStartMs) / 5
-                    if (forcedStop == null && !verifyAsked && roomToLook && needsVerification(messages)) {
-                        verifyAsked = true
-                        verifyActive = true
-                        continue
-                    }
-                    exitedNaturally = true
-                    break
-                }
-                // A turn cut off by the token limit can still carry tool
-                // calls whose arguments were streamed but never completed. Executing them runs a
-                // tool on half-parsed input, and the persisted message then reads as a finished
-                // answer. Deny them with a deterministic envelope and end the turn as truncated.
-                if (truncatedTurnBlocksTools(messages.last())) {
-                    Log.w(
-                        TAG,
-                        "truncated turn carried ${toolCalls.size} tool call(s); refusing to execute them",
-                    )
-                    forcedStop = "truncated"
-                    messages = messages.slice(0 until messages.lastIndex) + messages.last().copy(
-                        parts = messages.last().parts.map { part ->
-                            if (part is UIMessagePart.Tool && !part.isExecuted) {
-                                part.copy(
-                                    approvalState = ToolApprovalState.Denied(
-                                        "the reply was cut off by the token limit before this tool " +
-                                            "call completed, so it was not executed",
-                                        source = me.rerere.ai.ui.DenialSource.TRUNCATED,
-                                    ),
-                                )
-                            } else {
-                                part
-                            }
-                        },
-                    )
+                // The extra look before "done" failed: the answer, and what the look did before
+                // this request, stand.
+                val answered = preVerifyMessages
+                if (t !is CancellationException && verifyActive && answered != null) {
+                    Log.w(TAG, "generateText: the verify look failed; keeping the finished answer", t)
+                    messages = answered
                     emit(GenerationChunk.Messages(messages))
-                    break
+                    verifyActive = false
+                    exitedNaturally = true
+                    return StepOutcome.Stop
                 }
+                throw t
+            }
+            messages = messages.outputVisualTransforms()
+            messages = messages.outputFinishTransforms()
+            messages = messages.slice(0 until messages.lastIndex) + messages.last().copy(
+                finishedAt = Clock.System.now()
+                    .toLocalDateTime(TimeZone.currentSystemDefault())
+            )
+            emit(GenerationChunk.Messages(messages))
 
-                // Imperative loop (was .map) so we can call the suspending
-                // [isToolAutoApproved] FRESH per-tool, not from a frozen pre-resolved set.
-                // Without this, a grant landing between the pre-resolve and the .map
-                // (user taps Always-Allow on tool X mid-iteration) gets ignored — X
-                // flips to Pending and a duplicate prompt is emitted even though X is
-                // now persisted-approved.
-                var hasPendingApproval = false
-                val updatedTools = ArrayList<UIMessagePart.Tool>(toolCalls.size)
-                val approvalPoints = ArrayList<Pair<String, me.rerere.rikkahub.data.ai.tools.ApprovalPoint>>()
-                // Whether a press proposed in this step is judged with the wider list (OK, Confirm, ...):
-                // outside text from anywhere but his own screen is in the chat and not cleared.
-                val pressCautious = toolCalls.any { it.toolName in me.rerere.rikkahub.data.ai.tools.local.PROBED_TOOLS } &&
-                    me.rerere.rikkahub.data.ai.tools.SensitiveTargets.cautiousFor(null, messages)
-                for (proposed in toolCalls) {
-                    // Almost-JSON arguments (trailing commas, single quotes) are repaired HERE,
-                    // before any check, and the repaired text is what is stored and run: the
-                    // safety floor, needsApproval, the risk review and the card all parse the
-                    // input, and each fails open on text that does not parse.
-                    val tool = withRepairedInput(proposed)
-                    val toolDef = dispatchable(tool.toolName)
-                    // HARDLINE check: certain command patterns (rm -rf /, mkfs, shutdown,
-                    // fork bomb, …) are blocked unconditionally — even "Always Allow"
-                    // can't override. We check BEFORE the auto-approval lookup so a
-                    // permanently-allowed termux/ssh tool still can't smuggle one of
-                    // these through. Result: tool is marked Denied with the hardline
-                    // reason, the regular Denied branch downstream emits an error
-                    // envelope to the model without executing.
-                    val hardlineReason = me.rerere.rikkahub.data.ai.tools
-                        .HardlineCommandGuard.checkTool(tool.toolName, tool.input)
-                    // A shell call's review: its risk flags and whether outside text reached this
-                    // turn. Either keeps an "Allow for this task" grant from covering it, and the
-                    // card names them.
-                    val review = if (tool.approvalState is ToolApprovalState.Auto) {
-                        me.rerere.rikkahub.data.ai.tools.ShellRisk.reviewFor(tool, messages)
-                    } else {
-                        null
-                    }
-                    // The decision itself lives in
-                    // [decideApprovalState] so it can be tested as behaviour.
-                    // A workspace write to AGENTS.md, ~/.agents or /skills is a standing
-                    // instruction for every later chat: it asks even in YOLO mode.
-                    val writesPromptFile = me.rerere.rikkahub.data.ai.tools
-                        .workspaceCallWritesPromptFile(tool.toolName, tool.inputAsJson())
-                    // Fix round 1: writing curl's, wget's or ssh's config changes what a later plain
-                    // curl or ssh does; it asks (with a hold) even in YOLO mode.
-                    // Fix round 2: known by name, by the folder the chat's shell stands in, or by the
-                    // variable that moves where curl and wget look.
-                    // Wave 1, B5: every start-up file write by a Termux or workspace writer (any dotfile in
-                    // home, $PREFIX/etc, the workspace's /root/.x and /etc/profile.d) asks with a hold too.
-                    val writesClientConfig = me.rerere.rikkahub.data.ai.tools.ShellRisk.writesClientConfig(
-                        tool.toolName,
-                        tool.input,
-                        inClientConfigFolder = me.rerere.rikkahub.data.ai.tools.ShellRisk.inClientConfigFolder(tool, messages),
-                    ) || tool.toolName in me.rerere.rikkahub.data.ai.tools.ShellRisk.STARTUP_WRITERS &&
-                        review?.flags?.contains(me.rerere.rikkahub.data.ai.tools.ShellRisk.Flag.STARTUP_FILE) == true
-                    // F8 - a tap on Send, Pay, Delete, Accept or Allow commits something the owner
-                    // cannot take back: it asks every time, past YOLO and past a chat grant, and the
-                    // card names the button. Read from the live screen, so only proposals look. While
-                    // the chat is cautious, OK / Confirm / ... and a control with no label ask too.
-                    val sensitive = if (tool.approvalState is ToolApprovalState.Auto) {
-                        probeTarget(tool.toolName, tool.inputAsJson(), pressCautious)
-                    } else {
-                        null
-                    }
-                    // A keyed web_fetch the tool refuses before sending anything (a key name with no
-                    // saved key, or a host the key is not bound to) skips its card and runs into that
-                    // refusal; it is marked so the keys are checked again just before it runs.
-                    val keyRefusedUnasked = me.rerere.rikkahub.data.ai.tools.local.webFetchKeyCallRefused(tool.toolName, tool.inputAsJson())
-                    // Fix round 2: the host when his host grant covered this call; the part is marked
-                    // with it, and termux_run_command then runs it clean (hostGrantInvocation).
-                    var coveredHost: String? = null
-                    val decision = decideApprovalState(
-                        approvalState = tool.approvalState,
-                        hardlineReason = hardlineReason,
-                        othersRefused = othersTurn && me.rerere.rikkahub.data.ai.tools.othersCallRefused(tool.toolName, tool.input),
-                        othersRefusal = othersRefusal,
-                        personalReadNotPresent = refusesPersonalRead(tool.toolName, tool.input),
-                        headlessBlocked = isHeadlessPerCallConsentBlock(tool.toolName, tool.input),
-                        parksWhenAway = parksWhenAway(tool.toolName),
-                        needsApproval = writesPromptFile || writesClientConfig || sensitive != null ||
-                            // "Remember X" from the owner himself is his consent to that one memory;
-                            // "@Scout ..." naming his own sub-agent, to that one dispatch
-                            // (ToolApprovalDefaults.OWNER_REQUEST_CONSENT lists both and why).
-                            (toolDef?.needsApproval(tool.inputAsJson()) == true &&
-                                !me.rerere.rikkahub.data.ai.tools.ownerAskedToRemember(tool.toolName, tool.inputAsJson(), messages) &&
-                                !me.rerere.rikkahub.subagent.ownerAskedToDelegate(tool.toolName, tool.inputAsJson(), messages, assistant.subAgents) &&
-                                !keyRefusedUnasked) ||
-                            // A workspace command the review flags, or one proposed after outside
-                            // text came in, asks even where the workspace runs commands unasked.
-                            (tool.toolName in me.rerere.rikkahub.data.ai.tools.ShellRisk.WORKSPACE_SHELLS && review?.suspendsGrant == true),
-                        isAutoApproved = {
-                            // Outside text anywhere in this chat, until he taps "I trust this chat",
-                            // pauses send / spend / fetch / outward-or-lasting grants; a link the turn
-                            // already showed does not (any link, when this turn read neither outside
-                            // text nor his personal data: ShellRisk.linksSeenInChat).
-                            val untrusted = me.rerere.rikkahub.data.ai.tools.ShellRisk.untrustedSourceInChat(messages)
-                            val seen = if (untrusted != null) {
-                                me.rerere.rikkahub.data.ai.tools.ShellRisk.linksSeenInChat(messages)
-                            } else {
-                                me.rerere.rikkahub.data.ai.tools.OutwardActions.Seen()
-                            }
-                            val outsideText = untrusted != null &&
-                                me.rerere.rikkahub.data.ai.tools.ToolApprovalDefaults.asksAfterOutsideText(tool.toolName, tool.input, seen)
-                            // YOLO's one question: that outside text plus a high-risk call (a risky
-                            // shell command, a send, an outward or lasting call). It pauses the grants
-                            // for this call too.
-                            // A click or keystroke on a page of one of his servers counts too.
-                            val pageOnMyServer = me.rerere.rikkahub.browser.BrowserController.pageHost()
-                                ?.let { me.rerere.rikkahub.data.ai.net.MyServers.matches(myServers, it) } == true
-                            val tripwire = me.rerere.rikkahub.data.ai.tools.YoloTripwire.trips(
-                                tool.toolName, tool.input, review, untrusted, seen, myServers, pageOnMyServer, privateMcp,
-                            )
-                            // C1: his "Allow <host> for this task" covers a grammar read of that host.
-                            // Fix round 1 (I1): the replies of that host's own grammar reads don't pause
-                            // it; any other outside text, and a personal read this turn, do.
-                            // Fix round 2: anything since the grant was made (but that host's own reads)
-                            // pauses it for the rest of its life.
-                            val hostCovered = !othersTurn && me.rerere.rikkahub.data.ai.tools.ToolApprovalDefaults.hostGrantCovers(
-                                tool.toolName, tool.input, review?.flags,
-                                grant = hostGrantLive,
-                                pausedSince = { host, origin -> me.rerere.rikkahub.data.ai.tools.ShellRisk.hostGrantPausedSince(messages, origin, host) },
-                                pause = pauseHostGrant,
-                                personalReadThisTurn = { me.rerere.rikkahub.data.ai.tools.ShellRisk.personalReadThisTurn(messages) },
-                            )
-                            // A web_fetch write (POST, PUT, PATCH, DELETE) is never covered by a chat grant.
-                            val grantPaused = me.rerere.rikkahub.data.ai.tools.ToolApprovalDefaults.grantPaused(
-                                tool.toolName, tool.input, review?.suspendsGrant == true, outsideText, tripwire,
-                            )
-                            val cleared = !writesPromptFile && !writesClientConfig && sensitive == null
-                            if (cleared && hostCovered) {
-                                coveredHost = me.rerere.rikkahub.data.ai.tools.ShellRisk.hostGrantTarget(tool.toolName, tool.input)
-                                coveredHost?.let(hostGrantUsed)
-                            }
-                            cleared && (hostCovered || isToolAutoApproved(tool.toolName, grantPaused, tripwire))
-                        },
-                    )
-                    if (decision is ToolApprovalState.Denied && hardlineReason != null) {
-                        Log.w(TAG, "hardline-blocked ${tool.toolName}: $hardlineReason")
-                    } else if (decision is ToolApprovalState.Denied && decision.source == me.rerere.ai.ui.DenialSource.NOT_PRESENT) {
-                        Log.w(TAG, "not-present: ${tool.toolName} refused (${decision.reason})")
-                    } else if (decision is ToolApprovalState.Denied) {
-                        Log.w(TAG, "headless-blocked ${tool.toolName}: needs a live approval channel")
-                    }
-                    if (decision is ToolApprovalState.Pending) hasPendingApproval = true
-                    // U2 - a screen call that asks says where it lands (the control, the app) and
-                    // gets a picture of the spot, taken below while that app is still in front.
-                    val point = if (decision is ToolApprovalState.Pending) {
-                        me.rerere.rikkahub.data.ai.tools.local.probeApprovalPoint(tool.toolName, tool.inputAsJson())
-                    } else {
-                        null
-                    }
-                    if (point != null) approvalPoints += tool.toolCallId to point
-                    val transformed = if (decision == tool.approvalState) {
-                        tool
-                    } else {
-                        tool.copy(approvalState = decision).also { pending ->
-                            if (decision is ToolApprovalState.Pending && (review != null || sensitive != null || point != null)) {
-                                pending.metadata = kotlinx.serialization.json.buildJsonObject {
-                                    tool.metadata?.forEach { (k, v) -> put(k, v) }
-                                    review?.let { put(me.rerere.rikkahub.data.ai.tools.ShellRisk.Review.METADATA_KEY, it.toJson()) }
-                                    sensitive?.let { put(me.rerere.rikkahub.data.ai.tools.SensitiveTargets.METADATA_KEY, it.toJson()) }
-                                    point?.let { put(me.rerere.rikkahub.data.ai.tools.ApprovalPoint.METADATA_KEY, it.toJson()) }
-                                }
-                            }
-                            // The parked call carries whether he was present for this turn, so its
-                            // resume runs the rest of the turn the same way (ChatApprovalController).
-                            if (decision is ToolApprovalState.Pending) {
-                                pending.metadata = me.rerere.rikkahub.data.ai.tools.withTurnPresence(
-                                    pending.metadata,
-                                    present = conversationId?.let { !me.rerere.rikkahub.data.ai.tools.HeadlessConversations.inAppTurn(it) } ?: true,
-                                )
-                            }
-                        }
-                    }
-                    val host = coveredHost
-                    val stamped = if (tool.toolName in me.rerere.rikkahub.data.ai.tools.ShellRisk.WORKSPACE_SHELLS) {
-                        transformed.copy(
-                            metadata = kotlinx.serialization.json.JsonObject(
-                                transformed.metadata.orEmpty() + (
-                                    me.rerere.rikkahub.data.ai.tools.ShellRisk.WORKSPACE_DOWNLOAD_KEY to
-                                        kotlinx.serialization.json.JsonPrimitive(workspaceDownloadOn())
-                                    ),
-                            ),
-                        )
-                    } else if (keyRefusedUnasked && decision is ToolApprovalState.Auto) {
-                        me.rerere.rikkahub.data.ai.tools.local.markedKeyRefusedUnasked(transformed)
-                    } else {
-                        transformed
-                    }
-                    updatedTools.add(
-                        if (host != null && decision is ToolApprovalState.Auto) {
-                            stamped.copy(
-                                metadata = kotlinx.serialization.json.JsonObject(
-                                    stamped.metadata.orEmpty() +
-                                        (me.rerere.rikkahub.data.ai.tools.HOST_GRANT_KEY to kotlinx.serialization.json.JsonPrimitive(host)),
+            // Fold THIS step's usage into the turn total before
+            // the next iteration overwrites the same assistant message's usage field.
+            val stepUsage = messages.lastOrNull { it.role == MessageRole.ASSISTANT }?.usage
+            // DeepSeek bills by the hour the request ran (peak is twice off-peak).
+            turnUsage = accumulateStepUsage(
+                turnUsage,
+                me.rerere.rikkahub.data.ai.cost.CostEngine.withDeepSeekHourCost(provider, model, stepUsage),
+            )
+            val stepToolNames = lastStepTools?.map { it.name }
+            val nowMs = android.os.SystemClock.elapsedRealtime()
+            stepUsageOf(
+                usage = stepUsage,
+                toolsChanged = previousStepToolNames != null && stepToolNames != previousStepToolNames,
+                compacted = compactedSinceLastStep,
+                idleMs = previousStepAtMs?.let { nowMs - it },
+            )?.let(stepUsages::add)
+            previousStepToolNames = stepToolNames
+            previousStepAtMs = nowMs
+            compactedSinceLastStep = false
+
+            val toolCalls = messages.last().getTools().filter { !it.isExecuted }
+            if (toolCalls.isEmpty()) {
+                // no tool calls, break - but a reply the provider ended early says so,
+                // and so does one the turn's time limit cut off mid-stream.
+                if (isTurnExpired(deadlineMs, android.os.SystemClock.elapsedRealtime())) forcedStop = forcedStop ?: "turn_budget"
+                forcedStop = forcedStop ?: plainReplyStopReason(messages.last().finishReason)
+                verifyActive = false
+                // The reply ends on a screen action nobody saw land: one more look first, if
+                // there is room for the look and an answer (two steps, a fifth of the time).
+                val roomToLook = stepIndex < maxSteps - 2 &&
+                    remainingTurnMs(deadlineMs, android.os.SystemClock.elapsedRealtime()) > (deadlineMs - turnStartMs) / 5
+                if (forcedStop == null && !verifyAsked && roomToLook && needsVerification(messages)) {
+                    verifyAsked = true
+                    verifyActive = true
+                    return StepOutcome.Continue
+                }
+                exitedNaturally = true
+                return StepOutcome.Stop
+            }
+            // A turn cut off by the token limit can still carry tool
+            // calls whose arguments were streamed but never completed. Executing them runs a
+            // tool on half-parsed input, and the persisted message then reads as a finished
+            // answer. Deny them with a deterministic envelope and end the turn as truncated.
+            if (truncatedTurnBlocksTools(messages.last())) {
+                Log.w(
+                    TAG,
+                    "truncated turn carried ${toolCalls.size} tool call(s); refusing to execute them",
+                )
+                forcedStop = "truncated"
+                messages = messages.slice(0 until messages.lastIndex) + messages.last().copy(
+                    parts = messages.last().parts.map { part ->
+                        if (part is UIMessagePart.Tool && !part.isExecuted) {
+                            part.copy(
+                                approvalState = ToolApprovalState.Denied(
+                                    "the reply was cut off by the token limit before this tool " +
+                                        "call completed, so it was not executed",
+                                    source = me.rerere.ai.ui.DenialSource.TRUNCATED,
                                 ),
                             )
                         } else {
-                            stamped
-                        },
-                    )
-                }
-
-                approvalPoints.forEach { (id, point) -> me.rerere.rikkahub.service.ApprovalCrops.capture(context, id, point) }
-
-                // If any tools were updated to Pending, update the message and break
-                if (updatedTools != toolCalls) {
-                    val lastMessage = messages.last()
-                    val updatedParts = lastMessage.parts.map { part ->
-                        if (part is UIMessagePart.Tool) {
-                            updatedTools.find { it.toolCallId == part.toolCallId } ?: part
-                        } else {
                             part
                         }
-                    }
-                    messages = messages.dropLast(1) + lastMessage.copy(parts = updatedParts)
-                    emit(GenerationChunk.Messages(messages))
-                }
-
-                // If there are pending approvals, break and wait for user
-                if (hasPendingApproval) {
-                    Log.i(TAG, "generateText: waiting for tool approval")
-                    // P9b - the pill stays up, amber, instead of vanishing as if the job were done.
-                    AgentOverlay.needsYou(context)
-                    exitedNaturally = true
-                    break
-                }
-
-                toolsToProcess = updatedTools
-            } else {
-                // Resuming after user interaction - use the resumable tools, plus any Auto
-                // sibling from the same step that never executed because the step broke early
-                // on a Pending tool (#107).
-                toolsToProcess = resumableToolsIncludingUnexecutedAuto(messages.last().getTools())
-                Log.i(TAG, "generateText: resuming with ${toolsToProcess.size} resumable tools")
+                    },
+                )
+                emit(GenerationChunk.Messages(messages))
+                return StepOutcome.Stop
             }
 
+            // Imperative loop (was .map) so we can call the suspending
+            // [isToolAutoApproved] FRESH per-tool, not from a frozen pre-resolved set.
+            // Without this, a grant landing between the pre-resolve and the .map
+            // (user taps Always-Allow on tool X mid-iteration) gets ignored — X
+            // flips to Pending and a duplicate prompt is emitted even though X is
+            // now persisted-approved.
+            var hasPendingApproval = false
+            val updatedTools = ArrayList<UIMessagePart.Tool>(toolCalls.size)
+            val approvalPoints = ArrayList<Pair<String, me.rerere.rikkahub.data.ai.tools.ApprovalPoint>>()
+            // Whether a press proposed in this step is judged with the wider list (OK, Confirm, ...):
+            // outside text from anywhere but his own screen is in the chat and not cleared.
+            val pressCautious = toolCalls.any { it.toolName in me.rerere.rikkahub.data.ai.tools.local.PROBED_TOOLS } &&
+                me.rerere.rikkahub.data.ai.tools.SensitiveTargets.cautiousFor(null, messages)
+            for (proposed in toolCalls) {
+                val (decided, point) = decideProposedCall(proposed, pressCautious, this::dispatchable)
+                if (decided.approvalState is ToolApprovalState.Pending) hasPendingApproval = true
+                if (point != null) approvalPoints += decided.toolCallId to point
+                updatedTools.add(decided)
+            }
+
+            approvalPoints.forEach { (id, point) -> me.rerere.rikkahub.service.ApprovalCrops.capture(context, id, point) }
+
+            // If any tools were updated to Pending, update the message and break
+            if (updatedTools != toolCalls) {
+                messages = messages.withToolParts(updatedTools)
+                emit(GenerationChunk.Messages(messages))
+            }
+
+            // If there are pending approvals, break and wait for user
+            if (hasPendingApproval) {
+                Log.i(TAG, "generateText: waiting for tool approval")
+                // P9b - the pill stays up, amber, instead of vanishing as if the job were done.
+                AgentOverlay.needsYou(context)
+                exitedNaturally = true
+                return StepOutcome.Stop
+            }
+
+            return StepOutcome.Proceed(updatedTools)
+        }
+
+        /**
+         * Runs this step's calls (a refused or answered call gets its envelope instead), writes the
+         * results into the reply, adds the step's notes and offers a mid-turn compaction. Stop when
+         * nothing ran or a room member passed.
+         */
+        private suspend fun StepTools.runToolBatch(
+            stepIndex: Int,
+            stepOutputBudget: ToolOutputBudget,
+            toolsToProcess: List<UIMessagePart.Tool>,
+        ): StepOutcome {
             // Handle tools (execute approved tools, handle denied tools)
             val executedTools = arrayListOf<UIMessagePart.Tool>()
             // Wire-up round - results keyed by toolCallId so a parallel batch may finish
@@ -2664,102 +2924,11 @@ class GenerationLoop(
                     }
 
                     else -> {
-                        // Auto or Approved - execute the tool.
-                        //
-                        // Defence-in-depth HARDLINE re-check: the primary check at line ~442
-                        // only runs when approvalState is Auto (the generation step that just
-                        // proposed the tool). On the resume path (pendingTools branch above)
-                        // tools arrive here with state=Approved and skip that block entirely.
-                        // Re-check here so that a hardline-matched tool persisted in Approved
-                        // state from an old DB row (pre-hardline schema, direct DB edit) can
-                        // never execute via the resume path.
-                        val resumeHardlineReason = me.rerere.rikkahub.data.ai.tools
-                            .HardlineCommandGuard.checkTool(tool.toolName, tool.input)
-                        if (resumeHardlineReason != null) {
-                            Log.w(TAG, "generateText: resume-path hardline re-check blocked ${tool.toolName}: $resumeHardlineReason")
-                            // Refused like a proposal: same wording, and the card shows it blocked.
-                            val denial = hardlineDenial(resumeHardlineReason)
-                            executedById[tool.toolCallId] = tool.copy(
-                                approvalState = denial,
-                                output = listOf(UIMessagePart.Text(deniedToolEnvelope(denial))),
-                            )
+                        // Auto or Approved - execute the tool, unless a check made again right
+                        // before it runs refuses it (refusalBeforeRun says which and why).
+                        refusalBeforeRun(tool)?.let { refused ->
+                            executedById[tool.toolCallId] = refused
                             return@forEach
-                        }
-
-                        // A call off his safe list approved before (his own card, an old grant, a
-                        // replayed call) in a turn someone else started: refused like a proposal.
-                        if (othersTurn && me.rerere.rikkahub.data.ai.tools.othersCallRefused(tool.toolName, tool.input)) {
-                            Log.w(TAG, "generateText: resume-path others re-check blocked ${tool.toolName}")
-                            executedById[tool.toolCallId] = tool.copy(
-                                approvalState = othersTurnDenial(othersRefusal),
-                                output = listOf(UIMessagePart.Text(deniedToolEnvelope(othersTurnDenial(othersRefusal)))),
-                            )
-                            return@forEach
-                        }
-
-                        // Full-protocol round - defence-in-depth HEADLESS re-check: the
-                        // proposal-time deny (~line 933) only runs while approvalState is
-                        // Auto; tools arriving here as Approved skipped it entirely, so an
-                        // approval granted in an interactive context could execute in a
-                        // headless run (cron / sub-agent / workflow) that has no live
-                        // consent channel. Same predicate as the proposal-time check.
-                        if (isHeadlessPerCallConsentBlock(tool.toolName, tool.input)) {
-                            Log.w(TAG, "generateText: resume-path headless re-check blocked ${tool.toolName}")
-                            executedById[tool.toolCallId] = tool.copy(
-                                approvalState = headlessDenial(),
-                                output = listOf(UIMessagePart.Text(deniedToolEnvelope(headlessDenial()))),
-                            )
-                            return@forEach
-                        }
-
-                        // A personal read approved before this turn lost his presence (a call
-                        // parked in an older build, then resumed not present): refused the same way.
-                        if (refusesPersonalRead(tool.toolName, tool.input)) {
-                            Log.w(TAG, "generateText: resume-path not-present re-check blocked ${tool.toolName}")
-                            executedById[tool.toolCallId] = tool.copy(
-                                approvalState = personalReadNotPresentDenial(),
-                                output = listOf(UIMessagePart.Text(deniedToolEnvelope(personalReadNotPresentDenial()))),
-                            )
-                            return@forEach
-                        }
-
-                        // A keyed web_fetch that skipped its card because the tool refuses it: if
-                        // Settings › Keys changed while it waited (a sibling's card), it would now be
-                        // sent unasked, so it is refused here instead.
-                        me.rerere.rikkahub.data.ai.tools.local.keyRefusedUnaskedRecheck(tool)?.let { refusal ->
-                            Log.w(TAG, "generateText: ${tool.toolName} keys changed since its card was skipped")
-                            executedById[tool.toolCallId] = tool.copy(output = listOf(UIMessagePart.Text(refusal)))
-                            return@forEach
-                        }
-
-                        // F8 - the owner approved pressing a named button in a named app. The
-                        // screen may have moved on while the card waited: the target is read again
-                        // and must still be the same button in the same app, or the call is refused.
-                        // An approved OK / Confirm stays judged with the wider list (cautiousFor), so
-                        // his "I trust this chat" while the card waited does not refuse it.
-                        me.rerere.rikkahub.data.ai.tools.SensitiveTargets.of(tool)?.let { approved ->
-                            val now = probeTarget(
-                                tool.toolName,
-                                tool.inputAsJson(),
-                                me.rerere.rikkahub.data.ai.tools.SensitiveTargets.cautiousFor(approved, messages),
-                            )
-                            if (now == null || now.label != approved.label || now.packageName != approved.packageName) {
-                                Log.w(TAG, "generateText: ${tool.toolName} target changed while waiting for approval")
-                                executedById[tool.toolCallId] = tool.copy(
-                                    output = listOf(
-                                        UIMessagePart.Text(
-                                            json.encodeToString(buildJsonObject {
-                                                put("error", JsonPrimitive("target_changed"))
-                                                put("detail", JsonPrimitive(
-                                                    "The owner approved pressing \"${approved.label}\", but that is no longer what " +
-                                                        "this call would press. Read the screen again and ask again if needed."
-                                                ))
-                                            })
-                                        )
-                                    )
-                                )
-                                return@forEach
-                            }
                         }
 
                         // Loop-guard: check whether the model has already called this exact
@@ -2996,27 +3165,9 @@ class GenerationLoop(
                     }
                     // Apply + emit this completion immediately (same order-stable update the
                     // final batch pass performs; the end-of-step pass stays as the safety net).
-                    val lastMessage = messages.last()
-                    val updatedParts = lastMessage.parts.map { part ->
-                        if (part is UIMessagePart.Tool && part.toolCallId == exec.tool.toolCallId) {
-                            executedById[exec.tool.toolCallId] ?: part
-                        } else {
-                            part
-                        }
-                    }
-                    messages = messages.dropLast(1) + lastMessage.copy(parts = updatedParts)
+                    messages = messages.withToolParts(listOfNotNull(executedById[exec.tool.toolCallId]))
                     messages = withPlanAnnotation(messages, currentPlanAnnotation())
-                    emit(
-                        GenerationChunk.Messages(
-                            messages.transforms(
-                                transformers = outputTransformers,
-                                context = context,
-                                model = model,
-                                assistant = assistant,
-                                settings = settings
-                            )
-                        )
-                    )
+                    emit(GenerationChunk.Messages(messages.outputTransforms()))
                 }
             } else {
                 run.forEach { exec ->
@@ -3095,27 +3246,8 @@ class GenerationLoop(
                     // only after the whole batch lost the finished tools' real outputs on Stop:
                     // the repair then labelled a send that DID happen "ended before this tool
                     // completed", and the model could do it again.
-                    val lastMessage = messages.last()
-                    messages = messages.dropLast(1) + lastMessage.copy(
-                        parts = lastMessage.parts.map { part ->
-                            if (part is UIMessagePart.Tool && part.toolCallId == exec.tool.toolCallId) {
-                                executedById[exec.tool.toolCallId] ?: part
-                            } else {
-                                part
-                            }
-                        },
-                    )
-                    emit(
-                        GenerationChunk.Messages(
-                            messages.transforms(
-                                transformers = outputTransformers,
-                                context = context,
-                                model = model,
-                                assistant = assistant,
-                                settings = settings
-                            )
-                        )
-                    )
+                    messages = messages.withToolParts(listOfNotNull(executedById[exec.tool.toolCallId]))
+                    emit(GenerationChunk.Messages(messages.outputTransforms()))
                 }
             }
             }
@@ -3126,17 +3258,11 @@ class GenerationLoop(
             if (executedTools.isEmpty()) {
                 // No results to add (all tools were pending)
                 exitedNaturally = true
-                break
+                return StepOutcome.Stop
             }
 
             // Update last message with executed tools (NOT create TOOL message)
-            val lastMessage = messages.last()
-            val updatedParts = lastMessage.parts.map { part ->
-                if (part is UIMessagePart.Tool) {
-                    executedTools.find { it.toolCallId == part.toolCallId } ?: part
-                } else part
-            }
-            messages = messages.dropLast(1) + lastMessage.copy(parts = updatedParts)
+            messages = messages.withToolParts(executedTools)
             // The plan rides the reply itself from here on, so every later emit carries it.
             messages = withPlanAnnotation(messages, currentPlanAnnotation())
             // Screen actions that keep changing nothing: say so inside the newest result.
@@ -3160,17 +3286,15 @@ class GenerationLoop(
                     budgetNoteSent = true
                 }
             }
-            emit(
-                GenerationChunk.Messages(
-                    messages.transforms(
-                        transformers = outputTransformers,
-                        context = context,
-                        model = model,
-                        assistant = assistant,
-                        settings = settings
-                    )
-                )
-            )
+            emit(GenerationChunk.Messages(messages.outputTransforms()))
+
+            // A room member that called room_pass has said all it will this turn: it ends here,
+            // with no further request (the room reads the call itself, RoomPass.call).
+            if (executedTools.any { it.toolName == me.rerere.rikkahub.room.ROOM_PASS_TOOL }) {
+                Log.i(TAG, "generateText: room_pass called; the member's turn ends quietly")
+                exitedNaturally = true
+                return StepOutcome.Stop
+            }
 
             // A failed summary (summarizer outage, timeout, no compress model) must not end a turn
             // whose tools already ran: the main model can carry on with the full history.
@@ -3190,229 +3314,203 @@ class GenerationLoop(
                 messages = compactedMessages
                 compactedSinceLastStep = true
             }
+            return StepOutcome.Continue
         }
 
-        // Flush the turn's collected memory usage once: the old per-step
-        // stamp bumped used_count once per model step (N+1 per tool-heavy turn), inflating
-        // the usage surface and the ranking modifier.
-        // An incognito turn leaves no trace on the memories it was shown.
-        if (turnUsedMemories.isNotEmpty() && !ephemeral) {
-            val stampKey = conversationId?.toString()
-                ?: me.rerere.rikkahub.data.ai.memory.RecallSignalCache.DEFAULT_KEY
-            val stamp = me.rerere.rikkahub.data.ai.memory.memoryIdsToStamp(turnUsedMemories) { id ->
-                me.rerere.rikkahub.data.ai.memory.RecallSignalCache.shared.signalFor(stampKey, id)
+        /** The turn's end: the memory stamp, the stop reason, a wrap-up reply, the trace row and the reply's last stamp. */
+        private suspend fun finishTurn() {
+            // Flush the turn's collected memory usage once: the old per-step
+            // stamp bumped used_count once per model step (N+1 per tool-heavy turn), inflating
+            // the usage surface and the ranking modifier.
+            // An incognito turn leaves no trace on the memories it was shown.
+            if (turnUsedMemories.isNotEmpty() && !ephemeral) {
+                val stampKey = conversationId?.toString()
+                    ?: me.rerere.rikkahub.data.ai.memory.RecallSignalCache.DEFAULT_KEY
+                val stamp = me.rerere.rikkahub.data.ai.memory.memoryIdsToStamp(turnUsedMemories) { id ->
+                    me.rerere.rikkahub.data.ai.memory.RecallSignalCache.shared.signalFor(stampKey, id)
+                }
+                if (stamp.isNotEmpty()) {
+                    runCatching { agentMemory.markUsed(stamp) }
+                        .onFailure { Log.w(TAG, "memory usage stamp failed", it) }
+                }
             }
-            if (stamp.isNotEmpty()) {
-                runCatching { agentMemory.markUsed(stamp) }
-                    .onFailure { Log.w(TAG, "memory usage stamp failed", it) }
-            }
-        }
 
-        // Full-protocol follow-up (L2-F3): stamp the loop's stop reason on the final
-        // assistant message. Without it a force-ended turn (budget / guard / max steps)
-        // completed as plain success - only a Log.w said why - and run consumers could
-        // not tell truncation from a natural end.
-        // No-progress classifier: a tool-using turn whose EVERY executed call
-        // returned an error envelope is not a clean success; mark it so reflection and the
-        // UI chip engage (previously indistinguishable from a natural end).
-        // Only when the turn carries NO final answer: a recovered turn is a
-        // finished turn, and classifying it re-ran the whole turn via reflection with the
-        // second output merged into the same bubble.
-        if (forcedStop == null) {
-            forcedStop = toolErrorsStopReason(
-                exitedNaturally = exitedNaturally,
-                toolCalls = toolCallsThisTurn,
-                toolErrors = toolErrorsThisTurn,
-                finalAssistantText = messages.lastOrNull()
-                    ?.takeIf { it.role == MessageRole.ASSISTANT }
-                    ?.toText(),
-            )
-        }
-        if (verifyAsked && forcedStop == null && !exitedNaturally) exitedNaturally = true
-        val stopReason = resolveStopReason(forcedStop, exitedNaturally)
-        // A turn the app ended mid-task gets one last reply that sums up where things stand,
-        // with the same tools on the request (so the cached prefix holds) but none run.
-        val wrapUpTools = lastStepTools
-        // Headless runs are waited on for exactly the turn budget; a wrap-up past it is cut.
-        val headlessTurn = conversationId == null || HeadlessConversations.isHeadless(conversationId)
-        val wrapUpDecision = if (
-            stopReason != null && wrapUpTools != null && stopReason !in wrapUpStopReasons &&
-            stopReason in WRAP_UP_STOP_REASONS && needsWrapUp(stopReason, messages)
-        ) {
-            decideWrapUp?.invoke(stopReason, messages)
-        } else {
-            null
-        }
-        if (stopReason != null && wrapUpTools != null && wrapUpWanted(stopReason, wrapUpStopReasons, wrapUpDecision) &&
-            !(headlessTurn && stopReason == "turn_budget") && needsWrapUp(stopReason, messages)
-        ) {
-            // The stop mark and the turn's usage go on the reply first, so a Stop during the
-            // wrap-up still leaves an honestly marked turn.
-            messages = stampTurnEnd(messages, stopReason)
-            emit(GenerationChunk.Messages(messages))
-            val partsBeforeWrapUp = messages.last().parts.size
-            try {
-                onBeforeModelRequest()
-                generateInternal(
-                    othersTurn = othersTurn,
-                    assistant = assistant,
-                    settings = settings,
-                    systemAddendum = systemAddendum,
-                    room = room?.withNudges(),
-                    planBlock = planBlockForRequest,
-                    frozenVolatileBlock = turnContextBlock,
-                    messages = messages,
-                    onUpdateMessages = {
-                        messages = it.transforms(
-                            transformers = outputTransformers,
-                            context = context,
-                            model = model,
-                            assistant = assistant,
-                            settings = settings
+            // Full-protocol follow-up (L2-F3): stamp the loop's stop reason on the final
+            // assistant message. Without it a force-ended turn (budget / guard / max steps)
+            // completed as plain success - only a Log.w said why - and run consumers could
+            // not tell truncation from a natural end.
+            // No-progress classifier: a tool-using turn whose EVERY executed call
+            // returned an error envelope is not a clean success; mark it so reflection and the
+            // UI chip engage (previously indistinguishable from a natural end).
+            // Only when the turn carries NO final answer: a recovered turn is a
+            // finished turn, and classifying it re-ran the whole turn via reflection with the
+            // second output merged into the same bubble.
+            if (forcedStop == null) {
+                forcedStop = toolErrorsStopReason(
+                    exitedNaturally = exitedNaturally,
+                    toolCalls = toolCallsThisTurn,
+                    toolErrors = toolErrorsThisTurn,
+                    finalAssistantText = messages.lastOrNull()
+                        ?.takeIf { it.role == MessageRole.ASSISTANT }
+                        ?.toText(),
+                )
+            }
+            if (verifyAsked && forcedStop == null && !exitedNaturally) exitedNaturally = true
+            val stopReason = resolveStopReason(forcedStop, exitedNaturally)
+            // A turn the app ended mid-task gets one last reply that sums up where things stand,
+            // with the same tools on the request (so the cached prefix holds) but none run.
+            val wrapUpTools = lastStepTools
+            // Headless runs are waited on for exactly the turn budget; a wrap-up past it is cut.
+            val headlessTurn = conversationId == null || HeadlessConversations.isHeadless(conversationId)
+            val wrapUpDecision = if (
+                stopReason != null && wrapUpTools != null && stopReason !in wrapUpStopReasons &&
+                stopReason in WRAP_UP_STOP_REASONS && needsWrapUp(stopReason, messages)
+            ) {
+                decideWrapUp?.invoke(stopReason, messages)
+            } else {
+                null
+            }
+            // The reply after the wrap-up (its calls dropped) is emitted below even when nothing
+            // else changed: the last emission was the wrap-up's own, with those calls still in it.
+            var wrapUpRan = false
+            if (stopReason != null && wrapUpTools != null && wrapUpWanted(stopReason, wrapUpStopReasons, wrapUpDecision) &&
+                !(headlessTurn && stopReason == "turn_budget") && needsWrapUp(stopReason, messages)
+            ) {
+                wrapUpRan = true
+                // The stop mark and the turn's usage go on the reply first, so a Stop during the
+                // wrap-up still leaves an honestly marked turn.
+                messages = stampTurnEnd(messages, stopReason)
+                emit(GenerationChunk.Messages(messages))
+                val partsBeforeWrapUp = messages.last().parts.size
+                try {
+                    onBeforeModelRequest()
+                    generateInternal(
+                        othersTurn = othersTurn,
+                        assistant = assistant,
+                        settings = settings,
+                        systemAddendum = systemAddendum,
+                        room = room?.withNudges(),
+                        planBlock = planBlockForRequest,
+                        frozenVolatileBlock = turnContextBlock,
+                        messages = messages,
+                        onUpdateMessages = {
+                            messages = it.outputTransforms()
+                            emit(GenerationChunk.Messages(withPlanAnnotation(messages, currentPlanAnnotation())))
+                        },
+                        transformers = inputTransformers,
+                        model = model,
+                        providerImpl = providerImpl,
+                        provider = provider,
+                        tools = wrapUpTools,
+                        memories = memories,
+                        stream = assistant.streamOutput,
+                        processingStatus = processingStatus,
+                        conversationSystemPrompt = conversationSystemPrompt,
+                        conversationId = conversationId,
+                        conversationModeInjectionIds = conversationModeInjectionIds,
+                        conversationLorebookIds = conversationLorebookIds,
+                        workspaceCwd = workspaceCwd,
+                        tailRequest = wrapUpPrompt(stopReason),
+                        turnDeadlineElapsedMs = android.os.SystemClock.elapsedRealtime() + WRAP_UP_BUDGET_MS,
+                    )
+                    turnUsage = accumulateStepUsage(
+                        turnUsage,
+                        me.rerere.rikkahub.data.ai.cost.CostEngine.withDeepSeekHourCost(
+                            provider,
+                            model,
+                            messages.lastOrNull { it.role == MessageRole.ASSISTANT }?.usage,
+                        ),
+                    )
+                } catch (t: Throwable) {
+                    // Stopped mid wrap-up: ChatService saves the reply as it stands (this flow cannot
+                    // emit once cancelled); the turn's stop mark went on it above.
+                    if (t is CancellationException) throw t
+                    Log.w(TAG, "generateText: wrap-up reply failed; the turn keeps its stop mark", t)
+                }
+                // Nothing the wrap-up asked for runs: the turn is over, so its calls are dropped
+                // (a call left without a result would block Continue and resume).
+                messages = withoutWrapUpCalls(messages, partsBeforeWrapUp)
+                messages = messages.outputVisualTransforms().outputFinishTransforms()
+            }
+            // One per-turn trace row: stop reason + guard trips + call/error counts.
+            toolTrace?.let { trace ->
+                runCatching {
+                    trace.recordTurn(
+                        me.rerere.ai.agent.ports.TurnTraceEntry(
+                            atMs = System.currentTimeMillis(),
+                            conversationId = conversationId?.toString(),
+                            stopReason = stopReason,
+                            loopGuardTrips = loopGuardTripCount,
+                            toolCalls = toolCallsThisTurn,
+                            toolErrors = toolErrorsThisTurn,
+                        ),
+                    )
+                }.onFailure { Log.w(TAG, "turn trace record failed", it) }
+            }
+            // The turn's plan rides the final assistant message as a Plan annotation (persisted,
+            // no schema change), combined with the stop-reason stamp so one emit carries both.
+            // Statuses are left as the model last reported them.
+            val planAnnotation = currentPlanAnnotation()
+            if (stopReason != null || planAnnotation != null || turnUsage != null) {
+                val last = messages.lastOrNull()
+                if (last != null && last.role == MessageRole.ASSISTANT) {
+                    var updated: UIMessage = last
+                    // L01-4 - report the TURN's spend, not the final step's. The summed total
+                    // still carries the final request's own prompt (lastRequestPromptTokens, see
+                    // TokenUsage.plus), which is what the context meter reads.
+                    turnUsage?.let { total -> if (updated.usage != total) updated = updated.copy(usage = total) }
+                    if (stepUsages.isNotEmpty()) updated = updated.copy(stepUsages = stepUsages.toList())
+                    if (stopReason != null && updated.stopReason == null) {
+                        updated = updated.copy(stopReason = stopReason)
+                    }
+                    if (planAnnotation != null) {
+                        updated = updated.copy(
+                            annotations = updated.annotations.filterNot { it is UIMessageAnnotation.Plan } + planAnnotation,
                         )
-                        emit(GenerationChunk.Messages(withPlanAnnotation(messages, currentPlanAnnotation())))
-                    },
-                    transformers = inputTransformers,
-                    model = model,
-                    providerImpl = providerImpl,
-                    provider = provider,
-                    tools = wrapUpTools,
-                    memories = memories,
-                    stream = assistant.streamOutput,
-                    processingStatus = processingStatus,
-                    conversationSystemPrompt = conversationSystemPrompt,
-                    conversationId = conversationId,
-                    conversationModeInjectionIds = conversationModeInjectionIds,
-                    conversationLorebookIds = conversationLorebookIds,
-                    workspaceCwd = workspaceCwd,
-                    tailRequest = wrapUpPrompt(stopReason),
-                    turnDeadlineElapsedMs = android.os.SystemClock.elapsedRealtime() + WRAP_UP_BUDGET_MS,
-                )
-                turnUsage = accumulateStepUsage(
-                    turnUsage,
-                    me.rerere.rikkahub.data.ai.cost.CostEngine.withDeepSeekHourCost(
-                        provider,
-                        model,
-                        messages.lastOrNull { it.role == MessageRole.ASSISTANT }?.usage,
-                    ),
-                )
-            } catch (t: Throwable) {
-                // Stopped mid wrap-up: ChatService saves the reply as it stands (this flow cannot
-                // emit once cancelled); the turn's stop mark went on it above.
-                if (t is CancellationException) throw t
-                Log.w(TAG, "generateText: wrap-up reply failed; the turn keeps its stop mark", t)
-            }
-            // Nothing the wrap-up asked for runs: the turn is over, so its calls are dropped
-            // (a call left without a result would block Continue and resume).
-            messages = withoutWrapUpCalls(messages, partsBeforeWrapUp)
-            messages = messages.visualTransforms(
-                transformers = outputTransformers,
-                context = context,
-                model = model,
-                assistant = assistant,
-                settings = settings
-            ).onGenerationFinish(
-                transformers = outputTransformers,
-                context = context,
-                model = model,
-                assistant = assistant,
-                settings = settings
-            )
-        }
-        // One per-turn trace row: stop reason + guard trips + call/error counts.
-        toolTrace?.let { trace ->
-            runCatching {
-                trace.recordTurn(
-                    me.rerere.ai.agent.ports.TurnTraceEntry(
-                        atMs = System.currentTimeMillis(),
-                        conversationId = conversationId?.toString(),
+                    }
+                    if (updated !== last || wrapUpRan) {
+                        messages = messages.dropLast(1) + updated
+                        emit(GenerationChunk.Messages(messages.outputTransforms()))
+                    }
+                } else if (needsSyntheticStopTail(stopReason, messages)) {
+                    // A guard can force-end BEFORE any assistant
+                    // message exists (hard caps are evaluated at the top of step 0). Without a
+                    // synthetic tail the stop was invisible: no assistant message, no marker,
+                    // ChatService took the success path and every later send silently repeated
+                    // the no-op. The empty assistant message carries the stop reason, so the
+                    // localized "Stopped early - ..." chip renders and the stall/continue
+                    // affordance engages.
+                    messages = messages + UIMessage(
+                        role = MessageRole.ASSISTANT,
+                        parts = emptyList(),
                         stopReason = stopReason,
-                        loopGuardTrips = loopGuardTripCount,
-                        toolCalls = toolCallsThisTurn,
-                        toolErrors = toolErrorsThisTurn,
-                    ),
-                )
-            }.onFailure { Log.w(TAG, "turn trace record failed", it) }
-        }
-        // The turn's plan rides the final assistant message as a Plan annotation (persisted,
-        // no schema change), combined with the stop-reason stamp so one emit carries both.
-        // Statuses are left as the model last reported them.
-        val planAnnotation = currentPlanAnnotation()
-        if (stopReason != null || planAnnotation != null || turnUsage != null) {
-            val last = messages.lastOrNull()
-            if (last != null && last.role == MessageRole.ASSISTANT) {
-                var updated: UIMessage = last
-                // L01-4 - report the TURN's spend, not the final step's. The summed total
-                // still carries the final request's own prompt (lastRequestPromptTokens, see
-                // TokenUsage.plus), which is what the context meter reads.
-                turnUsage?.let { total -> if (updated.usage != total) updated = updated.copy(usage = total) }
-                if (stepUsages.isNotEmpty()) updated = updated.copy(stepUsages = stepUsages.toList())
-                if (stopReason != null && updated.stopReason == null) {
-                    updated = updated.copy(stopReason = stopReason)
-                }
-                if (planAnnotation != null) {
-                    updated = updated.copy(
-                        annotations = updated.annotations.filterNot { it is UIMessageAnnotation.Plan } + planAnnotation,
                     )
+                    emit(GenerationChunk.Messages(messages.outputTransforms()))
                 }
-                if (updated !== last) {
-                    messages = messages.dropLast(1) + updated
-                    emit(
-                        GenerationChunk.Messages(
-                            messages.transforms(
-                                transformers = outputTransformers,
-                                context = context,
-                                model = model,
-                                assistant = assistant,
-                                settings = settings
-                            )
-                        )
-                    )
-                }
-            } else if (needsSyntheticStopTail(stopReason, messages)) {
-                // A guard can force-end BEFORE any assistant
-                // message exists (hard caps are evaluated at the top of step 0). Without a
-                // synthetic tail the stop was invisible: no assistant message, no marker,
-                // ChatService took the success path and every later send silently repeated
-                // the no-op. The empty assistant message carries the stop reason, so the
-                // localized "Stopped early - ..." chip renders and the stall/continue
-                // affordance engages.
-                messages = messages + UIMessage(
-                    role = MessageRole.ASSISTANT,
-                    parts = emptyList(),
-                    stopReason = stopReason,
-                )
-                emit(
-                    GenerationChunk.Messages(
-                        messages.transforms(
-                            transformers = outputTransformers,
-                            context = context,
-                            model = model,
-                            assistant = assistant,
-                            settings = settings
-                        )
-                    )
-                )
             }
         }
-
     }
-        .onStart {
-            // Per-turn slot (never the old process-global reset):
-            // a concurrent/headless turn cannot wipe or read this turn's navigation record.
-            AgentTurnTracker.beginTurn(conversationId)
-            // Surface the overlay so the user sees that automation is happening even when the
-            // agent runs from Telegram.
-            AgentOverlay.show(context)
-        }
-        .onCompletion {
-            // Read the record BEFORE dropping the slot, then always release both per-turn
-            // resources (cancellation included).
-            handleAutoReturnAfterTurn(conversationId)
-            AgentTurnTracker.endTurn(conversationId)
-            AgentOverlay.hide(context)
-        }
-        .flowOn(Dispatchers.IO)
+
+    /** One step's tools: [toolsFull] is the whole scoped list, [toolsInternal] what the request shows. */
+    private class StepTools(val toolsFull: List<Tool>, val toolsInternal: List<Tool>) {
+        // A deferred tool the model calls by name still resolves - with its own approval
+        // rules - instead of failing as "not found": deferral only keeps its schema out of
+        // the prompt. toolsFull is already scoped (sub-agent, unattended) and policy-wrapped.
+        fun dispatchable(name: String): Tool? =
+            toolsInternal.find { it.name == name } ?: toolsFull.find { it.name == name }
+    }
+
+    /** Where the step loop goes after part of a step. */
+    private sealed interface StepOutcome {
+        /** The step goes on and handles these calls. */
+        class Proceed(val toolsToProcess: List<UIMessagePart.Tool>) : StepOutcome
+
+        /** On to the next step. */
+        data object Continue : StepOutcome
+
+        /** The step loop ends here; the turn's end follows. */
+        data object Stop : StepOutcome
+    }
 
     /**
      * If the agent navigated away from RikkaHub during this turn (launch_app / open_url) and
@@ -3707,6 +3805,9 @@ class GenerationLoop(
         // figure into this one, so the turn total counted it twice.
         val stepStartMessages = messages.withStepUsageCleared(room?.replyOwner)
         var emittedMessages: List<UIMessage> = stepStartMessages
+        // A reply this step starts keeps one id across stream retries: the chat writes replies
+        // back by id, so a retry's answer replaces the failed attempt's empty start in place.
+        val stepReplyId = Uuid.random()
         // The level this request is sent with also sizes its stall timeouts below.
         val reasoningLevel = reasoningOverride ?: assistant.reasoningLevel
         val params = TextGenerationParams(
@@ -3739,7 +3840,7 @@ class GenerationLoop(
                 )
                 var receivedMeaningfulOutput = false
                 var stoppedAtDeadline = false
-                var streamChunkHandler = StreamChunkHandler(model, continueLastText = continueReply, replyOwner = room?.replyOwner)
+                var streamChunkHandler = StreamChunkHandler(model, continueLastText = continueReply, replyOwner = room?.replyOwner, newMessageId = stepReplyId)
                 // Accumulated retry backoff for this attempt; once
                 // the total wait budget is spent the failure surfaces instead of retrying.
                 var totalRetryWaitMs = 0L
@@ -3804,7 +3905,7 @@ class GenerationLoop(
                             // args. A retry implies nothing meaningful arrived, so dropping the
                             // partial attempt is lossless.
                             emittedMessages = stepStartMessages
-                            streamChunkHandler = StreamChunkHandler(model, continueLastText = continueReply, replyOwner = room?.replyOwner)
+                            streamChunkHandler = StreamChunkHandler(model, continueLastText = continueReply, replyOwner = room?.replyOwner, newMessageId = stepReplyId)
                             onUpdateMessages(emittedMessages)
                             processingStatus.value = agentStrings.retrying(
                                 retryNumber = retryAttempt + 1,

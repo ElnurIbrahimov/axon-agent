@@ -302,12 +302,15 @@ object RoomProjection {
         return out
     }
 
-    /** "(Rex used search web ×3, room task)", or null when the turn used no tools. */
+    /**
+     * "(Rex used search web ×3, room task)", or null when the turn used no tools. Staying quiet
+     * ([ROOM_PASS_TOOL]) is not a tool the others hear about.
+     */
     internal fun toolNote(name: String, parts: List<UIMessagePart>): String? {
         val counts = LinkedHashMap<String, Int>()
         parts.forEach { part ->
             val tool = when (part) {
-                is UIMessagePart.Tool -> part.toolName
+                is UIMessagePart.Tool -> part.toolName.takeIf { it != ROOM_PASS_TOOL }
                 is UIMessagePart.ServerTool -> part.toolName
                 else -> null
             } ?: return@forEach

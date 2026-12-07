@@ -67,12 +67,16 @@ internal class GatedScriptedProvider : Provider<ProviderSetting.OpenAI> {
         /**
          * [failAfterChunk]: the stream breaks after that chunk (a provider error mid-reply), with
          * [failure] when set (an IOException is a dropped connection).
+         * [breakFirstRead]: the first read of the stream breaks with it right after the opening
+         * chunk, before anything meaningful arrived, so the loop retries the same request; the
+         * retry reads the whole reply.
          */
         data class Reply(
             val message: UIMessage,
             val pauseAfterChunk: Int? = null,
             val failAfterChunk: Int? = null,
             val failure: Throwable? = null,
+            val breakFirstRead: Throwable? = null,
         ) : Step
         data class Fail(val error: Throwable) : Step
     }
@@ -101,9 +105,25 @@ internal class GatedScriptedProvider : Provider<ProviderSetting.OpenAI> {
     private val scripts = ConcurrentHashMap<String, ArrayDeque<Step>>()
     private val gates = ConcurrentHashMap<Pair<String, Int>, Gate>()
     private val replyCounts = ConcurrentHashMap<String, Int>()
+    private val routes = ArrayDeque<String>()
 
-    /** Every request, in order, with what it carried. */
+    /** Every request, in order, with what it carried (the room router's calls are kept in [routerPrompts]). */
     val requests = CopyOnWriteArrayList<Recorded>()
+
+    /**
+     * Every prompt of a room's router call (RoomRouter), in order. They are answered from [route]
+     * and kept apart from [requests] and the members' scripts, so a scenario scripts its members
+     * as before and their reply numbers stay the same.
+     */
+    val routerPrompts = CopyOnWriteArrayList<String>()
+
+    /** What the room's router answers next, one answer per call; with none left it reads nobody in particular. */
+    fun route(vararg answers: String) {
+        synchronized(routes) { routes.addAll(answers) }
+    }
+
+    /** The usage each router answer reports (null: none), for a scenario that checks what the call costs. */
+    @Volatile var routeUsage: TokenUsage? = null
 
     /** "modelId#replyNo" of every paused reply that was cancelled while it waited. */
     val cancelled = CopyOnWriteArrayList<String>()
@@ -156,6 +176,18 @@ internal class GatedScriptedProvider : Provider<ProviderSetting.OpenAI> {
         messages: List<UIMessage>,
         params: TextGenerationParams,
     ): TextGenerationResult {
+        val prompt = messages.singleOrNull()?.toText().orEmpty()
+        if (prompt.startsWith(me.rerere.rikkahub.room.RoomRouter.PROMPT_HEAD)) {
+            routerPrompts += prompt
+            val answer = synchronized(routes) { routes.removeFirstOrNull() } ?: NOBODY_IN_PARTICULAR
+            return TextGenerationResult(
+                id = "${params.model.modelId}-route-${routerPrompts.size}",
+                model = params.model.modelId,
+                message = UIMessage(role = MessageRole.ASSISTANT, parts = listOf(UIMessagePart.Text(answer))),
+                finishReason = "stop",
+                usage = routeUsage,
+            )
+        }
         val (step, replyNo) = next(params.model.modelId, messages, streamed = false, params.reasoningLevel, params.tools.map { it.name }, params.model.tools)
         val reply = when (step) {
             is Step.Fail -> throw step.error
@@ -182,9 +214,15 @@ internal class GatedScriptedProvider : Provider<ProviderSetting.OpenAI> {
             is Step.Reply -> step
         }
         val chunks = scriptedChunks(reply.message, "$modelId-reply-$replyNo")
+        val reads = java.util.concurrent.atomic.AtomicInteger()
         return flow {
+            val breakNow = reply.breakFirstRead?.takeIf { reads.getAndIncrement() == 0 }
             chunks.forEachIndexed { index, chunk ->
                 emit(chunk)
+                if (breakNow != null) {
+                    kotlinx.coroutines.delay(FAIL_SETTLE_MS)
+                    throw breakNow
+                }
                 if (reply.pauseAfterChunk == index) pause(modelId, replyNo)
                 if (reply.failAfterChunk == index) {
                     // Let what arrived reach the loop first (it batches what arrives together), so
@@ -203,6 +241,9 @@ internal class GatedScriptedProvider : Provider<ProviderSetting.OpenAI> {
 
     companion object {
         private const val FAIL_SETTLE_MS = 100L
+
+        /** The router's answer when a scenario scripts none: the message is for the group in general. */
+        const val NOBODY_IN_PARTICULAR = """{"to": [], "everyone": false, "greeting": false}"""
 
         fun reply(text: String, pauseAfterChunk: Int? = null, usage: TokenUsage? = null) = Step.Reply(
             UIMessage(role = MessageRole.ASSISTANT, parts = listOf(UIMessagePart.Text(text)), usage = usage),

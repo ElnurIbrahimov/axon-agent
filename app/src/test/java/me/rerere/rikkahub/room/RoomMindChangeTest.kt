@@ -220,16 +220,6 @@ class RoomMindChangeTest {
             CommitDecision.Post,
             RoomCommit.decide("Rex's churn settles it: launch.", usedTools = false, wake = RoomCommit.judged(wake), selfName = "Vera", names = names, committed = emptyList(), hopSource = lead),
         )
-        assertFalse(RoomCommit.speaks("REACT 👍", usedTools = false, wake = RoomCommit.judged(wake), selfName = "Vera", names = names))
-
-        // The lead answer: the first answer of the wave on screen that is not the reactor's own.
-        val veraAnswer = MemberTurnResult(vera, RoomWake(vera, isLast = false, reason = WakeReason.WAVE), TurnOutcome.Spoke, Uuid.random(), "x", firstVisibleAtMs = 10)
-        val rexAnswer = MemberTurnResult(rex, RoomWake(rex, isLast = false, reason = WakeReason.WAVE), TurnOutcome.Spoke, Uuid.random(), "y", firstVisibleAtMs = 20)
-        val junoPassed = MemberTurnResult(juno, RoomWake(juno, isLast = false, reason = WakeReason.WAVE), TurnOutcome.Passed, null, "", firstVisibleAtMs = 5)
-        val results = listOf(rexAnswer, junoPassed, veraAnswer)
-        assertEquals(veraAnswer.messageId, RoomRoundEngine.reactTarget(results, rex))
-        assertEquals("its own answer is not its target", rexAnswer.messageId, RoomRoundEngine.reactTarget(results, vera))
-        assertNull(RoomRoundEngine.reactTarget(listOf(veraAnswer), vera))
     }
 
     @Test
@@ -296,13 +286,15 @@ class RoomMindChangeTest {
     }
 
     @Test
-    fun `the three second turns ask for the marker, and no other turn does`() {
-        fun cue(reason: WakeReason) = RoomPreamble.cue(RoomCue(reason = reason, ownerName = "Sam", leadName = "Axon", addressedByName = "Rex"))
-        listOf(WakeReason.REACT, WakeReason.COMEBACK, WakeReason.HEAR_OUT_REPLY).forEach { reason ->
-            assertTrue(reason.name, cue(reason).contains(RoomMindChange.CUE))
-        }
-        listOf(WakeReason.HOST, WakeReason.CHIME, WakeReason.WAVE, WakeReason.HEAR_OUT, WakeReason.MENTIONED).forEach { reason ->
+    fun `only an answer to a dissenter's case asks for the marker, in either kind of room`() {
+        fun cue(reason: WakeReason, social: Boolean = false) =
+            RoomPreamble.cue(RoomCue(reason = reason, ownerName = "Sam", leadName = "Axon", addressedByName = "Rex", social = social))
+        assertTrue(cue(WakeReason.HEAR_OUT_REPLY).contains(RoomMindChange.CUE))
+        assertTrue("a chat room's hearing keeps it", cue(WakeReason.HEAR_OUT_REPLY, social = true).contains(RoomMindChange.CUE))
+        // The react round and the comeback no longer run; their stored replies still read the marker.
+        WakeReason.entries.filter { it != WakeReason.HEAR_OUT_REPLY }.forEach { reason ->
             assertFalse(reason.name, cue(reason).contains("CHANGED:"))
+            assertFalse(reason.name, cue(reason, social = true).contains("CHANGED:"))
         }
         assertEquals(
             "If you have changed your mind, begin with CHANGED: <your earlier view in a few words>, then your answer.",

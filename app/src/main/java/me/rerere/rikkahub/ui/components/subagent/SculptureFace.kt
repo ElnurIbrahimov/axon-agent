@@ -263,7 +263,7 @@ fun sculptureMotion(presence: RingPresence): SculptureMotion = when (presence) {
     RingPresence.DONE -> SculptureMotion.SETTLING
     RingPresence.PASSED -> SculptureMotion.DIMMED
     RingPresence.FAILED -> SculptureMotion.STILL
-    RingPresence.IDLE, RingPresence.QUEUED, RingPresence.RAISED_HAND, RingPresence.READY -> SculptureMotion.REST
+    RingPresence.IDLE, RingPresence.QUEUED -> SculptureMotion.REST
 }
 
 /**

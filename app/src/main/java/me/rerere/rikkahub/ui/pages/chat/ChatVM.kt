@@ -1030,8 +1030,6 @@ class ChatVM(
 
     fun dismissRoomHops() = chatService.dismissRoomHops(_conversationId)
 
-    fun letRaisedHandSpeak(member: Uuid): Boolean = chatService.letRaisedHandSpeak(_conversationId, member)
-
     fun allowRoomOnce() = chatService.allowRoomOnce(_conversationId)
 
     /** Any room setting (voices, per-room models, budget, agent talk, purpose). */

@@ -55,7 +55,6 @@ import me.rerere.rikkahub.AppScope
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.model.Assistant
-import me.rerere.rikkahub.room.RoomAnswers
 import me.rerere.rikkahub.room.RoomConfig
 import me.rerere.rikkahub.room.RoomMode
 import me.rerere.rikkahub.room.RoomScheduler
@@ -87,8 +86,8 @@ import kotlin.uuid.Uuid
  * The one place a room's shape is edited, in three tabs.
  *
  *  - **Members**: each agent with its colour, its model here and how readily it speaks; tap one
- *    for its voice, its model in this room only, its colour, host and remove. Then who may talk to
- *    whom, everyone-at-once, the room's purpose, and ending the room.
+ *    for its voice, its model in this room only, its colour, host and remove. Then chat or work,
+ *    whether they may hand work to each other, the standup, the room's purpose, and ending the room.
  *  - **Board**: the room's shared work.
  *  - **Budget**: today's spend against the room's daily limit.
  *
@@ -366,7 +365,6 @@ private fun MembersTab(
         }
     }
     CandidateList(members, available, onAdd)
-    AnswersChoice(current = config.answers, onChoose = { choice -> onConfigChange { it.withAnswers(choice) } })
     AppCardGroup {
         // N3 - chat or work: his pick is stored and wins over what the room reads like.
         item {
@@ -394,29 +392,6 @@ private fun MembersTab(
                 checked = config.standupHour != null,
                 onCheckedChange = { on -> onConfigChange { it.copy(standupHour = if (on) STANDUP_HOUR else null) } },
             )
-        }
-        // A chat room of up to five has no quick pick (each member takes its own turn) and never
-        // runs a react round: those switches would do nothing there.
-        val work = config.kindOf() == me.rerere.rikkahub.room.RoomKind.WORK
-        if (work || members.size > RoomConfig.SOCIAL_OPEN_MAX) {
-            item {
-                AppCardRow(
-                    title = stringResource(R.string.room_smart_pick),
-                    subtitle = stringResource(R.string.room_smart_pick_desc),
-                    checked = config.smartPick,
-                    onCheckedChange = { on -> onConfigChange { it.copy(smartPick = on) } },
-                )
-            }
-        }
-        if (work) {
-            item {
-                AppCardRow(
-                    title = stringResource(R.string.room_react_round),
-                    subtitle = stringResource(R.string.room_react_round_desc),
-                    checked = config.reactRound,
-                    onCheckedChange = { on -> onConfigChange { it.copy(reactRound = on) } },
-                )
-            }
         }
     }
     // Seeded once and saved when the tab or sheet closes (saving per keystroke trimmed the
@@ -677,45 +652,6 @@ private fun CandidateList(members: List<Assistant>, available: List<Assistant>, 
             }
         }
     }
-}
-
-/**
- * "How the room answers": one choice in place of the two switches that contradicted each other
- * ("everyone at once" and "lead first"), with what it means under it.
- */
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun AnswersChoice(current: RoomAnswers, onChoose: (RoomAnswers) -> Unit) {
-    Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(
-            text = stringResource(R.string.room_answers),
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            RoomAnswers.entries.forEach { option ->
-                AppFilterChip(selected = option == current, onClick = { onChoose(option) }, label = { Text(answersLabel(option)) })
-            }
-        }
-        Text(
-            text = stringResource(
-                when (current) {
-                    RoomAnswers.LEAD_FIRST -> R.string.room_answers_lead_desc
-                    RoomAnswers.ALL_AT_ONCE -> R.string.room_answers_together_desc
-                    RoomAnswers.TAKE_TURNS -> R.string.room_answers_turns_desc
-                }
-            ),
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-    }
-}
-
-@Composable
-private fun answersLabel(answers: RoomAnswers): String = when (answers) {
-    RoomAnswers.LEAD_FIRST -> stringResource(R.string.room_answers_lead)
-    RoomAnswers.ALL_AT_ONCE -> stringResource(R.string.room_answers_together)
-    RoomAnswers.TAKE_TURNS -> stringResource(R.string.room_answers_turns)
 }
 
 @Composable

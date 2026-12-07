@@ -10,6 +10,7 @@ import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.ui.canResumeToolExecution
 import me.rerere.ai.ui.finishToolsWhere
 import me.rerere.rikkahub.data.model.Conversation
+import me.rerere.rikkahub.data.model.updateRoomMessage
 import java.time.Instant
 import kotlin.uuid.Uuid
 
@@ -17,19 +18,21 @@ import kotlin.uuid.Uuid
  * [conversation] with its last reply marked stopped by the owner, when that reply belongs to the
  * turn that was stopped: written by it ([turnInputIds] does not hold it) or continued by it
  * ([continueReplyId]). An earlier turn's answer, or a reply that already has a stop reason, is
- * left alone.
+ * left alone. [replyId]: the turn's reply when known (a room's regenerate writes mid-chat, and a
+ * late report can follow a reply); else the chat's last message.
  */
-internal fun withStopMark(conversation: Conversation, turnInputIds: Set<Uuid>, continueReplyId: Uuid?): Conversation {
+internal fun withStopMark(conversation: Conversation, turnInputIds: Set<Uuid>, continueReplyId: Uuid?, replyId: Uuid? = null): Conversation {
     val messages = conversation.currentMessages
-    val last = messages.lastOrNull() ?: return conversation
+    val last = replyId?.let { id -> messages.firstOrNull { it.id == id } } ?: messages.lastOrNull() ?: return conversation
     if (last.role != MessageRole.ASSISTANT || last.stopReason != null) return conversation
     if (last.id in turnInputIds && last.id != continueReplyId) return conversation
-    val stamped = last.copy(
-        stopReason = me.rerere.rikkahub.data.ai.STOP_REASON_CANCELLED,
-        finishedAt = last.finishedAt ?: kotlin.time.Clock.System.now()
-            .toLocalDateTime(kotlinx.datetime.TimeZone.currentSystemDefault()),
-    )
-    return conversation.updateCurrentMessages(messages.dropLast(1) + stamped)
+    return conversation.updateRoomMessage(last.id) { message ->
+        message.copy(
+            stopReason = me.rerere.rikkahub.data.ai.STOP_REASON_CANCELLED,
+            finishedAt = message.finishedAt ?: kotlin.time.Clock.System.now()
+                .toLocalDateTime(kotlinx.datetime.TimeZone.currentSystemDefault()),
+        )
+    }
 }
 
 /**

@@ -2,13 +2,7 @@ package me.rerere.ai.provider.providers.openai
 
 import android.util.Log
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.channels.awaitClose
-import kotlinx.coroutines.channels.onFailure
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.buffer
-import kotlinx.coroutines.flow.callbackFlow
-import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArrayBuilder
@@ -19,7 +13,6 @@ import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.encodeToJsonElement
-import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -27,7 +20,6 @@ import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.core.ReasoningLevel
-import me.rerere.ai.core.TokenUsage
 import me.rerere.ai.provider.BuiltInTools
 import me.rerere.ai.provider.Modality
 import me.rerere.ai.provider.Model
@@ -35,11 +27,12 @@ import me.rerere.ai.provider.ModelAbility
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.TextGenerationResult
 import me.rerere.ai.provider.TextGenerationParams
-import me.rerere.ai.provider.stream.requireBounded
+import me.rerere.ai.provider.stream.DecodeResult
 import me.rerere.ai.provider.stream.SseEvent
-import me.rerere.ai.provider.stream.StreamLiveness
-import me.rerere.ai.provider.stream.launchByteHeartbeats
-import me.rerere.ai.provider.stream.withByteLiveness
+import me.rerere.ai.provider.stream.SseStream
+import me.rerere.ai.provider.stream.StreamChunkDecoder
+import me.rerere.ai.provider.stream.StreamClosedBeforeTerminalException
+import me.rerere.ai.provider.stream.sseChunkFlow
 import me.rerere.ai.provider.providers.PartGroup
 import me.rerere.ai.provider.providers.groupPartsByToolBoundary
 import me.rerere.ai.registry.ModelRegistry
@@ -69,7 +62,6 @@ import me.rerere.ai.util.redactSecrets
 import me.rerere.ai.util.toHeaders
 import me.rerere.common.android.Logging
 import me.rerere.common.http.await
-import me.rerere.common.http.jsonObjectOrNull
 import me.rerere.common.http.jsonPrimitiveOrNull
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
@@ -77,13 +69,9 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
-import okhttp3.sse.EventSource
-import okhttp3.sse.EventSourceListener
-import okhttp3.sse.EventSources
 import java.io.IOException
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.time.Clock
-import kotlinx.serialization.json.doubleOrNull
 
 private const val TAG = "ResponseAPI"
 /**
@@ -219,7 +207,7 @@ class ResponseAPI(
         providerSetting: ProviderSetting.OpenAI,
         messages: List<UIMessage>,
         params: TextGenerationParams
-    ): Flow<StreamChunk> = callbackFlow {
+    ): Flow<StreamChunk> = sseChunkFlow(client, TAG) {
         val requestBody = buildRequestBody(
             providerSetting = providerSetting,
             messages = messages,
@@ -241,156 +229,16 @@ class ResponseAPI(
             Log.i(TAG, "streamText: ${json.encodeToString(redactSecrets(requestBody))}")
         }
 
-        val completionReceived = AtomicBoolean(false)
-        val canceledByCollector = AtomicBoolean(false)
-        val receivedMeaningfulOutput = AtomicBoolean(false)
-
-        val decoder = ResponseApiStreamDecoder()
-
-        fun sendChunks(chunks: Iterable<StreamChunk>) {
-            chunks.forEach { chunk ->
-                trySend(chunk).onFailure { e ->
-                    Log.w(TAG, "onEvent: chunk dropped (${e?.message})")
-                }
-            }
-        }
-
-        val listener = object : EventSourceListener() {
-            override fun onEvent(
-                eventSource: EventSource,
-                id: String?,
-                type: String?,
-                data: String
-            ) {
-                if (Logging.isDebugLoggingEnabled()) {
-                    Log.d(TAG, "onEvent: $id/$type $data")
-                }
-                if (data.trim() == "[DONE]") {
-                    try {
-                        sendChunks(decoder.accept(SseEvent(id = id, event = type, data = data).requireBounded()).chunks)
-                    } catch (e: Throwable) {
-                        Log.w(TAG, "onEvent: failed to finish decoder for [DONE]", e)
-                    }
-                    completionReceived.set(true)
-                    close()
-                    return
-                }
-                // A business error is already a complete response from the provider (context
-                // length, moderation refusal, etc.) - classify it before handing the raw event
-                // to the decoder so it surfaces as a non-retryable ResponseStreamErrorException
-                // instead of a generic decode failure.
-                val json = runCatching {
-                    json.parseToJsonElement(data).jsonObject
-                }.getOrElse { error ->
-                    close(
-                        ResponseStreamFailureException(
-                            receivedMeaningfulOutput = receivedMeaningfulOutput.get(),
-                            message = "Response stream contained invalid JSON: ${error.message.orEmpty()}",
-                            cause = error,
-                        )
-                    )
-                    return
-                }
-                val eventType = json["type"]?.jsonPrimitive?.contentOrNull ?: type
-                if (eventType == "error" || eventType == "response.failed") {
-                    close(parseResponseStreamError(json, eventType))
-                    return
-                }
-                try {
-                    val result = decoder.accept(SseEvent(id = id, event = type, data = data).requireBounded())
-                    // A heartbeat (response.created, in_progress, a *.done marker) is life, not output.
-                    if (result.chunks.any { it !is StreamChunk.Usage && it !is StreamChunk.Finish && it !is StreamChunk.Heartbeat }) {
-                        receivedMeaningfulOutput.set(true)
-                    }
-                    sendChunks(result.chunks)
-                    if (result.completed) {
-                        completionReceived.set(true)
-                        close()
-                    }
-                } catch (e: Throwable) {
-                    close(
-                        ResponseStreamFailureException(
-                            receivedMeaningfulOutput = receivedMeaningfulOutput.get(),
-                            message = "Failed to decode stream event: ${e.message.orEmpty()}",
-                            cause = e,
-                        )
-                    )
-                }
-            }
-
-            override fun onFailure(eventSource: EventSource, t: Throwable?, response: Response?) {
-                if (canceledByCollector.get() || completionReceived.get()) return
-                if (response != null && !response.isSuccessful) {
-                    // 401/402/403/429 park this key so the next attempt rotates.
-                    keyRoulette.markFailedForHttpStatus(providerSetting.id.toString(), key, response.code)
-                }
-
-                var exception: Throwable = responseStreamFailure(t, response)
-                Log.w(TAG, "onFailure: ${t?.javaClass?.name} ${t?.message} / $response", t)
-
-                // Stripped responses are expected here (see HttpBodyLimit).
-                val bodyRaw = me.rerere.ai.util.HttpBodyLimit.readCappedStringOrEmpty(response, me.rerere.ai.util.HttpBodyLimit.ERROR_BYTES)
-                try {
-                    if (!bodyRaw.isNullOrBlank()) {
-                        val bodyElement = Json.parseToJsonElement(bodyRaw)
-                        if (Logging.isDebugLoggingEnabled()) {
-                            Log.d(TAG, "onFailure: error body $bodyElement")
-                        }
-                        val detail = bodyElement.parseErrorDetail(response?.code)
-                            .withRetryAfter(response?.headers, bodyRaw)
-                        val code = (bodyElement as? JsonObject)?.responseErrorText("code")
-                        exception = if (code != null && !detail.message.orEmpty().contains(code, ignoreCase = true)) {
-                            IOException("$code: ${detail.message.orEmpty()}", detail)
-                        } else {
-                            detail
-                        }
-                        Log.i(TAG, "onFailure: $exception")
-                    }
-                } catch (e: Throwable) {
-                    Log.w(TAG, "onFailure: failed to parse from $bodyRaw", e)
-                }
-                if (receivedMeaningfulOutput.get()) {
-                    exception = ResponseStreamFailureException(
-                        receivedMeaningfulOutput = true,
-                        message = "Response stream failed after partial output: ${exception.message.orEmpty()}",
-                        cause = exception,
-                    )
-                }
-                close(exception)
-            }
-
-            override fun onClosed(eventSource: EventSource) {
-                if (canceledByCollector.get() || completionReceived.get()) {
-                    sendChunks(decoder.onClosed())
-                    close()
-                    return
-                }
-                close(
-                    ResponseStreamFailureException(
-                        receivedMeaningfulOutput = receivedMeaningfulOutput.get(),
-                        message = if (receivedMeaningfulOutput.get()) {
-                            "Response stream closed before completion after partial output"
-                        } else {
-                            "Response stream closed unexpectedly before response.completed or [DONE]"
-                        },
-                    )
-                )
-            }
-        }
-
-        // Keep-alive comments never reach the listener; their bytes still prove the host is alive.
-        val liveness = StreamLiveness()
-        val beats = launchByteHeartbeats(liveness)
-        val eventSource = EventSources.createFactory(client.withByteLiveness(liveness))
-            .newEventSource(request, listener)
-
-        awaitClose {
-            canceledByCollector.set(true)
-            beats.cancel()
-            eventSource.cancel()
-        }
-        // trySend 在缓冲满时会静默丢弃 delta，导致回复中间缺字 (#1295)，因此缓冲必须无界
-    }.buffer(Channel.UNLIMITED).flowOn(Dispatchers.IO)
+        val decoder = ResponseStreamRules(ResponseApiStreamDecoder())
+        SseStream(
+            request = request,
+            decoder = decoder,
+            // 401/402/403/429 park this key so the next attempt rotates.
+            onRejected = { code -> keyRoulette.markFailedForHttpStatus(providerSetting.id.toString(), key, code) },
+            failure = decoder::failure,
+            truncated = decoder::truncated,
+        )
+    }
 
     fun createRequestBody(
         providerSetting: ProviderSetting.OpenAI,
@@ -917,22 +765,7 @@ class ResponseAPI(
                 parts = parts,
             ),
             finishReason = jsonObject["status"]?.jsonPrimitive?.contentOrNull,
-            usage = parseTokenUsage(jsonObject["usage"]?.jsonObject)
-        )
-    }
-
-    private fun parseTokenUsage(jsonObject: JsonObject?): TokenUsage? {
-        if (jsonObject == null) return null
-        return TokenUsage(
-            promptTokens = jsonObject["input_tokens"]?.jsonPrimitive?.intOrNull ?: 0,
-            completionTokens = jsonObject["output_tokens"]?.jsonPrimitive?.intOrNull ?: 0,
-            totalTokens = jsonObject["total_tokens"]?.jsonPrimitive?.intOrNull ?: 0,
-            cachedTokens = jsonObject["input_tokens_details"]?.jsonObjectOrNull?.get("cached_tokens")?.jsonPrimitive?.intOrNull
-                ?: 0,
-            reasoningTokens = jsonObject["output_tokens_details"]?.jsonObjectOrNull
-                ?.get("reasoning_tokens")?.jsonPrimitive?.intOrNull ?: 0,
-            // Non-stream parity: OpenRouter reports cost in usage.
-            cost = jsonObject["cost"]?.jsonPrimitive?.doubleOrNull,
+            usage = parseResponsesUsage(jsonObject["usage"]?.jsonObject)
         )
     }
 }
@@ -1047,12 +880,119 @@ internal fun isXaiResponseHost(host: String): Boolean =
  */
 internal fun responseStreamFailure(t: Throwable?, response: Response?): Throwable {
     if (response != null && !response.isSuccessful) {
+        // The wait the server asked for (Retry-After) is kept even when the body is empty.
         return me.rerere.ai.util.HttpException(
             "Response stream failed: HTTP ${response.code}",
             response.code,
-        ).also { typed -> t?.let { typed.initCause(it) } }
+        ).withRetryAfter(response.headers, null).also { typed -> t?.let { typed.initCause(it) } }
     }
     return t ?: IOException(
         "Response stream failed${response?.code?.let { " (HTTP $it)" }.orEmpty()}",
+    )
+}
+
+/**
+ * The Responses protocol's own stream rules around [ResponseApiStreamDecoder]. An `error` or
+ * `response.failed` event is classified before decoding, and an event that cannot be read fails
+ * the attempt instead of being skipped. Every failure records whether text or a tool call had
+ * already reached the conversation, and a stream that closes before its completion marker carries
+ * [StreamClosedBeforeTerminalException] as its cause, so failover treats it like the other
+ * providers' cut streams.
+ */
+private class ResponseStreamRules(private val decoder: ResponseApiStreamDecoder) : StreamChunkDecoder {
+    private val receivedMeaningfulOutput = AtomicBoolean(false)
+
+    override val sawTerminalMarker: Boolean
+        get() = decoder.sawTerminalMarker
+
+    override fun accept(event: SseEvent): DecodeResult {
+        val data = event.data
+        if (data.trim() == "[DONE]") {
+            return try {
+                decoder.accept(event)
+            } catch (e: Throwable) {
+                Log.w(TAG, "onEvent: failed to finish decoder for [DONE]", e)
+                DecodeResult(completed = true)
+            }
+        }
+        // A business error is already a complete response from the provider (context
+        // length, moderation refusal, etc.) - classify it before handing the raw event
+        // to the decoder so it surfaces as a non-retryable ResponseStreamErrorException
+        // instead of a generic decode failure.
+        val json = runCatching {
+            json.parseToJsonElement(data).jsonObject
+        }.getOrElse { error ->
+            throw ResponseStreamFailureException(
+                receivedMeaningfulOutput = receivedMeaningfulOutput.get(),
+                message = "Response stream contained invalid JSON: ${error.message.orEmpty()}",
+                cause = error,
+            )
+        }
+        val eventType = json["type"]?.jsonPrimitive?.contentOrNull ?: event.event
+        if (eventType == "error" || eventType == "response.failed") {
+            throw parseResponseStreamError(json, eventType)
+        }
+        try {
+            val result = decoder.accept(event)
+            // A heartbeat (response.created, in_progress, a *.done marker) is life, not output.
+            if (result.chunks.any { it !is StreamChunk.Usage && it !is StreamChunk.Finish && it !is StreamChunk.Heartbeat }) {
+                receivedMeaningfulOutput.set(true)
+            }
+            return result
+        } catch (e: Throwable) {
+            throw ResponseStreamFailureException(
+                receivedMeaningfulOutput = receivedMeaningfulOutput.get(),
+                message = "Failed to decode stream event: ${e.message.orEmpty()}",
+                cause = e,
+            )
+        }
+    }
+
+    override fun onClosed(): List<StreamChunk> = decoder.onClosed()
+
+    /** A rejected request or a broken stream, with the provider's error code when it sent one. */
+    fun failure(t: Throwable?, response: Response?): Throwable {
+        var exception: Throwable = responseStreamFailure(t, response)
+
+        // Stripped responses are expected here (see HttpBodyLimit).
+        val bodyRaw = me.rerere.ai.util.HttpBodyLimit.readCappedStringOrEmpty(response, me.rerere.ai.util.HttpBodyLimit.ERROR_BYTES)
+        try {
+            if (!bodyRaw.isNullOrBlank()) {
+                val bodyElement = Json.parseToJsonElement(bodyRaw)
+                if (Logging.isDebugLoggingEnabled()) {
+                    Log.d(TAG, "onFailure: error body $bodyElement")
+                }
+                val detail = bodyElement.parseErrorDetail(response?.code)
+                    .withRetryAfter(response?.headers, bodyRaw)
+                val code = (bodyElement as? JsonObject)?.responseErrorText("code")
+                exception = if (code != null && !detail.message.orEmpty().contains(code, ignoreCase = true)) {
+                    IOException("$code: ${detail.message.orEmpty()}", detail)
+                } else {
+                    detail
+                }
+                Log.i(TAG, "onFailure: $exception")
+            }
+        } catch (e: Throwable) {
+            Log.w(TAG, "onFailure: failed to parse from $bodyRaw", e)
+        }
+        if (receivedMeaningfulOutput.get()) {
+            exception = ResponseStreamFailureException(
+                receivedMeaningfulOutput = true,
+                message = "Response stream failed after partial output: ${exception.message.orEmpty()}",
+                cause = exception,
+            )
+        }
+        return exception
+    }
+
+    /** A clean close before response.completed or [DONE]. */
+    fun truncated(): Throwable = ResponseStreamFailureException(
+        receivedMeaningfulOutput = receivedMeaningfulOutput.get(),
+        message = if (receivedMeaningfulOutput.get()) {
+            "Response stream closed before completion after partial output"
+        } else {
+            "Response stream closed unexpectedly before response.completed or [DONE]"
+        },
+        cause = StreamClosedBeforeTerminalException(),
     )
 }

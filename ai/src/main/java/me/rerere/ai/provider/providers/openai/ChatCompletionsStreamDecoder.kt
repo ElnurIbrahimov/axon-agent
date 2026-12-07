@@ -34,6 +34,32 @@ import kotlin.time.Clock
 
 private const val TAG = "ChatCompletionsDecoder"
 
+/**
+ * Token usage of a chat-completions response or stream chunk (`usage`). Hosts report the cache
+ * hit in different places, so each known shape is tried in turn.
+ */
+internal fun parseChatCompletionsUsage(usage: JsonObject?): TokenUsage? {
+    if (usage == null) return null
+    return TokenUsage(
+        promptTokens = usage["prompt_tokens"]?.jsonPrimitive?.intOrNull ?: 0,
+        completionTokens = usage["completion_tokens"]?.jsonPrimitive?.intOrNull ?: 0,
+        totalTokens = usage["total_tokens"]?.jsonPrimitive?.intOrNull ?: 0,
+        // 各 provider 汇报缓存命中的字段形状不统一，按方言兜底解析（#1576）：
+        // OpenAI 嵌套 -> Moonshot 顶层 cached_tokens -> DeepSeek prompt_cache_hit_tokens
+        cachedTokens = usage["prompt_tokens_details"]?.jsonObjectOrNull
+            ?.get("cached_tokens")?.jsonPrimitive?.intOrNull
+            ?: usage["cached_tokens"]?.jsonPrimitive?.intOrNull
+            ?: usage["prompt_cache_hit_tokens"]?.jsonPrimitive?.intOrNull
+            ?: 0,
+        reasoningTokens = usage["completion_tokens_details"]?.jsonObjectOrNull
+            ?.get("reasoning_tokens")?.jsonPrimitive?.intOrNull ?: 0,
+        // OpenRouter reports the generation cost (USD) in the usage object when the
+        // request asks for it via usage:{include:true}, the streamed usage chunk included.
+        // Other OpenAI-compatible providers omit it, which leaves the cost null.
+        cost = usage["cost"]?.jsonPrimitive?.doubleOrNull,
+    )
+}
+
 internal class ChatCompletionsStreamDecoder : StreamChunkDecoder {
     private val streamState = ChatCompletionsStreamState(
         hasReasoningDetails = { reasoningDetailsByIndex.isNotEmpty() },
@@ -200,7 +226,7 @@ internal class ChatCompletionsStreamDecoder : StreamChunkDecoder {
                     }
                     choice["finish_reason"]?.jsonPrimitive?.contentOrNull?.let { finishReason = it }
                 }
-                parseUsage(payload["usage"] as? JsonObject)?.let { add(StreamChunk.Usage(it)) }
+                parseChatCompletionsUsage(payload["usage"] as? JsonObject)?.let { add(StreamChunk.Usage(it)) }
             }
         }
         // A role-only or empty delta is the host saying "working"; the stall watchdog needs a
@@ -416,27 +442,6 @@ internal class ChatCompletionsStreamDecoder : StreamChunkDecoder {
                 null
             }
         }
-    }
-
-    private fun parseUsage(usage: JsonObject?): TokenUsage? {
-        if (usage == null) return null
-        return TokenUsage(
-            promptTokens = usage["prompt_tokens"]?.jsonPrimitive?.intOrNull ?: 0,
-            completionTokens = usage["completion_tokens"]?.jsonPrimitive?.intOrNull ?: 0,
-            totalTokens = usage["total_tokens"]?.jsonPrimitive?.intOrNull ?: 0,
-            cachedTokens = usage["prompt_tokens_details"]?.jsonObjectOrNull
-                ?.get("cached_tokens")?.jsonPrimitive?.intOrNull
-                ?: usage["cached_tokens"]?.jsonPrimitive?.intOrNull
-                ?: usage["prompt_cache_hit_tokens"]?.jsonPrimitive?.intOrNull
-                ?: 0,
-            reasoningTokens = usage["completion_tokens_details"]?.jsonObjectOrNull
-                ?.get("reasoning_tokens")?.jsonPrimitive?.intOrNull ?: 0,
-            // OpenRouter reports the generation cost (USD) in the usage object when the
-            // request asks for it via usage:{include:true} - including the streamed usage
-            // chunk. The decoder dropped it, and streaming is the default
-            // path, so the per-message cost badge and Stats never saw real numbers.
-            cost = usage["cost"]?.jsonPrimitive?.doubleOrNull,
-        )
     }
 
     private class ChatCompletionsStreamState(

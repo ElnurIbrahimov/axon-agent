@@ -78,7 +78,8 @@ class GenerationLoopResilienceGuardTest {
     @Test
     fun `the turn budget clock starts after the planning pass`() {
         val src = loopSource()
-        val clock = src.indexOf("val turnStartMs")
+        // The turn's clock is a property of its TurnRun, set in runTurn once the planning call returns.
+        val clock = src.indexOf("turnStartMs = android.os.SystemClock.elapsedRealtime()")
         val planCall = src.indexOf("plannedSteps = planTurn(")
         assertTrue("planning pass call must be present", planCall > 0)
         assertTrue(

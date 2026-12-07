@@ -446,4 +446,14 @@ class ToolApprovalDefaultsTest {
         assertFalse(ToolApprovalDefaults.requiresApproval("room_claims"))
         assertFalse(ToolApprovalDefaults.allowedUnattended("room_claims"))
     }
+
+    @Test
+    fun `a room member staying quiet never asks, also in an unattended round, and pauses on nothing`() {
+        // room_pass reads and changes nothing: a card for "I have nothing to add" would stall the room.
+        assertEquals(ToolPolicyClass.READ_ONLY, TOOL_POLICY_CLASSES["room_pass"])
+        assertFalse(ToolApprovalDefaults.requiresApproval("room_pass"))
+        assertTrue("a standup round with nobody watching may still stay quiet", ToolApprovalDefaults.allowedUnattended("room_pass"))
+        assertFalse(ToolApprovalDefaults.asksAfterOutsideText("room_pass", """{"react":"👍"}"""))
+        assertFalse("not a side effect exempted from asking", "room_pass" in INTERACTIVE_AUTO_APPROVE)
+    }
 }

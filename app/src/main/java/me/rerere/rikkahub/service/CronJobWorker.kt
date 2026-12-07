@@ -633,6 +633,28 @@ class CronJobWorker(
     /** Set by [runDirect]: the last action's text, which a Telegram delivery sends. */
     private var directReply: String? = null
 
+    // This fire's input. A worker instance runs one fire, so it holds for the whole of it.
+    private val isManual = inputData.getBoolean(KEY_MANUAL, false)
+    private val isCatchup = inputData.getBoolean(KEY_CATCHUP, false)
+    // Set only on the one delayed retry of a failed fire: the slot it repeats.
+    private val retrySlotMs = inputData.getLong(KEY_RETRY_SLOT, 0L)
+    private val isRetry = retrySlotMs > 0L
+    // Set only on a post-approval resume fire.
+    private val approvalResumeId: String? = inputData.getString(KEY_APPROVAL_RESUME)
+
+    /** Set by [doWork] before the job is taken: hide notification text on the lock screen. */
+    private var hideOnLock = false
+
+    /** Set by [doWork] once this fire holds the job: when it started. */
+    private var nowMs = 0L
+
+    /** This fire's run row. */
+    private val runRowId = Uuid.random().toString()
+
+    // Assigned once the ledger opens so the cancellation
+    // catch below can close it.
+    private var openedLedgerId: String? = null
+
     private val ownerDelivery: me.rerere.rikkahub.data.telegram.TelegramOwnerDelivery by inject()
 
     /** This run's answer: the last assistant message of [convId]; null when unreadable. */
@@ -702,542 +724,572 @@ class CronJobWorker(
             }
         }
             .onFailure { Log.w(TAG, "stale approval sweep failed", it) }
-        val isManual = inputData.getBoolean(KEY_MANUAL, false)
-        val isCatchup = inputData.getBoolean(KEY_CATCHUP, false)
-        // Set only on the one delayed retry of a failed fire: the slot it repeats.
-        val retrySlotMs = inputData.getLong(KEY_RETRY_SLOT, 0L)
-        val isRetry = retrySlotMs > 0L
-        // Set only on a post-approval resume fire.
-        val approvalResumeId = inputData.getString(KEY_APPROVAL_RESUME)
         // Load-guarded once per run; drives the lock-screen variant on
         // every chip this fire posts.
-        val hideOnLock = settingsStore.settingsFlowRaw.first()
+        hideOnLock = settingsStore.settingsFlowRaw.first()
             .displaySetting.hideNotificationContentOnLockScreen
 
-        if (!CronJobRunningTracker.start(jobId)) {
-            val skippedAtMs = System.currentTimeMillis()
-            // A catchup fire that loses the in-process
-            // race must not be consumed silently: fire_all staggers N fires by 2 s while an
-            // LLM run holds the tracker for minutes, so every fire after #1 used to die here
-            // as concurrent_skip (or process_killed_replay). WorkManager backoff re-runs this
-            // same request until the running twin finishes; bounded by MAX_CATCHUP_RETRIES,
-            // with the historic skip row kept as the terminal fallback.
-            if (isCatchup && !isManual && runAttemptCount < MAX_CATCHUP_RETRIES) {
-                return Result.retry()
-            }
-            recordRun(jobId, scheduledAtMs = skippedAtMs,
-                outcome = "concurrent_skip", mode = "?", convId = null, errorMessage = null)
-            // When a MANUAL run holds the job, its tail never re-arms (gated
-            // on !isManual) and this early return consumes the natural request: the job
-            // would stay enabled with no pending WorkManager request until a reboot or an
-            // edit. Re-arm from here for natural fires; a natural twin re-arms at its own
-            // tail anyway, and the later of the two re-arms replaces the earlier.
-            // A retry or a catch-up runs under its own work name, so losing here consumes
-            // nothing under the job's name and leaves nothing to re-arm; a re-arm from it would
-            // replace the job's work and so cancel the natural fire that holds the job, mid-run.
-            if (!isManual && !isCatchup && !isRetry) {
-                runCatching { repo.getById(jobId) }.getOrNull()?.let { job ->
-                    reArmPastSlot(
-                        job = job,
-                        scheduledAtMs = job.nextRunAtMs ?: skippedAtMs,
-                        context = "concurrent-skip",
-                    )
-                }
-            }
-            return Result.success()
-        }
+        if (!CronJobRunningTracker.start(jobId)) return concurrentSkip(jobId)
 
-        val nowMs = System.currentTimeMillis()
-        val runRowId = Uuid.random().toString()
-        // Assigned once the ledger opens so the cancellation
-        // catch below can close it.
-        var openedLedgerId: String? = null
+        nowMs = System.currentTimeMillis()
 
         try {
             val job = repo.getById(jobId) ?: return Result.success()
             if (!job.enabled) return Result.success()
-
-            // Bounds re-check (defends against a stale enqueue surviving a job edit).
-            if (boundsExpired(job, nowMs)) {
-                // This disable used to be silent AND kept a stale next-run
-                // timestamp. Null the timestamp, and when this was a MANUAL fire answer it
-                // (the run-now flow said "queued" while nothing ran and no row appeared).
-                repo.update(job.copy(enabled = false, nextRunAtMs = null))
-                if (isManual) {
-                    postFailureNotification(
-                        jobId = job.id,
-                        jobName = job.name,
-                        errorMessage = applicationContext.getString(R.string.cron_notif_expired_message),
-                        conversationId = null,
-                        title = applicationContext.getString(R.string.cron_notif_expired_title),
-                        hideOnLockScreen = hideOnLock,
-                    )
-                }
-                return Result.success()
-            }
-
-            // Slot stamp: manual fires use nowMs (they aren't bound to a scheduled slot);
-            // natural fires use job.nextRunAtMs so a true WorkManager replay can be detected.
-            // Catchup fires carry the slot captured at enqueue time
-            // (before the boot rewrite of nextRunAtMs); the historic rule is unchanged for
-            // everything else (see resolveScheduledAtMs).
-            // A retry keeps the slot of the fire it repeats, so the history counts them as one.
-            val scheduledAtMs = if (isRetry) retrySlotMs else resolveScheduledAtMs(
-                isManual = isManual,
-                isCatchup = isCatchup,
-                catchupSlotMs = inputData.getLong(KEY_CATCHUP_SLOT, 0L),
-                jobNextRunAtMs = job.nextRunAtMs,
-                nowMs = nowMs,
-            )
-
-            // The global pause and quiet hours were only applied when a fire was ARMED, and from a
-            // settings snapshot that is still the placeholder right after a cold start. A fire
-            // armed before the pause, the exact alarm and a boot catch-up all ran straight
-            // through. Check again now, from the loaded settings. Manual runs and approval
-            // resumes are the user's own request and always go ahead.
-            if (!isManual) {
-                val gates = settingsStore.settingsFlowRaw.first()
-                val skip = automationSkipReason(
-                    nowMs = nowMs,
-                    pausedUntilMs = gates.automationsPausedUntilMs,
-                    // Quiet hours defer recurring jobs only, like effectiveRunDelayMs: a one-time
-                    // moment the user picked is kept.
-                    quietStartHour = gates.automationQuietStartHour.takeIf { job.scheduleType == "cron" },
-                    quietEndHour = gates.automationQuietEndHour,
-                )
-                if (skip != null) {
-                    recordRun(
-                        jobId,
-                        scheduledAtMs = scheduledAtMs,
-                        outcome = if (skip == AutomationSkip.PAUSED) "skipped_paused" else "skipped_quiet",
-                        mode = job.mode,
-                        convId = null,
-                        errorMessage = null,
-                    )
-                    // schedule() applies the same gates when it arms, so this pushes the next fire
-                    // past the pause or the quiet window. A catch-up runs under its own name and
-                    // must not replace a natural fire that is running.
-                    scheduler.schedule(job, replaceRunning = !isCatchup)
-                    return Result.success()
-                }
-                // The global daily cap on background runs (scheduled jobs and workflows
-                // together), so one runaway schedule cannot run all day. 0 = no cap.
-                val cap = gates.headlessMaxRunsPerDay
-                if (cap > 0) {
-                    val ranToday = runCatching { headlessRunsSince(runRepo, workflowRepo, dailyCapStartMs(nowMs)) }
-                        .onFailure { Log.w(TAG, "global daily cap count failed for $jobId", it) }
-                        .getOrDefault(0)
-                    if (dailyCapReached(cap, ranToday)) {
-                        recordRun(
-                            jobId,
-                            scheduledAtMs = scheduledAtMs,
-                            outcome = "skipped_cap",
-                            mode = job.mode,
-                            convId = null,
-                            errorMessage = "daily limit of $cap background runs reached",
-                        )
-                        reArmAfterCap(job = job, scheduledAtMs = scheduledAtMs, nowMs = nowMs, context = "global-cap")
-                        return Result.success()
-                    }
-                }
-            }
-
-            // Replay guard runs BEFORE the optimistic insert, else the insert self-matches.
-            // Manual fires skip the guard so the user can always force a fresh fire.
-            if (!isManual) {
-                val priorRow = runRepo.getMostRecent(jobId)
-                // A retry repeats a finished slot on purpose; like a catch-up, only a fresh
-                // duplicate of it inside the replay window is suppressed.
-                if (shouldSuppressAsReplay(
-                        priorRow,
-                        scheduledAtMs,
-                        nowMs,
-                        isCatchup = isCatchup || isRetry,
-                        processStartMs = processStartMsOf(applicationContext),
-                    )
-                ) {
-                    Log.w(TAG, "doWork: suppressing likely WorkManager replay for $jobId " +
-                            "(prior row ${priorRow!!.id} same scheduledAtMs=$scheduledAtMs outcome=${priorRow.outcome})")
-                    runRepo.insert(ScheduledJobRunEntity(
-                        id = runRowId,
-                        jobId = jobId,
-                        mode = job.mode,
-                        scheduledAtMs = scheduledAtMs,
-                        startedAtMs = nowMs,
-                        finishedAtMs = nowMs,
-                        outcome = "process_killed_replay",
-                        conversationId = null,
-                        errorMessage = "duplicate fire suppressed (prior run ${priorRow.id})",
-                    ))
-                    // Full-protocol round - the tail that advances the schedule never ran
-                    // for the killed attempt, so the job row still points at this past slot
-                    // with no pending work request: without this re-arm the job silently
-                    // never fires again until a reboot or a manual edit. A slot that is
-                    // still in the past (once jobs; tight intervals) must not be re-fired
-                    // immediately - that would loop back into this same branch - so advance
-                    // lastRunAtMs past the suppressed slot first.
-                    reArmPastSlot(job = job, scheduledAtMs = scheduledAtMs, context = "replay")
-                    return Result.success()
-                }
-            }
-
-            // Per-job DAILY cap. Counts runs that actually STARTED
-            // today (any outcome), so a failing/timing-out high-frequency job cannot burn
-            // money all day. A capped slot records a skip row and re-arms the next natural
-            // slot instead of silently disappearing.
-            val dayStartMs = me.rerere.rikkahub.service.dailyCapStartMs(nowMs)
-            val startedToday = runCatching { runRepo.countStartedSince(jobId, dayStartMs) }
-                .onFailure { Log.w(TAG, "daily-cap count failed for $jobId", it) }
-                .getOrDefault(0)
-            if (me.rerere.rikkahub.service.dailyCapReached(job.maxRunsPerDay, startedToday)) {
-                Log.w(TAG, "doWork: daily run cap ${job.maxRunsPerDay} reached for $jobId (started today: $startedToday)")
-                recordRun(
-                    jobId,
-                    scheduledAtMs = scheduledAtMs,
-                    outcome = "skipped_daily_cap",
-                    mode = job.mode,
-                    convId = null,
-                    errorMessage = "daily run cap ${job.maxRunsPerDay} reached (started today: $startedToday)",
-                )
-                if (!isManual) reArmAfterCap(job = job, scheduledAtMs = scheduledAtMs, nowMs = nowMs, context = "daily-cap")
-                return Result.success()
-            }
-
-            // Optimistic insert — outcome will be overwritten on completion. Registered live
-            // until this worker returns, so the launch sweep never flips a long run of this
-            // process (the 30-minute age rule alone did).
-            LiveWork.register(LiveWork.Kind.CRON_RUN, runRowId)
-            runRepo.insert(ScheduledJobRunEntity(
-                id = runRowId,
-                jobId = jobId,
-                mode = job.mode,
-                scheduledAtMs = scheduledAtMs,
-                startedAtMs = nowMs,
-                finishedAtMs = null,
-                outcome = "success",                          // optimistic
-                conversationId = null,
-                errorMessage = null,
-            ))
-            // Live Updates round - promoted-ongoing chip while the job runs; replaced by
-            // the failure notification (same id) or cancelled on success.
-            postRunningNotification(jobId, job.name)
-
-            // Phase 24 — open the cross-pillar ledger row alongside the domain detail row.
-            // domain_id is keyed per-fire (jobId:slot) so a replay or a later fire of the
-            // same job is a distinct ledger row. Best-effort: ledger failures never break the
-            // cron run.
-            val ledgerId = agentRunRepo.open(
-                kind = AgentRunKind.Cron,
-                domainId = "$jobId:$scheduledAtMs",
-                metadata = buildJsonObject {
-                    put("job_name", job.name)
-                    put("mode", job.mode)
-                    put("manual", isManual)
-                },
-            )
-            openedLedgerId = ledgerId
-
-            val (outcome, errorMessage, convIdMaybe) = when (job.mode) {
-                "llm"    -> runLlm(job, approvalResumeId)
-                "direct" -> runDirect(job)
-                else     -> Triple("failed", "unknown_mode:${job.mode}", null)
-            }
-
-            // Park on demand: a run that hit a headless-blocked tool parks
-            // as awaiting_approval when the job asked. The approval notification resumes the
-            // run once with a grant for exactly that tool. A sealed run never parks (parksOnBlock).
-            val parkedTool = if (parksOnBlock(job.askPolicy, job.mode, sealedRun) && convIdMaybe != null) {
-                runCatching { chatService.peekConversationState(convIdMaybe) ?: conversationRepo.getConversationById(convIdMaybe) }
-                    .onFailure { Log.w(TAG, "park check: conversation read failed for ${job.id}", it) }
-                    .getOrNull()
-                    ?.let { me.rerere.rikkahub.service.blockedToolFromConversation(it) }
-            } else {
-                null
-            }
-            val parkedApprovalId = parkedTool?.let { blocked ->
-                val approvalId = "cronappr_${jobId}_${System.currentTimeMillis()}"
-                runCatching {
-                    cronApprovalDao.insert(
-                        me.rerere.rikkahub.data.db.entity.CronApprovalEntity(
-                            id = approvalId,
-                            jobId = jobId,
-                            conversationId = convIdMaybe.toString(),
-                            toolName = blocked.toolName,
-                            // The stored args are no longer display-only:
-                            // they are the fingerprint the approved grant is bound to, so they
-                            // must survive intact. 64 KiB covers any realistic tool input while
-                            // keeping the row bounded; a longer input simply cannot resume under
-                            // this approval (signature mismatch -> the run stays blocked).
-                            argsJson = blocked.argsJson.take(MAX_STORED_APPROVAL_ARGS_CHARS),
-                            runId = runRowId,
-                            createdAtMs = System.currentTimeMillis(),
-                            status = "parked",
-                        ),
-                    )
-                    me.rerere.rikkahub.service.postCronApprovalNotification(
-                        context = applicationContext,
-                        approvalId = approvalId,
-                        jobName = job.name,
-                        toolName = blocked.toolName,
-                        argsJson = blocked.argsJson,
-                    )
-                }.onFailure { Log.w(TAG, "park insert failed for ${job.id}", it) }.getOrNull() ?: approvalId
-                approvalId
-            }
-            // A personal read refused because nobody present asked for it (this job has no pin for
-            // it): the run failed, and its row names the read and the pin it needs, so the failure
-            // notification and the auto-pause apply instead of a quiet "Success". A run that parks
-            // keeps it on its row, and the resumed run carries it from there.
-            val refusedRead = if (convIdMaybe != null && job.mode == "llm") {
-                val conversation = runCatching { chatService.peekConversationState(convIdMaybe) ?: conversationRepo.getConversationById(convIdMaybe) }
-                    .onFailure { Log.w(TAG, "not-present check: conversation read failed for ${job.id}", it) }
-                    .getOrNull()
-                val carriedError = approvalResumeId?.let { id ->
-                    runCatching { cronApprovalDao.getById(id)?.runId?.let { runRepo.getById(it)?.errorMessage } }
-                        .onFailure { Log.w(TAG, "not-present check: parked run unreadable for ${job.id}", it) }
-                        .getOrNull()
-                }
-                me.rerere.rikkahub.service.runRefusedRead(conversation, carriedError)
-            } else {
-                null
-            }
-            val (finalOutcome, finalError) = me.rerere.rikkahub.service.cronRunEnd(outcome, errorMessage, parkedTool?.toolName, refusedRead)
-
-            runRepo.update(ScheduledJobRunEntity(
-                id = runRowId,
-                jobId = jobId,
-                mode = job.mode,
-                scheduledAtMs = scheduledAtMs,
-                startedAtMs = nowMs,
-                finishedAtMs = System.currentTimeMillis(),
-                outcome = finalOutcome,
-                conversationId = convIdMaybe?.toString(),
-                errorMessage = finalError?.take(500),
-            ))
-            cancelRunningNotification(jobId)
-
-            // The app, not the model, sends the answer to his own Telegram chat; the result
-            // goes in the run's delivery column, never its outcome.
-            if (me.rerere.rikkahub.data.telegram.deliversToOwnerTelegram(job, finalOutcome)) {
-                val reply = if (job.mode == "llm") llmReply(job, convIdMaybe) else directReply
-                // Recorded inside the delivery's own step, so the next run's cap check sees it.
-                val recordDelivery: suspend (String) -> Unit = { delivery ->
-                    try {
-                        jobRunDao.setDelivery(runRowId, delivery)
-                    } catch (e: android.database.SQLException) {
-                        Log.w(TAG, "delivery result not recorded for ${job.id}", e)
-                    }
-                }
-                // A delivery problem never turns the finished run into a crash.
-                try {
-                    ownerDelivery.deliver(job.name, reply.orEmpty(), record = recordDelivery)
-                } catch (e: kotlinx.coroutines.CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    Log.w(TAG, "delivery to Telegram failed for ${job.id}", e)
-                    recordDelivery(me.rerere.rikkahub.data.telegram.TelegramOwnerDelivery.FAILED)
-                }
-            }
-
-            // Phase 24 — mirror the terminal outcome into the cross-pillar ledger. Cron
-            // outcomes map to: success → succeeded; timed_out / failed / unknown → failed.
-            // (concurrent_skip / skipped_catchup / process_killed_replay never reach here —
-            // they early-return before the ledger row is opened.)
-            // A parked run is NOT terminal, and `markTerminal` drops a
-            // non-terminal status with a log line. That left the ledger row `running` for as long
-            // as the device stayed up, then boot recovery stamped it `process_lost` ("process
-            // killed mid-run") - a decision the user never made, recorded as a crash.
-            if (parkedTool != null) {
-                agentRunRepo.setStatus(
-                    id = ledgerId,
-                    status = AgentRunStatus.awaiting_approval,
-                    lastError = "awaiting approval: ${parkedTool.toolName}",
-                )
-            } else {
-                agentRunRepo.markTerminal(
-                    id = ledgerId,
-                    status = if (finalOutcome == "success") AgentRunStatus.succeeded else AgentRunStatus.failed,
-                    lastError = if (finalOutcome == "success") null else "$finalOutcome: ${finalError.orEmpty()}",
-                )
-            }
-
-            // An outage longer than the in-turn retries used to cost the whole slot (for a
-            // daily brief, the day). A recurring job's natural fire that failed on the provider
-            // or the network, before any tool ran, gets one more try a little later; it is quiet
-            // until then, and the retry reports for both.
-            val retryQueued = parkedTool == null && shouldRetryFailedFire(
-                outcome = finalOutcome,
-                retryable = retryableFailure,
-                scheduleType = job.scheduleType,
-                isManual = isManual,
-                isRetry = isRetry,
-            ) && try {
-                scheduler.scheduleRetry(job.id, job.mode, scheduledAtMs, CRON_RETRY_DELAY_MS)
-                true
-            } catch (e: IllegalStateException) {
-                Log.w(TAG, "retry enqueue failed for ${job.id}", e)
-                false
-            }
-            // A job that keeps failing (a revoked key, a removed model) used to fail every day
-            // forever. After CRON_AUTO_PAUSE_AFTER failed slots in a row it pauses itself.
-            val autoPausePrefs = applicationContext.getSharedPreferences(AUTO_PAUSE_PREFS, Context.MODE_PRIVATE)
-            val autoPause = !isManual && !retryQueued && parkedTool == null &&
-                (finalOutcome == "failed" || finalOutcome == "timed_out") && job.scheduleType == "cron" &&
-                consecutiveFailedSlots(
-                    try {
-                        runRepo.getRecent(jobId, 30)
-                    } catch (e: android.database.SQLException) {
-                        Log.w(TAG, "failure streak read failed for ${job.id}", e)
-                        emptyList()
-                    },
-                    sinceMs = autoPausePrefs.getLong(job.id, 0L),
-                ) >= CRON_AUTO_PAUSE_AFTER
-            if (autoPause) autoPausePrefs.edit { putLong(job.id, System.currentTimeMillis()) }
-
-            // Failure notification (post once per failure; the existing channel handles dedup).
-            // A parked run skips this: its approval chip owns the slot. A queued retry speaks
-            // for itself when it ends.
-            if (finalOutcome != "success" && parkedTool == null && !retryQueued) {
-                val failure = "$finalOutcome: ${finalError.orEmpty()}"
-                // Pass the diagnostic conversation so the failure chip is tappable.
-                postFailureNotification(
-                    jobId = job.id,
-                    jobName = job.name,
-                    errorMessage = if (autoPause) {
-                        applicationContext.getString(R.string.cron_notif_auto_paused_message, failure)
-                    } else {
-                        failure
-                    },
-                    conversationId = convIdMaybe?.toString(),
-                    title = if (autoPause) applicationContext.getString(R.string.cron_notif_auto_paused_title) else null,
-                    hideOnLockScreen = hideOnLock,
-                )
-            }
-
-            // Success delivery (companion reach-out round): the result preview + deep link
-            // replace the cancelled running chip in the SAME notification slot. Gated by the
-            // Scheduled jobs setting; LLM runs only (direct runs have no conversation).
-            if (finalOutcome == "success" && job.mode == "llm" && settingsStore.settingsFlowRaw.first().cronNotifyOnSuccess) {
-                val snippet = convIdMaybe?.let { id ->
-                    // Live-first: the durable row lags the session by ~2s after a job
-                    // clears; reading it here showed "Finished" instead of the answer.
-                    runCatching { chatService.peekConversationState(id) ?: conversationRepo.getConversationById(id) }
-                        .onFailure { Log.w(TAG, "success-notify snippet read failed for ${job.id}", it) }
-                        .getOrNull()
-                }.let(::completionSnippet)
-                postSuccessNotification(job, convIdMaybe?.toString(), snippet, hideOnLock)
-            }
-
-            // Manual fires (trigger_job_now) are bonus — they get a history row but
-            // don't bump runs_so_far or lastRunAtMs (per spec Decision 13). The regular
-            // schedule continues unaffected.
-            if (!isManual) {
-                // Derive runsSoFar from the authoritative success-count query (post-update,
-                // so the final outcome is already committed) rather than incrementing the
-                // cached field — this avoids runsSoFar drift after a replay.
-                val newRunsSoFar = if (finalOutcome == "success") runRepo.countSuccessful(job.id)
-                                   else job.runsSoFar
-                val maxReached = effectiveMaxRuns(job.maxRuns)?.let { newRunsSoFar >= it } == true
-                val disable = job.scheduleType == "once" || maxReached || autoPause
-                // The snapshot above is minutes old, so write ONLY the
-                // columns this run owns. The previous job.copy(...) + repo.update() rewrote the
-                // whole row: a disable / rename / prompt edit made while the run was going was
-                // reverted, and the stale schedule was re-armed. applyRunOutcome can only turn
-                // `enabled` off, never back on, and rearmById reads the row as it is now.
-                repo.applyRunOutcome(
-                    id = job.id,
-                    lastRunAtMs = nowMs,
-                    runsSoFar = newRunsSoFar,
-                    disable = disable,
-                )
-            }
-
-            // Trim history at the end so this row's insert/update is reflected in the cap.
-            runRepo.trim(jobId, keep = historyRetentionFor(job.maxRuns))
-            // Last: re-arming replaces the work running under this job's name, so it cancels
-            // this worker. Before the trim, the history trim never ran.
-            if (!isManual) scheduler.rearmById(job.id)
-
-            return Result.success()
+            val scheduledAtMs = gate(jobId, job) ?: return Result.success()
+            return run(jobId, job, scheduledAtMs)
         } catch (t: kotlinx.coroutines.CancellationException) {
-            // A cancelled/killed worker (WorkManager stop, app
-            // kill, stopGeneration) used to leave the promoted-ongoing chip up forever, the
-            // optimistic run row unfinished and the schedule un-re-armed. Heal all three
-            // under NonCancellable before the cancellation unwinds.
-            kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
-                // A late cancellation (the tail's own
-                // REPLACE re-arm cancelling this worker) can land AFTER the run row was
-                // finalized; healing it then overwrote 'success' with 'cancelled' and
-                // dismissed the just-posted result chip. Only heal a still-in-flight row,
-                // and only dismiss the running chip when a heal actually happened.
-                val healed = runCatching { runRepo.getMostRecent(jobId) }
-                    .onFailure { Log.w(TAG, "cancel-path run row read failed", it) }
-                    .getOrNull()
-                    ?.let { existing ->
-                        if (shouldHealCancelledRun(existing, runRowId)) {
-                            runCatching {
-                                runRepo.update(
-                                    existing.copy(
-                                        finishedAtMs = System.currentTimeMillis(),
-                                        outcome = "cancelled",
-                                        errorMessage = "worker cancelled mid-run",
-                                    ),
-                                )
-                            }.onFailure { Log.w(TAG, "cancel-path run row write failed", it) }
-                            true
-                        } else {
-                            false
-                        }
-                    } ?: false
-                if (healed) runCatching { cancelRunningNotification(jobId) }
-                openedLedgerId?.let { id ->
-                    runCatching { agentRunRepo.markTerminal(id, AgentRunStatus.failed, "cancelled") }
-                        .onFailure { Log.w(TAG, "cancel-path ledger write failed", it) }
-                }
-                runCatching {
-                    repo.getById(jobId)?.let { job ->
-                        // A once job re-fires as soon as it can; a recurring job moves on.
-                        reArmPastSlot(job, job.nextRunAtMs ?: nowMs, "cancelled", keepOnceSlot = true)
-                    }
-                }.onFailure { Log.w(TAG, "cancel-path re-arm failed", it) }
-            }
+            healCancelled(jobId)
             throw t
         } catch (t: Throwable) {
-            // An unexpected failure (Room write, WorkManager enqueue) used to
-            // escape doWork: WorkManager marked the work failed WITHOUT a re-arm, leaving the
-            // job enabled with a past nextRunAt and no pending work until reboot. Heal the
-            // run row, close the ledger and re-arm, then rethrow.
-            kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
-                runCatching { runRepo.getMostRecent(jobId) }
-                    .onFailure { Log.w(TAG, "throwable-path run row read failed", it) }
-                    .getOrNull()
-                    ?.let { existing ->
-                        if (shouldHealCancelledRun(existing, runRowId)) {
-                            runCatching {
-                                runRepo.update(
-                                    existing.copy(
-                                        finishedAtMs = System.currentTimeMillis(),
-                                        outcome = "failed",
-                                        errorMessage = "worker crashed: ${t.message ?: t.javaClass.simpleName}",
-                                    ),
-                                )
-                            }.onFailure { Log.w(TAG, "throwable-path run row write failed", it) }
-                        }
-                    }
-                openedLedgerId?.let { id ->
-                    runCatching { agentRunRepo.markTerminal(id, AgentRunStatus.failed, "worker crashed") }
-                        .onFailure { Log.w(TAG, "throwable-path ledger write failed", it) }
-                }
-                runCatching {
-                    repo.getById(jobId)?.let { job ->
-                        reArmPastSlot(job, job.nextRunAtMs ?: nowMs, "crashed")
-                    }
-                }.onFailure { Log.w(TAG, "throwable-path re-arm failed", it) }
-            }
+            healCrashed(jobId, t)
             throw t
         } finally {
             CronJobRunningTracker.stop(jobId)
             LiveWork.unregister(LiveWork.Kind.CRON_RUN, runRowId)
+        }
+    }
+
+    /** Another fire holds this job: a catch-up waits for it, any other fire records a skip. */
+    private suspend fun concurrentSkip(jobId: String): Result {
+        val skippedAtMs = System.currentTimeMillis()
+        // A catchup fire that loses the in-process
+        // race must not be consumed silently: fire_all staggers N fires by 2 s while an
+        // LLM run holds the tracker for minutes, so every fire after #1 used to die here
+        // as concurrent_skip (or process_killed_replay). WorkManager backoff re-runs this
+        // same request until the running twin finishes; bounded by MAX_CATCHUP_RETRIES,
+        // with the historic skip row kept as the terminal fallback.
+        if (isCatchup && !isManual && runAttemptCount < MAX_CATCHUP_RETRIES) {
+            return Result.retry()
+        }
+        recordRun(jobId, scheduledAtMs = skippedAtMs,
+            outcome = "concurrent_skip", mode = "?", convId = null, errorMessage = null)
+        // When a MANUAL run holds the job, its tail never re-arms (gated
+        // on !isManual) and this early return consumes the natural request: the job
+        // would stay enabled with no pending WorkManager request until a reboot or an
+        // edit. Re-arm from here for natural fires; a natural twin re-arms at its own
+        // tail anyway, and the later of the two re-arms replaces the earlier.
+        // A retry or a catch-up runs under its own work name, so losing here consumes
+        // nothing under the job's name and leaves nothing to re-arm; a re-arm from it would
+        // replace the job's work and so cancel the natural fire that holds the job, mid-run.
+        if (!isManual && !isCatchup && !isRetry) {
+            runCatching { repo.getById(jobId) }.getOrNull()?.let { job ->
+                reArmPastSlot(
+                    job = job,
+                    scheduledAtMs = job.nextRunAtMs ?: skippedAtMs,
+                    context = "concurrent-skip",
+                )
+            }
+        }
+        return Result.success()
+    }
+
+    /**
+     * The checks a fire passes before it runs: the job's bounds, the pause and quiet hours, the
+     * global daily cap, the replay guard and the job's own daily cap. Returns the slot the fire
+     * runs for, or null when a check stopped it (that path has recorded and re-armed already).
+     */
+    private suspend fun gate(jobId: String, job: ScheduledJobEntity): Long? {
+        // Bounds re-check (defends against a stale enqueue surviving a job edit).
+        if (boundsExpired(job, nowMs)) {
+            // This disable used to be silent AND kept a stale next-run
+            // timestamp. Null the timestamp, and when this was a MANUAL fire answer it
+            // (the run-now flow said "queued" while nothing ran and no row appeared).
+            repo.update(job.copy(enabled = false, nextRunAtMs = null))
+            if (isManual) {
+                postFailureNotification(
+                    jobId = job.id,
+                    jobName = job.name,
+                    errorMessage = applicationContext.getString(R.string.cron_notif_expired_message),
+                    conversationId = null,
+                    title = applicationContext.getString(R.string.cron_notif_expired_title),
+                    hideOnLockScreen = hideOnLock,
+                )
+            }
+            return null
+        }
+
+        // Slot stamp: manual fires use nowMs (they aren't bound to a scheduled slot);
+        // natural fires use job.nextRunAtMs so a true WorkManager replay can be detected.
+        // Catchup fires carry the slot captured at enqueue time
+        // (before the boot rewrite of nextRunAtMs); the historic rule is unchanged for
+        // everything else (see resolveScheduledAtMs).
+        // A retry keeps the slot of the fire it repeats, so the history counts them as one.
+        val scheduledAtMs = if (isRetry) retrySlotMs else resolveScheduledAtMs(
+            isManual = isManual,
+            isCatchup = isCatchup,
+            catchupSlotMs = inputData.getLong(KEY_CATCHUP_SLOT, 0L),
+            jobNextRunAtMs = job.nextRunAtMs,
+            nowMs = nowMs,
+        )
+
+        // The global pause and quiet hours were only applied when a fire was ARMED, and from a
+        // settings snapshot that is still the placeholder right after a cold start. A fire
+        // armed before the pause, the exact alarm and a boot catch-up all ran straight
+        // through. Check again now, from the loaded settings. Manual runs and approval
+        // resumes are the user's own request and always go ahead.
+        if (!isManual) {
+            val gates = settingsStore.settingsFlowRaw.first()
+            val skip = automationSkipReason(
+                nowMs = nowMs,
+                pausedUntilMs = gates.automationsPausedUntilMs,
+                // Quiet hours defer recurring jobs only, like effectiveRunDelayMs: a one-time
+                // moment the user picked is kept.
+                quietStartHour = gates.automationQuietStartHour.takeIf { job.scheduleType == "cron" },
+                quietEndHour = gates.automationQuietEndHour,
+            )
+            if (skip != null) {
+                recordRun(
+                    jobId,
+                    scheduledAtMs = scheduledAtMs,
+                    outcome = if (skip == AutomationSkip.PAUSED) "skipped_paused" else "skipped_quiet",
+                    mode = job.mode,
+                    convId = null,
+                    errorMessage = null,
+                )
+                // schedule() applies the same gates when it arms, so this pushes the next fire
+                // past the pause or the quiet window. A catch-up runs under its own name and
+                // must not replace a natural fire that is running.
+                scheduler.schedule(job, replaceRunning = !isCatchup)
+                return null
+            }
+            // The global daily cap on background runs (scheduled jobs and workflows
+            // together), so one runaway schedule cannot run all day. 0 = no cap.
+            val cap = gates.headlessMaxRunsPerDay
+            if (cap > 0) {
+                val ranToday = runCatching { headlessRunsSince(runRepo, workflowRepo, dailyCapStartMs(nowMs)) }
+                    .onFailure { Log.w(TAG, "global daily cap count failed for $jobId", it) }
+                    .getOrDefault(0)
+                if (dailyCapReached(cap, ranToday)) {
+                    recordRun(
+                        jobId,
+                        scheduledAtMs = scheduledAtMs,
+                        outcome = "skipped_cap",
+                        mode = job.mode,
+                        convId = null,
+                        errorMessage = "daily limit of $cap background runs reached",
+                    )
+                    reArmAfterCap(job = job, scheduledAtMs = scheduledAtMs, nowMs = nowMs, context = "global-cap")
+                    return null
+                }
+            }
+        }
+
+        // Replay guard runs BEFORE the optimistic insert, else the insert self-matches.
+        // Manual fires skip the guard so the user can always force a fresh fire.
+        if (!isManual) {
+            val priorRow = runRepo.getMostRecent(jobId)
+            // A retry repeats a finished slot on purpose; like a catch-up, only a fresh
+            // duplicate of it inside the replay window is suppressed.
+            if (shouldSuppressAsReplay(
+                    priorRow,
+                    scheduledAtMs,
+                    nowMs,
+                    isCatchup = isCatchup || isRetry,
+                    processStartMs = processStartMsOf(applicationContext),
+                )
+            ) {
+                Log.w(TAG, "doWork: suppressing likely WorkManager replay for $jobId " +
+                        "(prior row ${priorRow!!.id} same scheduledAtMs=$scheduledAtMs outcome=${priorRow.outcome})")
+                runRepo.insert(ScheduledJobRunEntity(
+                    id = runRowId,
+                    jobId = jobId,
+                    mode = job.mode,
+                    scheduledAtMs = scheduledAtMs,
+                    startedAtMs = nowMs,
+                    finishedAtMs = nowMs,
+                    outcome = "process_killed_replay",
+                    conversationId = null,
+                    errorMessage = "duplicate fire suppressed (prior run ${priorRow.id})",
+                ))
+                // Full-protocol round - the tail that advances the schedule never ran
+                // for the killed attempt, so the job row still points at this past slot
+                // with no pending work request: without this re-arm the job silently
+                // never fires again until a reboot or a manual edit. A slot that is
+                // still in the past (once jobs; tight intervals) must not be re-fired
+                // immediately - that would loop back into this same branch - so advance
+                // lastRunAtMs past the suppressed slot first.
+                reArmPastSlot(job = job, scheduledAtMs = scheduledAtMs, context = "replay")
+                return null
+            }
+        }
+
+        // Per-job DAILY cap. Counts runs that actually STARTED
+        // today (any outcome), so a failing/timing-out high-frequency job cannot burn
+        // money all day. A capped slot records a skip row and re-arms the next natural
+        // slot instead of silently disappearing.
+        val dayStartMs = me.rerere.rikkahub.service.dailyCapStartMs(nowMs)
+        val startedToday = runCatching { runRepo.countStartedSince(jobId, dayStartMs) }
+            .onFailure { Log.w(TAG, "daily-cap count failed for $jobId", it) }
+            .getOrDefault(0)
+        if (me.rerere.rikkahub.service.dailyCapReached(job.maxRunsPerDay, startedToday)) {
+            Log.w(TAG, "doWork: daily run cap ${job.maxRunsPerDay} reached for $jobId (started today: $startedToday)")
+            recordRun(
+                jobId,
+                scheduledAtMs = scheduledAtMs,
+                outcome = "skipped_daily_cap",
+                mode = job.mode,
+                convId = null,
+                errorMessage = "daily run cap ${job.maxRunsPerDay} reached (started today: $startedToday)",
+            )
+            if (!isManual) reArmAfterCap(job = job, scheduledAtMs = scheduledAtMs, nowMs = nowMs, context = "daily-cap")
+            return null
+        }
+        return scheduledAtMs
+    }
+
+    /** Opens this fire's run row, running chip and ledger row, runs the job, then [record]s the end. */
+    private suspend fun run(jobId: String, job: ScheduledJobEntity, scheduledAtMs: Long): Result {
+        // Optimistic insert — outcome will be overwritten on completion. Registered live
+        // until this worker returns, so the launch sweep never flips a long run of this
+        // process (the 30-minute age rule alone did).
+        LiveWork.register(LiveWork.Kind.CRON_RUN, runRowId)
+        runRepo.insert(ScheduledJobRunEntity(
+            id = runRowId,
+            jobId = jobId,
+            mode = job.mode,
+            scheduledAtMs = scheduledAtMs,
+            startedAtMs = nowMs,
+            finishedAtMs = null,
+            outcome = "success",                          // optimistic
+            conversationId = null,
+            errorMessage = null,
+        ))
+        // Live Updates round - promoted-ongoing chip while the job runs; replaced by
+        // the failure notification (same id) or cancelled on success.
+        postRunningNotification(jobId, job.name)
+
+        // Phase 24 — open the cross-pillar ledger row alongside the domain detail row.
+        // domain_id is keyed per-fire (jobId:slot) so a replay or a later fire of the
+        // same job is a distinct ledger row. Best-effort: ledger failures never break the
+        // cron run.
+        val ledgerId = agentRunRepo.open(
+            kind = AgentRunKind.Cron,
+            domainId = "$jobId:$scheduledAtMs",
+            metadata = buildJsonObject {
+                put("job_name", job.name)
+                put("mode", job.mode)
+                put("manual", isManual)
+            },
+        )
+        openedLedgerId = ledgerId
+
+        val (outcome, errorMessage, convIdMaybe) = when (job.mode) {
+            "llm"    -> runLlm(job, approvalResumeId)
+            "direct" -> runDirect(job)
+            else     -> Triple("failed", "unknown_mode:${job.mode}", null)
+        }
+        return record(jobId, job, scheduledAtMs, ledgerId, outcome, errorMessage, convIdMaybe)
+    }
+
+    /**
+     * Ends the run: parks it or finishes its row and ledger row, delivers to Telegram, queues a
+     * retry or pauses the job, posts the end notice, then advances, trims and re-arms the job.
+     */
+    private suspend fun record(
+        jobId: String,
+        job: ScheduledJobEntity,
+        scheduledAtMs: Long,
+        ledgerId: String,
+        outcome: String,
+        errorMessage: String?,
+        convIdMaybe: Uuid?,
+    ): Result {
+        // Park on demand: a run that hit a headless-blocked tool parks
+        // as awaiting_approval when the job asked. The approval notification resumes the
+        // run once with a grant for exactly that tool. A sealed run never parks (parksOnBlock).
+        val parkedTool = if (parksOnBlock(job.askPolicy, job.mode, sealedRun) && convIdMaybe != null) {
+            runCatching { chatService.peekConversationState(convIdMaybe) ?: conversationRepo.getConversationById(convIdMaybe) }
+                .onFailure { Log.w(TAG, "park check: conversation read failed for ${job.id}", it) }
+                .getOrNull()
+                ?.let { me.rerere.rikkahub.service.blockedToolFromConversation(it) }
+        } else {
+            null
+        }
+        val parkedApprovalId = parkedTool?.let { blocked ->
+            val approvalId = "cronappr_${jobId}_${System.currentTimeMillis()}"
+            runCatching {
+                cronApprovalDao.insert(
+                    me.rerere.rikkahub.data.db.entity.CronApprovalEntity(
+                        id = approvalId,
+                        jobId = jobId,
+                        conversationId = convIdMaybe.toString(),
+                        toolName = blocked.toolName,
+                        // The stored args are no longer display-only:
+                        // they are the fingerprint the approved grant is bound to, so they
+                        // must survive intact. 64 KiB covers any realistic tool input while
+                        // keeping the row bounded; a longer input simply cannot resume under
+                        // this approval (signature mismatch -> the run stays blocked).
+                        argsJson = blocked.argsJson.take(MAX_STORED_APPROVAL_ARGS_CHARS),
+                        runId = runRowId,
+                        createdAtMs = System.currentTimeMillis(),
+                        status = "parked",
+                    ),
+                )
+                me.rerere.rikkahub.service.postCronApprovalNotification(
+                    context = applicationContext,
+                    approvalId = approvalId,
+                    jobName = job.name,
+                    toolName = blocked.toolName,
+                    argsJson = blocked.argsJson,
+                )
+            }.onFailure { Log.w(TAG, "park insert failed for ${job.id}", it) }.getOrNull() ?: approvalId
+            approvalId
+        }
+        // A personal read refused because nobody present asked for it (this job has no pin for
+        // it): the run failed, and its row names the read and the pin it needs, so the failure
+        // notification and the auto-pause apply instead of a quiet "Success". A run that parks
+        // keeps it on its row, and the resumed run carries it from there.
+        val refusedRead = if (convIdMaybe != null && job.mode == "llm") {
+            val conversation = runCatching { chatService.peekConversationState(convIdMaybe) ?: conversationRepo.getConversationById(convIdMaybe) }
+                .onFailure { Log.w(TAG, "not-present check: conversation read failed for ${job.id}", it) }
+                .getOrNull()
+            val carriedError = approvalResumeId?.let { id ->
+                runCatching { cronApprovalDao.getById(id)?.runId?.let { runRepo.getById(it)?.errorMessage } }
+                    .onFailure { Log.w(TAG, "not-present check: parked run unreadable for ${job.id}", it) }
+                    .getOrNull()
+            }
+            me.rerere.rikkahub.service.runRefusedRead(conversation, carriedError)
+        } else {
+            null
+        }
+        val (finalOutcome, finalError) = me.rerere.rikkahub.service.cronRunEnd(outcome, errorMessage, parkedTool?.toolName, refusedRead)
+
+        runRepo.update(ScheduledJobRunEntity(
+            id = runRowId,
+            jobId = jobId,
+            mode = job.mode,
+            scheduledAtMs = scheduledAtMs,
+            startedAtMs = nowMs,
+            finishedAtMs = System.currentTimeMillis(),
+            outcome = finalOutcome,
+            conversationId = convIdMaybe?.toString(),
+            errorMessage = finalError?.take(500),
+        ))
+        cancelRunningNotification(jobId)
+
+        // The app, not the model, sends the answer to his own Telegram chat; the result
+        // goes in the run's delivery column, never its outcome.
+        if (me.rerere.rikkahub.data.telegram.deliversToOwnerTelegram(job, finalOutcome)) {
+            val reply = if (job.mode == "llm") llmReply(job, convIdMaybe) else directReply
+            // Recorded inside the delivery's own step, so the next run's cap check sees it.
+            val recordDelivery: suspend (String) -> Unit = { delivery ->
+                try {
+                    jobRunDao.setDelivery(runRowId, delivery)
+                } catch (e: android.database.SQLException) {
+                    Log.w(TAG, "delivery result not recorded for ${job.id}", e)
+                }
+            }
+            // A delivery problem never turns the finished run into a crash.
+            try {
+                ownerDelivery.deliver(job.name, reply.orEmpty(), record = recordDelivery)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "delivery to Telegram failed for ${job.id}", e)
+                recordDelivery(me.rerere.rikkahub.data.telegram.TelegramOwnerDelivery.FAILED)
+            }
+        }
+
+        // Phase 24 — mirror the terminal outcome into the cross-pillar ledger. Cron
+        // outcomes map to: success → succeeded; timed_out / failed / unknown → failed.
+        // (concurrent_skip / skipped_catchup / process_killed_replay never reach here —
+        // they early-return before the ledger row is opened.)
+        // A parked run is NOT terminal, and `markTerminal` drops a
+        // non-terminal status with a log line. That left the ledger row `running` for as long
+        // as the device stayed up, then boot recovery stamped it `process_lost` ("process
+        // killed mid-run") - a decision the user never made, recorded as a crash.
+        if (parkedTool != null) {
+            agentRunRepo.setStatus(
+                id = ledgerId,
+                status = AgentRunStatus.awaiting_approval,
+                lastError = "awaiting approval: ${parkedTool.toolName}",
+            )
+        } else {
+            agentRunRepo.markTerminal(
+                id = ledgerId,
+                status = if (finalOutcome == "success") AgentRunStatus.succeeded else AgentRunStatus.failed,
+                lastError = if (finalOutcome == "success") null else "$finalOutcome: ${finalError.orEmpty()}",
+            )
+        }
+
+        // An outage longer than the in-turn retries used to cost the whole slot (for a
+        // daily brief, the day). A recurring job's natural fire that failed on the provider
+        // or the network, before any tool ran, gets one more try a little later; it is quiet
+        // until then, and the retry reports for both.
+        val retryQueued = parkedTool == null && shouldRetryFailedFire(
+            outcome = finalOutcome,
+            retryable = retryableFailure,
+            scheduleType = job.scheduleType,
+            isManual = isManual,
+            isRetry = isRetry,
+        ) && try {
+            scheduler.scheduleRetry(job.id, job.mode, scheduledAtMs, CRON_RETRY_DELAY_MS)
+            true
+        } catch (e: IllegalStateException) {
+            Log.w(TAG, "retry enqueue failed for ${job.id}", e)
+            false
+        }
+        // A job that keeps failing (a revoked key, a removed model) used to fail every day
+        // forever. After CRON_AUTO_PAUSE_AFTER failed slots in a row it pauses itself.
+        val autoPausePrefs = applicationContext.getSharedPreferences(AUTO_PAUSE_PREFS, Context.MODE_PRIVATE)
+        val autoPause = !isManual && !retryQueued && parkedTool == null &&
+            (finalOutcome == "failed" || finalOutcome == "timed_out") && job.scheduleType == "cron" &&
+            consecutiveFailedSlots(
+                try {
+                    runRepo.getRecent(jobId, 30)
+                } catch (e: android.database.SQLException) {
+                    Log.w(TAG, "failure streak read failed for ${job.id}", e)
+                    emptyList()
+                },
+                sinceMs = autoPausePrefs.getLong(job.id, 0L),
+            ) >= CRON_AUTO_PAUSE_AFTER
+        if (autoPause) autoPausePrefs.edit { putLong(job.id, System.currentTimeMillis()) }
+
+        // Failure notification (post once per failure; the existing channel handles dedup).
+        // A parked run skips this: its approval chip owns the slot. A queued retry speaks
+        // for itself when it ends.
+        if (finalOutcome != "success" && parkedTool == null && !retryQueued) {
+            val failure = "$finalOutcome: ${finalError.orEmpty()}"
+            // Pass the diagnostic conversation so the failure chip is tappable.
+            postFailureNotification(
+                jobId = job.id,
+                jobName = job.name,
+                errorMessage = if (autoPause) {
+                    applicationContext.getString(R.string.cron_notif_auto_paused_message, failure)
+                } else {
+                    failure
+                },
+                conversationId = convIdMaybe?.toString(),
+                title = if (autoPause) applicationContext.getString(R.string.cron_notif_auto_paused_title) else null,
+                hideOnLockScreen = hideOnLock,
+            )
+        }
+
+        // Success delivery (companion reach-out round): the result preview + deep link
+        // replace the cancelled running chip in the SAME notification slot. Gated by the
+        // Scheduled jobs setting; LLM runs only (direct runs have no conversation).
+        if (finalOutcome == "success" && job.mode == "llm" && settingsStore.settingsFlowRaw.first().cronNotifyOnSuccess) {
+            val snippet = convIdMaybe?.let { id ->
+                // Live-first: the durable row lags the session by ~2s after a job
+                // clears; reading it here showed "Finished" instead of the answer.
+                runCatching { chatService.peekConversationState(id) ?: conversationRepo.getConversationById(id) }
+                    .onFailure { Log.w(TAG, "success-notify snippet read failed for ${job.id}", it) }
+                    .getOrNull()
+            }.let(::completionSnippet)
+            postSuccessNotification(job, convIdMaybe?.toString(), snippet, hideOnLock)
+        }
+
+        // Manual fires (trigger_job_now) are bonus — they get a history row but
+        // don't bump runs_so_far or lastRunAtMs (per spec Decision 13). The regular
+        // schedule continues unaffected.
+        if (!isManual) {
+            // Derive runsSoFar from the authoritative success-count query (post-update,
+            // so the final outcome is already committed) rather than incrementing the
+            // cached field — this avoids runsSoFar drift after a replay.
+            val newRunsSoFar = if (finalOutcome == "success") runRepo.countSuccessful(job.id)
+                               else job.runsSoFar
+            val maxReached = effectiveMaxRuns(job.maxRuns)?.let { newRunsSoFar >= it } == true
+            val disable = job.scheduleType == "once" || maxReached || autoPause
+            // The snapshot above is minutes old, so write ONLY the
+            // columns this run owns. The previous job.copy(...) + repo.update() rewrote the
+            // whole row: a disable / rename / prompt edit made while the run was going was
+            // reverted, and the stale schedule was re-armed. applyRunOutcome can only turn
+            // `enabled` off, never back on, and rearmById reads the row as it is now.
+            repo.applyRunOutcome(
+                id = job.id,
+                lastRunAtMs = nowMs,
+                runsSoFar = newRunsSoFar,
+                disable = disable,
+            )
+        }
+
+        // Trim history at the end so this row's insert/update is reflected in the cap.
+        runRepo.trim(jobId, keep = historyRetentionFor(job.maxRuns))
+        // Last: re-arming replaces the work running under this job's name, so it cancels
+        // this worker. Before the trim, the history trim never ran.
+        if (!isManual) scheduler.rearmById(job.id)
+
+        return Result.success()
+    }
+
+    /** The cancellation ending of [doWork]; the caller rethrows. */
+    private suspend fun healCancelled(jobId: String) {
+        // A cancelled/killed worker (WorkManager stop, app
+        // kill, stopGeneration) used to leave the promoted-ongoing chip up forever, the
+        // optimistic run row unfinished and the schedule un-re-armed. Heal all three
+        // under NonCancellable before the cancellation unwinds.
+        kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+            // A late cancellation (the tail's own
+            // REPLACE re-arm cancelling this worker) can land AFTER the run row was
+            // finalized; healing it then overwrote 'success' with 'cancelled' and
+            // dismissed the just-posted result chip. Only heal a still-in-flight row,
+            // and only dismiss the running chip when a heal actually happened.
+            val healed = runCatching { runRepo.getMostRecent(jobId) }
+                .onFailure { Log.w(TAG, "cancel-path run row read failed", it) }
+                .getOrNull()
+                ?.let { existing ->
+                    if (shouldHealCancelledRun(existing, runRowId)) {
+                        runCatching {
+                            runRepo.update(
+                                existing.copy(
+                                    finishedAtMs = System.currentTimeMillis(),
+                                    outcome = "cancelled",
+                                    errorMessage = "worker cancelled mid-run",
+                                ),
+                            )
+                        }.onFailure { Log.w(TAG, "cancel-path run row write failed", it) }
+                        true
+                    } else {
+                        false
+                    }
+                } ?: false
+            if (healed) runCatching { cancelRunningNotification(jobId) }
+            openedLedgerId?.let { id ->
+                runCatching { agentRunRepo.markTerminal(id, AgentRunStatus.failed, "cancelled") }
+                    .onFailure { Log.w(TAG, "cancel-path ledger write failed", it) }
+            }
+            runCatching {
+                repo.getById(jobId)?.let { job ->
+                    // A once job re-fires as soon as it can; a recurring job moves on.
+                    reArmPastSlot(job, job.nextRunAtMs ?: nowMs, "cancelled", keepOnceSlot = true)
+                }
+            }.onFailure { Log.w(TAG, "cancel-path re-arm failed", it) }
+        }
+    }
+
+    /** The ending of [doWork] for any other throwable [t]; the caller rethrows. */
+    private suspend fun healCrashed(jobId: String, t: Throwable) {
+        // An unexpected failure (Room write, WorkManager enqueue) used to
+        // escape doWork: WorkManager marked the work failed WITHOUT a re-arm, leaving the
+        // job enabled with a past nextRunAt and no pending work until reboot. Heal the
+        // run row, close the ledger and re-arm, then rethrow.
+        kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+            runCatching { runRepo.getMostRecent(jobId) }
+                .onFailure { Log.w(TAG, "throwable-path run row read failed", it) }
+                .getOrNull()
+                ?.let { existing ->
+                    if (shouldHealCancelledRun(existing, runRowId)) {
+                        runCatching {
+                            runRepo.update(
+                                existing.copy(
+                                    finishedAtMs = System.currentTimeMillis(),
+                                    outcome = "failed",
+                                    errorMessage = "worker crashed: ${t.message ?: t.javaClass.simpleName}",
+                                ),
+                            )
+                        }.onFailure { Log.w(TAG, "throwable-path run row write failed", it) }
+                    }
+                }
+            openedLedgerId?.let { id ->
+                runCatching { agentRunRepo.markTerminal(id, AgentRunStatus.failed, "worker crashed") }
+                    .onFailure { Log.w(TAG, "throwable-path ledger write failed", it) }
+            }
+            runCatching {
+                repo.getById(jobId)?.let { job ->
+                    reArmPastSlot(job, job.nextRunAtMs ?: nowMs, "crashed")
+                }
+            }.onFailure { Log.w(TAG, "throwable-path re-arm failed", it) }
         }
     }
 

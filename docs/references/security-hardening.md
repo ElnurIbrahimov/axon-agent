@@ -730,7 +730,8 @@ turn the agent into a way into his LAN, and nothing unattended may reach it.
   conversations (a standup in a room bridged to nobody, Termux "Continue" in his chat, his jobs,
   workflows and sub-agents) are not one and keep the rules above.
   - **The list** (`OTHERS_SAFE_TOOLS`, default deny): `search_web`, `web_fetch`, `web_extract`,
-    `get_weather`, `render_chart`, `get_time_info`, `update_plan`, `tool_search`.
+    `get_weather`, `render_chart`, `get_time_info`, `update_plan`, `tool_search`, and `room_pass`
+    (a room member staying quiet or reacting with an emoji; it reads and changes nothing).
     `OthersSafeListPolicyTest` keeps every member READ_ONLY or a reviewed web read, never a spend,
     a write, device control, privileged, a personal read or `PRESENCE_ONLY`.
   - **Assembly**: the model is offered only the list (`ChatToolAssembly`, for a reply and for

@@ -81,7 +81,7 @@ object HeadlessConversations {
      * delegated research task saw only search snippets. Reads only: headless runs never write
      * (LocalTools passes allowWrite = false: no POST, PUT, PATCH or DELETE).
      */
-    val SUBAGENT_INHERITABLE: Set<String> = setOf("web_fetch", "web_extract", "scrape_web")
+    val SUBAGENT_INHERITABLE: Set<String> = OutwardActions.WEB_GETS
 
     /**
      * Runs that may only SEE the tools they are allowed to run unattended (a scheduled job that

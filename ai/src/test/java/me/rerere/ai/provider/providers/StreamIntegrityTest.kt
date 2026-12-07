@@ -7,14 +7,15 @@ import me.rerere.ai.provider.providers.openai.ChatCompletionsStreamDecoder
 import me.rerere.ai.provider.providers.openai.ResponseApiStreamDecoder
 import me.rerere.ai.provider.stream.SseEvent
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * deep-10 D3-M4 / D3-H1 - the three decoders that did not trim `[DONE]`, and the transport
- * salvage branch that used to swallow decoder protocol errors as "one bad line".
+ * The decoders that did not trim `[DONE]`, a decoder protocol error that must not pass for "one
+ * bad line", and the decoder lock of the shared stream transport. How the transport treats an
+ * undecodable line and any other decoder failure is covered through every provider's streamText
+ * in SseTransportContractTest.
  */
 class StreamIntegrityTest {
 
@@ -41,31 +42,17 @@ class StreamIntegrityTest {
         assertEquals(true, thrown.message?.contains("model", ignoreCase = true))
     }
 
-    @Test
-    fun `every transport keeps only undecodable lines and closes on anything else`() {
-        val transports = listOf(
-            "src/main/java/me/rerere/ai/provider/providers/openai/ChatCompletionsAPI.kt",
-            "src/main/java/me/rerere/ai/provider/providers/claude/ClaudeProvider.kt",
-            "src/main/java/me/rerere/ai/provider/providers/google/GoogleProvider.kt",
-        )
-        for (path in transports) {
-            val src = File(path).readText().replace("\r\n", "\n")
-            assertTrue("$path must salvage only SerializationException", src.contains("catch (e: SerializationException)"))
-            assertTrue("$path must close the stream on anything else", src.contains("Log.e(TAG, \"Stream terminated\", e)"))
-            assertFalse("$path still has the catch-all skip branch", src.contains("skipping malformed chunk"))
-        }
-    }
-
     /**
      * A source pin, because the race lives between two threads handing over the decoder lock
-     * inside streamText, where a test cannot reach the decoder or pause a thread. A DeepSeek
-     * interruption thrown under the lock was closed with only after the lock was released, so
-     * the grace, onClosed or a [DONE] could take it, find the decoder finished and close the
-     * flow as a success first. Every accept/onClosed must close the flow before letting go.
+     * inside the shared stream transport, where a test cannot reach the decoder or pause a
+     * thread. A DeepSeek interruption thrown under the lock was closed with only after the lock
+     * was released, so the grace, onClosed or a [DONE] could take it, find the decoder finished
+     * and close the flow as a success first. Every accept/onClosed must close the flow before
+     * letting go.
      */
     @Test
-    fun `chat completions closes the flow before it lets go of the decoder lock`() {
-        val src = File("src/main/java/me/rerere/ai/provider/providers/openai/ChatCompletionsAPI.kt").readText()
+    fun `the stream transport closes the flow before it lets go of the decoder lock`() {
+        val src = File("src/main/java/me/rerere/ai/provider/stream/SseChunkFlow.kt").readText()
             .replace("\r\n", "\n")
             .lines().joinToString("\n") { it.substringBefore("//") }
         val opener = "synchronized(decoder) {"

@@ -73,7 +73,7 @@ class RoomComposerChipsRenderTest {
     fun `a room shows the four chips above the To-line`() {
         show(roster)
         chips.forEach { compose.onNodeWithText(it).assertExists() }
-        compose.onNodeWithText("Axon, then maybe Rex").assertExists()
+        compose.onNodeWithText("Whoever has something to add").assertExists()
     }
 
     @Test
@@ -83,7 +83,7 @@ class RoomComposerChipsRenderTest {
         assertEquals(RoomComposerMode.Decide, armed())
         compose.onAllNodesWithText("Decide").assertCountEquals(2)
         compose.onNodeWithContentDescription("Turn off Decide").assertExists()
-        compose.onAllNodesWithText("Axon, then maybe Rex").assertCountEquals(0)
+        compose.onAllNodesWithText("Whoever has something to add").assertCountEquals(0)
 
         // Another chip replaces it.
         compose.onNodeWithText("Team task").performClick()
@@ -94,7 +94,7 @@ class RoomComposerChipsRenderTest {
         // The cross disarms; the To-line comes back.
         compose.onNodeWithContentDescription("Turn off Team task").performClick()
         assertNull(armed())
-        compose.onNodeWithText("Axon, then maybe Rex").assertExists()
+        compose.onNodeWithText("Whoever has something to add").assertExists()
     }
 
     @Test
@@ -109,11 +109,26 @@ class RoomComposerChipsRenderTest {
     }
 
     @Test
-    fun `a room that takes turns offers only Everyone, as it has no vote, team task or whisper`() {
+    fun `a room saved to take turns offers the same four chips and To-line as any room`() {
         show(roster, RoomConfig(parallel = false))
-        listOf("Whisper", "Decide", "Team task").forEach { compose.onAllNodesWithText(it).assertCountEquals(0) }
-        // The chip, and the To-line of a room that takes turns ("Everyone").
-        compose.onAllNodesWithText("Everyone").assertCountEquals(2)
+        // Every room answers through the one in-turn engine, so nothing is held back here.
+        chips.forEach { compose.onNodeWithText(it).assertExists() }
+        compose.onNodeWithText("Whoever has something to add").assertExists()
+    }
+
+    @Test
+    fun `an @everyone draft reads Everyone answers in a room saved to take turns too`() {
+        compose.setContent {
+            RoomComposerHead(
+                roster = roster,
+                config = RoomConfig(parallel = false),
+                draft = "@everyone which day works?",
+                armed = null,
+                onArm = {},
+                onDisarm = {},
+            )
+        }
+        compose.onNodeWithText("Everyone answers").assertExists()
     }
 
     @Test

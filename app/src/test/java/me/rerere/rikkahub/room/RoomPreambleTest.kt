@@ -4,6 +4,7 @@ import me.rerere.rikkahub.data.db.entity.RoomClaimEntity
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Test
 import kotlin.uuid.Uuid
 
@@ -20,28 +21,37 @@ class RoomPreambleTest {
         RoomMemberCard(writer, "Juno"),
     )
 
-    private fun rules(self: Uuid = coder, mode: RoomMode = RoomMode.MENTION) =
-        RoomPreamble.build(self = self, roster = roster, ownerName = "Sam", mode = mode)
+    private fun rules(self: Uuid = coder) = RoomPreamble.build(self = self, roster = roster, ownerName = "Sam")
 
-    private fun cue(reason: WakeReason, by: String? = null, board: String = "") = RoomPreamble.cue(
-        RoomCue(reason = reason, ownerName = "Sam", leadName = "Marianne", addressedByName = by, board = board)
-    )
+    private fun cue(reason: WakeReason, by: String? = null, board: String = "", social: Boolean = false, othersDue: Boolean = false) =
+        RoomPreamble.cue(
+            RoomCue(reason = reason, ownerName = "Sam", leadName = "Marianne", addressedByName = by, board = board, social = social, othersDue = othersDue)
+        )
+
+    private val tasks = setOf(WakeReason.TASK_PLAN, WakeReason.TASK_WORK, WakeReason.TASK_CHECK, WakeReason.TASK_REVIEW, WakeReason.TASK_FINAL)
 
     @Test
-    fun `the host, a named member, a reply and a whisper answer in full, everyone and a raised hand stay short`() {
+    fun `the host, a named member, a reply and a whisper answer in full, everyone stays short`() {
         val sentenceCount = Regex("""\d+\s*-\s*\d+ sentences|\b\d+ sentences""")
         listOf(WakeReason.HOST, WakeReason.MENTIONED, WakeReason.REPLY, WakeReason.WHISPER).forEach { reason ->
             val text = cue(reason)
             assertFalse("${reason.name}: $text", sentenceCount.containsMatchIn(text))
             assertFalse("${reason.name}: $text", text.contains("as short as"))
-            assertFalse("${reason.name}: $text", text.contains("asked for detail"))
-            assertTrue("${reason.name}: $text", text.contains("Answer directly and completely, as you would one to one; no padding."))
+            assertTrue("${reason.name}: $text", text.contains(RoomPreamble.FULL_ANSWER))
         }
         val reply = RoomPreamble.cue(RoomCue(WakeReason.REPLY, ownerName = "Sam", leadName = "Marianne", note = "Which one?"))
+        assertTrue(reply, reply.contains("Sam replied to your message (\"Which one?\")."))
         assertFalse(reply, sentenceCount.containsMatchIn(reply))
-        listOf(WakeReason.EVERYONE, WakeReason.RAISED_HAND).forEach { reason ->
-            assertTrue(reason.name, cue(reason).contains("1-3 sentences"))
-        }
+        assertTrue(cue(WakeReason.EVERYONE).contains("Give your own answer in 1-3 sentences."))
+    }
+
+    @Test
+    fun `the host replies first and the others take their turns after it`() {
+        val first = cue(WakeReason.HOST, othersDue = true)
+        assertTrue(first, first.contains("Sam wrote to the room, and you reply first; the others take their turns after you."))
+        val alone = cue(WakeReason.HOST)
+        assertTrue(alone, alone.contains("Sam wrote to the room, and you reply. "))
+        assertTrue(alone, alone.contains("Nobody else is answering this message, so reply yourself. ${RoomPreamble.MUST_ANSWER}"))
     }
 
     @Test
@@ -56,7 +66,7 @@ class RoomPreambleTest {
 
     @Test
     fun `every member is told what the room is for`() {
-        val text = RoomPreamble.build(self = coder, roster = roster, ownerName = "Sam", mode = RoomMode.MENTION, purpose = "plan the Lisbon trip")
+        val text = RoomPreamble.build(self = coder, roster = roster, ownerName = "Sam", purpose = "plan the Lisbon trip")
         assertTrue(text.contains("This room is for: plan the Lisbon trip. Keep to it unless Sam changes the subject."))
         assertTrue("no purpose, no line", !rules().contains("This room is for"))
     }
@@ -79,32 +89,71 @@ class RoomPreambleTest {
     }
 
     @Test
-    fun `an addressed member is never offered PASS`() {
-        // The host is not addressed: it may leave a message meant for another member to them (RoomAddressingTest).
-        listOf(WakeReason.MENTIONED, WakeReason.PANEL_STANCE, WakeReason.PANEL_SYNTHESIS).forEach {
-            val text = cue(it)
-            assertTrue(it.name, text.contains("Do not PASS"))
-            assertFalse(it.name, it.offersPass)
+    fun `the rules say members answer in turn, and how to stay quiet or react`() {
+        val text = rules()
+        assertTrue(text, text.contains("Members answer one at a time, each having read what was said before"))
+        assertTrue(text, text.contains("call $ROOM_PASS_TOOL and write nothing. To react instead of replying, give it one emoji in react."))
+        assertTrue(text, text.contains("Agreeing is a reaction, never a message."))
+        assertTrue(text, text.contains("If you cannot call tools, answer only ${RoomPreamble.PASS_WORD} instead."))
+        assertFalse("no raised hands", text.contains("can let you in"))
+        assertFalse("no reaction word", text.contains("REACT <"))
+    }
+
+    @Test
+    fun `a turn he asked for must answer, and is never told it may stay quiet`() {
+        WakeReason.entries.filter { !it.offersPass }.forEach { reason ->
+            val text = cue(reason)
+            assertTrue("${reason.name}: $text", text.contains(RoomPreamble.MUST_ANSWER))
+            assertFalse("${reason.name}: $text", text.contains("If you have nothing"))
         }
     }
 
     @Test
-    fun `an open floor, a hand-off and continued work may PASS`() {
-        listOf(WakeReason.OPEN_FLOOR, WakeReason.ADDRESSED, WakeReason.INVITED, WakeReason.CONTINUED).forEach {
-            assertTrue(it.name, cue(it).contains("PASS is allowed"))
-            assertTrue(it.name, it.offersPass)
+    fun `a turn that may stay quiet asks for room_pass, and no cue asks for the word`() {
+        WakeReason.entries.filter { it.offersPass && it !in tasks }.forEach { reason ->
+            assertTrue(reason.name, cue(reason).contains(ROOM_PASS_TOOL))
+        }
+        assertTrue("a host with others due", cue(WakeReason.HOST, othersDue = true).contains(ROOM_PASS_TOOL))
+        WakeReason.entries.forEach { reason ->
+            listOf(false, true).forEach { social ->
+                listOf(false, true).forEach { othersDue ->
+                    val text = cue(reason, social = social, othersDue = othersDue)
+                    assertFalse("${reason.name} social=$social: $text", text.contains(RoomPreamble.PASS_WORD))
+                }
+            }
         }
     }
 
     @Test
-    fun `nobody is told to prefer silence any more`() {
-        WakeReason.entries.forEach { assertFalse(it.name, cue(it).contains("prefer")) }
+    fun `nobody is told to prefer silence`() {
+        WakeReason.entries.forEach {
+            assertFalse(it.name, cue(it).contains("prefer"))
+            assertFalse(it.name, cue(it, social = true).contains("prefer"))
+        }
     }
 
     @Test
     fun `a hand-off names who asked`() {
         assertTrue(cue(WakeReason.ADDRESSED, by = "Marianne").contains("Marianne asked you by name"))
         assertTrue(cue(WakeReason.ADDRESSED).contains("A colleague asked you"))
+        val handed = RoomPreamble.cue(
+            RoomCue(WakeReason.ADDRESSED, ownerName = "Sam", leadName = "Marianne", addressedByName = "Juno", request = "@Rex can you check Sunday?", hopsLeft = 0),
+        )
+        assertTrue(handed, handed.contains("Juno handed this to you: \"@Rex can you check Sunday?\""))
+        assertTrue(handed, handed.contains("to react on what Juno said instead, give it one emoji in react"))
+        assertTrue(handed, handed.contains("No more hand-offs for this message: do not write @Name."))
+    }
+
+    @Test
+    fun `the older lead-first, react-round and panel turns read as today's`() {
+        listOf(false, true).forEach { social ->
+            listOf(WakeReason.OPEN_FLOOR, WakeReason.REACT, WakeReason.COMEBACK).forEach {
+                assertEquals("${it.name} social=$social", cue(WakeReason.CHIME, by = "Rex", social = social), cue(it, by = "Rex", social = social))
+            }
+            assertEquals(cue(WakeReason.ADDRESSED, by = "Rex", social = social), cue(WakeReason.INVITED, by = "Rex", social = social))
+            assertEquals(cue(WakeReason.MENTIONED, social = social), cue(WakeReason.RAISED_HAND, social = social))
+        }
+        assertEquals(cue(WakeReason.EVERYONE), cue(WakeReason.PANEL_STANCE))
     }
 
     @Test
@@ -114,59 +163,46 @@ class RoomPreambleTest {
         assertFalse(cue(WakeReason.MENTIONED).contains("Board (live)"))
     }
 
-    @Test
-    fun `the lead of a host-invites room may bring one colleague in`() {
-        val text = RoomPreamble.cue(
-            RoomCue(WakeReason.HOST, ownerName = "Sam", leadName = "Marianne", leadMayInvite = true)
-        )
-        assertTrue(text.contains("bring them in with @Name"))
-        assertTrue(rules(self = host, mode = RoomMode.HOST_INVITES).contains("may bring one colleague in"))
-    }
-
-    // ---- Rooms v3: distinct voices, the chime-in, what only one member knows ----
-
-    private fun waveRules() = RoomPreamble.build(self = coder, roster = roster, ownerName = "Sam", mode = RoomMode.MENTION, wave = true)
+    // ---- Rooms v3: distinct voices, a member's own turn, what only one member knows ----
 
     @Test
     fun `the shared rules keep the mechanics and set nobody's tone`() {
-        val text = waveRules()
+        val text = rules()
         assertFalse(text, text.contains("Chat like a friend"))
         assertFalse(text, text.contains("banter"))
         assertFalse(text, text.contains("1-3 sentences"))
-        assertTrue(text.contains("REACT <one emoji>"))
-        assertTrue(text.contains("Agreeing is a reaction, never a message."))
-        assertTrue(text.contains("answer only: ${RoomPreamble.PASS_WORD}"))
         assertTrue(text.contains("write @Name and the question"))
         assertTrue(text.contains("the voice line in your turn set your tone"))
     }
 
     @Test
     fun `nothing tells members they cannot see each other`() {
-        val text = waveRules()
+        val text = rules()
         assertFalse(text, text.contains("cannot see"))
         assertFalse(text, text.contains("at the same time"))
-        WakeReason.entries.forEach { assertFalse(it.name, cue(it).contains("cannot see each other")) }
+        WakeReason.entries.forEach {
+            assertFalse(it.name, cue(it).contains("cannot see each other"))
+            assertFalse(it.name, cue(it).contains("at the same time"))
+        }
     }
 
     @Test
-    fun `a chime-in names the lead, invites its own take neutrally, makes agreeing a reaction and may pass`() {
+    fun `a member's own turn comes after the first answer, invites its own take neutrally and makes agreeing a reaction`() {
         val text = cue(WakeReason.CHIME, by = "Rex")
+        assertTrue(text, text.contains("It's your turn. Rex answered first; everything said so far is above."))
         assertTrue(
             text,
-            text.contains(
-                "Rex answered above. Add only what is yours to add, in your own voice: a quick agreement, building on the answer, " +
-                    "or pushing back where you truly see it differently are all fine, and so is staying quiet.",
-            ),
+            text.contains("Add only what is yours to add, in your own voice: building on what was said, or pushing back where you truly see it differently."),
         )
-        assertTrue(text, text.contains("A quick agreement is a reaction: answer only REACT 👍."))
+        assertTrue(text, text.contains("A quick agreement is a reaction: call $ROOM_PASS_TOOL with 👍 in react."))
         assertTrue(text, text.contains("do not drop your own view just because Rex sees it differently"))
-        assertTrue(text, text.contains("PASS is allowed"))
+        assertTrue(text, text.contains("If you have nothing to add, call $ROOM_PASS_TOOL and write nothing."))
         assertTrue(WakeReason.CHIME.offersPass)
-        assertTrue("no lead id: the room's lead is named", cue(WakeReason.CHIME).contains("Marianne answered above."))
+        assertTrue("no first answer named: the room's lead is", cue(WakeReason.CHIME).contains("Marianne answered first;"))
     }
 
     @Test
-    fun `a quiet member chimes in only with something the lead missed`() {
+    fun `a quiet member speaks on its own turn only with something the first answer missed`() {
         val quiet = RoomPreamble.cue(
             RoomCue(WakeReason.CHIME, ownerName = "Sam", leadName = "Marianne", addressedByName = "Rex", voice = RoomVoice.QUIET)
         )
@@ -188,6 +224,13 @@ class RoomPreambleTest {
         )
         assertTrue(text, text.endsWith("Answer as Rex, from your role: travel and bookings.\n\nYour voice in this room: blunt numbers guy, sceptical, short."))
         assertFalse(cue(WakeReason.WAVE).contains("Your voice in this room"))
+    }
+
+    @Test
+    fun `a hello to a work room is answered only by those with something to add`() {
+        val text = cue(WakeReason.WAVE)
+        assertTrue(text, text.contains("Sam said hello or goodbye to the room."))
+        assertTrue(text, text.contains(RoomPreamble.QUIET))
     }
 
     @Test
@@ -219,10 +262,8 @@ class RoomPreambleTest {
             wake = RoomWake(coder, isLast = false, reason = WakeReason.CHIME, addressedBy = host),
             hostId = host,
             members = listOf(host, coder, writer),
-            mode = RoomMode.MENTION,
             names = mapOf(host to "Marianne", coder to "Rex", writer to "Juno"),
             ownerName = "Sam",
-            wave = true,
             voiceCards = mapOf(coder to "blunt numbers guy", writer to "warm planner"),
             privateKnowledge = listOf("Sam's budget for Gabala is 800 AZN"),
         )
@@ -230,7 +271,7 @@ class RoomPreambleTest {
         val plain = buildRoomPromptContext(inputs.copy(voiceCards = emptyMap(), privateKnowledge = emptyList()))!!
         assertEquals("the stable prefix holds between wakes", plain.preamble, withExtras.preamble)
         val cue = withExtras.cue!!
-        assertTrue(cue, cue.contains("Marianne answered above."))
+        assertTrue(cue, cue.contains("Marianne answered first;"))
         assertTrue(cue, cue.contains("- Sam's budget for Gabala is 800 AZN"))
         assertTrue(cue, cue.endsWith("Your voice in this room: blunt numbers guy."))
         assertFalse("a colleague's card is not this member's voice", cue.contains("warm planner"))
@@ -249,7 +290,6 @@ class RoomPreambleTest {
             wake = RoomWake(coder, isLast = false, reason = WakeReason.HOST, othersDue = true),
             hostId = coder,
             members = listOf(coder, host, writer),
-            mode = RoomMode.OPEN_FLOOR,
             names = mapOf(host to "Marianne", coder to "Rex", writer to "Juno"),
             ownerName = "Sam",
             bridged = true,
@@ -278,18 +318,17 @@ class RoomPreambleTest {
     }
 
     /**
-     * Wave 6: a turn he starts himself ("Let in" on a raised hand) or the app starts (a worker's
-     * result) adds no message of the friend's, so it never names the friend as its writer.
+     * Wave 6: a turn he starts himself ("Let in" on an older raised hand) or the app starts (a
+     * worker's result) adds no message of the friend's, so it never names the friend as its writer.
      */
     @Test
-    fun `a raised hand he lets in is never the bridged person's doing`() {
+    fun `a turn he starts himself is never the bridged person's doing`() {
         val inputs = RoomTurnInputs(
             conversationId = Uuid.parse("eeeeeeee-0000-0000-0000-000000000009"),
             speaker = coder,
             wake = RoomWake(coder, isLast = false, reason = WakeReason.RAISED_HAND),
             hostId = host,
             members = listOf(host, coder, writer),
-            mode = RoomMode.MENTION,
             names = mapOf(host to "Marianne", coder to "Rex", writer to "Juno"),
             ownerName = "Sam",
             bridged = true,
@@ -297,31 +336,63 @@ class RoomPreambleTest {
             extras = RoomCueExtras(note = "the museum closes at 6"),
         )
         val hand = buildRoomPromptContext(inputs)!!.cue!!
-        assertTrue(hand, hand.contains("Sam let you in."))
+        assertTrue(hand, hand.contains("Sam asked you by name."))
         assertFalse(hand, hand.contains("Ilqar"))
         val continued = buildRoomPromptContext(inputs.copy(wake = RoomWake(coder, isLast = false, reason = WakeReason.CONTINUED), extras = RoomCueExtras(note = RoomPreamble.WORKER_RESULT_NOTE)))!!.cue!!
         assertFalse(continued, continued.contains("Ilqar"))
         assertTrue("a round answering the friend still names them", buildRoomPromptContext(inputs.copy(wake = RoomWake(coder, isLast = false, reason = WakeReason.MENTIONED)))!!.cue!!.contains("Ilqar asked you by name"))
     }
 
-    /** Wave 6: a cue about a bridged person says "they", never "him" or "he". */
+    /**
+     * A cue about a bridged writer names them, and no cue sentence says he, him or his, so a
+     * woman writing from the bridged chat is never "him". Every turn and every flag; a quoted note or
+     * request keeps its own words.
+     */
     @Test
-    fun `a bridged writer is they, not he`() {
-        fun cueFor(reason: WakeReason, othersDue: Boolean = false, passedAlone: Boolean = false) = RoomPreamble.cue(
-            RoomCue(reason, ownerName = "Sam", leadName = "Marianne", social = true, othersDue = othersDue, passedAlone = passedAlone, writerName = "Aysel"),
-        )
-        val first = cueFor(WakeReason.HOST, othersDue = true)
-        assertTrue(first, first.contains("Aysel just wrote to the group, and you're first to reply. Answer them the way"))
-        assertTrue(first, first.contains("If they're clearly talking to one of them"))
-        assertTrue(cueFor(WakeReason.HOST).contains("Answer them the way you naturally would"))
-        assertTrue(cueFor(WakeReason.HOST, passedAlone = true).contains("reply to them yourself"))
-        assertTrue(cueFor(WakeReason.EVERYONE).contains("They asked all of you"))
-        listOf(WakeReason.HOST, WakeReason.EVERYONE, WakeReason.MENTIONED, WakeReason.OPEN_FLOOR).forEach { reason ->
-            val text = cueFor(reason) + cueFor(reason, othersDue = true) + cueFor(reason, passedAlone = true)
-            assertFalse("$reason: $text", Regex("""\b(him|he's|He|he)\b""").containsMatchIn(text))
+    fun `a bridged writer is named, and no cue says he, him or his, whatever the turn`() {
+        val pronoun = Regex("""\b(he|him|his|he's|himself)\b""", RegexOption.IGNORE_CASE)
+        val naming = setOf(WakeReason.HOST, WakeReason.MENTIONED, WakeReason.REPLY, WakeReason.WHISPER, WakeReason.EVERYONE)
+        val notes = listOf(null, "Answer him by noon", RoomPreamble.WORKER_RESULT_NOTE, RoomDecide.NOTE)
+        val requests = listOf(null, "Rex said he would check, can you?")
+        val flags = listOf(false, true)
+        WakeReason.entries.forEach { reason ->
+            flags.forEach { social ->
+                flags.forEach { othersDue ->
+                    flags.forEach { passedAlone ->
+                        flags.forEach { greeting ->
+                            flags.forEach { noHandBack ->
+                                listOf(0, 2).forEach { hopsLeft ->
+                                    RoomVoice.entries.forEach { voice ->
+                                        notes.forEach { note ->
+                                            requests.forEach { request ->
+                                                val text = RoomPreamble.cue(
+                                                    RoomCue(
+                                                        reason = reason, ownerName = "Sam", leadName = "Marianne", addressedByName = "Rex",
+                                                        voice = voice, request = request, hopsLeft = hopsLeft, noHandBack = noHandBack, note = note,
+                                                        selfName = "Leonie", othersDue = othersDue, passedAlone = passedAlone, social = social,
+                                                        greeting = greeting, writerName = "Dana", privateKnowledge = listOf("Sam's budget is 800 AZN"),
+                                                    )
+                                                )
+                                                val own = text.split('"').filterIndexed { index, _ -> index % 2 == 0 }.joinToString(" ")
+                                                val wrong = pronoun.containsMatchIn(own) || text.contains("Sam") || (reason in naming && !text.contains("Dana"))
+                                                if (wrong) {
+                                                    fail(
+                                                        "$reason social=$social othersDue=$othersDue passedAlone=$passedAlone greeting=$greeting " +
+                                                            "noHandBack=$noHandBack hopsLeft=$hopsLeft voice=$voice note=$note request=$request:\n$text",
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
-        // His own message keeps "him".
-        assertTrue(RoomPreamble.cue(RoomCue(WakeReason.HOST, ownerName = "Sam", leadName = "Marianne", social = true)).contains("Answer him"))
+        // His own message names him the same way, by name.
+        assertTrue(cue(WakeReason.HOST, social = true).contains("Sam just wrote to the group. Answer the way you naturally would"))
     }
 
     /** Wave 8 (A): a reply to a member, a whisper or a standup wake still names the bridged writer. */
@@ -333,7 +404,6 @@ class RoomPreambleTest {
             wake = RoomWake(coder, isLast = false, reason = WakeReason.REPLY),
             hostId = host,
             members = listOf(host, coder, writer),
-            mode = RoomMode.MENTION,
             names = mapOf(host to "Marianne", coder to "Rex", writer to "Juno"),
             ownerName = "Sam",
             bridged = true,
@@ -344,14 +414,13 @@ class RoomPreambleTest {
         assertFalse(cue, cue.contains("Sam"))
     }
 
-    /** Wave 8: "they" rewrites the cue's own sentences only; a quoted note keeps its words. */
+    /** Wave 8: a quoted note keeps its own words. */
     @Test
     fun `a quoted note keeps its own words`() {
         val reply = RoomPreamble.cue(
             RoomCue(WakeReason.REPLY, ownerName = "Sam", leadName = "Marianne", social = true, writerName = "Aysel", note = "Answer him by noon"),
         )
-        assertTrue(reply, reply.contains("Answer them the way you would"))
-        assertTrue(reply, reply.contains("Answer him by noon"))
+        assertTrue(reply, reply.contains("Aysel replied to your message (\"Answer him by noon\"). Answer the way you would if it were just the two of you."))
     }
 
     /** Wave 4 (N1): the round's writer is read from the message it answers. */
@@ -373,28 +442,26 @@ class RoomPreambleTest {
     private val teamWork = listOf("room_board", "room_task", "room_claims", "unverified", "\nBoard\n")
 
     @Test
-    fun `a plain room's rules are reading, writing and passing, with no team-work machinery`() {
-        listOf(rules(), waveRules()).forEach { text ->
-            teamWork.forEach { assertFalse("$it in:\n$text", text.contains(it)) }
-            assertTrue(text, text.contains("\nReading\n"))
-            assertTrue(text, text.contains("\nWriting\n"))
-            assertTrue(text, text.contains("\nPassing\n"))
-            assertTrue(text, text.contains("write @Name and the question"))
-            // The one team-task line every room keeps: it drives "Run as team task".
-            assertTrue(text, text.contains("you may propose it in one line: TEAM TASK: <goal>. Sam decides."))
-            // Task 8's comeback relaxes these, so every other turn must still carry them.
-            assertTrue(text, text.contains("no greetings, no summaries, no restating what a colleague said, no thanking colleagues"))
-            // Who may use the phone is not known here, so the line stays.
-            assertTrue(text, text.contains("Phone, Termux and messaging actions happen one at a time."))
-            assertFalse("no pointer to a board that is not there", text.contains("Results are on the board"))
-        }
-        assertTrue(waveRules().contains("REACT <one emoji>"))
+    fun `a plain room's rules are reading, writing and staying quiet, with no team-work machinery`() {
+        val text = rules()
+        teamWork.forEach { assertFalse("$it in:\n$text", text.contains(it)) }
+        assertTrue(text, text.contains("\nReading\n"))
+        assertTrue(text, text.contains("\nWriting\n"))
+        assertTrue(text, text.contains("\nStaying quiet\n"))
+        assertTrue(text, text.contains("write @Name and the question"))
+        // The one team-task line every room keeps: it drives "Run as team task".
+        assertTrue(text, text.contains("you may propose it in one line: TEAM TASK: <goal>. Sam decides."))
+        assertTrue(text, text.contains("no greetings, no summaries, no restating what a colleague said, no thanking colleagues"))
+        // Who may use the phone is not known here, so the line stays.
+        assertTrue(text, text.contains("Phone, Termux and messaging actions happen one at a time."))
+        assertFalse("no pointer to a board that is not there", text.contains("Results are on the board"))
+        assertTrue(text, text.contains("A <msg private=\"true\"> from Sam was for you alone"))
     }
 
     @Test
     fun `a live board or a live team task brings the team-work rules, and only then`() {
         fun build(task: Boolean, board: Boolean) =
-            RoomPreamble.build(self = coder, roster = roster, ownerName = "Sam", mode = RoomMode.MENTION, liveTask = task, liveBoard = board)
+            RoomPreamble.build(self = coder, roster = roster, ownerName = "Sam", liveTask = task, liveBoard = board)
         listOf(build(task = true, board = false), build(task = false, board = true), build(task = true, board = true)).forEach { text ->
             teamWork.forEach { assertTrue("$it in:\n$text", text.contains(it)) }
             assertTrue(text, text.contains("no thanking colleagues"))
@@ -410,7 +477,6 @@ class RoomPreambleTest {
             wake = RoomWake(coder, isLast = false, reason = WakeReason.MENTIONED),
             hostId = host,
             members = listOf(host, coder, writer),
-            mode = RoomMode.MENTION,
             names = mapOf(host to "Marianne", coder to "Rex", writer to "Juno"),
             ownerName = "Sam",
         )
@@ -443,7 +509,6 @@ class RoomPreambleTest {
             wake = RoomWake(coder, isLast = false, reason = WakeReason.MENTIONED),
             hostId = host,
             members = listOf(host, coder, writer),
-            mode = RoomMode.MENTION,
             names = mapOf(host to "Marianne", coder to "Rex", writer to "Juno"),
             ownerName = "Sam",
             claims = "- [decided] Lisbon in May (Rex) claim_id=c1",
@@ -454,15 +519,22 @@ class RoomPreambleTest {
     }
 
     @Test
-    fun `no turn asks what a member would do differently, and the comeback cue is untouched`() {
+    fun `no turn asks what a member would do differently, and a member's own turn stays short`() {
         WakeReason.entries.forEach { reason ->
             val text = RoomPreamble.cue(RoomCue(reason, ownerName = "Sam", leadName = "Marianne", addressedByName = "Rex"))
             assertFalse(reason.name, text.contains("differently?"))
         }
         val quiet = RoomPreamble.cue(RoomCue(WakeReason.CHIME, ownerName = "Sam", leadName = "Marianne", addressedByName = "Rex", voice = RoomVoice.QUIET))
         assertTrue(quiet, quiet.contains("If you speak: 1-2 sentences."))
-        val comeback = RoomPreamble.cue(RoomCue(WakeReason.COMEBACK, ownerName = "Sam", leadName = "Marianne", addressedByName = "Rex", note = "Too loud."))
-        assertTrue(comeback, comeback.contains("Answer Rex once, by name, in 1-2 sentences"))
-        assertTrue(comeback, comeback.contains("Here, and only here, a brief acknowledgement is fine (\"Fair point, Rex — but…\")."))
+    }
+
+    @Test
+    fun `a team task turn carries its own cue, else asks for the work`() {
+        val own = RoomPreamble.cue(RoomCue(WakeReason.TASK_WORK, ownerName = "Sam", leadName = "Marianne", task = "## Team task: your item\nBook the table."))
+        assertEquals("## Team task: your item\nBook the table.", own)
+        assertEquals(
+            "## Your turn\nWork on the team task on the board. ${RoomPreamble.MUST_ANSWER}",
+            RoomPreamble.cue(RoomCue(WakeReason.TASK_WORK, ownerName = "Sam", leadName = "Marianne")),
+        )
     }
 }

@@ -135,22 +135,31 @@ private fun unsealedHeadlessBlock(conversationId: Uuid, toolName: String, argsJs
             .inheritedToolNames(conversationId)
 
 /**
+ * Whether a call that asks runs without a card; [shouldAutoApproveTool] holds the order.
+ *
  * YOLO mode (Settings → Tool approvals, or the composer switch): every tool
- * auto-approves except installing MCP servers / skills
- * (ToolApprovalDefaults.ASK_EVEN_IN_YOLO). User opted into this. HARDLINE still
- * blocks rm -rf / et al — that check runs BEFORE auto-approval in
- * GenerationLoop, so YOLO can't smuggle one through. [yoloTripwire] is YOLO's one
- * question: a high-risk call after outside text came in this turn (YoloTripwire).
+ * auto-approves except ToolApprovalDefaults.ASK_EVEN_IN_YOLO (installing an MCP server
+ * or a skill, and the four Telegram tools that decide who counts as the owner). User
+ * opted into this. A turn the web companion started is treated as YOLO off.
+ * [yoloTripwire] is YOLO's one question: a high-risk call after outside text came in
+ * this turn (YoloTripwire). GenerationLoop never asks here for a start-up, client-config
+ * or prompt-file write, or a tap on a button such as Send, Pay or Delete: those ask even
+ * under YOLO. HARDLINE still blocks rm -rf / et al — that check runs BEFORE
+ * auto-approval in GenerationLoop, so YOLO can't smuggle one through.
  *
- * Headless conversations (cron-driven) also auto-approve EVERY tool;
- * the user pre-authorised the schedule itself at job-creation time
- * and there's no UI surface to prompt at fire time.
+ * A headless run (a job, a sub-agent, a skill test) approves here because there is no one
+ * to ask; whether the tool may run there at all was decided before, by
+ * [isHeadlessPerCallConsentBlock] (ToolApprovalDefaults.allowedUnattended and the run's
+ * own grants).
  *
- * Otherwise: "Allow for this chat" (in-memory, per-conversation) OR
- * "Always Allow" (DataStore-backed, across the whole app). The
- * Once-grant lives in the message itself as
- * ToolApprovalState.Approved, so it's already handled by the regular
- * Pending → Approved transition.
+ * Otherwise a grant: "Allow for this chat" (in memory, per conversation; for a shell
+ * tool it lasts one task, ToolApprovalDefaults.TASK_SCOPED_GRANTS) or "Always Allow"
+ * (stored, app-wide; never for a CHAT_SCOPE_ONLY or NO_ALWAYS_ALLOW tool, and a screen
+ * read gets an 8-hour grant for the app on screen instead). [chatGrantSuspended] pauses
+ * the chat grant and a stored Always grant. Neither covers a workspace tool or an
+ * ARGUMENT_SCOPED one: their arguments decide (a workspace has its own setting). The
+ * Once-grant lives in the message itself as ToolApprovalState.Approved, so it's already
+ * handled by the regular Pending → Approved transition.
  *
  * ask_user is a human-input request, NOT a permission gate. It must pause
  * for the user whenever there's a surface to ask on (the in-app question card

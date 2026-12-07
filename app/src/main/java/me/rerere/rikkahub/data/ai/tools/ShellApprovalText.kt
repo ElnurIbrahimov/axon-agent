@@ -41,16 +41,25 @@ object ShellApprovalText {
     /** How the notification shade may present a call: its text, and whether it may be approved there. */
     data class ShadeApproval(val text: String, val lineCount: Int, val approveInShade: Boolean)
 
-    val TOOLS: Set<String> = setOf(
-        "termux_run_command",
-        "termux_write_file",
-        "termux_edit_file",
-        "termux_session_start",
-        "termux_session_send",
-        "shizuku_exec",
-        "ssh_exec",
-        "ssh_exec_saved",
-    )
+    // The base lists ShellRisk's shell-tool sets, TOOLS and ToolApprovalDefaults.TASK_SCOPED_GRANTS
+    // are built from (with ShellRisk.WORKSPACE_SHELLS). They name nothing from another object:
+    // ShellRisk and ToolApprovalDefaults read them while those are being set up, so a reference
+    // back would read a field that is not set yet.
+
+    /** Termux's shells: a one-off command, and a session's start and its typed input. */
+    val TERMUX_SHELLS: Set<String> = setOf("termux_run_command", "termux_session_start", "termux_session_send")
+
+    /** Termux's file tools that write or edit a file. */
+    val TERMUX_FILE_WRITERS: Set<String> = setOf("termux_write_file", "termux_edit_file")
+
+    /** The remote shells: a command over ssh, to a host given in the call or saved by name. */
+    val SSH_SHELLS: Set<String> = setOf("ssh_exec", "ssh_exec_saved")
+
+    /** The shells that run on his phone: Termux's, and Shizuku's (the shell user, no root). */
+    val PHONE_SHELL_TOOLS: Set<String> = TERMUX_SHELLS + "shizuku_exec"
+
+    /** Every tool whose card shows the command, file text or typed input it will run. */
+    val TOOLS: Set<String> = PHONE_SHELL_TOOLS + TERMUX_FILE_WRITERS + SSH_SHELLS
 
     /**
      * Tools whose approval means nothing unless the person reads what they will do: a shell
@@ -161,7 +170,7 @@ object ShellApprovalText {
         val singleShort = body.lineCount <= 1 && body.text.length <= SHADE_MAX_CHARS && body.hiddenCount == 0
         val approvable = singleShort && body.replaced == null && body.keys.isEmpty() &&
             body.workingDir == null && body.modes.isEmpty() && body.target == null &&
-            toolName in setOf("termux_run_command", "termux_session_start", "termux_session_send") &&
+            toolName in TERMUX_SHELLS &&
             ShellRisk.assess(toolName, inputJson).isEmpty()
         return ShadeApproval(body.text, body.lineCount, approvable)
     }

@@ -34,6 +34,7 @@ import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.db.AppDatabase
 import me.rerere.rikkahub.data.model.Conversation
+import me.rerere.rikkahub.data.model.MessageNode
 import me.rerere.rikkahub.data.repository.ConversationRepository
 import me.rerere.rikkahub.di.appModule
 import me.rerere.rikkahub.di.dataSourceModule
@@ -73,8 +74,14 @@ internal class ChatEngineRig(
     val uncaught = CopyOnWriteArrayList<Throwable>()
     val scope = AppScope(onUncaught = { uncaught += it })
 
+    // The rig's own database threads: Room's shared default executor serves every test in the
+    // JVM, and one an earlier test left busy stalled a scenario's writes on CI.
+    private val dbThreads = java.util.concurrent.Executors.newFixedThreadPool(4)
+
     val db: AppDatabase = Room.inMemoryDatabaseBuilder(app, AppDatabase::class.java)
         .allowMainThreadQueries()
+        .setQueryExecutor(dbThreads)
+        .setTransactionExecutor(dbThreads)
         .addCallback(object : RoomDatabase.Callback() {
             // The real message_fts is an FTS5 table with the native "simple" tokenizer, which
             // the JVM cannot load. A plain table with the same columns takes the writes.
@@ -291,7 +298,7 @@ internal class ChatEngineRig(
         drive {
             service.initializeConversation(id)
             if (history.isNotEmpty()) {
-                service.saveConversation(id, service.getConversationFlow(id).value.updateCurrentMessages(history))
+                service.saveConversation(id, service.getConversationFlow(id).value.copy(messageNodes = history.map { MessageNode.of(it) }))
             }
         }
         return id
@@ -328,6 +335,7 @@ internal class ChatEngineRig(
         runCatching { service.cleanup() }
         stopKoin()
         db.close()
+        dbThreads.shutdownNow()
         runCatching {
             http.dispatcher.executorService.shutdown()
             http.connectionPool.evictAll()

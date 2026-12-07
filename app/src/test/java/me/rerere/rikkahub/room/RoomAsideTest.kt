@@ -209,7 +209,8 @@ class RoomAsideTest {
         assertEquals(mapOf(rex.toString() to RoomVoice.QUIET), config.voices)
         assertEquals(mapOf(rex.toString() to "m-rex"), config.models)
         assertEquals(2.0, config.dailyCapUsd, 0.0)
-        assertEquals(RoomAnswers.ALL_AT_ONCE, config.answers)
+        assertTrue(config.parallel)
+        assertFalse(config.leadFirst)
         assertTrue(config.reactRound)
         assertEquals(RoomSpend(), config.spend)
         assertNull(config.standupHour)
@@ -251,7 +252,6 @@ class RoomAsideTest {
             self = rex,
             roster = listOf(RoomMemberCard(rex, "Rex", "", isLead = true), RoomMemberCard(vera, "Vera", "", isLead = false)),
             ownerName = "Sam",
-            mode = RoomMode.MENTION,
             purpose = purpose,
         )
         assertTrue(rules.contains(purpose))

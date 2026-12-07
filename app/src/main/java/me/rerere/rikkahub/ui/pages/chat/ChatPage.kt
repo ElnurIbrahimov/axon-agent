@@ -65,8 +65,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.viewModelScope
-import me.rerere.rikkahub.ui.pages.chat.room.RoomBoardCounts
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.dokar.sonner.ToastType
 import dev.chrisbanes.haze.hazeSource
@@ -86,6 +84,7 @@ import me.rerere.rikkahub.data.datastore.findModelById
 import me.rerere.ai.provider.BuiltInTools
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ProviderSetting
+import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.hugeicons.HugeIcons
 import me.rerere.hugeicons.stroke.BubbleChatAdd
@@ -142,15 +141,16 @@ import org.koin.compose.koinInject
 import org.koin.core.parameter.parametersOf
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.uuid.Uuid
-import me.rerere.rikkahub.room.RoomMode
-import me.rerere.rikkahub.room.RoomScheduler
-import me.rerere.rikkahub.room.lastRoundSpeakers
-import me.rerere.rikkahub.ui.components.ai.completion.RoomMentionCandidate
-import me.rerere.rikkahub.ui.components.ai.completion.RoomMentionCompletionProvider
-import me.rerere.rikkahub.ui.pages.chat.room.RoomBar
-import me.rerere.rikkahub.ui.pages.chat.room.RoomSettingsSheet
+import me.rerere.rikkahub.ui.pages.chat.room.ProvideRoomLocals
+import me.rerere.rikkahub.ui.pages.chat.room.RoomChatAsideTitle
+import me.rerere.rikkahub.ui.pages.chat.room.RoomChatDialogs
+import me.rerere.rikkahub.ui.pages.chat.room.RoomChatSheets
+import me.rerere.rikkahub.ui.pages.chat.room.RoomChatTitle
+import me.rerere.rikkahub.ui.pages.chat.room.RoomComposerBars
+import me.rerere.rikkahub.ui.pages.chat.room.RoomWaitingStrip
+import me.rerere.rikkahub.ui.pages.chat.room.rememberRoomChatState
+import me.rerere.rikkahub.ui.pages.chat.room.swipeReply
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import androidx.lifecycle.compose.currentStateAsState
 import androidx.lifecycle.Lifecycle
 import androidx.compose.runtime.snapshotFlow
 import kotlinx.coroutines.flow.filterNotNull
@@ -599,271 +599,32 @@ private fun ChatPageContent(
         setting.getCurrentChatModel()?.findProvider(setting.providers),
     )
 
-    // audit/rooms P4 - room surface state. Membership is derived, never stored twice: the roster
-    // is (host + participants), and the host falls back to the conversation's own assistant -
-    // which is exactly how a plain 1:1 chat appears in the sheet before it becomes a room.
-    val roomHostId = conversation.roomHostId ?: conversation.assistantId
-    val roomMemberIds = remember(roomHostId, conversation.participants) {
-        RoomScheduler.members(roomHostId, conversation.participants)
-    }
-    val roomMembers = remember(roomMemberIds, setting.assistants) {
-        val byId = setting.assistants.associateBy { it.id }
-        roomMemberIds.mapNotNull { byId[it] }
-    }
-    // Rooms: each member's name and colour for the transcript and the composer.
-    val roomDark = me.rerere.rikkahub.ui.theme.LocalDarkMode.current
-    val defaultMemberName = stringResource(R.string.assistant_page_default_assistant)
-    val roomRoster = remember(conversation.roomMode, roomHostId, roomMemberIds, setting.assistants, roomDark, defaultMemberName) {
-        if (conversation.roomMode.isRoom && roomMemberIds.size > 1) {
-            me.rerere.rikkahub.ui.components.room.RoomRoster.of(roomHostId, roomMemberIds, setting.assistants, roomDark, defaultMemberName)
-        } else {
-            null
-        }
-    }
-    val roomPresence by vm.roomPresence.collectAsStateWithLifecycle()
-    // Rooms: the working member the owner is writing a note to.
-    var roomNudgeFor by remember(conversation.id) { mutableStateOf<Uuid?>(null) }
-    // Rooms (C3): the reply being taken aside, while its member choice is open.
-    var roomAsideFor by remember(conversation.id) { mutableStateOf<me.rerere.ai.ui.UIMessage?>(null) }
-    // Rooms: what a message's controls can do (ask another member, nudge, split decisions).
-    val goWithText = stringResource(R.string.room_split_go_with_text)
-    val settleText = stringResource(R.string.room_split_settle_text)
-    val hearOutText = stringResource(R.string.room_hear_out)
-    // Rooms (C3): asides reported by lines here that were deleted since: their line has no "open".
-    // Outside a room there are none, and keying on the nodes would compare the whole chat each tick.
-    val asideLineIds = if (conversation.roomMode.isRoom) {
-        remember(conversation.messageNodes) { me.rerere.rikkahub.room.RoomAside.asidesIn(conversation.currentMessages) }
-    } else {
-        emptySet()
-    }
-    val goneAsides by androidx.compose.runtime.produceState(emptySet<Uuid>(), asideLineIds) {
-        value = if (asideLineIds.isEmpty()) {
-            emptySet()
-        } else {
-            runCatching {
-                val kept = conversationDao.getTitlesByIds(asideLineIds.map { it.toString() }).mapTo(HashSet()) { it.id }
-                asideLineIds.filterTo(HashSet()) { it.toString() !in kept }
-            }.onFailure { android.util.Log.w("ChatPage", "asides unreadable", it) }.getOrDefault(emptySet())
-        }
-    }
-    // No aside of an aside.
-    val canTakeAside = me.rerere.rikkahub.room.RoomAside.canTakeAside(conversation.roomConfig)
-    val roomActions = remember(roomRoster, vm, hearOutText, canTakeAside, goneAsides) {
-        if (roomRoster == null) {
-            null
-        } else {
-            me.rerere.rikkahub.ui.components.room.RoomActions(
-                askAs = { message, member -> vm.askRoomMemberInstead(message, member) },
-                nudge = { member -> roomNudgeFor = member },
-                decide = { message, member, gist ->
-                    vm.markRoomSplit(message.id, member.toString())
-                    vm.handleMessageSend(listOf(UIMessagePart.Text(goWithText.replace("%1\$s", gist))), replyTo = member)
-                },
-                settle = { message, members ->
-                    vm.markRoomSplit(message.id, "settle")
-                    val names = members.mapNotNull { roomRoster.peer(it)?.name }.joinToString(" ") { "@$it" }
-                    vm.handleMessageSend(listOf(UIMessagePart.Text("$names " + settleText)))
-                },
-                sumUp = { vm.sumUpRoom() },
-                // A plain message from him ("Hear Vera out"), tagged so Vera makes her case first.
-                hearOut = { member ->
-                    roomRoster.peer(member)?.let { peer ->
-                        vm.handleMessageSend(listOf(UIMessagePart.Text(hearOutText.replace("%1\$s", peer.name))), replyTo = member, hearOut = true)
-                    }
-                },
-                explainChange = { messageId -> vm.explainRoomMindChange(messageId) },
-                takeAside = if (canTakeAside) ({ message -> roomAsideFor = message }) else null,
-                // Checked at the tap too: never open an aside that is gone.
-                openAside = { aside ->
-                    scope.launch {
-                        val there = runCatching { conversationDao.getTitlesByIds(listOf(aside.toString())).isNotEmpty() }
-                            .getOrDefault(false)
-                        if (there) navigateToChatPage(navController, aside)
-                    }
-                },
-                goneAsides = goneAsides,
-            )
-        }
-    }
-    roomAsideFor?.let { reply ->
-        val roster = roomRoster
-        if (roster == null) {
-            roomAsideFor = null
-        } else {
-            val asideFailed = stringResource(R.string.room_aside_failed)
-            me.rerere.rikkahub.ui.components.room.RoomAsidePicker(
-                roster = roster,
-                speaker = reply.speakerId ?: roster.hostId,
-                onStart = { members ->
-                    roomAsideFor = null
-                    val together = me.rerere.rikkahub.room.RoomAside.names(
-                        members.mapNotNull { roster.peer(it)?.name },
-                        resources.getString(R.string.room_list_separator),
-                    )
-                    val title = resources.getString(R.string.room_aside_title, together)
-                    scope.launch {
-                        val aside = vm.takeRoomAside(reply, members, title)
-                        if (aside != null) navigateToChatPage(navController, aside) else toaster.show(asideFailed, type = ToastType.Error)
-                    }
-                },
-                onDismiss = { roomAsideFor = null },
-            )
-        }
-    }
-    roomNudgeFor?.let { member ->
-        val peer = roomRoster?.peer(member)
-        if (peer == null) {
-            roomNudgeFor = null
-        } else {
-            val sentText = stringResource(R.string.room_nudge_sent, peer.name)
-            val lateText = stringResource(R.string.room_nudge_late, peer.name)
-            me.rerere.rikkahub.ui.components.room.NudgeDialog(
-                peer = peer,
-                onSend = { text ->
-                    val taken = vm.nudgeRoomMember(member, text)
-                    roomNudgeFor = null
-                    toaster.show(if (taken) sentText else lateText)
-                },
-                onDismiss = { roomNudgeFor = null },
-            )
-        }
-    }
-    if (roomRoster != null) me.rerere.rikkahub.ui.components.room.RoomHaptics(roomPresence)
-    var roomModelFor by remember { mutableStateOf<Uuid?>(null) }
-    // Rooms: the power armed from the chips above the composer (a whisper names its member).
-    // Spent by the next send; leaving the room drops it.
-    val roomArm = remember(conversation.id) { me.rerere.rikkahub.ui.components.room.RoomComposerArm() }
-    // Rooms: the agent message the next send answers (swipe right on it).
-    var roomReplyTo by remember(conversation.id) {
-        mutableStateOf<me.rerere.rikkahub.ui.components.room.RoomReplyTarget?>(null)
-    }
-    // Rooms: "Run as team task" arms Team task with the goal in the composer (it never sends).
-    val roomComposerArm: ((me.rerere.rikkahub.room.RoomComposerMode, String) -> Unit)? = if (roomRoster != null) {
-        { mode, text ->
-            inputState.editingMessage = null
-            inputState.setMessageText(text)
-            roomReplyTo = null
-            roomArm.arm(mode)
-        }
-    } else {
-        null
-    }
-    // Rooms: the "+" sheet's Model and Thinking apply to everyone in the room. Read from the
-    // stored settings, as the engine reads each member's model.
-    val roomStoredSettings by vm.settings.collectAsStateWithLifecycle()
-    val roomPicks = remember(roomRoster, conversation.roomConfig, roomMembers, roomStoredSettings) {
-        if (roomRoster == null) {
-            null
-        } else {
-            me.rerere.rikkahub.room.RoomModels.summary(conversation.roomConfig, roomMembers.map { it.id }, roomStoredSettings)
-        }
-    }
-    // The room model picker is open for everyone (else for [roomModelFor] alone).
-    var roomModelForAll by remember { mutableStateOf(false) }
-    var showRoomReasoning by remember { mutableStateOf(false) }
-    val roomModelPicker = me.rerere.rikkahub.ui.components.ai.rememberModelListState(
-        modelId = if (roomModelForAll) (roomPicks?.model as? me.rerere.rikkahub.room.RoomModels.Pick.One)?.model?.id else null,
-        providers = setting.providers,
-        type = me.rerere.ai.provider.ModelType.CHAT,
+    // Rooms: the room's state for this page (who is in it, the composer's armed power and reply,
+    // the aside, the board and claims), read once here; its dialogs keep this place among the page's.
+    val room = rememberRoomChatState(
+        conversation = conversation,
+        setting = setting,
+        vm = vm,
+        inputState = inputState,
+        navController = navController,
+        scope = scope,
+        conversationDao = conversationDao,
     )
-    val openRoomModelForAll = {
-        roomModelFor = null
-        roomModelForAll = true
-        roomModelPicker.open()
-    }
-    // One stable function for the whole chat: it reads the latest messages when called, so a
-    // streaming update does not change the value and redraw the list under it.
-    val latestNodes by androidx.compose.runtime.rememberUpdatedState(conversation.messageNodes)
-    // The same for the composer's send, steer and long-send: they read the conversation when
-    // tapped, so a streamed tick does not make new lambdas and redraw the composer as he types.
+    RoomChatDialogs(room = room, vm = vm, navController = navController, scope = scope)
+    // The same objects for the whole chat, so the composer's send buttons that hold them stay the
+    // same while a reply streams.
+    val roomArm = room.arm
+    var roomReplyTo by room.reply
+    val openRoomModelForAll = room.openModelForAll
+    // The composer's send, steer and long-send read the conversation when tapped, so a streamed
+    // tick does not make new lambdas and redraw the composer as he types.
     val latestConversation by rememberUpdatedState(conversation)
     val openRoomSheet = remember(vm) { vm::openRoomSheet }
-    val roomMessageLookup: (Uuid) -> me.rerere.ai.ui.UIMessage? = remember {
-        { id -> latestNodes.firstNotNullOfOrNull { node -> node.messages.firstOrNull { it.id == id } } }
-    }
-    val roomCandidates = remember(roomMemberIds, setting.assistants) {
-        setting.assistants.filterNot { candidate -> roomMemberIds.contains(candidate.id) }
-    }
-    // Who spoke in the last round, read from the transcript (no VM plumbing to go stale). Rooms only.
-    val roomSpeakers = if (conversation.roomMode.isRoom) {
-        remember(conversation.messageNodes) { conversation.currentMessages.lastRoundSpeakers().map { it.toString() } }
-    } else {
-        emptyList()
-    }
-    // Rooms (C3): an aside of a room. Its title says who is in it and where it came from; Done
-    // (and Back, once a member has replied) brings one line back to the room and returns there.
-    val asideOf = conversation.roomConfig.asideOf
-    // Whether the room lookup has finished: a null room then means it was deleted, not unread yet.
-    var asideRoomChecked by remember(asideOf) { mutableStateOf(false) }
-    val asideRoom by androidx.compose.runtime.produceState<me.rerere.rikkahub.data.db.dao.ConversationTitleRow?>(null, asideOf) {
-        value = asideOf?.let { room ->
-            runCatching { conversationDao.getTitlesByIds(listOf(room.toString())).firstOrNull() }
-                .onFailure { android.util.Log.w("ChatPage", "aside: room unreadable", it) }
-                .getOrNull()
-        }
-        asideRoomChecked = true
-    }
-    val asideReplied = remember(asideOf, conversation.messageNodes) {
-        asideOf != null && me.rerere.rikkahub.room.RoomAside.memberReplies(conversation.currentMessages).isNotEmpty()
-    }
-    // Once per close: a second Done, or Done then Back, while leaving does nothing.
-    var asideLeaving by remember(conversation.id) { mutableStateOf(false) }
-    val closeAside: () -> Unit = {
-        val room = conversation.roomConfig.asideOf
-        when {
-            room == null || asideLeaving -> Unit
-            asideRoom != null -> {
-                asideLeaving = true
-                if (asideReplied) vm.closeRoomAside()
-                // Back to the room when it is right below, else the room takes the aside's place
-                // (an aside opened on its own would otherwise leave Back nowhere to go).
-                val roomKey = room.toString()
-                navController.leaveTo(me.rerere.rikkahub.Screen.Chat(id = roomKey)) { (it as? me.rerere.rikkahub.Screen.Chat)?.id == roomKey }
-            }
-            // A room deleted since has nothing to go back to. Not latched: nothing was left.
-            asideRoomChecked -> navController.popBackStack()
-            // Still looking the room up: nothing happens, and the next tap goes.
-            else -> Unit
-        }
-    }
     // Only while the room is there to go back to: an aside whose room was deleted (or not read
     // yet) leaves Back to the system, so it can never trap him.
-    BackHandler(enabled = asideRoom != null && asideReplied && !asideLeaving && !previewMode && !findOpen && !drawerState.isOpen) { closeAside() }
-    val roomSheetVisible by vm.roomSheetVisible.collectAsStateWithLifecycle()
-    // The board, read straight from the store instead of through the VM:
-    // it is an observed query, and a VM field would be a second copy that can go stale between
-    // rounds. Null when the store is not available (preview, or a build without the binding).
-    val roomTaskStore = remember {
-        runCatching {
-            org.koin.java.KoinJavaComponent.getKoin()
-                .get<me.rerere.rikkahub.room.RoomTaskStore>()
-        }.getOrNull()
-    }
-    // One subscription per chat: the flow built inline was a new query on every streamed chunk.
-    val roomBoardFlow = remember(roomTaskStore, conversation.id) { roomTaskStore?.board(conversation.id.toString()) }
-    val roomBoardTasks = roomBoardFlow
-        ?.collectAsStateWithLifecycle(initialValue = emptyList())
-        ?.value
-        .orEmpty()
-    val roomClaimStore = remember {
-        runCatching {
-            org.koin.java.KoinJavaComponent.getKoin()
-                .get<me.rerere.rikkahub.room.RoomClaimStore>()
-        }.onFailure { android.util.Log.w("ChatPage", "room claims unavailable", it) }.getOrNull()
-    }
-    val roomClaimsFlow = remember(roomClaimStore, conversation.id) { roomClaimStore?.claims(conversation.id.toString()) }
-    val roomClaims = roomClaimsFlow
-        ?.collectAsStateWithLifecycle(initialValue = emptyList())
-        ?.value
-        .orEmpty()
-    val roomBoardCounts = remember(roomBoardTasks) {
-        RoomBoardCounts.of(roomBoardTasks)
-    }
-    // N3 - a chat room (his pick, else read from the room) hides the work machinery.
-    val roomSocial = remember(conversation.roomConfig) {
-        conversation.roomConfig.kindOf() == me.rerere.rikkahub.room.RoomKind.SOCIAL
-    }
+    BackHandler(enabled = room.asideRoom != null && room.asideReplied && !room.asideLeaving && !previewMode && !findOpen && !drawerState.isOpen) { room.closeAside() }
 
+    val roomMembers = room.members
     val completionProviders = remember(
         assistant.workspaceId,
         conversation.workspaceCwd,
@@ -888,15 +649,9 @@ private fun ChatPageContent(
             add(ConversationCompletionProvider(conversationDao, assistant.id.toString()))
             // Batch 4 Team - "@" over this assistant's teammates (1:1 chats only).
             me.rerere.rikkahub.ui.components.ai.completion.subAgentMentionProvider(assistant, conversation.roomMode.isRoom)?.let(::add)
-            // audit/rooms P4 - "@" over the room's members. Members outscore the conversation
+            // "@" over the room's members (rooms only). Members outscore the conversation
             // palette, so in a room naming a participant is the first suggestion.
-            if (conversation.roomMode.isRoom && roomMembers.isNotEmpty()) {
-                add(
-                    RoomMentionCompletionProvider(
-                        roomMembers.map { RoomMentionCandidate(it.id, it.name) }
-                    )
-                )
-            }
+            me.rerere.rikkahub.ui.components.ai.completion.roomMentionProvider(conversation.roomMode.isRoom, roomMembers)?.let(::add)
         }
     }
 
@@ -1027,83 +782,9 @@ private fun ChatPageContent(
         )
     }
 
-    // audit/rooms P4 - the room sheet. Opened from the top bar (rooms) or the drawer row (any
-    // chat: adding a second assistant is how a 1:1 becomes a room).
-    if (roomSheetVisible) {
-        RoomSettingsSheet(
-            mode = conversation.roomMode,
-            members = roomMembers,
-            hostId = roomHostId,
-            available = roomCandidates,
-            onModeChange = vm::setRoomMode,
-            onAdd = vm::addRoomMember,
-            onRemove = vm::removeRoomMember,
-            onHostChange = vm::setRoomHost,
-            boardTasks = roomBoardTasks,
-            boardMemberNames = remember(roomMembers, roomCandidates, defaultMemberName) {
-                (roomMembers + roomCandidates).associate {
-                    it.id.toString() to me.rerere.rikkahub.room.RoomText.memberName(it.name, defaultMemberName)
-                }
-            },
-            onDropTask = { taskId ->
-                roomTaskStore?.let { store ->
-                    // Fire-and-forget: the board is an observed query, so the row disappears on its
-                    // own when the write lands. No local state to keep in sync.
-                    vm.viewModelScope.launch { store.drop(taskId) }
-                }
-            },
-            boardClaims = roomClaims,
-            onWithdrawClaim = { claimId ->
-                roomClaimStore?.let { store ->
-                    vm.viewModelScope.launch { store.withdraw(conversation.id.toString(), claimId, member = null) }
-                }
-            },
-            onEndRoom = {
-                vm.setRoomMode(RoomMode.NONE)
-                vm.dismissRoomSheet()
-            },
-            onDismiss = vm::dismissRoomSheet,
-            config = conversation.roomConfig,
-            onConfigChange = vm::updateRoomConfig,
-            roster = roomRoster,
-            modelNameOf = { id -> id?.let { setting.findModelById(it) }?.let { prettyModelName(it.displayName, it.modelId) } },
-            onPickModel = { member ->
-                roomModelFor = member
-                roomModelForAll = false
-                roomModelPicker.open()
-            },
-            onColour = vm::setAgentAccent,
-            spentToday = me.rerere.rikkahub.ui.components.message.formatCost(
-                conversation.roomConfig.spentToday(java.time.LocalDate.now().toString()).usd
-            ),
-        )
-    }
-    // Rooms: a model for one member, or for everyone, in this room only.
-    me.rerere.rikkahub.ui.components.ai.ModelListSheet(
-        state = roomModelPicker,
-        onSelect = { model ->
-            if (roomModelForAll) {
-                vm.setRoomModelForEveryone(model.id)
-            } else {
-                roomModelFor?.let { member ->
-                    vm.updateRoomConfig { it.copy(models = it.models + (member.toString() to model.id.toString())) }
-                }
-            }
-            roomModelPicker.close()
-        },
-    )
-    // Rooms: the "+" sheet's Thinking, for everyone in the room.
-    if (showRoomReasoning) {
-        me.rerere.rikkahub.ui.components.ai.ReasoningPicker(
-            reasoningLevel = conversation.roomConfig.reasoningLevel ?: me.rerere.ai.core.ReasoningLevel.AUTO,
-            onDismissRequest = { showRoomReasoning = false },
-            onUpdateReasoningLevel = { level -> vm.setRoomReasoning(level) },
-            onEachOwn = {
-                vm.setRoomReasoning(null)
-                showRoomReasoning = false
-            },
-        )
-    }
+    // Rooms: the room sheet (also how a 1:1 becomes a room), and the model and thinking pickers
+    // for everyone in it.
+    RoomChatSheets(room = room, conversation = conversation, setting = setting, vm = vm)
 
 
     TTSAutoPlay(vm = vm, setting = setting, conversation = conversation)
@@ -1122,46 +803,30 @@ private fun ChatPageContent(
                 Column {
                 // Rooms: the room itself is the title (its faces, its name, what it is doing), in
                 // place of "New chat · host" and of a second strip under the bar.
-                val roomTitle: (@Composable () -> Unit)? = roomRoster?.let { roster ->
+                val roomTitle: (@Composable () -> Unit)? = room.roster?.let { roster ->
                     {
-                        // On screen: the app in front, and no drawer over the faces.
-                        val lifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
-                        me.rerere.rikkahub.ui.components.room.RoomTopBarTitle(
-                            chatTitle = conversation.title,
-                            purpose = conversation.roomConfig.purpose,
+                        RoomChatTitle(
+                            room = room,
                             roster = roster,
-                            presence = roomPresence,
-                            visible = lifecycleState.isAtLeast(Lifecycle.State.RESUMED) && (bigScreen || !drawerState.isOpen),
-                            onOpenRoom = { vm.openRoomSheet() },
+                            conversation = conversation,
+                            vm = vm,
+                            bigScreen = bigScreen,
+                            drawerState = drawerState,
                             onOpenOptions = { showChatOptions = true },
-                            onLetSpeak = { member ->
-                                if (!vm.letRaisedHandSpeak(member)) toaster.show(context.getString(R.string.room_busy_try_after_round))
-                            },
-                            onNudge = { member -> roomNudgeFor = member },
-                            isEphemeral = conversation.isEphemeral,
-                            isFork = isForkTitle(conversation.title),
-                            social = roomSocial,
                         )
                     }
                 }
                 // Rooms (C3): an aside reads "Aside · Rex, Vera", from the room it came from.
-                val asideTitle: (@Composable () -> Unit)? = if (asideOf != null) {
+                val asideTitle: (@Composable () -> Unit)? = if (room.asideOf != null) {
                     {
-                        me.rerere.rikkahub.ui.components.room.RoomAsideTitle(
-                            together = me.rerere.rikkahub.room.RoomAside.names(
-                                roomMembers.map { me.rerere.rikkahub.room.RoomText.memberName(it.name, defaultMemberName) },
-                                stringResource(R.string.room_list_separator),
-                            ),
-                            from = asideRoom?.title,
-                            onClick = { showChatOptions = true },
-                        )
+                        RoomChatAsideTitle(room = room, onOpenOptions = { showChatOptions = true })
                     }
                 } else {
                     null
                 }
                 TopBar(
                     roomTitle = asideTitle ?: roomTitle,
-                    onAsideDone = if (asideOf != null) closeAside else null,
+                    onAsideDone = if (room.asideOf != null) room.closeAside else null,
                     waitingElsewhere = waitingElsewhere.size,
                     onOpenWaiting = { showWaiting = true },
                     onUpdateSettings = { vm.updateSettings(it) },
@@ -1207,21 +872,9 @@ private fun ChatPageContent(
                         onClose = { closeFind() },
                     )
                 }
-                // audit/rooms P4 - a room with no roster yet (one member) keeps the old strip under
-                // the bar, in the same topBar slot so Scaffold measures it. An aside of one is not
-                // a room waiting for members: its title already says who is in it.
-                if (conversation.roomMode.isRoom && roomRoster == null && asideOf == null) {
-                    RoomBar(
-                        mode = conversation.roomMode,
-                        members = roomMembers,
-                        lastRoundSpeakers = roomSpeakers,
-                        board = roomBoardCounts,
-                        onClick = { vm.openRoomSheet() },
-                        modifier = Modifier
-                            .align(Alignment.CenterHorizontally)
-                            .padding(bottom = 6.dp),
-                    )
-                }
+                // Rooms: a room with no second member yet keeps its strip under the bar, in the
+                // same topBar slot so Scaffold measures it.
+                RoomWaitingStrip(room = room, conversation = conversation, vm = vm)
                 }
             },
             bottomBar = {
@@ -1282,62 +935,8 @@ private fun ChatPageContent(
                     me.rerere.rikkahub.ui.components.ai.LongTaskBar(conversation)
                     TermuxStatusBars(conversation.id)
                     OutsideTextBar(conversation.currentMessages, idle = loadingJob == null, onTrust = { vm.trustOutsideText() })
-                // Rooms: today's budget, and who the draft goes to, above the composer.
-                // Rooms: the team task, its plan and where it is.
-                val teamTask = conversation.roomConfig.teamTask?.takeIf { it.active && conversation.roomConfig.parallel }
-                if (roomRoster != null && teamTask != null) {
-                    val carryOn = stringResource(R.string.room_team_carry_on)
-                    me.rerere.rikkahub.ui.components.room.TeamTaskCard(
-                        task = teamTask,
-                        board = roomBoardTasks,
-                        roster = roomRoster,
-                        idle = loadingJob == null,
-                        onEnd = { vm.endTeamTask() },
-                        onCarryOn = { vm.handleMessageSend(listOf(UIMessagePart.Text(carryOn))) },
-                        onTaskOrChat = { partOfTask -> vm.answerRoomChatOrTask(partOfTask) },
-                    )
-                }
-                if (roomRoster != null && roomPresence.budgetStop) {
-                    me.rerere.rikkahub.ui.components.room.RoomBudgetBar(
-                        capText = me.rerere.rikkahub.ui.components.message.formatCost(
-                            conversation.roomConfig.capUsd ?: me.rerere.rikkahub.room.RoomConfig.DEFAULT_DAILY_CAP_USD
-                        ),
-                        onRaise = { vm.raiseRoomBudget() },
-                        onOnce = { vm.allowRoomOnce() },
-                    )
-                }
-                // Rooms: the chips (Everyone · Decide · Whisper · Team task), then the armed mode's
-                // bar, the reply bar or the To-line. Arming a mode and replying exclude each other.
-                // (Only in rooms: reading the draft here redraws this bar on every keystroke.)
-                if (roomRoster != null) {
-                    me.rerere.rikkahub.ui.components.room.RoomComposerHead(
-                        roster = roomRoster,
-                        config = conversation.roomConfig,
-                        social = roomSocial,
-                        messages = conversation.currentMessages,
-                        allowedOnce = roomPresence.allowedOnce,
-                        draft = inputState.textContent.text.toString(),
-                        armed = roomArm.mode,
-                        onArm = { mode ->
-                            roomReplyTo = null
-                            roomArm.arm(mode)
-                        },
-                        onDisarm = roomArm::disarm,
-                        reply = roomReplyTo,
-                        onClearReply = { roomReplyTo = null },
-                        onPick = { peer ->
-                            // Picking a recipient rewrites the draft's leading mentions.
-                            inputState.setMessageText(
-                                me.rerere.rikkahub.room.RoomText.readdress(
-                                    draft = inputState.textContent.text.toString(),
-                                    members = roomRoster.members.map { it.id },
-                                    names = roomRoster.members.associate { it.id to it.name },
-                                    recipient = peer?.name,
-                                ),
-                            )
-                        },
-                    )
-                }
+                // Rooms: the team task, today's budget, and who the draft goes to, above the composer.
+                RoomComposerBars(room = room, conversation = conversation, vm = vm, inputState = inputState, idle = loadingJob == null)
                 // A new message: in a room the armed mode goes out as its typed prefix would and
                 // the reply with it, then both are spent (1:1 chats: neither is ever set).
                 fun sendNewMessage() {
@@ -1360,7 +959,7 @@ private fun ChatPageContent(
                 } else
                 // Rooms: the composer says "Message the room".
                 androidx.compose.runtime.CompositionLocalProvider(
-                    me.rerere.rikkahub.ui.components.room.LocalRoomRoster provides roomRoster,
+                    me.rerere.rikkahub.ui.components.room.LocalRoomRoster provides room.roster,
                 ) {
                     ChatInput(
                         onStartVoiceMode = onStartVoiceMode,
@@ -1603,15 +1202,9 @@ private fun ChatPageContent(
             androidx.compose.runtime.CompositionLocalProvider(
                 me.rerere.rikkahub.ui.components.ui.LocalChatErrorActions provides errorActions,
                 me.rerere.rikkahub.ui.components.richtext.LocalChatSearch provides chatSearch,
-                me.rerere.rikkahub.ui.components.room.LocalRoomRoster provides roomRoster,
-                me.rerere.rikkahub.ui.components.room.LocalRoomPresence provides roomPresence,
-                me.rerere.rikkahub.ui.components.room.LocalRoomComposer provides roomComposerArm,
-                me.rerere.rikkahub.ui.components.room.LocalRoomActions provides roomActions,
-                me.rerere.rikkahub.ui.components.room.LocalRoomMessageLookup provides roomMessageLookup,
-                // Rooms: under the open drawer the list's faces (a member still writing) hold still.
-                me.rerere.rikkahub.ui.hooks.LocalMotionHeld provides
-                    (me.rerere.rikkahub.ui.hooks.LocalMotionHeld.current || (roomRoster != null && !bigScreen && drawerState.isOpen)),
             ) {
+            // Rooms: who is in the room, who is working and what a message's controls can do.
+            ProvideRoomLocals(room = room, bigScreen = bigScreen, drawerState = drawerState) {
             val chatLoaded = vm.conversationLoaded.collectAsStateWithLifecycle().value
             // Tells Android the app is fully drawn once the chat's messages are on screen, so
             // the system measures time to full display (adb: am start -W shows it).
@@ -1743,22 +1336,14 @@ private fun ChatPageContent(
                     vm.updateConversation(conversation.copy(customSystemPrompt = newPrompt))
                     vm.saveConversationAsync()
                 },
-                onReplyTo = { message ->
-                    val speaker = message.speakerId ?: (conversation.roomHostId ?: conversation.assistantId)
-                    // Replying to a private answer stays private.
-                    if (me.rerere.rikkahub.room.RoomProjection.whisperFor(message, conversation.roomHostId ?: conversation.assistantId) != null) {
-                        roomReplyTo = null
-                        roomArm.arm(me.rerere.rikkahub.room.RoomComposerMode.Whisper(speaker))
-                        return@ChatList
-                    }
-                    // A reply takes a public mode's place (one bar above the composer); an armed
-                    // whisper stays, so the private draft never goes to the whole room.
-                    if (!roomArm.yieldToReply()) return@ChatList
-                    roomReplyTo = me.rerere.rikkahub.ui.components.room.RoomReplyTarget(
-                        messageId = message.id,
-                        speakerId = speaker,
-                        snippet = message.toText().replace('\n', ' ').take(120),
-                    )
+                // A private answer is answered privately; an armed whisper keeps the reply out.
+                onReplyTo = run {
+                    // The state holder is new on every recomposition; its parts are not, so the
+                    // list keeps skipping when nothing it shows changed.
+                    val arm = room.arm
+                    val hostId = room.hostId
+                    val reply = room.reply
+                    { message: UIMessage -> reply.value = arm.swipeReply(message, hostId, reply.value) }
                 },
                 onRoomContinue = {
                     if (!vm.continueRoomHops()) toaster.show(resources.getString(R.string.room_busy_try_after_round))
@@ -1773,9 +1358,10 @@ private fun ChatPageContent(
                     roomReplyTo = null
                     roomArm.arm(me.rerere.rikkahub.room.RoomComposerMode.Decide)
                 },
-                roomClaims = roomClaims,
-                roomSocial = roomSocial,
+                roomClaims = room.claims,
+                roomSocial = room.social,
             )
+            }
             }
             }
         }
@@ -1839,14 +1425,14 @@ private fun ChatPageContent(
                             showFilesSheet = false
                             // In a room the model and thinking are picked for everyone in it.
                             when {
-                                roomPicks != null && picker == ComposerPicker.Model -> openRoomModelForAll()
-                                roomPicks != null && picker == ComposerPicker.Reasoning -> {
-                                    showRoomReasoning = true
+                                room.picks != null && picker == ComposerPicker.Model -> openRoomModelForAll()
+                                room.picks != null && picker == ComposerPicker.Reasoning -> {
+                                    room.showReasoning.value = true
                                 }
                                 else -> composerPickers.show(picker)
                             }
                         },
-                        room = roomPicks,
+                        room = room.picks,
                     )
                 },
             )

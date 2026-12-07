@@ -45,10 +45,16 @@ class KnowsYouVMTest {
 
     private lateinit var db: AppDatabase
 
+    // The database's own threads too: Room's shared default executor is used by every test in
+    // the same JVM, and one left busy by an earlier test made the waits below run out on CI.
+    private val dbThreads = Executors.newFixedThreadPool(2)
+
     @Before
     fun setUp() {
         db = Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(), AppDatabase::class.java)
             .allowMainThreadQueries()
+            .setQueryExecutor(dbThreads)
+            .setTransactionExecutor(dbThreads)
             .build()
     }
 
@@ -62,6 +68,7 @@ class KnowsYouVMTest {
         vms.forEach { it.viewModelScope.cancel() }
         pool.close()
         db.close()
+        dbThreads.shutdownNow()
     }
 
     private fun area(

@@ -34,7 +34,7 @@ data class RoomQuickLimits(
 /**
  * The fast model when one is set and on (at its own reasoning level); else [ownModelId], with no
  * reasoning and the own-model limits. Null when neither can run. The room's short calls share it:
- * the read after the lead's answer and the voice-and-role draft.
+ * the router's read of whom a message is for ([RoomRouter]) and the voice-and-role draft.
  */
 fun roomQuickModel(settings: Settings, ownModelId: Uuid?, limits: RoomQuickLimits): RoomQuickModel? {
     fun usable(id: Uuid?): Pair<Model, ProviderSetting>? {

@@ -22,6 +22,24 @@ import me.rerere.ai.util.json
 import me.rerere.ai.util.parseErrorDetail
 import me.rerere.common.http.jsonObjectOrNull
 
+/**
+ * Token usage of a Responses result (`usage`, inside the terminal response event when streaming).
+ * Hosts that report a generation cost (OpenRouter) put it in the same object; null otherwise.
+ */
+internal fun parseResponsesUsage(usage: JsonObject?): TokenUsage? {
+    if (usage == null) return null
+    return TokenUsage(
+        promptTokens = usage["input_tokens"]?.jsonPrimitive?.intOrNull ?: 0,
+        completionTokens = usage["output_tokens"]?.jsonPrimitive?.intOrNull ?: 0,
+        totalTokens = usage["total_tokens"]?.jsonPrimitive?.intOrNull ?: 0,
+        cachedTokens = usage["input_tokens_details"]?.jsonObjectOrNull
+            ?.get("cached_tokens")?.jsonPrimitive?.intOrNull ?: 0,
+        reasoningTokens = usage["output_tokens_details"]?.jsonObjectOrNull
+            ?.get("reasoning_tokens")?.jsonPrimitive?.intOrNull ?: 0,
+        cost = usage["cost"]?.jsonPrimitive?.doubleOrNull,
+    )
+}
+
 internal class ResponseApiStreamDecoder : StreamChunkDecoder {
     private val state = ResponseStreamState()
 
@@ -227,7 +245,7 @@ internal class ResponseApiStreamDecoder : StreamChunkDecoder {
         }
 
         return buildList {
-            parseUsage(response?.get("usage") as? JsonObject)?.let { add(StreamChunk.Usage(it)) }
+            parseResponsesUsage(response?.get("usage") as? JsonObject)?.let { add(StreamChunk.Usage(it)) }
             addAll(state.finish(
                 finishReason = finishReason,
                 responseId = response?.get("id")?.jsonPrimitive?.contentOrNull,
@@ -260,22 +278,6 @@ internal class ResponseApiStreamDecoder : StreamChunkDecoder {
                 state.endServerTool(itemId, status = ServerToolStatus.FAILED)
             else -> state.startServerTool(itemId, itemType.removeSuffix("_call"))
         }
-    }
-
-    private fun parseUsage(usage: JsonObject?): TokenUsage? {
-        if (usage == null) return null
-        return TokenUsage(
-            promptTokens = usage["input_tokens"]?.jsonPrimitive?.intOrNull ?: 0,
-            completionTokens = usage["output_tokens"]?.jsonPrimitive?.intOrNull ?: 0,
-            totalTokens = usage["total_tokens"]?.jsonPrimitive?.intOrNull ?: 0,
-            cachedTokens = usage["input_tokens_details"]?.jsonObjectOrNull
-                ?.get("cached_tokens")?.jsonPrimitive?.intOrNull ?: 0,
-            reasoningTokens = usage["output_tokens_details"]?.jsonObjectOrNull
-                ?.get("reasoning_tokens")?.jsonPrimitive?.intOrNull ?: 0,
-            // Same as the chat-completions decoder: providers that report a generation
-            // cost (OpenRouter) surface it in the terminal usage object; null otherwise.
-            cost = usage["cost"]?.jsonPrimitive?.doubleOrNull,
-        )
     }
 
     private class ResponseStreamState {

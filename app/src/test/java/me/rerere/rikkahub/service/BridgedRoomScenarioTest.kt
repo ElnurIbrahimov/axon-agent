@@ -14,6 +14,7 @@ import me.rerere.rikkahub.testsupport.chat.ChatEngineRig
 import me.rerere.rikkahub.testsupport.chat.ChatEngineRig.Companion.MODEL_ID
 import me.rerere.rikkahub.testsupport.chat.GatedScriptedProvider.Companion.reply
 import org.junit.After
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -100,10 +101,13 @@ class BridgedRoomScenarioTest {
         return id
     }
 
-    /** The friend sends [text] and one member answers [answer]; what the model was sent for that round alone. */
-    private fun ChatEngineRig.friendSays(id: Uuid, text: String, answer: String, name: String = "Ilqar"): String {
+    /**
+     * The friend sends [text] and one member answers [answer] ([then]: what the members after it
+     * say in their own turns); what the model was sent for that round alone.
+     */
+    private fun ChatEngineRig.friendSays(id: Uuid, text: String, answer: String, name: String = "Ilqar", then: List<String> = emptyList()): String {
         val before = provider.requests.size
-        provider.script(MODEL_ID, reply(answer))
+        provider.script(MODEL_ID, reply(answer), *then.map { reply(it) }.toTypedArray())
         service.sendMessageForTurn(id, listOf(UIMessagePart.Text(text)), ownerTyped = true, notPresent = true, senderName = name)
         awaitState(id, timeoutMs = 15_000) { c -> c.currentMessages.any { it.toText() == answer } }
         awaitIdle(id, timeoutMs = 15_000)
@@ -163,19 +167,25 @@ class BridgedRoomScenarioTest {
     }
 
     /**
-     * Wave 8 (A): a friend's follow-up goes to the member they were just talking to as a reply, and
-     * the cue still names the friend ("Ilqar replied"), never him.
+     * A friend's follow-up goes first to the member they were just talking to (the room's router
+     * reads it), and the cue still names the friend ("Ilqar asked you"), never him; the host may
+     * add its own after it.
      */
     @Test
     fun `a friend's follow-up is still the friend's`() {
         val rig = rig()
         val id = rig.room(listOf(UIMessage.user("plan the week"), UIMessage.assistant("On it.")))
         rig.friendSays(id, "@Rex what's on the list today?", "Nothing much.")
+        assertTrue("an @name needs no router", rig.provider.routerPrompts.isEmpty())
 
-        val sent = rig.friendSays(id, "and tomorrow?", "Tomorrow is free.")
+        rig.provider.route("""{"to": ["Rex"], "everyone": false, "greeting": false}""")
+        val sent = rig.friendSays(id, "and tomorrow?", "Tomorrow is free.", then = listOf("PASS"))
 
-        assertTrue(sent, sent.contains("Ilqar replied to your message"))
-        assertFalse(sent, sent.contains("Sam replied"))
+        assertEquals(1, rig.provider.routerPrompts.size)
+        assertTrue(sent, sent.contains("Ilqar asked you by name"))
+        assertFalse(sent, sent.contains("Sam asked you by name"))
+        val answer = rig.service.getConversationFlow(id).value.currentMessages.last { it.toText() == "Tomorrow is free." }
+        assertEquals("Rex answered it", rex.id, answer.speakerId)
     }
 
     /**
@@ -278,8 +288,8 @@ class BridgedRoomScenarioTest {
     }
 
     /**
-     * W8-1: a room taking turns (not everyone at once) runs each member's turn without a round
-     * plan; the friend's request still carries no standup round.
+     * W8-1: a room saved to take turns (not everyone at once) answers through the same in-turn
+     * round as any room; the friend's request still carries no standup round.
      */
     @Test
     fun `a friend's turn in a room taking turns carries no standup`() {

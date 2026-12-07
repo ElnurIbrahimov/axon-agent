@@ -3,17 +3,9 @@ package me.rerere.ai.provider.providers.claude
 import android.content.Context
 import android.util.Log
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.channels.awaitClose
-import kotlinx.coroutines.channels.onFailure
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.buffer
-import kotlinx.coroutines.flow.callbackFlow
-import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.SerializationException
-import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonArrayBuilder
 import kotlinx.serialization.json.JsonElement
@@ -45,12 +37,8 @@ import me.rerere.ai.provider.TextGenerationResult
 import me.rerere.ai.provider.TextGenerationParams
 import me.rerere.ai.provider.providers.PartGroup
 import me.rerere.ai.provider.providers.groupPartsByToolBoundary
-import me.rerere.ai.provider.stream.requireBounded
-import me.rerere.ai.provider.stream.StreamClosedBeforeTerminalException
-import me.rerere.ai.provider.stream.SseEvent
-import me.rerere.ai.provider.stream.StreamLiveness
-import me.rerere.ai.provider.stream.launchByteHeartbeats
-import me.rerere.ai.provider.stream.withByteLiveness
+import me.rerere.ai.provider.stream.SseStream
+import me.rerere.ai.provider.stream.sseChunkFlow
 import me.rerere.ai.ui.ImageGenerationItem
 import me.rerere.ai.ui.StreamChunk
 import me.rerere.ai.ui.UIMessage
@@ -73,8 +61,6 @@ import me.rerere.ai.util.encodeBase64
 import me.rerere.ai.util.json
 import me.rerere.ai.util.mergeCustomBody
 import me.rerere.ai.util.httpErrorFromResponse
-import me.rerere.ai.util.parseErrorDetail
-import me.rerere.ai.util.withRetryAfter
 import me.rerere.ai.util.redactSecrets
 import me.rerere.ai.util.toHeaders
 import me.rerere.common.android.Logging
@@ -85,12 +71,7 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
-import okhttp3.Response
-import okhttp3.sse.EventSource
-import okhttp3.sse.EventSourceListener
-import okhttp3.sse.EventSources
 import kotlin.time.Clock
-import kotlinx.serialization.json.doubleOrNull
 
 private const val TAG = "ClaudeProvider"
 private const val ANTHROPIC_VERSION = "2023-06-01"
@@ -483,7 +464,7 @@ class ClaudeProvider(private val client: OkHttpClient, context: Context? = null)
         val stopReason = bodyJson["stop_reason"]?.jsonPrimitive?.contentOrNull ?: "unknown"
         // A refusal is a deterministic block: no in-place retry, failover may take it.
         me.rerere.ai.provider.stream.ContentBlockedException.fromFinishReason(stopReason)?.let { throw it }
-        val usage = parseTokenUsage(bodyJson)
+        val usage = parseClaudeUsage(bodyJson)
 
         return TextGenerationResult(
             id = id,
@@ -531,10 +512,10 @@ class ClaudeProvider(private val client: OkHttpClient, context: Context? = null)
         providerSetting: ProviderSetting.Claude,
         messages: List<UIMessage>,
         params: TextGenerationParams,
-    ): Flow<StreamChunk> = callbackFlow {
+    ): Flow<StreamChunk> = sseChunkFlow(client, TAG) {
         val requestBody = buildMessageRequest(providerSetting, messages, params, stream = true)
-        // Same key capture as generateTextOnce, for the stream's onFailure.
-        // Full-protocol round - affinity: one conversation stays on one account.
+        // Same key capture as generateTextOnce, for the stream's failure path.
+        // Affinity: one conversation stays on one account.
         val key = keyRoulette.next(providerSetting.apiKey, providerSetting.id.toString(), params.sessionId)
         val request = Request.Builder()
             .url("${providerSetting.baseUrl}/messages")
@@ -555,115 +536,13 @@ class ClaudeProvider(private val client: OkHttpClient, context: Context? = null)
             }
         }
 
-        val decoder = ClaudeStreamDecoder()
-
-        fun sendChunks(chunks: Iterable<StreamChunk>) {
-            chunks.forEach { chunk ->
-                trySend(chunk).onFailure { e ->
-                    Log.w(TAG, "onEvent: chunk dropped (${e?.message})")
-                }
-            }
-        }
-
-        val listener = object : EventSourceListener() {
-            override fun onEvent(
-                eventSource: EventSource,
-                id: String?,
-                type: String?,
-                data: String
-            ) {
-                if (Logging.isDebugLoggingEnabled()) {
-                    Log.d(TAG, "onEvent: type=$type, data=$data")
-                }
-                try {
-                    val result = decoder.accept(SseEvent(id = id, event = type, data = data).requireBounded())
-                    sendChunks(result.chunks)
-                    if (result.completed) close()
-                } catch (e: HttpException) {
-                    close(e)
-                } catch (e: IllegalStateException) {
-                    // The Claude decoder raises ISE for a deliberate protocol
-                    // desync ("Unknown content block index"); it used to land in the generic
-                    // skip branch and vanish. Terminate instead (mirrors GoogleProvider).
-                    Log.e(TAG, "Stream terminated", e)
-                    close(e)
-                } catch (e: SerializationException) {
-                    // The salvage branch is for one undecodable line only.
-                    // Everything else is a protocol failure and closes the stream below:
-                    // the old Throwable branch swallowed decoder bugs (a role outside the
-                    // enum, a non-object reasoning_details element, a non-image Gemini
-                    // inlineData part) and let the turn finish as a truncated "success".
-                    Log.w(TAG, "onEvent: skipping undecodable chunk (${e.message})", e)
-                } catch (e: Throwable) {
-                    Log.e(TAG, "Stream terminated", e)
-                    close(e)
-                }
-            }
-
-            override fun onFailure(eventSource: EventSource, t: Throwable?, response: Response?) {
-                var exception = t
-
-                Log.e(TAG, "onFailure: ${t?.javaClass?.name} ${t?.message} / $response", t)
-
-                if (response != null && !response.isSuccessful) {
-                    // Park the exact key this stream used.
-                    keyRoulette.markFailedForHttpStatus(providerSetting.id.toString(), key, response.code)
-                }
-
-                // Stripped responses are expected here (see HttpBodyLimit).
-                val bodyRaw = me.rerere.ai.util.HttpBodyLimit.readCappedStringOrEmpty(response, me.rerere.ai.util.HttpBodyLimit.ERROR_BYTES)
-                try {
-                    if (!bodyRaw.isNullOrBlank()) {
-                        val bodyElement = Json.parseToJsonElement(bodyRaw)
-                        if (Logging.isDebugLoggingEnabled()) {
-                            Log.i(TAG, "Error response: $bodyElement")
-                        }
-                        exception = bodyElement.parseErrorDetail(response?.code)
-                            .withRetryAfter(response?.headers, bodyRaw)
-                    } else if (response != null && !response.isSuccessful) {
-                        // An HTTP failure with an empty body must still carry its status; a
-                        // null exception would close the flow as a NORMAL completion and
-                        // mask the error from the retry guards.
-                        exception = HttpException("Failed to get response: ${response.code}", response.code)
-                            .withRetryAfter(response.headers, null)
-                    }
-                } catch (e: Throwable) {
-                    Log.w(TAG, "onFailure: failed to parse from $bodyRaw", e)
-                    if (response != null && !response.isSuccessful) {
-                        exception = httpErrorFromResponse(response.code, bodyRaw.orEmpty(), response.headers)
-                    }
-                } finally {
-                    // Full-protocol round - see ChatCompletionsAPI: a null cause must not
-                    // close the stream as a normal completion.
-                    close(exception ?: java.io.IOException("Stream failed without a cause"))
-                }
-            }
-
-            override fun onClosed(eventSource: EventSource) {
-                if (decoder.sawTerminalMarker) {
-                    sendChunks(decoder.onClosed())
-                    close()
-                } else {
-                    // A clean close without the provider's terminal marker is
-                    // a truncated reply, not success (mirrors the Responses transport).
-                    close(StreamClosedBeforeTerminalException())
-                }
-            }
-        }
-
-        // Keep-alive comments never reach the listener; their bytes still prove the host is alive.
-        val liveness = StreamLiveness()
-        val beats = launchByteHeartbeats(liveness)
-        val eventSource = EventSources.createFactory(client.withByteLiveness(liveness))
-            .newEventSource(request, listener)
-
-        awaitClose {
-            Log.d(TAG, "Closing eventSource")
-            beats.cancel()
-            eventSource.cancel()
-        }
-        // trySend 在缓冲满时会静默丢弃 delta，导致回复中间缺字 (#1295)，因此缓冲必须无界
-    }.buffer(Channel.UNLIMITED).flowOn(Dispatchers.IO)
+        SseStream(
+            request = request,
+            decoder = ClaudeStreamDecoder(),
+            // Park the exact key this stream used.
+            onRejected = { code -> keyRoulette.markFailedForHttpStatus(providerSetting.id.toString(), key, code) },
+        )
+    }
 
     private fun buildMessageRequest(
         providerSetting: ProviderSetting.Claude,
@@ -1253,35 +1132,6 @@ class ClaudeProvider(private val client: OkHttpClient, context: Context? = null)
         return UIMessage(
             role = MessageRole.ASSISTANT,
             parts = parts
-        )
-    }
-
-    private fun parseTokenUsage(bodyJson: JsonObject?): TokenUsage? {
-        if (bodyJson == null) return null
-
-        // 回退到标准 usage 字段
-        val usageJson = bodyJson["usage"]?.jsonObject
-            ?: bodyJson["message"]?.jsonObject?.get("usage")?.jsonObject
-            ?: return null
-        val inputTokens = usageJson["input_tokens"]?.jsonPrimitive?.intOrNull ?: 0
-        val cachedInputTokens = usageJson["cache_read_input_tokens"]?.jsonPrimitiveOrNull?.intOrNull ?: 0
-        val cachedCreationTokens = usageJson["cache_creation_input_tokens"]?.jsonPrimitiveOrNull?.intOrNull ?: 0
-        val completionTokens = usageJson["output_tokens"]?.jsonPrimitive?.intOrNull ?: 0
-        val promptTokens = inputTokens + cachedInputTokens + cachedCreationTokens
-        return TokenUsage(
-            promptTokens = promptTokens,
-            completionTokens = completionTokens,
-            totalTokens = promptTokens + completionTokens,
-            cachedTokens = cachedInputTokens,
-            // Surfaced so cost accounting can flag the write-token premium.
-            cacheWriteTokens = cachedCreationTokens,
-            reasoningTokens = (usageJson["output_tokens_details"] as? JsonObject)
-                ?.get("thinking_tokens")?.jsonPrimitive?.intOrNull ?: 0,
-            cacheWrite1hTokens = (usageJson["cache_creation"] as? JsonObject)
-                ?.get("ephemeral_1h_input_tokens")?.jsonPrimitive?.intOrNull ?: 0,
-            // Non-stream parity: OpenRouter's Anthropic-protocol endpoint
-            // reports cost in usage; the stream decoder already reads it.
-            cost = usageJson["cost"]?.jsonPrimitive?.doubleOrNull,
         )
     }
 }

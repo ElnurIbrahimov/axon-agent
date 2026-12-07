@@ -122,7 +122,6 @@ class RoomGroupChatRenderTest {
                     presence = RoomPresence.EMPTY,
                     onOpenRoom = {},
                     onOpenOptions = {},
-                    onLetSpeak = {},
                     visible = true,
                     isEphemeral = true,
                     isFork = true,
@@ -147,7 +146,6 @@ class RoomGroupChatRenderTest {
                     presence = RoomPresence.EMPTY,
                     onOpenRoom = {},
                     onOpenOptions = { options++ },
-                    onLetSpeak = {},
                     visible = true,
                 )
             }

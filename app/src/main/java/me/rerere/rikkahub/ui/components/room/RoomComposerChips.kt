@@ -107,8 +107,8 @@ fun RoomComposerHead(
     allowedOnce: Boolean = false,
 ) {
     if (roster == null) return
-    val chips = RoomComposer.chips(config.parallel, social)
-    // Whispering is offered where the chip is: rooms where everyone answers at once.
+    val chips = RoomComposer.chips(social)
+    // Whispering is offered where the chip is.
     val whisper = RoomComposerChip.WHISPER in chips
     val whisperTo: (RoomPeer) -> Unit = { peer -> onArm(RoomComposerMode.Whisper(peer.id)) }
     Column(modifier = modifier.fillMaxWidth()) {

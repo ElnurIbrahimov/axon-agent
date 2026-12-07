@@ -1,6 +1,5 @@
 package me.rerere.rikkahub.room
 
-import kotlinx.coroutines.runBlocking
 import kotlinx.datetime.LocalDateTime
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.ui.Reaction
@@ -27,7 +26,7 @@ class RoomSilencersTest {
     private val roster = listOf(marianne, leonie, vera)
 
     private fun input(text: String) =
-        WaveInput(text = text, members = roster, hostId = marianne, names = names, ownerName = "Sam", leadFirst = true)
+        WaveInput(text = text, members = roster, hostId = marianne, names = names, ownerName = "Sam")
 
     private fun said(member: Uuid, text: String, at: Int = 0) = UIMessage(
         role = MessageRole.ASSISTANT,
@@ -53,8 +52,8 @@ class RoomSilencersTest {
 
     @Test
     fun `a greeting wakes the room instead of hearting the last reply`() {
-        val plan = RoomWavePlanner.plan(input("hi").copy(lastAgent = leonie to "Night!"))
-        assertTrue(plan.toString(), plan is WavePlan.Wake)
+        val plan = RoomInTurn.plan(input("hi").copy(lastAgent = leonie to "Night!"))
+        assertTrue(plan.toString(), plan is RoomTurnPlan.Turns)
         assertTrue(RoomAck.startsWithGreeting("Hey Sam! How's your night?"))
         assertTrue(RoomAck.startsWithGreeting("good night all"))
         assertFalse(RoomAck.startsWithGreeting("They said hi"))
@@ -70,7 +69,6 @@ class RoomSilencersTest {
         listOf(WakeReason.HOST, WakeReason.MENTIONED, WakeReason.REPLY, WakeReason.EVERYONE).forEach { reason ->
             listOf("Yes!", "Same", "Exactly", "Да", "Doğru", "👋", "😂").forEach { text ->
                 assertEquals("$reason $text", CommitDecision.Post, decide(text, reason))
-                assertTrue("$reason $text", RoomCommit.speaks(text, false, RoomWake(leonie, false, reason), "Leonie Whitfield", names))
             }
         }
         assertEquals("an explicit REACT is still a reaction", CommitDecision.React(null, "😂", "react"), decide("REACT 😂", WakeReason.HOST))
@@ -103,73 +101,32 @@ class RoomSilencersTest {
         )
     }
 
-    // ---- G2: a reaction lands on the message it reacts to ----
-
-    @Test
-    fun `a reaction to his message lands on his message, not the lead's answer`() {
-        val members = mapOf(leonie to "Leonie Whitfield", vera to "Vera")
-        val takes = RoomSelector.parseTakes(
-            """[{"member": "Leonie Whitfield", "react": "👋", "to": "Sam"}, {"member": "Vera", "react": "😂", "to": "Marianne"}]""",
-            members,
-            ownerName = "Sam",
-        )
-        assertEquals(MemberTake.React("👋", toOwner = true), takes[leonie])
-        assertEquals(MemberTake.React("😂"), takes[vera])
-        val after = RoomSelector.afterLead(listOf(leonie, vera), takes)
-        assertEquals(setOf(leonie), after.onOwner)
-        assertEquals(mapOf(leonie to "👋", vera to "😂"), after.reactions)
-        val prompt = RoomSelector.readPrompt(
-            "Sam", "hey", "Marianne", "Hey Sam!", emptyList(), listOf(RoomSelector.Candidate("Leonie Whitfield", "", RoomVoice.NORMAL)),
-        )
-        assertTrue(prompt, prompt.contains("\"to\": \"Sam\""))
-    }
-
-    // ---- B3: a failed read is no decision ----
-
-    @Test
-    fun `an unreadable read answer decides nothing, an empty list is nobody`() {
-        val members = mapOf(leonie to "Leonie Whitfield")
-        assertNull(RoomSelector.parseTakesOrNull("Sorry, I can't help with that.", members))
-        assertNull(RoomSelector.parseTakesOrNull("""[{"member": "Leo""", members))
-        assertEquals(emptyMap<Uuid, MemberTake>(), RoomSelector.parseTakesOrNull("[]", members))
-        assertEquals(emptyMap<Uuid, MemberTake>(), RoomSelector.parseTakesOrNull("```json\n[ ]\n```", members))
-        assertEquals(
-            MemberTake.Add("It books out"),
-            RoomSelector.parseTakesOrNull("""[{"member": "Leonie Whitfield", "add": "It books out"}]""", members)?.get(leonie),
-        )
-    }
-
     // ---- a host that answers alone never PASSes ----
 
     @Test
     fun `the host is offered PASS only when another member is due to speak`() {
-        fun lead(input: WaveInput) = (RoomWavePlanner.plan(input) as WavePlan.Wake).wakes.single()
+        fun lead(input: WaveInput) = (RoomInTurn.plan(input) as RoomTurnPlan.Turns).wakes.first()
         val base = input("what's up")
-        assertTrue("the others may chime in after it", lead(base).othersDue)
+        assertTrue("the others may add theirs after it", lead(base).othersDue)
         assertFalse("over the daily cap", lead(base.copy(capReached = true)).othersDue)
         assertFalse(
             "the others speak only when named",
             lead(base.copy(voiceOf = { if (it == marianne) RoomVoice.NORMAL else RoomVoice.NAMED_ONLY })).othersDue,
         )
-        assertFalse("everyone at once, nobody else voiced", lead(base.copy(leadFirst = false, voiceOf = { RoomVoice.NAMED_ONLY })).othersDue)
-        listOf(RoomMode.MENTION, RoomMode.HOST_INVITES).forEach { mode ->
-            val turn = RoomScheduler.plan("what's up", mode, marianne, listOf(leonie, vera), names).single()
-            assertEquals(mode.toString(), WakeReason.HOST, turn.reason)
-            assertFalse("taking turns: $mode", turn.othersDue)
-        }
+        assertFalse("nobody voiced at all", lead(base.copy(voiceOf = { RoomVoice.NAMED_ONLY })).othersDue)
     }
 
     @Test
-    fun `a lone host's cue never offers PASS, and a host who passed anyway answers again`() {
+    fun `a lone host's cue never lets it stay quiet, and a host who passed anyway answers again`() {
         val shared = RoomPreamble.cue(RoomCue(WakeReason.HOST, ownerName = "Sam", leadName = "Marianne", othersDue = true))
-        assertTrue(shared, shared.contains("If Sam's message is clearly meant for one of them, answer only PASS and leave it to them."))
+        assertTrue(shared, shared.contains("If Sam's message is clearly meant for one of them, call room_pass, write nothing and leave it to them."))
         val alone = RoomPreamble.cue(RoomCue(WakeReason.HOST, ownerName = "Sam", leadName = "Marianne"))
-        assertFalse(alone, alone.contains("answer only PASS"))
+        assertFalse(alone, alone.contains("leave it to them"))
         assertTrue(alone, alone.contains("never answer or speak for any of them"))
-        assertTrue(alone, alone.contains("Do not PASS."))
+        assertTrue(alone, alone.contains(RoomPreamble.MUST_ANSWER))
         val again = RoomPreamble.cue(RoomCue(WakeReason.HOST, ownerName = "Sam", leadName = "Marianne", passedAlone = true))
         assertTrue(again, again.contains("nobody else will answer"))
-        assertTrue(again, again.contains("Do not PASS."))
+        assertTrue(again, again.contains(RoomPreamble.MUST_ANSWER))
 
         val inputs = RoomTurnInputs(
             conversationId = Uuid.random(),
@@ -177,14 +134,12 @@ class RoomSilencersTest {
             wake = RoomWake(marianne, isLast = false, reason = WakeReason.HOST, othersDue = true),
             hostId = marianne,
             members = roster,
-            mode = RoomMode.MENTION,
             names = names,
             ownerName = "Sam",
-            wave = true,
         )
-        assertTrue(buildRoomPromptContext(inputs)!!.cue!!.contains("answer only PASS and leave it to them"))
+        assertTrue(buildRoomPromptContext(inputs)!!.cue!!.contains("write nothing and leave it to them"))
         val lone = buildRoomPromptContext(inputs.copy(wake = RoomWake(marianne, isLast = false, reason = WakeReason.HOST)))!!.cue!!
-        assertFalse(lone, lone.contains("answer only PASS"))
+        assertFalse(lone, lone.contains("leave it to them"))
 
         val wake = RoomWake(marianne, isLast = false, reason = WakeReason.HOST)
         assertEquals(wake.copy(passedAlone = true), RoomPass.answerAlone(wake))
@@ -194,49 +149,13 @@ class RoomSilencersTest {
     }
 
     @Test
-    fun `a host who passes hands the lead on, and the heir may pass only if someone is still due`() {
-        val waiting = listOf(
-            RoomWake(leonie, false, WakeReason.CHIME, addressedBy = marianne),
-            RoomWake(vera, false, WakeReason.CHIME, addressedBy = marianne),
+    fun `a host who passes hands the first answer on, and the next may pass only if someone is still due`() {
+        fun waiting(vararg members: Uuid) = RoomTurnQueue(
+            members.map { RoomRoundEngine.MemberRun(RoomWake(it, false, WakeReason.CHIME, addressedBy = marianne), kind = RoomMemberTurn.Kind.HOP) },
         )
         val passed = MemberTurnResult(marianne, RoomWake(marianne, false, WakeReason.HOST, othersDue = true), TurnOutcome.Passed)
-        val next = RoomLeadFirst.after(marianne, passed, waiting, null) as RoomLeadFirst.Next.NewLead
-        assertEquals(RoomWake(leonie, false, WakeReason.HOST, othersDue = true), next.run.wake)
-        val last = RoomLeadFirst.after(marianne, passed, waiting.take(1), null) as RoomLeadFirst.Next.NewLead
-        assertEquals(RoomWake(leonie, false, WakeReason.HOST), last.run.wake)
-    }
-
-    @Test
-    fun `a host taking turns alone that answers PASS answers again, told nobody else will`() = runBlocking {
-        val messages = mutableListOf(UIMessage.user("hey"))
-        val seen = mutableListOf<RoomWake>()
-        val passes = mutableListOf<Uuid>()
-        val hooks = RoomRoundRunner.Hooks(
-            speak = { wake ->
-                seen += wake
-                messages += said(wake.member, if (wake.passedAlone || wake.member != marianne) "Hey Sam!" else "PASS")
-                true
-            },
-            transcript = { messages.toList() },
-            onPass = { wake -> passes += wake.member },
-            discard = { messages.removeAt(messages.lastIndex) },
-        )
-        val outcome = RoomRoundRunner().run(listOf(RoomWake(marianne, isLast = true, reason = WakeReason.HOST)), hooks)
-        assertEquals(listOf(false, true), seen.map { it.passedAlone })
-        assertEquals(listOf(marianne), outcome.spoke)
-        assertTrue(outcome.passed.isEmpty())
-        assertTrue(passes.isEmpty())
-        assertEquals(listOf("hey", "Hey Sam!"), messages.map { it.toText() })
-
-        // With someone still planned after it, its PASS is a pass.
-        messages.retainAll { it.role == MessageRole.USER }
-        seen.clear()
-        val shared = RoomRoundRunner().run(
-            listOf(RoomWake(marianne, isLast = false, reason = WakeReason.HOST), RoomWake(leonie, isLast = true, reason = WakeReason.MENTIONED)),
-            hooks,
-        )
-        assertEquals(listOf(marianne), shared.passed)
-        assertEquals(listOf(marianne, leonie), seen.map { it.member })
+        assertEquals(RoomWake(leonie, false, WakeReason.HOST, othersDue = true), waiting(leonie, vera).next(listOf(passed))!!.wake)
+        assertEquals(RoomWake(leonie, false, WakeReason.HOST), waiting(leonie).next(listOf(passed))!!.wake)
     }
 
     // ---- B14: his quick burst is one message ----
@@ -254,9 +173,11 @@ class RoomSilencersTest {
         assertEquals(listOf(late), RoomBurst.of(listOf(hey, late), 1))
         val whisper = hey.copy(annotations = listOf(UIMessageAnnotation.RoomTurn(RoomProjection.WHISPER_REASON, addressedBy = leonie.toString())))
         assertEquals(listOf(leoni), RoomBurst.of(listOf(whisper, leoni), 1))
-        // The burst names her, so Leonie answers it, not the host.
-        val plan = RoomWavePlanner.plan(input(RoomBurst.text(listOf(hey, leoni)))) as WavePlan.Wake
-        assertEquals(leonie, plan.wakes.single().member)
+        // The router reads the whole burst; it names her, so Leonie answers it, not the host.
+        val burst = input(RoomBurst.text(listOf(hey, leoni)))
+        assertTrue(RoomRouter.decides(burst))
+        val plan = RoomInTurn.plan(burst.copy(addressing = RoomAddressing(named = listOf(leonie)))) as RoomTurnPlan.Turns
+        assertEquals(leonie, plan.wakes.first().member)
     }
 
     // ---- A7: a swipe-reply quotes the message he replied to ----

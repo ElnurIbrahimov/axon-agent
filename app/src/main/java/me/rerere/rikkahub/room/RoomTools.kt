@@ -15,12 +15,44 @@ import me.rerere.rikkahub.data.ai.tools.ToolInvocationContext
 import me.rerere.rikkahub.data.ai.tools.withEffectField
 import me.rerere.rikkahub.data.db.entity.RoomTaskEntity
 
+/** The tool a room member calls to stay quiet ([roomPassTool]). */
+const val ROOM_PASS_TOOL = "room_pass"
+
 /**
- * The board tools. In a room they are always exposed, even with tool search on: the room's rules
- * tell every member to use them, and a tool that has to be searched for first is a tool a member
- * never uses.
+ * The room's own tools: the board tools and [ROOM_PASS_TOOL]. In a room they are always exposed,
+ * even with tool search on: the room's rules tell every member to use them, and a tool that has
+ * to be searched for first is a tool a member never uses.
  */
-val ROOM_TOOL_NAMES: Set<String> = setOf("room_task", "room_board", "room_delegate", "room_claims")
+val ROOM_TOOL_NAMES: Set<String> = setOf("room_task", "room_board", "room_delegate", "room_claims", ROOM_PASS_TOOL)
+
+/**
+ * Staying quiet on a room turn: instead of writing a message, the member calls this, with one
+ * emoji in `react` when a reaction says it all. The generation loop ends the turn once it has run,
+ * and the room reads the call ([RoomPass.call]): no bubble, only a pass or a reaction on record.
+ * It is offered on every turn of a room with company, whether or not the turn's cue lets the
+ * member stay quiet, so a member's tool list stays the same from turn to turn (the cached prefix
+ * holds). A turn that must answer and calls it anyway is read like a PASS there. It reads and
+ * changes nothing, so someone else's turn in a bridged room may use it too.
+ */
+fun roomPassTool(): Tool = Tool(
+    name = ROOM_PASS_TOOL,
+    description = """
+        Stay quiet this turn instead of writing a message, as people in a group chat often just read
+        along. To react rather than reply, put one emoji in react; it goes on the message you are
+        answering. Call it on its own and write nothing else: it ends your turn.
+    """.trimIndent().replace("\n", " "),
+    parameters = {
+        InputSchema.Obj(
+            properties = buildJsonObject {
+                put("react", buildJsonObject {
+                    put("type", "string")
+                    put("description", "Optional: one emoji to react with instead of a message, such as 👍 or 😂")
+                })
+            },
+        )
+    },
+    execute = { listOf(UIMessagePart.Text(buildJsonObject { put("ok", true) }.toString())) },
+)
 
 /** The room's team task as the board tools see it. */
 class RoomTeamAccess(

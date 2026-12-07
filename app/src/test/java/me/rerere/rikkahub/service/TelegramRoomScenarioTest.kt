@@ -49,7 +49,7 @@ class TelegramRoomScenarioTest {
         val id = rig.newChat()
         rig.drive {
             rig.service.updateConversationState(id) { c ->
-                // A work room: the read after the host decides the reactions (a chat room has none, N4).
+                // A work room: each member takes its own turn after the host and may only react.
                 c.copy(
                     roomMode = RoomMode.OPEN_FLOOR, roomHostId = c.assistantId, participants = members.map { it.id },
                     roomConfig = c.roomConfig.copy(kind = me.rerere.rikkahub.room.RoomKind.WORK),
@@ -78,8 +78,8 @@ class TelegramRoomScenarioTest {
         rig.provider.script(
             MODEL_ID,
             reply("Try the Memmo Alfama."),
-            // The one call after the host: Rex reacts, Juno has a line.
-            reply("""[{"member": "Rex", "react": "👍"}, {"member": "Juno", "add": "It books out by May"}]"""),
+            // Rex's own turn after the host: a reaction. Then Juno's: a line.
+            reply("REACT 👍"),
             reply("It books out by May, so book this week.", pauseAfterChunk = 1),
             reply("{}"),
             reply("{}"),
@@ -116,7 +116,7 @@ class TelegramRoomScenarioTest {
         rig.provider.script(
             MODEL_ID,
             reply("Try the Memmo Alfama."),
-            reply("""[{"member": "Rex", "react": "😂"}]"""),
+            reply("REACT 😂"),
             reply("{}"),
             reply("{}"),
             reply("{}"),
@@ -136,7 +136,7 @@ class TelegramRoomScenarioTest {
         rig.provider.script(
             MODEL_ID,
             reply("Try the Memmo Alfama."),
-            reply("""[{"member": "Rex", "react": "👍"}]"""),
+            reply("REACT 👍"),
             reply("{}"),
             reply("{}"),
             reply("{}"),

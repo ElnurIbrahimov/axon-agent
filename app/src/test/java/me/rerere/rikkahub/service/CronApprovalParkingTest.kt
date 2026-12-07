@@ -122,7 +122,9 @@ class CronApprovalParkingTest {
         // deliversToOwnerTelegram: a successful run of a deliver_to=telegram job (BriefEmailPinTest).
         val gate = worker.indexOf("if (me.rerere.rikkahub.data.telegram.deliversToOwnerTelegram(job, finalOutcome))")
         assertTrue("only a finished, successful run delivers", gate >= 0)
-        val block = worker.substring(gate, worker.indexOf("\n            }\n", gate))
+        // The block ends at the brace that closes the gate's own line, whatever its indentation.
+        val indent = worker.substring(worker.lastIndexOf('\n', gate) + 1, gate)
+        val block = worker.substring(gate, worker.indexOf("\n$indent}\n", gate))
         assertTrue(block.contains("ownerDelivery.deliver(job.name"))
         assertTrue("the result goes in the delivery column, never the outcome", block.contains("jobRunDao.setDelivery(runRowId, delivery)"))
         assertTrue(!block.contains("outcome ="))

@@ -18,7 +18,13 @@ class FilesDroppedByTest {
 
     @Test
     fun `a streamed chunk frees nothing`() {
-        val next = chat.updateCurrentMessages(listOf(chat.messageNodes[0].currentMessage, text("Hello")))
+        val reply = chat.messageNodes[1].currentMessage
+        val next = me.rerere.rikkahub.data.ai.ContextCompactionView.mergeGeneratedMessages(
+            chat,
+            listOf(chat.messageNodes[0].currentMessage, reply.copy(parts = listOf(UIMessagePart.Text("Hello")))),
+            inputSize = 1,
+        )
+        assertEquals("the chunk landed", "Hello", next.messageNodes[1].currentMessage.toText())
         assertEquals(emptyList<String>(), filesDroppedBy(chat, next))
     }
 

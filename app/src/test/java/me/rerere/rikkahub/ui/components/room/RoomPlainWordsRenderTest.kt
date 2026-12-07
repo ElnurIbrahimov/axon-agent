@@ -100,12 +100,16 @@ class RoomPlainWordsRenderTest {
     }
 
     @Test
-    fun `the To-line says who answers, with their faces`() {
+    fun `the To-line says who answers by the hard rules, and leaves the rest to the room`() {
+        var draft by androidx.compose.runtime.mutableStateOf("plan the weekend")
         compose.setContent {
-            RoomToLine(roster = roster, draft = "plan the weekend", config = RoomConfig())
+            RoomToLine(roster = roster, draft = draft, config = RoomConfig())
         }
-        compose.onNodeWithText("Axon, then maybe Rex").assertExists()
+        compose.onNodeWithText("Whoever has something to add").assertExists()
         compose.onAllNodesWithText("quick pick", substring = true).assertCountEquals(0)
+        draft = "@Rex plan the weekend"
+        compose.onNodeWithText("Rex").assertExists()
+        compose.onAllNodesWithText("Whoever has something to add").assertCountEquals(0)
     }
 
     @Test
@@ -116,8 +120,8 @@ class RoomPlainWordsRenderTest {
             RoomToLine(roster = roster, draft = "plan the weekend", config = spent, allowedOnce = once)
         }
         compose.onNodeWithText("Axon").assertExists()
-        compose.onAllNodesWithText("Axon, then maybe Rex").assertCountEquals(0)
+        compose.onAllNodesWithText("Whoever has something to add").assertCountEquals(0)
         once = true
-        compose.onNodeWithText("Axon, then maybe Rex").assertExists()
+        compose.onNodeWithText("Whoever has something to add").assertExists()
     }
 }

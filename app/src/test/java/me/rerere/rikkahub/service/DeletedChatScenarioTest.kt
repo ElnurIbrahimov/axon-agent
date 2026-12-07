@@ -12,6 +12,7 @@ import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.db.entity.ChatBinReason
 import me.rerere.rikkahub.data.model.Assistant
+import me.rerere.rikkahub.data.model.MessageNode
 import me.rerere.rikkahub.data.model.addVariant
 import me.rerere.rikkahub.data.repository.ChatBinNote
 import me.rerere.rikkahub.data.repository.FolderRepository
@@ -104,7 +105,7 @@ class DeletedChatScenarioTest {
         // A regenerated reply: its first version keeps its own later messages, stashed.
         rig.drive {
             rig.service.updateConversationState(id) {
-                it.updateCurrentMessages(it.currentMessages + listOf(UIMessage.user("And the hotel?"), UIMessage.assistant("The Ritz.")))
+                it.copy(messageNodes = it.messageNodes + listOf(UIMessage.user("And the hotel?"), UIMessage.assistant("The Ritz.")).map { m -> MessageNode.of(m) })
                     .addVariant(1, UIMessage.assistant("Gabala, for the mountains."))
             }
             rig.service.persistLiveState(id)
@@ -207,7 +208,7 @@ class DeletedChatScenarioTest {
         // Something read the gone chat after the delete and left a session holding its messages.
         rig.drive {
             rig.service.updateConversationState(deleted) {
-                it.updateCurrentMessages(listOf(UIMessage.user("Brief me"), UIMessage.assistant("Good morning: one meeting.")))
+                it.copy(messageNodes = listOf(UIMessage.user("Brief me"), UIMessage.assistant("Good morning: one meeting.")).map { m -> MessageNode.of(m) })
             }
         }
         assertTrue("the leftover session is there", rig.service.sessions.containsKey(deleted))
