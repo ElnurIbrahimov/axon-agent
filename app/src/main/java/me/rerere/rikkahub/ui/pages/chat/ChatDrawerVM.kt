@@ -425,3 +425,15 @@ internal fun showsInDrawer(conversation: Conversation): Boolean =
  */
 internal fun undoAfterBinRestore(undo: Conversation?, restoredId: Uuid): Conversation? =
     undo?.takeIf { it.id != restoredId }
+
+/**
+ * Whether the chat page's Undo opens the restored chat. Only from the new chat that took a
+ * deleted open chat's place: it holds nothing he wrote (at most the assistant's preset
+ * messages). A chat he is reading (another one was deleted from the sidebar) stays open, and the
+ * restored one is back in the list.
+ */
+internal fun undoOpensRestoredChat(open: Conversation, presets: List<me.rerere.ai.ui.UIMessage> = emptyList()): Boolean =
+    open.messageNodes.none { it.role == me.rerere.ai.core.MessageRole.USER } ||
+        // In-app presets start with a message of his: a chat holding exactly them is a stand-in too.
+        presets.isNotEmpty() &&
+        open.currentMessages.map { it.role to it.toText() } == presets.map { it.role to it.toText() }

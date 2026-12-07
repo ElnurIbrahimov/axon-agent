@@ -52,14 +52,13 @@ class DeleteUndoWiringTest {
         assertTrue(drawer.contains("if (id == currentId) onCloseDrawer() else switchToChatPage(navController, id)"))
         assertTrue(drawer.contains("onClick = { pickChat(it.id) }"))
         assertTrue(drawer.contains("onOpen = { pickChat(it.id) }"))
+        assertTrue("the locked chats pick the same way", drawer.contains("LockedChatsSheet(onDismiss = { showLockedChats = false }, onPick = pickChat)"))
         assertTrue("a failed delete says so", drawer.contains("} else toaster.show(deleteFailed, type = ToastType.Error)"))
         val page = java.io.File("src/main/java/me/rerere/rikkahub/ui/pages/chat/ChatPage.kt").readText().replace("\r\n", "\n")
         // Deleting the open chat brings up a new page with the drawer closed: the Undo shows there,
         // and not twice while the drawer (which has its own) is open.
         assertTrue(page.contains("val undoDeletedChat by drawerVm.undoDeleted.collectAsStateWithLifecycle()"))
         assertTrue(page.contains("undoDeletedChat?.takeIf { !bigScreen && !drawerState.isOpen }"))
-        // The id it is back under: the bin restores beside a live twin under a fresh one.
-        assertTrue(page.contains("drawerVm.undoDelete { back -> switchToChatPage(navController, back) }"))
         assertTrue("a failed delete says so", page.contains("} else toaster.show(deleteFailed, type = ToastType.Error)"))
         val drawerVm = java.io.File("src/main/java/me/rerere/rikkahub/ui/pages/chat/ChatDrawerVM.kt").readText().replace("\r\n", "\n")
         val restore = drawerVm.substringAfter("fun restoreFromBin(").substringBefore("fun deleteForever(")

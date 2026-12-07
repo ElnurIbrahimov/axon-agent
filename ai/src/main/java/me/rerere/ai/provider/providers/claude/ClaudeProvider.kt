@@ -304,10 +304,12 @@ class ClaudeProvider(private val client: OkHttpClient, context: Context? = null)
             // Phase 11.3 - suspend-friendly await; execute() blocked the IO thread and
             // was not cancellable with the surrounding coroutine.
             val response = client.awaitCredentialSafe(request)
-            val bodyStr = me.rerere.ai.util.HttpBodyLimit.readCappedString(response, me.rerere.ai.util.HttpBodyLimit.LIST_BYTES)
+            // A failure body lands in a toast and the connection-test sheet: read only the
+            // small error slice of it, never the full list allowance.
             if (!response.isSuccessful) {
-                error("Failed to get models: ${response.code} $bodyStr")
+                error("Failed to get models: ${response.code} ${me.rerere.ai.util.HttpBodyLimit.readCappedString(response, me.rerere.ai.util.HttpBodyLimit.ERROR_BYTES)}")
             }
+            val bodyStr = me.rerere.ai.util.HttpBodyLimit.readCappedString(response, me.rerere.ai.util.HttpBodyLimit.LIST_BYTES)
 
             val bodyJson = json.parseToJsonElement(bodyStr).jsonObject
             // `as? JsonArray` handles both an absent `data` key (Kotlin null)

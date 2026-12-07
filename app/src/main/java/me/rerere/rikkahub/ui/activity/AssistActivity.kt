@@ -457,7 +457,9 @@ private fun AssistPanel(
             return
         }
         input = ""
-        scope.launch {
+        // On the app's scope, not the panel's: closing the panel while the screenshot is still
+        // being saved cancelled the send, and the question was lost.
+        appScope.launch {
             val id = conversationId ?: Uuid.random().toString().also { conversationId = it }
             AssistThread.touch(id)
             val uuid = Uuid.parse(id)

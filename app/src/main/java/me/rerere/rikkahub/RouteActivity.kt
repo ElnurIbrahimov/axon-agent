@@ -148,7 +148,6 @@ import me.rerere.rikkahub.ui.pages.setting.SettingProviderDetailPage
 import me.rerere.rikkahub.ui.pages.setting.SettingProviderPage
 import me.rerere.rikkahub.ui.pages.setting.SettingSearchDetailPage
 import me.rerere.rikkahub.ui.pages.setting.SettingSearchPage
-import me.rerere.rikkahub.ui.pages.setting.SettingsGroupId
 import me.rerere.rikkahub.ui.pages.setting.SettingsGroupPage
 import me.rerere.rikkahub.ui.pages.setting.SettingsSearchPage
 import me.rerere.rikkahub.ui.pages.setting.SettingAssistPage
@@ -717,20 +716,12 @@ class RouteActivity : ComponentActivity() {
                                 )
                             }
 
-                            entry<Screen.History> {
-                                TodayHubPage(initialTab = HubTab.Today)
-                            }
-
                             entry<Screen.TodayHub> { key ->
                                 TodayHubPage(initialTab = key.tab, runsKind = key.runsKind)
                             }
 
                             entry<Screen.Library> { key ->
                                 LibraryPage(initialTab = key.tab)
-                            }
-
-                            entry<Screen.Favorite> {
-                                LibraryPage(initialTab = LibraryTab.Favorites)
                             }
 
                             entry<Screen.Artifacts> {
@@ -859,10 +850,6 @@ class RouteActivity : ComponentActivity() {
                                 SettingThemePage()
                             }
 
-                            entry<Screen.SettingPreferences> {
-                                SettingsGroupPage(SettingsGroupId.ChatAppearance.name)
-                            }
-
                             // One Theme page; SettingTheme stays as an alias for old links.
                             entry<Screen.SettingPreferencesTheme> {
                                 SettingThemePage()
@@ -938,11 +925,6 @@ class RouteActivity : ComponentActivity() {
 
                             entry<Screen.SettingSubAgents> {
                                 SettingSubAgentsPage()
-                            }
-
-                            // Donate was removed; a saved back stack that still holds it opens About.
-                            entry<Screen.SettingDonate> {
-                                SettingAboutPage()
                             }
 
                             entry<Screen.SettingFiles> {
@@ -1055,10 +1037,6 @@ class RouteActivity : ComponentActivity() {
 
                             entry<Screen.Log> {
                                 LogPage()
-                            }
-
-                            entry<Screen.Extensions> {
-                                SettingsGroupPage(SettingsGroupId.ChatAppearance.name)
                             }
 
                             entry<Screen.QuickMessages> {
@@ -1184,12 +1162,6 @@ sealed interface Screen : NavKey {
     // of stream URIs; the composer stages them all through the existing file pipeline.
     data class ShareHandler(val text: String, val streamUris: List<String> = emptyList()) : Screen
 
-    @Serializable
-    data object History : Screen
-
-    @Serializable
-    data object Favorite : Screen
-
     /** Artifacts round - the saved-artifact gallery. */
     @Serializable
     data object Artifacts : Screen
@@ -1220,7 +1192,7 @@ sealed interface Screen : NavKey {
 
     /**
      * Activity: Today, the Timeline and the Runs on one page. [runsKind] opens the Runs tab on
-     * a kind ("research"). Today, Timeline, SettingAgentActivity, SettingResearch and History
+     * a kind ("research"). Today, Timeline, SettingAgentActivity and SettingResearch
      * stay as keys (saved back stacks, notifications) and open this page on their tab.
      */
     @Serializable
@@ -1312,9 +1284,6 @@ sealed interface Screen : NavKey {
     @Serializable
     data object SettingTheme : Screen
 
-    @Serializable
-    data object SettingPreferences : Screen
-
     /** One settings group page, drawn from SettingsTree; [id] is a SettingsGroupId name. */
     @Serializable
     data class SettingGroup(val id: String) : Screen
@@ -1375,9 +1344,6 @@ sealed interface Screen : NavKey {
 
     @Serializable
     data object SettingSubAgents : Screen
-
-    @Serializable
-    data object SettingDonate : Screen
 
     @Serializable
     data object SettingFiles : Screen
@@ -1465,9 +1431,6 @@ sealed interface Screen : NavKey {
 
     @Serializable
     data object Log : Screen
-
-    @Serializable
-    data object Extensions : Screen
 
     @Serializable
     data object QuickMessages : Screen

@@ -552,6 +552,13 @@ internal const val PYTHON_SETUP_COMMAND =
 
 private const val PYTHON_SETUP_POLL_MS = 1_000L
 
+/**
+ * Whether the Download-folder switch must stay off: turning it on without All files access copies
+ * an almost empty folder, yet every workspace command then counts as reading his files. Turning it
+ * off is never blocked.
+ */
+internal fun downloadMountBlocked(turnOn: Boolean, allFilesAccess: Boolean): Boolean = turnOn && !allFilesAccess
+
 /** C3: where "Set up Python" is. */
 sealed interface PythonSetup {
     data object Idle : PythonSetup

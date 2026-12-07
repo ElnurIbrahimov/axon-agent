@@ -289,7 +289,7 @@ fun SearchPage(initialQuery: String = "", vm: SearchVM = koinViewModel()) {
                                 item(key = "section-messages") {
                                     AppSectionHeader(stringResource(R.string.search_kind_messages))
                                 }
-                                items(vm.results) { result ->
+                                items(vm.results, key = { "msg-${it.conversationId}-${it.messageId}" }) { result ->
                                     SearchResultItem(
                                         result = result,
                                         onClick = {

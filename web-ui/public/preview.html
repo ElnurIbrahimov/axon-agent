@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Preview</title>
+  </head>
+  <body>
+    <!--
+      The workbench shows pages the AI writes in this frame. The phone serves this file alone
+      with a looser script policy (inline scripts, libraries from esm.sh) that always includes
+      "sandbox allow-scripts": whatever runs here has an opaque origin, so it cannot read the web
+      UI's sign-in token or cookies, and its policy allows it no requests to the phone's API.
+    -->
+    <script>
+      window.addEventListener("message", function show(event) {
+        // Only the web UI page that embeds this frame may hand it a page, and only once.
+        if (window.parent === window || event.source !== window.parent) return;
+        if (typeof event.data !== "string") return;
+        window.removeEventListener("message", show);
+        document.open();
+        document.write(event.data);
+        document.close();
+      });
+    </script>
+  </body>
+</html>

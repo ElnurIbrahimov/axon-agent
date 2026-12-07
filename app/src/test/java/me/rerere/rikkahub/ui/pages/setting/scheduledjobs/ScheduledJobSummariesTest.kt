@@ -68,12 +68,31 @@ class ScheduledJobSummariesTest {
         )
     }
 
+    @Test fun `weekday ranges read as the days they cover`() {
+        val workweek = listOf(
+            DayOfWeek.MONDAY, DayOfWeek.TUESDAY, DayOfWeek.WEDNESDAY, DayOfWeek.THURSDAY, DayOfWeek.FRIDAY,
+        )
+        assertEquals(ScheduleShape.DaysAt(workweek, "09:00"), parseSchedule(job("cron", "0 9 * * MON-FRI")))
+        assertEquals(ScheduleShape.DaysAt(workweek, "07:30"), parseSchedule(job("cron", "30 7 * * 1-5")))
+        assertEquals(
+            ScheduleShape.DaysAt(listOf(DayOfWeek.MONDAY, DayOfWeek.TUESDAY, DayOfWeek.WEDNESDAY, DayOfWeek.FRIDAY), "09:00"),
+            parseSchedule(job("cron", "0 9 * * MON-WED,FRI")),
+        )
+        assertEquals(
+            ScheduleShape.DaysAt(listOf(DayOfWeek.SATURDAY, DayOfWeek.SUNDAY), "10:00"),
+            parseSchedule(job("cron", "0 10 * * SAT,SUN")),
+        )
+    }
+
     @Test fun `unrecognised forms fall back to custom`() {
         assertEquals(ScheduleShape.Custom("0 9 1-15 * *"), parseSchedule(job("cron", "0 9 1-15 * *")))
         assertEquals(ScheduleShape.Custom("not a cron"), parseSchedule(job("cron", "not a cron")))
         assertEquals(ScheduleShape.Custom(""), parseSchedule(job("cron", "")))
         assertEquals(ScheduleShape.Custom(""), parseSchedule(job("cron", cronExpression = null)))
-        assertEquals(ScheduleShape.Custom("0 9 * * MON-FRI"), parseSchedule(job("cron", "0 9 * * MON-FRI")))
+        // A range that wraps the week, a step, and a range over all seven days stay as written.
+        assertEquals(ScheduleShape.Custom("0 9 * * FRI-MON"), parseSchedule(job("cron", "0 9 * * FRI-MON")))
+        assertEquals(ScheduleShape.Custom("0 9 * * 1-5/2"), parseSchedule(job("cron", "0 9 * * 1-5/2")))
+        assertEquals(ScheduleShape.Custom("0 9 * * 0-6"), parseSchedule(job("cron", "0 9 * * 0-6")))
     }
 
     @Test fun `unknown schedule type is raw`() {

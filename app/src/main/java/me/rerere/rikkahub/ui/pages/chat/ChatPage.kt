@@ -106,6 +106,7 @@ import me.rerere.rikkahub.data.datastore.getContextCompactionTargetTokens
 import me.rerere.rikkahub.data.datastore.AutoCompactionThresholdMode
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.findProvider
+import me.rerere.rikkahub.data.datastore.getAssistantById
 import me.rerere.rikkahub.data.datastore.getCurrentAssistant
 import me.rerere.rikkahub.data.datastore.getCurrentChatModel
 import me.rerere.rikkahub.data.datastore.forConversation
@@ -234,35 +235,14 @@ fun ChatPage(id: Uuid, text: String?, files: List<Uri>, nodeId: Uuid? = null) {
         }
     }
 
-    // Clear input focus so popup transitions cannot reopen the keyboard.
-    // fix 2026-10-15 - the compose-level hide alone raced an IME re-show on device (the
-    // composer kept focus and the soft keyboard re-summoned over the open drawer, burying
-    // the drawer's bottom row); the window-level controller is authoritative.
-    val drawerImeView = androidx.compose.ui.platform.LocalView.current
-    val drawerImeContext = androidx.compose.ui.platform.LocalContext.current
+    // Clear input focus so popup transitions cannot reopen the keyboard. The drawer then takes
+    // focus itself (ChatDrawerContent's focusOnOpen), so the composer cannot bring the keyboard
+    // back over it; nothing here repeats the hide later, so a tap on the sidebar search keeps
+    // the keyboard it opens.
     LaunchedEffect(drawerState.isOpen) {
         if (drawerState.isOpen) {
             focusManager.clearFocus(force = true)
             softwareKeyboardController?.hide()
-            val window = (drawerImeView.context as? android.app.Activity)?.window
-            if (window != null) {
-                androidx.core.view.WindowInsetsControllerCompat(window, drawerImeView)
-                    .hide(androidx.core.view.WindowInsetsCompat.Type.ime())
-            }
-            // fix 2026-10-15 - belt-and-braces: the compose hide raced the re-show, so ask
-            // the platform IMM directly too, twice, so the drawer-open animation cannot
-            // bring the keyboard back over the drawer's bottom row.
-            val imm = drawerImeContext.getSystemService(android.view.inputmethod.InputMethodManager::class.java)
-            android.util.Log.i("ChatPageDrawer", "drawer opened - hiding IME (imm=${imm != null})")
-            // The android-view-level focus drop is the reliable half: with no focused view
-            // holding an input connection the IME cannot re-summon itself mid-animation.
-            runCatching { drawerImeView.clearFocus() }
-            imm?.hideSoftInputFromWindow(drawerImeView.windowToken, 0)
-            kotlinx.coroutines.delay(250)
-            runCatching { drawerImeView.clearFocus() }
-            imm?.hideSoftInputFromWindow(drawerImeView.windowToken, 0)
-            kotlinx.coroutines.delay(250)
-            imm?.hideSoftInputFromWindow(drawerImeView.windowToken, 0)
         }
     }
 
@@ -994,6 +974,7 @@ private fun ChatPageContent(
     // so its Undo shows here too (the drawer shows its own while open).
     val undoDeletedChat by drawerVm.undoDeleted.collectAsStateWithLifecycle()
     val deleteFailed = stringResource(R.string.setting_files_page_delete_failed_toast)
+    val chatRestored = stringResource(R.string.chat_bin_restored)
     if (showChatOptions) {
         ChatTitleSheet(
             conversation = conversation,
@@ -1283,11 +1264,18 @@ private fun ChatPageContent(
                             onDismiss = { vm.dismissDeleteUndo() },
                         )
                     }
-                    // Undo for a chat just deleted, which comes back in this page's place.
+                    // Undo for a chat just deleted. It comes back in this page's place only when this
+                    // page is the new chat standing in for it; a chat he is reading stays open.
                     undoDeletedChat?.takeIf { !bigScreen && !drawerState.isOpen }?.let { deleted ->
                         DeleteUndoBar(
                             message = chatDeletedRes(deleted.isEphemeral),
-                            onUndo = { drawerVm.undoDelete { back -> switchToChatPage(navController, back) } },
+                            onUndo = {
+                                val presets = setting.getAssistantById(conversation.assistantId)?.presetMessages.orEmpty()
+                                val opensRestored = undoOpensRestoredChat(conversation, presets)
+                                drawerVm.undoDelete { back ->
+                                    if (opensRestored) switchToChatPage(navController, back) else toaster.show(chatRestored)
+                                }
+                            },
                             onDismiss = {},
                         )
                     }

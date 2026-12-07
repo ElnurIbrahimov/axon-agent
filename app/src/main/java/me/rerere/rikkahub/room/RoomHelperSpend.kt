@@ -8,9 +8,9 @@ import me.rerere.rikkahub.data.usage.HelperCost
  * check, the minutes, the title, extraction, compaction): they used to go only to the background
  * ledger, so "$0.31 of $0.50 today" under-counted and the cap let the room keep spending.
  *
- * A helper call adds its price and its uncached tokens. It never counts as an unpriced turn: a free
- * fast model (on the phone, say) must not switch on the token cap for a room whose members are
- * priced; when members are unpriced, its tokens count toward that cap like theirs.
+ * A helper call adds its price and its uncached tokens to the day's record. It never touches the
+ * unpriced members' token allowance ([RoomSpend.unpricedTokens]): that counts only their own
+ * replies, so a free fast model (on the phone, say) cannot use it up.
  */
 object RoomHelperSpend {
 

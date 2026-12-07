@@ -11,6 +11,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import me.rerere.rikkahub.AppScope
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.files.FilesManager
@@ -37,6 +38,8 @@ data class WebServerState(
     val hostname: String? = null,
     val address: String? = null,
     val error: String? = null,
+    /** SHA-256 of the certificate Wi-Fi mode presents, colon-separated hex; null in localhost-only mode. */
+    val tlsFingerprint: String? = null,
     // Identifies which start() attempt produced this state. StateFlow only keeps the
     // latest value, so a collector sharing a dispatcher with the writer can miss an
     // intermediate emission entirely (see WebServerService.shouldStopOnError); comparing
@@ -49,6 +52,7 @@ data class WebServerState(
  * Where the server listens. LAN mode used to listen on every interface (0.0.0.0), mobile data and
  * VPNs included, and a phone's mobile-data IPv6 address can be reachable from the internet; it now
  * listens on the phone's Wi-Fi address only. Null when LAN mode has no Wi-Fi to listen on.
+ * In LAN mode that address is the TLS front's ([WebTlsFront]); the server itself stays on loopback.
  */
 internal fun webServerHost(localhostOnly: Boolean, lanAddress: String?): String? =
     if (localhostOnly) HOST_LOOPBACK else lanAddress
@@ -80,6 +84,11 @@ class WebServerManager(
     private val webSessions: WebSessions,
 ) {
     private var server: EmbeddedServer<CIOApplicationEngine, CIOApplicationEngine.Configuration>? = null
+
+    // Wi-Fi mode only: the TLS socket on the Wi-Fi address in front of the loopback server.
+    @Volatile private var tlsFront: WebTlsFront? = null
+
+    private val tlsStore by lazy { WebTlsStore(context) }
 
     private val _state = MutableStateFlow(WebServerState())
     val state: StateFlow<WebServerState> = _state.asStateFlow()
@@ -147,19 +156,59 @@ class WebServerManager(
                 // Sign tokens with a salted key from the first start, not only after a revoke.
                 runCatching { ensureWebAuthSalt(context.filesDir) }
                     .onFailure { Log.w(TAG, "web auth salt could not be created", it) }
-                server = startWebServer(port = port, host = host) {
-                    configureWebApi(context, chatService, conversationRepo, folderRepo, settingsStore, filesManager, webSessions)
-                }.start(wait = false)
-
-                _state.value = baseState.copy(isRunning = true, address = lanAddress)
+                if (localhostOnly) {
+                    server = startWebServer(port = port, host = host) {
+                        configureWebApi(context, chatService, conversationRepo, folderRepo, settingsStore, filesManager, webSessions)
+                    }.start(wait = false)
+                    _state.value = baseState.copy(isRunning = true, address = lanAddress)
+                } else {
+                    // Wi-Fi mode is HTTPS: the server listens on a loopback port of its own and
+                    // the TLS front on the Wi-Fi address and his port pipes every connection to it.
+                    val identity = withContext(Dispatchers.IO) { tlsStore.loadOrCreate() }
+                    val started = startWebServer(port = 0, host = HOST_LOOPBACK) {
+                        configureWebApi(
+                            context, chatService, conversationRepo, folderRepo, settingsStore, filesManager, webSessions,
+                            secureCookies = true,
+                            clientAddress = { call -> webClientKey(tlsFront, call.request.local.remotePort) },
+                        )
+                    }.start(wait = false)
+                    server = started
+                    val upstreamPort = started.engine.resolvedConnectors().first().port
+                    tlsFront = withContext(Dispatchers.IO) {
+                        WebTlsFront(identity.sslContext(), host, port, upstreamPort).start()
+                    }
+                    _state.value = baseState.copy(isRunning = true, address = lanAddress, tlsFingerprint = identity.fingerprint)
+                }
                 if (lanAddress != null) watchAddress(lanAddress)
                 // LAN mode deliberately does not announce itself (no mDNS): the address is
                 // shown on the settings page, and nothing on the network learns the app is there.
                 Log.i(TAG, "Web server started successfully on $host:$port")
             } catch (e: Exception) {
                 Log.e(TAG, "Failed to start web server", e)
-                _state.value = baseState.copy(error = e.message)
+                // Never leave half of Wi-Fi mode running: the loopback server without its front.
+                closeTlsFront()
+                server?.let { halfStarted ->
+                    try {
+                        halfStarted.stop(0, 500)
+                    } catch (stopError: Exception) {
+                        Log.w(TAG, "the half-started web server did not stop cleanly", stopError)
+                    }
+                }
+                server = null
+                val message = if (e is WebTlsUnavailableException) {
+                    context.getString(me.rerere.rikkahub.R.string.web_tls_unavailable)
+                } else {
+                    e.message
+                }
+                _state.value = baseState.copy(error = message)
             }
+    }
+
+    /** Closes the TLS front (off the main thread: closing a TLS socket writes to the network). */
+    private suspend fun closeTlsFront() {
+        val front = tlsFront ?: return
+        tlsFront = null
+        withContext(Dispatchers.IO) { front.close() }
     }
 
     fun reportError(message: String) {
@@ -167,8 +216,14 @@ class WebServerManager(
     }
 
     fun stop() {
-        _state.value =
-            _state.value.copy(isRunning = false, isLoading = true, hostname = null, address = null, error = null)
+        _state.value = _state.value.copy(
+            isRunning = false,
+            isLoading = true,
+            hostname = null,
+            address = null,
+            error = null,
+            tlsFingerprint = null,
+        )
         appScope.launch {
             stopInternal()
         }
@@ -178,6 +233,8 @@ class WebServerManager(
             unwatchAddress()
             try {
                 Log.i(TAG, "Stopping web server")
+                // The front first, so no new connection reaches a server that is going away.
+                closeTlsFront()
                 server?.stop(1000, 2000)
                 server = null
                 _state.value = _state.value.copy(isLoading = false)

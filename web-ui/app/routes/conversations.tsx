@@ -130,13 +130,28 @@ function getQuickJumpPreview(
         ? truncatePreviewText(fallbackPart.reasoning.trim().replace(/\s+/g, " "))
         : t("conversations.preview.thinking");
     case "tool":
+    case "server_tool":
       return fallbackPart.toolName.trim().length > 0
         ? t("conversations.preview.tool_with_name", {
             name: truncatePreviewText(fallbackPart.toolName.trim(), 32),
           })
         : t("conversations.preview.tool_call");
+    case "subagent_result": {
+      const preview = [fallbackPart.label, fallbackPart.result ?? fallbackPart.error ?? ""]
+        .map((value) => value.trim())
+        .filter((value) => value.length > 0)
+        .join(": ");
+      return preview.length > 0
+        ? truncatePreviewText(preview.replace(/\s+/g, " "))
+        : t("conversations.preview.empty_message");
+    }
     case "text":
       return t("conversations.preview.empty_message");
+    default:
+      return t("message_parts.unsupported_part", {
+        ns: "message",
+        type: String((fallbackPart as { type?: unknown }).type ?? ""),
+      });
   }
 }
 

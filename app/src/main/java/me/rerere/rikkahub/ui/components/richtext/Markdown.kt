@@ -983,11 +983,12 @@ private fun MarkdownNode(
             )
         }
 
+        // A reply with an HTML block normally goes to MarkdownNew whole (MarkdownBlock checks
+        // hasHtml). A block that still lands here is drawn by the same renderer, so its remote
+        // images wait for a tap like every other reply image.
         MarkdownElementTypes.HTML_BLOCK -> {
             val text = node.getTextInNode(content)
-            SimpleHtmlBlock(
-                html = text, modifier = modifier
-            )
+            MarkdownNew(content = text, modifier = modifier, onClickCitation = onClickCitation)
         }
 
         // 其他类型的节点，递归处理子节点

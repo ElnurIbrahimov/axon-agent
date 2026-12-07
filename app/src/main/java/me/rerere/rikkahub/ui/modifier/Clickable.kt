@@ -13,6 +13,7 @@ fun Modifier.onClick(
     enabled: Boolean = true,
     onClick: () -> Unit
 ): Modifier = this.then(Modifier.clickable(
+    enabled = enabled,
     onClick = onClick,
     interactionSource = remember { MutableInteractionSource() },
     indication = LocalIndication.current,

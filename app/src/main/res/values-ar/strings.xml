@@ -786,7 +786,6 @@
   <string name="setting_page_web_server_lan_address">عنوان الشبكة المحلية</string>
   <string name="setting_page_web_server_local_address">العنوان المحلي</string>
   <string name="setting_page_web_server_localhost_only">localhost فقط</string>
-  <string name="setting_page_web_server_localhost_only_desc">الاستماع فقط على localhost (127.0.0.1)، تعطيل الوصول عبر الشبكة المحلية وmDNS</string>
   <string name="setting_page_web_server_mdns_address">عنوان mDNS</string>
   <string name="setting_page_web_server_password">كلمة مرور الوصول</string>
   <string name="setting_page_web_server_password_desc">كلمة المرور المطلوبة للوصول إلى واجهة الويب</string>

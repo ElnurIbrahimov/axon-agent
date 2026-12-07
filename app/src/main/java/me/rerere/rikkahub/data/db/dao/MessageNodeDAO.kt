@@ -12,13 +12,6 @@ import me.rerere.rikkahub.data.db.entity.MessageNodeEntity
 
 @Dao
 interface MessageNodeDAO {
-    // 使用与 messages 相同的 JSON 编码，保守保留所有分支中出现的 URL。
-    // One instr() scan per candidate file; the caller
-    // (cleanupQueuedAttachments) runs on a background scope over a handful of files, so a
-    // batched single-pass query is deferred until attachment volumes justify it.
-    @Query("SELECT EXISTS(SELECT 1 FROM message_node WHERE instr(messages, :encodedFileUrl) > 0)")
-    suspend fun hasFileReference(encodedFileUrl: String): Boolean
-
     /**
      * Conversations whose NEWEST node still carries a Pending tool part:
      * the boot sweep used to scan only the newest 20 per assistant, leaving older wedged

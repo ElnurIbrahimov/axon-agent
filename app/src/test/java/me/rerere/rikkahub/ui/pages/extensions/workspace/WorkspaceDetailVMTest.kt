@@ -2,6 +2,8 @@ package me.rerere.rikkahub.ui.pages.extensions.workspace
 
 import me.rerere.workspace.WorkspaceFileEntry
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
@@ -96,5 +98,17 @@ class WorkspaceDetailVMTest {
     fun `export plan for an empty folder is empty`() {
         val plan = planWorkspaceFolderExport("empty", mapOf("empty" to emptyList()))
         assertEquals(emptyList<Any>(), plan)
+    }
+
+    @Test
+    fun `the Download folder cannot be turned on without All files access`() {
+        assertTrue(downloadMountBlocked(turnOn = true, allFilesAccess = false))
+    }
+
+    @Test
+    fun `with All files access it turns on, and turning it off is never blocked`() {
+        assertFalse(downloadMountBlocked(turnOn = true, allFilesAccess = true))
+        assertFalse(downloadMountBlocked(turnOn = false, allFilesAccess = false))
+        assertFalse(downloadMountBlocked(turnOn = false, allFilesAccess = true))
     }
 }

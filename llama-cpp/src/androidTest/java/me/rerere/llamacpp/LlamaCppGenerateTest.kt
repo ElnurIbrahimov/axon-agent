@@ -61,6 +61,8 @@ class LlamaCppGenerateTest {
         toolsJson: String = "",
         toolChoice: String = "",
         enableThinking: Boolean? = null,
+        temperature: Double? = null,
+        topP: Double? = null,
     ): String =
         LlamaCppJni.applyTemplate(
             model,
@@ -73,6 +75,8 @@ class LlamaCppGenerateTest {
                     if (toolsJson.isNotEmpty()) put("tools", JSONArray(toolsJson))
                     if (toolChoice.isNotEmpty()) put("tool_choice", toolChoice)
                     if (enableThinking != null) put("enable_thinking", enableThinking)
+                    if (temperature != null) put("temperature", temperature)
+                    if (topP != null) put("top_p", topP)
                 }
                 .toString(),
         )
@@ -441,6 +445,57 @@ class LlamaCppGenerateTest {
             val parsed = JSONObject(LlamaCppJni.parseChat(text, isPartial = true, appliedTemplateJson = blob))
             val recovered = parsed.optString("content") + parsed.optString("reasoning_content")
             assertTrue("the parse must return the generated text somewhere, got: $parsed", recovered.isNotBlank())
+        }
+    }
+
+    @Test
+    fun aZeroTemperatureRepeatsTheSameReply() {
+        assumeTrue("fixture GGUF not present", fixture.exists())
+        // Temperature 0 makes the sampler keep only the likeliest token, so the same prompt must
+        // give the same reply every time; at llama.cpp's default 0.8 it samples at random. Each
+        // run gets a fresh context on purpose: a reused one keeps the cached prompt and evaluates
+        // only its last token again, and that different batch shape can move a logit by a
+        // rounding step, which on a near tie would change the reply for a reason that has
+        // nothing to do with the sampler.
+        val model = LlamaCppJni.nativeLoadModel(fixture.absolutePath)
+        try {
+            val blob = applied(
+                model, "Write one sentence about the sea.",
+                enableThinking = false,
+                temperature = 0.0,
+                topP = 0.9,
+            )
+            val source = JSONObject(blob)
+            assertEquals("the applied blob must carry the temperature", 0.0, source.getDouble("temperature"), 0.0)
+            assertEquals("the applied blob must carry top_p", 0.9, source.getDouble("top_p"), 1e-6)
+
+            val replies = (1..3).map {
+                val ctx = LlamaCppJni.nativeCreateContext(model, 512, 512, 512, "f16", "f16", 4)
+                try {
+                    collect(ctx, model, blob, maxTokens = 16).joinToString("") { piece -> String(piece, Charsets.UTF_8) }
+                } finally {
+                    LlamaCppJni.nativeFreeContext(ctx)
+                }
+            }
+            assertTrue("expected a reply, got '${replies[0]}'", replies[0].isNotEmpty())
+            assertEquals("a zero temperature must repeat the same reply, got $replies", 1, replies.toSet().size)
+        } finally {
+            LlamaCppJni.nativeFreeModel(model)
+        }
+    }
+
+    @Test
+    fun unsetSamplingSettingsStayOutOfTheAppliedBlob() {
+        assumeTrue("fixture GGUF not present", fixture.exists())
+        // Left out, the sampler keeps llama.cpp's own defaults (temperature 0.8, top_p 0.95)
+        // rather than reading a zero that nobody chose.
+        val model = LlamaCppJni.nativeLoadModel(fixture.absolutePath)
+        try {
+            val source = JSONObject(applied(model, "hi"))
+            assertTrue("temperature must be absent when unset, got $source", !source.has("temperature"))
+            assertTrue("top_p must be absent when unset, got $source", !source.has("top_p"))
+        } finally {
+            LlamaCppJni.nativeFreeModel(model)
         }
     }
 

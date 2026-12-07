@@ -38,6 +38,7 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
@@ -389,7 +390,9 @@ fun SettingWebPage() {
                     if (serverState.isRunning) {
                         val port = serverState.port
                         if (!serverState.localhostOnly) {
-                            val lanUrl = "http://${serverState.address ?: "localhost"}:$port"
+                            // Wi-Fi mode is HTTPS through the TLS front; nothing listens on
+                            // localhost:port then, so the local address is not offered.
+                            val lanUrl = "https://${serverState.address ?: "localhost"}:$port"
                             item(
                                 onClick = { copyUrl(lanUrl) },
                                 headlineContent = { Text(stringResource(R.string.setting_page_web_server_lan_address)) },
@@ -397,21 +400,35 @@ fun SettingWebPage() {
                             )
 
                             if (serverState.hostname != null) {
-                                val mdnsUrl = "http://${serverState.hostname}:$port"
+                                val mdnsUrl = "https://${serverState.hostname}:$port"
                                 item(
                                     onClick = { copyUrl(mdnsUrl) },
                                     headlineContent = { Text(stringResource(R.string.setting_page_web_server_mdns_address)) },
                                     supportingContent = { Text(mdnsUrl) },
                                 )
                             }
-                        }
 
-                        val localUrl = "http://localhost:$port"
-                        item(
-                            onClick = { copyUrl(localUrl) },
-                            headlineContent = { Text(stringResource(R.string.setting_page_web_server_local_address)) },
-                            supportingContent = { Text(localUrl) },
-                        )
+                            val fingerprint = serverState.tlsFingerprint
+                            if (fingerprint != null) {
+                                item(
+                                    onClick = { copyUrl(fingerprint) },
+                                    headlineContent = { Text(stringResource(R.string.setting_page_web_tls_fingerprint)) },
+                                    supportingContent = {
+                                        Column {
+                                            Text(text = fingerprint, fontFamily = FontFamily.Monospace)
+                                            Text(stringResource(R.string.setting_page_web_tls_fingerprint_desc))
+                                        }
+                                    },
+                                )
+                            }
+                        } else {
+                            val localUrl = "http://localhost:$port"
+                            item(
+                                onClick = { copyUrl(localUrl) },
+                                headlineContent = { Text(stringResource(R.string.setting_page_web_server_local_address)) },
+                                supportingContent = { Text(localUrl) },
+                            )
+                        }
                     }
                     item(
                         headlineContent = { Text(stringResource(R.string.setting_page_web_server_address_note)) },

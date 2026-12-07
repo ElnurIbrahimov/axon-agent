@@ -164,8 +164,12 @@ class WebServerService : Service() {
                 when {
                     state.isRunning -> {
                         wasRunning = true
-                        val host = if (state.localhostOnly) "localhost" else (state.address ?: "localhost")
-                        val url = "http://$host:${state.port}"
+                        // Wi-Fi mode is served over TLS by the front; localhost-only mode stays plain.
+                        val url = if (state.localhostOnly) {
+                            "http://localhost:${state.port}"
+                        } else {
+                            "https://${state.address ?: "localhost"}:${state.port}"
+                        }
                         updateNotification(buildRunningNotification(url))
                     }
 

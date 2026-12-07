@@ -1,10 +1,8 @@
 package me.rerere.document
 
 import org.xmlpull.v1.XmlPullParser
-import org.xmlpull.v1.XmlPullParserFactory
 import java.io.File
-import java.io.InputStream
-import java.util.zip.ZipInputStream
+import java.util.zip.ZipFile
 
 private data class ListInfo(
     val level: Int,
@@ -18,55 +16,45 @@ private data class ParagraphProperties(
 )
 
 object DocxParser {
-    fun parse(file: File): String {
-        return try {
-            file.inputStream().use { fileInputStream ->
-                ZipInputStream(fileInputStream).use { zipStream ->
-                    var entry = zipStream.nextEntry
-                    while (entry != null) {
-                        if (entry.name == "word/document.xml") {
-                            return parseDocumentXml(zipStream)
-                        }
-                        entry = zipStream.nextEntry
-                    }
-                    "Unable to find document content in DOCX file"
-                }
-            }
-        } catch (e: Exception) {
-            "Error parsing DOCX file: ${e.message}"
-        }
+    /**
+     * The document body as Markdown, at most [MAX_DOCUMENT_CHARS] characters. The body is read
+     * through [XlsxParser.readPart]'s size and zip-bomb caps and parsed with no DOCTYPE allowed.
+     * Throws [DocumentUnreadableException] for a refused or missing body, and the zip or XML
+     * error for a damaged file: a failure never comes back as text posing as the document.
+     */
+    fun parse(file: File): String = ZipFile(file).use { zip ->
+        val xml = XlsxParser.readPart(zip, "word/document.xml")
+            ?: throw DocumentUnreadableException("it has no document body")
+        parseDocumentXml(xml)
     }
 
-    private fun parseDocumentXml(inputStream: InputStream): String {
-        return try {
-            val factory = XmlPullParserFactory.newInstance()
-            factory.isNamespaceAware = true
-            val parser = factory.newPullParser()
-            parser.setInput(inputStream, "UTF-8")
+    private fun parseDocumentXml(xml: ByteArray): String {
+        val parser = XlsxParser.newParser(xml)
+        val result = StringBuilder()
+        var inBody = false
+        var cut = false
 
-            val result = StringBuilder()
-            var inBody = false
-
-            while (parser.eventType != XmlPullParser.END_DOCUMENT) {
-                when (parser.eventType) {
-                    XmlPullParser.START_TAG -> {
-                        when (parser.name) {
-                            "body" -> inBody = true
-                            "p" -> if (inBody) processParagraph(parser, result)
-                            "tbl" -> if (inBody) processTable(parser, result)
-                        }
-                    }
-                    XmlPullParser.END_TAG -> {
-                        if (parser.name == "body") inBody = false
+        while (parser.eventType != XmlPullParser.END_DOCUMENT) {
+            if (result.length >= MAX_DOCUMENT_CHARS) {
+                cut = true
+                break
+            }
+            when (parser.eventType) {
+                XmlPullParser.START_TAG -> {
+                    when (parser.name) {
+                        "body" -> inBody = true
+                        "p" -> if (inBody) processParagraph(parser, result)
+                        "tbl" -> if (inBody) processTable(parser, result)
                     }
                 }
-                parser.next()
+                XmlPullParser.END_TAG -> {
+                    if (parser.name == "body") inBody = false
+                }
             }
-
-            result.toString().trim()
-        } catch (e: Exception) {
-            "Error parsing document XML: ${e.message}"
+            parser.next()
         }
+
+        return capDocumentChars(result.toString().trim(), more = cut)
     }
 
     private fun processParagraph(parser: XmlPullParser, result: StringBuilder) {

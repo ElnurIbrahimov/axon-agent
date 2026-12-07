@@ -6,16 +6,37 @@ import androidx.work.Data
 import androidx.work.ExistingWorkPolicy
 import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.Operation
 import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import me.rerere.rikkahub.data.db.entity.ScheduledJobEntity
 import me.rerere.rikkahub.data.repository.ScheduledJobRepository
 import java.time.Instant
 import java.time.ZoneId
+import java.util.concurrent.ExecutionException
 import java.util.concurrent.TimeUnit
 import kotlin.math.max
+
+/**
+ * Held while a caller checks that a job's fire is not running and then replaces its pending
+ * request: the exact alarm, and a re-arm that spares a running fire. Without it a fire WorkManager
+ * started between the check and the replace was cancelled mid-run, and its cancel path re-armed
+ * over the new request, so the slot was lost. Now such a fire waits for the gate at the top of
+ * [CronJobWorker.doWork] and the replace stops it before it has written anything. Workers only
+ * pass through the gate and never hold it, so nothing a holder waits for can wait on a worker.
+ */
+internal val cronFireGate = Mutex()
+
+/**
+ * An exact alarm delivered a moment before its own slot (clock jitter) is still that slot's alarm.
+ * Exact alarms are only armed for jobs that fire hourly or less often, so the next slot is far
+ * beyond this.
+ */
+private const val LATE_ALARM_GRACE_MS = 60_000L
 
 /**
  * Schedules / unschedules cron job executions via WorkManager. Each scheduled job has
@@ -40,20 +61,33 @@ class CronJobScheduler(
      *
      * [replaceRunning] false leaves a fire that is RUNNING right now alone (boot, clock change,
      * resume): REPLACE cancelled it mid-generation, and the cancel path then consumed the slot.
-     * The running fire's own tail re-arms from the live row when it ends. The worker's own
-     * re-arms keep the default, because they run while their own work is still RUNNING.
+     * The running fire's own tail re-arms from the live row when it ends. The check and the
+     * replace happen under [cronFireGate], so a fire that starts in between is stopped before it
+     * has done anything instead of mid-run. A natural fire's own re-arms keep the default,
+     * because they run while their own work is still RUNNING.
      */
     suspend fun schedule(job: ScheduledJobEntity, replaceRunning: Boolean = true) {
-        if (!replaceRunning && isRunning(job.id)) return
+        if (replaceRunning) {
+            arm(job)
+            return
+        }
+        cronFireGate.withLock {
+            if (isRunning(job.id)) return
+            arm(job)?.let { awaitApplied(it) }
+        }
+    }
+
+    /** Writes [job]'s next run and enqueues it; null when the job can never fire again. */
+    private suspend fun arm(job: ScheduledJobEntity): Operation? {
         val nowMs = System.currentTimeMillis()
         val nextRun = nextRunMs(job, nowMs)
         if (nextRun == null) {
             repo.update(terminalJobUpdate(job))
             cancel(job.id)
-            return
+            return null
         }
         repo.update(job.copy(nextRunAtMs = nextRun))
-        enqueue(job, nextRun, nowMs)
+        return enqueue(job, nextRun, nowMs)
     }
 
     /**
@@ -83,8 +117,33 @@ class CronJobScheduler(
         enqueue(fresh, nextRun, nowMs)
     }
 
+    /**
+     * The on/off switch on the jobs screens. Only the `enabled` column is written, so a run that
+     * ends at the same moment keeps the last-run time and count it writes. Off clears the next run
+     * and cancels the pending fire, a manual run, a retry and the exact alarm, as before. On
+     * re-arms from the row as stored; a fire that is running right now is left alone (its own end
+     * re-arms from the row, which is on again), checked under [cronFireGate] as [schedule] does.
+     *
+     * A job that can never fire again (its window ended, its runs used up, a one-time job that
+     * already ran) is not turned on: false, as when no job has [jobId].
+     */
+    suspend fun setEnabled(jobId: String, enabled: Boolean): Boolean {
+        val job = repo.getById(jobId) ?: return false
+        if (!enabled) {
+            repo.setEnabled(jobId, false)
+            rearmById(jobId)
+            return true
+        }
+        if (nextRunMs(job.copy(enabled = true), System.currentTimeMillis()) == null) return false
+        cronFireGate.withLock {
+            repo.setEnabled(jobId, true)
+            if (!isRunning(jobId)) rearmById(jobId)
+        }
+        return true
+    }
+
     /** Arm the work for [job]'s [nextRun]; no row write, so the caller owns that decision. */
-    private suspend fun enqueue(job: ScheduledJobEntity, nextRun: Long, nowMs: Long) {
+    private suspend fun enqueue(job: ScheduledJobEntity, nextRun: Long, nowMs: Long): Operation {
         // The stored nextRunAtMs stays the NOMINAL schedule; the pause
         // and quiet-hours gates only push the actual enqueue out.
         val quiet = quietHoursProvider()
@@ -101,7 +160,7 @@ class CronJobScheduler(
             .setConstraints(constraintsFor(job.mode))
             .setInputData(Data.Builder().putString(CronJobWorker.KEY_JOB_ID, job.id).build())
             .build()
-        wm.enqueueUniqueWork(workNameFor(job.id), ExistingWorkPolicy.REPLACE, req)
+        val operation = wm.enqueueUniqueWork(workNameFor(job.id), ExistingWorkPolicy.REPLACE, req)
         // The fire ALSO gets an exact alarm so Doze cannot slide it
         // by hours (a daily brief arrived late). The WorkManager request above stays armed as
         // the fallback (replay guard suppresses a duplicate slot). Only jobs that fire hourly
@@ -114,6 +173,7 @@ class CronJobScheduler(
             // A previously armed alarm for an edited/rescheduled job must not fire the OLD time.
             ExactAlarmScheduler.cancel(context, job.id)
         }
+        return operation
     }
 
     /**
@@ -125,23 +185,47 @@ class CronJobScheduler(
      * in-flight generation. Otherwise the immediate request REPLACEs the fallback that is still
      * waiting for its delay. KEEP used to drop the alarm's request in exactly that case, which
      * is every case, so the "exact" job only fired when the inexact fallback got round to it.
+     * The check and the replace happen under [cronFireGate] (see there).
+     *
+     * An alarm is armed no earlier than the row's next run, so a row that already points at a
+     * later moment means this alarm's slot ran (WorkManager got there first) and was re-armed:
+     * the late alarm leaves the next slot's request alone instead of firing it early.
      */
     suspend fun triggerNaturalFireNow(jobId: String) {
-        if (isRunning(jobId)) return
-        val req = OneTimeWorkRequestBuilder<CronJobWorker>()
-            .setInitialDelay(0L, TimeUnit.MILLISECONDS)
-            // The exact alarm already woke the app: run now, not when standby lets ordinary
-            // work through (out of expedited quota it runs as ordinary work, as before).
-            .setExpedited(androidx.work.OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
-            .setConstraints(constraintsFor(repo.getById(jobId)?.mode))
-            .setInputData(Data.Builder().putString(CronJobWorker.KEY_JOB_ID, jobId).build())
-            .build()
-        wm.enqueueUniqueWork(workNameFor(jobId), ExistingWorkPolicy.REPLACE, req)
+        cronFireGate.withLock {
+            if (isRunning(jobId)) return
+            val job = repo.getById(jobId)
+            if ((job?.nextRunAtMs ?: Long.MIN_VALUE) > System.currentTimeMillis() + LATE_ALARM_GRACE_MS) return
+            val req = OneTimeWorkRequestBuilder<CronJobWorker>()
+                .setInitialDelay(0L, TimeUnit.MILLISECONDS)
+                // The exact alarm already woke the app: run now, not when standby lets ordinary
+                // work through (out of expedited quota it runs as ordinary work, as before).
+                .setExpedited(androidx.work.OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
+                .setConstraints(constraintsFor(job?.mode))
+                .setInputData(Data.Builder().putString(CronJobWorker.KEY_JOB_ID, jobId).build())
+                .build()
+            awaitApplied(wm.enqueueUniqueWork(workNameFor(jobId), ExistingWorkPolicy.REPLACE, req))
+        }
     }
 
     /** True while the job's natural fire is executing. A blocking WorkManager read, so off the main thread. */
     private suspend fun isRunning(jobId: String): Boolean = withContext(Dispatchers.IO) {
         wm.getWorkInfosForUniqueWork(workNameFor(jobId)).get().any { it.state == WorkInfo.State.RUNNING }
+    }
+
+    /**
+     * Waits until WorkManager has applied [operation], so a fire it replaced has been told to
+     * stop before [cronFireGate] opens. A blocking read, so off the main thread. A failed
+     * enqueue is logged; the callers never saw it before either.
+     */
+    private suspend fun awaitApplied(operation: Operation) {
+        withContext(Dispatchers.IO) {
+            try {
+                operation.result.get()
+            } catch (e: ExecutionException) {
+                android.util.Log.w("CronJobScheduler", "work enqueue failed", e)
+            }
+        }
     }
 
     /**

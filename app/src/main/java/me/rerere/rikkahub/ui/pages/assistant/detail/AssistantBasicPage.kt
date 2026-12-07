@@ -120,29 +120,19 @@ internal fun AssistantBasicContent(
         }
 
         AppCard(contentPadding = PaddingValues(0.dp)) {
-            FormItem(
-                label = {
-                    Text(stringResource(R.string.assistant_page_name))
-                },
-                modifier = Modifier.padding(8.dp),
-
-                ) {
-                AppTextField(
-                    value = assistant.name,
-                    onValueChange = {
-                        onUpdate(
-                            assistant.copy(
-                                name = it
-                            )
-                        )
-                    },
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
+            // Both text fields save through the locked transform: the stored assistant comes
+            // back only after the settings file is written, so a copy of it would undo letters.
+            AssistantNameItem(
+                assistant = assistant,
+                onRename = { typed -> vm.updateAssistant { it.copy(name = typed) } },
+            )
 
             HorizontalDivider()
 
-            AssistantRoomRoleItem(assistant = assistant, onUpdate = onUpdate)
+            AssistantRoomRoleItem(
+                assistant = assistant,
+                onUpdate = { edited -> vm.updateAssistant { it.copy(roomRole = edited.roomRole) } },
+            )
 
             HorizontalDivider()
 
@@ -603,12 +593,41 @@ internal const val ROOM_ROLE_MAX_CHARS = 120
 internal fun roomRoleInput(raw: String): String =
     raw.replace("\r\n", " ").replace('\n', ' ').replace('\r', ' ').take(ROOM_ROLE_MAX_CHARS)
 
+/**
+ * The assistant's name. The field keeps its own text: the stored name returns only after the
+ * settings file is written, so showing it would drop a letter typed in the meantime.
+ */
+@Composable
+internal fun AssistantNameItem(
+    assistant: Assistant,
+    onRename: (String) -> Unit,
+) {
+    var nameInput by remember(assistant.id) { mutableStateOf(assistant.name) }
+    FormItem(
+        label = {
+            Text(stringResource(R.string.assistant_page_name))
+        },
+        modifier = Modifier.padding(8.dp),
+    ) {
+        AppTextField(
+            value = nameInput,
+            onValueChange = { typed ->
+                nameInput = typed
+                onRename(typed)
+            },
+            modifier = Modifier.fillMaxWidth()
+        )
+    }
+}
+
 /** "Role in rooms": the one line the smart pick, the role line, hand-offs and team tasks read. */
 @Composable
 internal fun AssistantRoomRoleItem(
     assistant: Assistant,
     onUpdate: (Assistant) -> Unit,
 ) {
+    // Its own text for the same reason as the name field: the stored role returns late.
+    var roleInput by remember(assistant.id) { mutableStateOf(assistant.roomRole) }
     FormItem(
         label = {
             Text(stringResource(R.string.assistant_page_room_role))
@@ -619,8 +638,12 @@ internal fun AssistantRoomRoleItem(
         modifier = Modifier.padding(8.dp),
     ) {
         AppTextField(
-            value = assistant.roomRole,
-            onValueChange = { onUpdate(assistant.copy(roomRole = roomRoleInput(it))) },
+            value = roleInput,
+            onValueChange = {
+                val role = roomRoleInput(it)
+                roleInput = role
+                onUpdate(assistant.copy(roomRole = role))
+            },
             singleLine = true,
             modifier = Modifier.fillMaxWidth()
         )

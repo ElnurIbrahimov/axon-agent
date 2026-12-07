@@ -300,10 +300,10 @@ class AxonApp : Application() {
         introduceClayTheme()
 
         // 2026-10-29 - the daily companion check-in was removed ("they are actually quite
-        // annoying"). Existing installs still have its cron row, and with the controller gone
-        // there is no UI left to switch it off - so it would keep firing forever. Deleting the
-        // rows is the whole migration, and it is idempotent: a restored old backup is cleaned
-        // on the next boot too.
+        // annoying"). Existing installs still have its cron row; the Scheduled jobs page can
+        // delete it, but only once he notices it, and a restored older backup brings it back.
+        // Deleting the rows is the whole migration, and it is idempotent: a restored old backup
+        // is cleaned on the next boot too.
         removeCompanionCheckIns()
 
         // 2026-10-29 P4 - load the execution job ledger and drop records past retention. Doing it
@@ -1451,15 +1451,6 @@ class AxonApp : Application() {
                     // Android 17 (API 37) requires ACCESS_LOCAL_NETWORK to bind to LAN
                     // interfaces. localhost-only mode does not need it because traffic stays
                     // within the app's UID. Cherry-picked from upstream 80186f5d.
-                    // LAN mode is cleartext HTTP: the web API drives the
-                    // agent, so say so once per start instead of leaving it implicit.
-                    if (!settings.webServerLocalhostOnly) {
-                        Log.w(
-                            TAG,
-                            "Web server is bound to the LAN over cleartext HTTP; anyone on " +
-                                "this network can drive the agent."
-                        )
-                    }
                     if (Build.VERSION.SDK_INT >= 37 &&
                         !settings.webServerLocalhostOnly &&
                         ContextCompat.checkSelfPermission(
@@ -1538,12 +1529,25 @@ class AxonApp : Application() {
      * worker re-checks the toggle at run time; this only keeps the periodic registration in
      * sync so a disabled setting never wakes the device.
      */
-    /** Rooms' morning standups: an hourly check (a no-op unless a room has one set). */
+    /**
+     * Rooms' morning standups: the hourly check is armed while some room has one set and
+     * cancelled when none has, so it never wakes the phone for nothing. Switching a standup on
+     * arms it at once (ChatVM); switching the last one off takes effect at the next start.
+     */
     private fun startRoomStandupWorker() {
         get<AppScope>().launch(Dispatchers.IO) {
             bootRestoreGate.await()
-            runCatching { me.rerere.rikkahub.service.RoomStandupWorker.schedule(this@AxonApp) }
-                .onFailure { Log.e(TAG, "startRoomStandupWorker failed", it) }
+            try {
+                if (get<ConversationRepository>().anyRoomStandup()) {
+                    me.rerere.rikkahub.service.RoomStandupWorker.schedule(this@AxonApp)
+                } else {
+                    me.rerere.rikkahub.service.RoomStandupWorker.cancel(this@AxonApp)
+                }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (e: Exception) {
+                Log.e(TAG, "startRoomStandupWorker failed", e)
+            }
         }
     }
 

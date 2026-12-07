@@ -1,9 +1,8 @@
 # Companionship (continuity)
 
 Optional, per-assistant continuity: the assistant knows how long you have been
-talking, how much you have talked, and can (opt-in) open a conversation once a
-day in its own voice. It is deliberately honest — counts and earned milestones
-only, never invented shared history.
+talking and how much you have talked. It is deliberately honest — counts and
+earned milestones only, never invented shared history.
 
 ## State (`CompanionPreferences`)
 
@@ -45,7 +44,9 @@ assistant only).
 ## Daily check-in (removed)
 
 The daily check-in (a scheduled companion message) was removed; nothing in the app arms it
-any more. A scheduled job the owner creates can do the same.
+any more. A scheduled job the owner creates can do the same. Its old job rows, including any
+that a restored older backup brings back, are deleted at every app start
+(`service/CompanionCheckInCleanup.kt`).
 
 ## Files & tests
 

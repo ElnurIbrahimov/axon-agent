@@ -96,11 +96,32 @@ private val DOW_NAMES = mapOf(
     "SAT" to DayOfWeek.SATURDAY,
 )
 
+/** Cron's weekday numbers, Sunday 0 (and 7) to Saturday 6, for ranges such as MON-FRI or 1-5. */
+private val DOW_NUMBERS = mapOf(
+    "SUN" to 0, "MON" to 1, "TUE" to 2, "WED" to 3, "THU" to 4, "FRI" to 5, "SAT" to 6,
+) + (0..7).associateBy { it.toString() }
+
+/** A list of weekdays and weekday ranges ("MON,WED,FRI", "MON-FRI", "1-3,5"); null for steps and wrapping ranges. */
 private fun parseDows(spec: String): List<DayOfWeek>? {
-    if (spec.contains("/") || spec.contains("-")) return null
+    if (spec.contains("/")) return null
     val parts = spec.split(",").map { it.trim().uppercase() }
-    return parts.map { DOW_NAMES[it] ?: return null }
+    return parts.flatMap { part ->
+        if ("-" !in part) return@flatMap listOf(DOW_NAMES[part] ?: return null)
+        val bounds = part.split("-")
+        if (bounds.size != 2) return null
+        val from = DOW_NUMBERS[bounds[0]] ?: return null
+        val to = DOW_NUMBERS[bounds[1]] ?: return null
+        if (from > to) return null
+        (from..to).map { DOW_NAMES.getValue(it.toString()) }
+    }.distinct()
 }
+
+/**
+ * When [job] last fired: the later of its lastRunAtMs (natural fires) and [lastRealRunMs], the
+ * start of its newest real run in the history, which is the only trace a manual run leaves.
+ */
+fun lastFiredMs(job: ScheduledJobEntity, lastRealRunMs: Long?): Long? =
+    listOfNotNull(job.lastRunAtMs, lastRealRunMs).maxOrNull()
 
 /** Localized one-line summary of the job's schedule. */
 @Composable

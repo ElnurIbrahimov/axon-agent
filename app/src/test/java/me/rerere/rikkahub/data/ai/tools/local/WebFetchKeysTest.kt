@@ -640,6 +640,109 @@ class WebFetchKeysTest {
         assertEquals("GET api.x.com", approvalSentence("web_fetch", Json.parseToJsonElement("""{"url":"https://api.x.com/a"}""")).text)
     }
 
+    // ---- The card is skipped only for a keyed call the tool refuses before sending anything ----
+
+    private val githubOnly: () -> List<HttpKeyInfo>? = { listOf(HttpKeyInfo("github", listOf("api.github.com"))) }
+
+    @Test
+    fun cardSkippedOnlyForUnboundHostOrUnknownName() {
+        fun refused(json: String, saved: () -> List<HttpKeyInfo>? = githubOnly, toolName: String = "web_fetch") =
+            webFetchKeyCallRefused(toolName, Json.parseToJsonElement(json), saved)
+        val unbound = """{"url":"https://api.example.com/x","headers":{"Authorization":"Bearer {{key:github}}"}}"""
+
+        assertTrue("a host the key is not bound to", refused(unbound))
+        assertTrue("a name with no saved key", refused("""{"url":"https://api.github.com/user?k={{key:nope}}"}"""))
+        assertFalse(
+            "its own host asks as usual",
+            refused("""{"url":"https://api.github.com/user","headers":{"Authorization":"Bearer {{key:github}}"}}"""),
+        )
+        assertFalse("no readable store: asks as usual", refused(unbound, saved = { null }))
+        assertFalse("another tool is not judged", refused(unbound, toolName = "web_extract"))
+        assertFalse(
+            "a call with no key never reads the store",
+            refused("""{"url":"https://api.example.com/x"}""", saved = { throw AssertionError("the store was read") }),
+        )
+    }
+
+    @Test
+    fun callWhoseCardIsSkippedIsRefusedUnsent() {
+        val keys = Keys(HttpKey("github", "ghp_Secret123", listOf("api.github.com")))
+        for ((json, expected) in listOf(
+            """{"url":"$base/x","headers":{"X-Api":"{{key:github}}"}}""" to "key_host_refused",
+            """{"url":"$base/x?k={{key:nope}}"}""" to "unknown_key",
+        )) {
+            val input = Json.parseToJsonElement(json)
+            assertTrue(json, webFetchKeyCallRefused("web_fetch", input) { keys.list() })
+
+            val reply = tool(keys).run(input)
+
+            assertEquals(reply, expected, error(reply))
+        }
+        assertTrue("nothing was sent", server.requests.isEmpty())
+    }
+
+    @Test
+    fun refusedBindingNeverOpensTheKey() {
+        val opened = mutableListOf<String>()
+        val watched = object : HttpKeyLookup {
+            override fun list() = listOf(HttpKeyInfo("github", listOf("api.github.com")))
+            override fun get(name: String): HttpKey {
+                opened += name
+                return HttpKey(name, "ghp_Secret123", listOf("api.github.com"))
+            }
+        }
+
+        val unbound = (fillWebFetchKeys("https://localhost/x?t={{key:github}}", emptyList(), null, watched) as KeyFill.Refused).envelope
+        val unknown = fillWebFetchKeys(
+            "https://api.github.com/x?t={{key:github}}",
+            listOf("X-Other" to "{{key:nope}}"),
+            null,
+            watched,
+        ) as KeyFill.Refused
+
+        assertEquals(unbound, "key_host_refused", error(unbound))
+        assertTrue("names the key and the host: $unbound", unbound.contains("'github'") && unbound.contains("not localhost"))
+        assertFalse(unbound.contains("ghp_Secret123"))
+        assertEquals(unknown.envelope, "unknown_key", error(unknown.envelope))
+        assertTrue("no key was opened: $opened", opened.isEmpty())
+    }
+
+    @Test
+    fun keyedYoutubeUrlRefusedUnsent() {
+        // A YouTube page read as text normally goes to its captions; a call naming a key goes
+        // through the key fill instead, so a key it may not use stops it before anything is sent.
+        val sent = CopyOnWriteArrayList<String>()
+        val offline = OkHttpClient.Builder().addInterceptor { chain ->
+            sent += chain.request().url.host
+            throw IOException("offline in this test")
+        }.build()
+
+        val reply = webFetchTool(offline, keys = Keys(github), egressGuard = { guarded, _ -> guarded }).run(
+            Json.parseToJsonElement("""{"url":"https://www.youtube.com/watch?v=abcDEF12345&t={{key:nope}}","extract_mode":"article"}"""),
+        )
+
+        assertEquals(reply, "unknown_key", error(reply))
+        assertTrue("nothing was sent: $sent", sent.isEmpty())
+    }
+
+    @Test
+    fun skippedCardCallRefusedWhenKeysChangeBeforeItRuns() {
+        val proposed = UIMessagePart.Tool(
+            toolCallId = "c1",
+            toolName = "web_fetch",
+            input = """{"url":"https://api.example.com/x","headers":{"Authorization":"Bearer {{key:github}}"}}""",
+        )
+        val marked = markedKeyRefusedUnasked(proposed)
+        val nowBound: () -> List<HttpKeyInfo>? = { listOf(HttpKeyInfo("github", listOf("api.github.com", "api.example.com"))) }
+
+        assertNull("still refused by the tool: it runs into that refusal", keyRefusedUnaskedRecheck(marked, githubOnly))
+        val refused = keyRefusedUnaskedRecheck(marked, nowBound)
+        assertNotNull("the keys changed while it waited: refused instead of sent unasked", refused)
+        assertEquals(refused, "key_binding_changed", error(refused!!))
+        assertNotNull("no readable store: refused too", keyRefusedUnaskedRecheck(marked) { null })
+        assertNull("a call whose card was not skipped is left alone", keyRefusedUnaskedRecheck(proposed, nowBound))
+    }
+
     /**
      * A throwaway TLS identity for `localhost` and `127.0.0.1`, made by the JDK's own keytool for
      * this run (no key material is kept in the repo), and a client that trusts only it.

@@ -99,12 +99,12 @@ files.
 
 The settings search is generated from the same tree (`settingsSearchIndex`). To add a setting,
 add a `SettingsRow`; `SettingsTreeTest` fails when a `Screen.Setting*` route is missing or
-listed twice. The old `Extensions` and `SettingPreferences` routes open Chat & appearance.
+listed twice.
 
 ## Library
 
 `Screen.Library(tab)` holds the artifact gallery and the favourites as two tabs.
-`Screen.Artifacts` and `Screen.Favorite` open it on their own tab.
+`Screen.Artifacts` opens it on the Artifacts tab.
 
 ## Chat
 

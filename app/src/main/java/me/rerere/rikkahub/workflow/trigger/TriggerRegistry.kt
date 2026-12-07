@@ -77,7 +77,7 @@ class TriggerRegistry(
         triggerScope,
         NotificationConditionEvaluatorImpl(settingsStore, providerManager, ::notifyFilterUnavailable),
     )
-    private val boot = BootTriggerFamily(triggerScope)
+    private val boot = BootTriggerFamily()
     private val manual = ManualTriggerFamily()
 
     private val webWatch = WebWatchTriggerFamily(context, triggerScope)
@@ -89,7 +89,6 @@ class TriggerRegistry(
 
     fun setEngineCallback(callback: TriggerFireCallback) {
         engineFire = callback
-        WorkflowBootDispatcher.bind(boot)
     }
 
     /** Start observing workflows. Idempotent — a second call is ignored. */

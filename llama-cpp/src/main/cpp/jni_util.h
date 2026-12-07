@@ -4,7 +4,14 @@
 #include <string>
 #include <exception>
 
+// Leaves an exception that is already pending alone: an OutOfMemoryError from a failed
+// NewByteArray, or whatever a Kotlin callback threw, is the one the caller should see, and
+// FindClass/ThrowNew are not legal JNI calls while any exception is pending (CheckJNI aborts
+// the process on them). Every caller, JNI_GUARD's catch blocks included, gets this for free.
 inline void throwJava(JNIEnv *env, const char *message) {
+    if (env->ExceptionCheck()) {
+        return;
+    }
     jclass cls = env->FindClass("java/lang/RuntimeException");
     if (cls != nullptr) {
         env->ThrowNew(cls, message);

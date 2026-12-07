@@ -270,11 +270,19 @@ private fun isMcpServerNameValid(name: String): Boolean =
             },
         )
         if (assistant.enabledSkills.isNotEmpty()) {
+            // A character with its own persona in a room with others gets agent-core listed, not
+            // inlined; the main agent with no persona of its own keeps it.
+            val sharedRoom = conversation.roomMode.isRoom &&
+                me.rerere.rikkahub.room.RoomScheduler.members(
+                    conversation.roomHostId ?: conversation.assistantId,
+                    conversation.participants,
+                ).size > 1
             addAll(
                 createSkillTools(
                     enabledSkills = assistant.enabledSkills,
                     allSkills = service.skillManager.listSkills(),
                     skillManager = service.skillManager,
+                    inlineAutoLoad = me.rerere.rikkahub.data.ai.tools.inlinesAutoLoadSkills(assistant, sharedRoom),
                 )
             )
         }

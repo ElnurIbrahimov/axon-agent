@@ -73,6 +73,7 @@ import me.rerere.hugeicons.stroke.Settings03
 import me.rerere.hugeicons.stroke.Share08
 import me.rerere.rikkahub.Screen
 import me.rerere.rikkahub.data.ai.tools.resolveWorkspaceToolApproval
+import me.rerere.rikkahub.data.ai.tools.local.PermissionHelper
 import me.rerere.rikkahub.data.db.entity.WorkspaceEntity
 import androidx.compose.ui.res.stringResource
 import me.rerere.rikkahub.R
@@ -158,6 +159,7 @@ fun WorkspaceDetailPage(id: String) {
     BackHandler(enabled = folderExportProgress != null) {}
 
     val toaster = me.rerere.rikkahub.ui.context.LocalToaster.current
+    val downloadNeedsAccess = stringResource(R.string.workspace_download_mount_needs_access)
     LaunchedEffect(folderExportResult) {
         val result = folderExportResult ?: return@LaunchedEffect
         val message = if (result.failures > 0) {
@@ -222,7 +224,19 @@ fun WorkspaceDetailPage(id: String) {
                     onToolApprovalChange = vm::setToolApproval,
                     onShellCompatibilityModeChange = vm::setShellCompatibilityMode,
                     downloadMount = state.downloadMount,
-                    onDownloadMountChange = vm::setDownloadMount,
+                    onDownloadMountChange = { on ->
+                        if (downloadMountBlocked(turnOn = on, allFilesAccess = PermissionHelper.hasAllFilesAccess(context))) {
+                            // The switch stays off: he grants All files access, then turns it on.
+                            toaster.show(downloadNeedsAccess)
+                            try {
+                                context.startActivity(PermissionHelper.allFilesAccessIntent(context))
+                            } catch (e: android.content.ActivityNotFoundException) {
+                                android.util.Log.w("WorkspaceDetailPage", "no All files access screen to open", e)
+                            }
+                        } else {
+                            vm.setDownloadMount(on)
+                        }
+                    },
                     agentsChanged = state.agentsChanged,
                     onLoadAgents = vm::loadChangedAgentsFiles,
                     pythonSetup = pythonSetup,
@@ -555,6 +569,7 @@ private fun WorkspaceBasicPage(
                         WorkspacePythonSetup(
                             setup = pythonSetup,
                             canStart = workspace != null && rootfsReady,
+                            needsShell = workspace != null && !rootfsReady && !installing,
                             onSetup = onSetupPython,
                             onCancel = onCancelPythonSetup,
                         )
@@ -616,11 +631,15 @@ private fun workspaceToolApprovalItems() = listOf(
     "workspace_background_kill" to stringResource(R.string.workspace_detail_tool_background_kill),
 )
 
-/** C3: the "Set up Python" button, or its progress with Cancel, and how the last run ended. */
+/**
+ * The "Set up Python" button, or its progress with Cancel, and how the last run ended.
+ * [needsShell]: the Linux shell is not installed yet, so the page says that is why the button is off.
+ */
 @Composable
-private fun WorkspacePythonSetup(
+internal fun WorkspacePythonSetup(
     setup: PythonSetup,
     canStart: Boolean,
+    needsShell: Boolean,
     onSetup: () -> Unit,
     onCancel: () -> Unit,
 ) {
@@ -654,6 +673,13 @@ private fun WorkspacePythonSetup(
                     text = it,
                     style = MaterialTheme.typography.bodySmall,
                     color = if (setup is PythonSetup.Failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            if (needsShell) {
+                Text(
+                    text = stringResource(R.string.workspace_terminal_not_installed),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
             AppPrimaryButton(onClick = onSetup, enabled = canStart, modifier = Modifier.fillMaxWidth()) {

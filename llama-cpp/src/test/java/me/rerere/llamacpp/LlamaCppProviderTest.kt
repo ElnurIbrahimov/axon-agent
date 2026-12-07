@@ -232,6 +232,49 @@ class LlamaCppProviderTest {
         runtime.unload()
     }
 
+    @Test
+    fun `streamText passes the assistant's temperature and top_p to the template request`() = runBlocking {
+        val native = CapturingNative(nCtxTrain = 4096)
+        val runtime = LlamaCppRuntime(native)
+        runtime.load("/tmp/m.gguf", emptyList(), 0, 12_000_000_000L)
+
+        LlamaCppProvider.streamFromLoadedModel(
+            runtime = runtime,
+            messages = listOf(UIMessage.user("hi Sam")),
+            params = TextGenerationParams(
+                model = Model(modelId = "test.gguf"),
+                temperature = 0.2f,
+                topP = 0.5f,
+                maxTokens = 64,
+            ),
+        ).toList()
+
+        val sent = JSONObject(native.capturedRequestJson!!)
+        assertEquals(0.2, sent.getDouble("temperature"), 1e-6)
+        assertEquals(0.5, sent.getDouble("top_p"), 1e-6)
+
+        runtime.unload()
+    }
+
+    @Test
+    fun `streamText leaves sampling settings out when the assistant sets none`() = runBlocking {
+        val native = CapturingNative(nCtxTrain = 4096)
+        val runtime = LlamaCppRuntime(native)
+        runtime.load("/tmp/m.gguf", emptyList(), 0, 12_000_000_000L)
+
+        LlamaCppProvider.streamFromLoadedModel(
+            runtime = runtime,
+            messages = listOf(UIMessage.user("hi Dana")),
+            params = TextGenerationParams(model = Model(modelId = "test.gguf"), maxTokens = 64),
+        ).toList()
+
+        val sent = JSONObject(native.capturedRequestJson!!)
+        assertFalse("an unset temperature must not reach the template", sent.has("temperature"))
+        assertFalse("an unset top_p must not reach the template", sent.has("top_p"))
+
+        runtime.unload()
+    }
+
     // resolveModelPath -----------------------------------------------------------------
 
     @Test

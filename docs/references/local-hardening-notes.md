@@ -17,9 +17,15 @@ that differs from upstream, so future merges do not silently revert it.
   gate on; the legacy toggle no longer bypasses it, and the cookie is accepted
   for GET/HEAD reads of `/api/files/` and `/api/assets/` only (media); everything
   else presents the bearer header. LAN mode listens on the Wi-Fi address only.
-- **Web files routes** deny `datastore/`, `shared_prefs/`, `databases/`,
-  `backups/` and any `*.preferences_pb` / `skill_secrets*` (segment match,
-  case-insensitive), and neutralize scriptable MIME types on download.
+- **Web files routes** (`/api/files/path`, `/api/files/id`) serve an allowlist
+  only: every file under `upload/`, `images/` and `videos/`, plus pictures
+  (png, jpg, jpeg, webp, gif, bmp) under `workspace/` and
+  `workspaces/<root>/files/`. Both the path as asked and the path it resolves
+  to (links followed) must pass; anything else, including a new internal
+  folder, is a 404. The shared credential deny-list (`datastore/`,
+  `shared_prefs/`, `databases/`, `backups/`, any `*.preferences_pb` /
+  `skill_secrets*`; segment match, case-insensitive) still applies inside the
+  allowed folders. Scriptable MIME types are neutralized on download.
 - **Request log** masks credential-shaped headers and body values (shared
   `SecretRedaction` — which also matches hyphenated vendor header names like
   `X-Auth` / `X-Hub-Signature` — plus form-urlencoded pairs when the content

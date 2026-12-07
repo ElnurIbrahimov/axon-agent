@@ -48,25 +48,6 @@ class CitationChipRenderTest {
     }
 
     @Test
-    fun `an html link and inline code take their colours from the theme`() {
-        val codeFill = Color(0xFFE4D9C3)
-        compose.setContent {
-            CompositionLocalProvider(
-                LocalSettings provides Settings.dummy(),
-                LocalAppSurfaces provides ClaySurfacesLight.copy(raised = codeFill, onAccentContainer = LINK),
-            ) {
-                MaterialTheme(colorScheme = lightColorScheme(primary = PRIMARY)) {
-                    SimpleHtmlBlock(html = "<p>See <a href=\"https://example.com\">the docs</a> and <code>run()</code>.</p>")
-                }
-            }
-        }
-        compose.waitForIdle()
-
-        assertEquals(LINK, drawnColourOver("the docs"))
-        assertEquals(listOf(codeFill), spansOver("the docs", "run()").mapNotNull { it.background.takeIf { c -> c != Color.Unspecified } })
-    }
-
-    @Test
     fun `a markdown link takes the accent text colour, not primary`() {
         setLinkContent("See [the docs](https://example.com) today.")
 

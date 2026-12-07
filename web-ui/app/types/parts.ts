@@ -57,8 +57,41 @@ export interface ToolPart extends BaseMessagePart {
 }
 
 /**
- * Union type for all message parts
- * @see ai/src/main/java/me/rerere/ai/ui/Message.kt - UIMessagePart
+ * @see ai/src/main/java/me/rerere/ai/ui/UIMessagePart.kt - ServerToolStatus
+ */
+export type ServerToolStatus = "in_progress" | "completed" | "failed";
+
+/**
+ * A tool the provider ran on its own side (its web search, code run, file search).
+ * It never asks for approval; input and output are the provider's own JSON.
+ */
+export interface ServerToolPart extends BaseMessagePart {
+  type: "server_tool";
+  toolCallId: string;
+  toolName: string;
+  input?: unknown;
+  output?: unknown;
+  status: ServerToolStatus;
+}
+
+/**
+ * The finished result of a background helper (sub-agent). `status` is the run's final
+ * state name, such as SUCCEEDED, FAILED, TIMED_OUT or CANCELLED.
+ */
+export interface SubAgentResultPart extends BaseMessagePart {
+  type: "subagent_result";
+  runId: string;
+  label: string;
+  status: string;
+  result?: string | null;
+  error?: string | null;
+  requester?: string | null;
+}
+
+/**
+ * Union type for all message parts the server still sends. The retired search, tool_call
+ * and tool_result types are not listed: the renderers show them as unsupported content.
+ * @see ai/src/main/java/me/rerere/ai/ui/UIMessagePart.kt - UIMessagePart
  */
 export type UIMessagePart =
   | TextPart
@@ -67,4 +100,6 @@ export type UIMessagePart =
   | AudioPart
   | DocumentPart
   | ReasoningPart
-  | ToolPart;
+  | ToolPart
+  | ServerToolPart
+  | SubAgentResultPart;

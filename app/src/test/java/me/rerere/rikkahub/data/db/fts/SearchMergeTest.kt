@@ -73,6 +73,23 @@ class SearchMergeTest {
     }
 
     @Test
+    fun `the same chat and message returned twice by the index comes back once`() {
+        // The search page keys message rows by chat and message; a repeated pair crashes the list.
+        val fts = listOf(result("a", 3), result("a", 3), result("b", 2))
+        val merged = mergeSearchResults(fts, emptyList(), MessageSearchSort.RELEVANCE)
+        assertEquals(listOf("a", "b"), merged.map { it.messageId })
+    }
+
+    @Test
+    fun `the same message id in two chats is kept for each chat`() {
+        // The index is unique only per chat, so the pair, not the message id, decides.
+        val first = result("a", 3)
+        val second = first.copy(conversationId = "c2")
+        val merged = mergeSearchResults(listOf(first, second), emptyList(), MessageSearchSort.RELEVANCE)
+        assertEquals(listOf("c1", "c2"), merged.map { it.conversationId })
+    }
+
+    @Test
     fun `date sorts re-order the merged list`() {
         val fts = listOf(result("a", 5))
         val semantic = listOf(result("b", 9))

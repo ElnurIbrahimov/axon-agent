@@ -16,7 +16,6 @@ import me.rerere.rikkahub.ui.components.ui.AppSnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -25,10 +24,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -38,13 +38,13 @@ import kotlinx.serialization.json.jsonPrimitive
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.Screen
 import me.rerere.rikkahub.data.db.entity.ScheduledJobEntity
-import me.rerere.rikkahub.data.db.entity.ScheduledJobRunEntity
 import me.rerere.rikkahub.ui.components.ui.AppPage
 import me.rerere.rikkahub.ui.components.ui.AppPrimaryButton
 import me.rerere.rikkahub.ui.components.ui.AppConfirmDialog
 import me.rerere.rikkahub.ui.context.LocalNavController
 import me.rerere.rikkahub.ui.theme.CustomColors
 import me.rerere.rikkahub.ui.theme.appSurfaces
+import me.rerere.rikkahub.utils.UiState
 import me.rerere.rikkahub.utils.base64Encode
 import me.rerere.rikkahub.utils.formatRelativeAgo
 import me.rerere.rikkahub.utils.plus
@@ -58,32 +58,57 @@ fun ScheduledJobDetailScreen(
     vm: ScheduledJobsViewModel = koinViewModel(),
 ) {
     val nav = LocalNavController.current
-    val ctx = LocalContext.current
+    val resources = LocalResources.current
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
 
-    var job by remember { mutableStateOf<ScheduledJobEntity?>(null) }
-    var history by remember { mutableStateOf<List<ScheduledJobRunEntity>>(emptyList()) }
+    // Live: a run he starts here shows up as it starts and again as it ends, and an edit made from
+    // a chat while the page is open shows at once.
+    val jobState by remember(jobId) { vm.observeJob(jobId) }.collectAsStateWithLifecycle(initialValue = UiState.Loading)
+    val history by remember(jobId) { vm.observeHistory(jobId) }.collectAsStateWithLifecycle(initialValue = emptyList())
+    val lastFiredAt by vm.lastFiredAt.collectAsStateWithLifecycle()
     var showDeleteConfirm by remember { mutableStateOf(false) }
+    // The row as it was when he confirmed Delete: drawn until the page closes, so "Job not found."
+    // does not flash in between. Cleared again if the delete fails.
+    var deleting by remember { mutableStateOf<ScheduledJobEntity?>(null) }
+    var editing by remember { mutableStateOf(false) }
+    var editRefusal by remember { mutableStateOf<String?>(null) }
+    val deleteFailedText = stringResource(R.string.jobs_page_delete_failed)
+    val enableEndedText = stringResource(R.string.jobs_page_enable_ended)
 
-    LaunchedEffect(jobId) {
-        job = vm.get(jobId)
-        history = vm.history(jobId)
-    }
-
-    val current = job
+    val state = jobState
+    val current = if (state is UiState.Success) state.data ?: deleting else deleting
     if (current == null) {
         AppPage(title = stringResource(R.string.setting_page_scheduled_jobs)) { padding ->
             Column(modifier = Modifier.padding(padding).fillMaxSize()) {
-                Text(
-                    text = stringResource(R.string.setting_page_scheduled_jobs_empty),
-                    modifier = Modifier.padding(vertical = 16.dp),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                // While the first read is under way the page stays empty; only a finished read
+                // that found nothing says so (a job deleted meanwhile, or an old link to it).
+                if (state is UiState.Success) {
+                    Text(
+                        text = stringResource(R.string.setting_page_scheduled_jobs_run_now_not_found),
+                        modifier = Modifier.padding(vertical = 16.dp),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
         }
         return
     }
+
+    val openEditInChat: () -> Unit = {
+        nav.navigate(
+            Screen.Chat(
+                id = kotlin.uuid.Uuid.random().toString(),
+                text = resources.getString(
+                    R.string.setting_page_scheduled_jobs_edit_prefill,
+                    current.name,
+                    current.id,
+                ).base64Encode(),
+            )
+        )
+    }
+    // Repeating jobs at a clock time are edited here; any other shape is edited in a chat.
+    val editForm = remember(current) { jobEditFormOf(current) }
 
     AppConfirmDialog(
         show = showDeleteConfirm,
@@ -92,12 +117,41 @@ fun ScheduledJobDetailScreen(
         dismissText = stringResource(R.string.setting_page_scheduled_jobs_delete_confirm_no),
         onConfirm = {
             showDeleteConfirm = false
-            vm.delete(current.id) { nav.popBackStack() }
+            deleting = current
+            vm.delete(current.id) { deleted ->
+                if (deleted) {
+                    nav.popBackStack()
+                } else {
+                    deleting = null
+                    scope.launch { snackbarHostState.showSnackbar(deleteFailedText) }
+                }
+            }
         },
         onDismiss = { showDeleteConfirm = false },
         destructive = true,
     ) {
         Text(stringResource(R.string.setting_page_scheduled_jobs_delete_confirm_body))
+    }
+
+    if (editing && editForm != null) {
+        ScheduledJobEditDialog(
+            form = editForm,
+            refusal = editRefusal?.let { stringResource(R.string.jobs_page_edit_refused, it) },
+            onSave = { fields ->
+                vm.saveEdit(current.id, fields) { refusal ->
+                    editRefusal = refusal
+                    if (refusal == null) editing = false
+                }
+            },
+            onEditInChat = {
+                editing = false
+                openEditInChat()
+            },
+            onDismiss = {
+                editing = false
+                editRefusal = null
+            },
+        )
     }
 
     AppPage(
@@ -117,9 +171,8 @@ fun ScheduledJobDetailScreen(
                 ) {
                     AppPrimaryButton(onClick = {
                         scope.launch {
+                            // The run's row reaches the history through the live flow.
                             val outcome = vm.runNow(current.id)
-                            history = vm.history(current.id)
-                            job = vm.get(current.id)
                             val msgRes = when (outcome) {
                                 ScheduledJobsViewModel.RunNowOutcome.Fired ->
                                     R.string.setting_page_scheduled_jobs_run_now_fired
@@ -128,24 +181,22 @@ fun ScheduledJobDetailScreen(
                                 ScheduledJobsViewModel.RunNowOutcome.NotFound ->
                                     R.string.setting_page_scheduled_jobs_run_now_not_found
                             }
-                            snackbarHostState.showSnackbar(ctx.getString(msgRes))
+                            snackbarHostState.showSnackbar(resources.getString(msgRes))
                         }
                     }) {
                         Text(stringResource(R.string.setting_page_scheduled_jobs_run_now))
                     }
-                    AppQuietButton(onClick = {
-                        nav.navigate(
-                            Screen.Chat(
-                                id = kotlin.uuid.Uuid.random().toString(),
-                                text = ctx.getString(
-                                    R.string.setting_page_scheduled_jobs_edit_prefill,
-                                    current.name,
-                                    current.id,
-                                ).base64Encode(),
-                            )
-                        )
-                    }) {
-                        Text(stringResource(R.string.setting_page_scheduled_jobs_edit))
+                    if (editForm != null) {
+                        AppQuietButton(onClick = {
+                            editRefusal = null
+                            editing = true
+                        }) {
+                            Text(stringResource(R.string.edit))
+                        }
+                    } else {
+                        AppQuietButton(onClick = openEditInChat) {
+                            Text(stringResource(R.string.setting_page_scheduled_jobs_edit))
+                        }
                     }
                     AppQuietButton(onClick = { showDeleteConfirm = true }) {
                         Text(
@@ -163,6 +214,31 @@ fun ScheduledJobDetailScreen(
             contentPadding = padding + PaddingValues(vertical = 16.dp),
             verticalArrangement = Arrangement.spacedBy(20.dp),
         ) {
+            // On/off through the scheduler, so the alarm and the pending work follow at once.
+            item {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(stringResource(R.string.jobs_page_enabled_title))
+                        Text(
+                            stringResource(R.string.jobs_page_enabled_desc),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Switch(
+                        checked = current.enabled,
+                        onCheckedChange = { on ->
+                            vm.setEnabled(current.id, on) { applied ->
+                                if (on && !applied) scope.launch { snackbarHostState.showSnackbar(enableEndedText) }
+                            }
+                        },
+                    )
+                }
+            }
             // The parked-run policy: "ask" turns blocked tools into an
             // approve/deny notification instead of a silent step failure.
             item {
@@ -182,8 +258,8 @@ fun ScheduledJobDetailScreen(
                     }
                     Switch(
                         checked = current.askPolicy == "ask",
-                        // The switch edits the job, which cancels its pins: re-read both.
-                        onCheckedChange = { ask -> scope.launch { vm.setAskPolicy(current.id, ask); job = vm.get(current.id) } },
+                        // The switch edits the job, which cancels its pins; the live row redraws both.
+                        onCheckedChange = { ask -> scope.launch { vm.setAskPolicy(current.id, ask) } },
                     )
                 }
             }
@@ -260,13 +336,14 @@ fun ScheduledJobDetailScreen(
             }
             item {
                 SectionHeader(stringResource(R.string.setting_page_scheduled_jobs_section_stats))
-                StatsBlock(current)
+                StatsBlock(current, lastFiredMs(current, lastFiredAt[current.id]))
             }
             item {
                 SectionHeader(stringResource(R.string.setting_page_scheduled_jobs_section_history))
-                // A one-line health summary above the raw history list.
-                if (history.isNotEmpty()) {
-                    val recent = history.take(5)
+                // A one-line health summary above the raw history list. A run still going has no
+                // outcome yet (its row reads success until it ends), so only finished runs count.
+                val recent = history.take(5).filter { it.finishedAtMs != null }
+                if (recent.isNotEmpty()) {
                     val ok = recent.count { it.outcome == "success" }
                     Text(
                         stringResource(
@@ -288,7 +365,9 @@ fun ScheduledJobDetailScreen(
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         for (r in history) {
                             val ago = formatRelativeAgo(r.startedAtMs, nowMs, rel)
-                            val label = when (r.outcome) {
+                            val label = if (r.finishedAtMs == null) {
+                                stringResource(R.string.jobs_page_run_running)
+                            } else when (r.outcome) {
                                 "success" -> stringResource(R.string.cron_run_outcome_success)
                                 "concurrent_skip" -> stringResource(R.string.cron_run_outcome_concurrent_skip)
                                 "skipped_catchup" -> stringResource(R.string.cron_run_outcome_skipped_catchup)
@@ -391,12 +470,13 @@ private fun ActionRow(index: Int, action: ParsedAction) {
     }
 }
 
+/** [lastFiredMs] counts a manual run too, which never moves the job's own lastRunAtMs. */
 @Composable
-private fun StatsBlock(job: ScheduledJobEntity) {
+private fun StatsBlock(job: ScheduledJobEntity, lastFiredMs: Long?) {
     val rel = relativeStrings()
     val nowMs by rememberTickingNowMs()
     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        val lastRun = job.lastRunAtMs?.let {
+        val lastRun = lastFiredMs?.let {
             stringResource(
                 R.string.setting_page_scheduled_jobs_stat_last_run,
                 formatRelativeAgo(it, nowMs, rel),

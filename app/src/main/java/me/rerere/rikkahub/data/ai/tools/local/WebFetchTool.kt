@@ -501,7 +501,11 @@ internal fun webFetchTool(
         val maxChars = maxCharsAsked?.coerceIn(1, defaultCap) ?: defaultCap
 
         // T6 - a YouTube video read as text comes from its captions (no keys, no headers: a plain read).
-        if (method == "GET" && (mode == FetchExtract.ARTICLE || mode == FetchExtract.TEXT) && obj["headers"] == null) {
+        // A call that names a key goes through the key fill below instead, so a key it may not use is
+        // refused before anything is sent.
+        if (method == "GET" && (mode == FetchExtract.ARTICLE || mode == FetchExtract.TEXT) && obj["headers"] == null &&
+            webFetchKeyNames(obj).isEmpty()
+        ) {
             YoutubeCaptions.videoId(url)?.let { videoId ->
                 return@Tool fmTextPart(
                     YoutubeCaptions.readForTool(egressGuard(client, policy), url, videoId, userAgent, startIndex, maxChars, WEB_FETCH_TIMEOUT_MS),

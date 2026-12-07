@@ -347,11 +347,11 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
         val response = client.newCall(request).await()
         if (!response.isSuccessful) {
             usedKey?.let { keyRoulette.markFailedForHttpStatus(providerSetting.id.toString(), it, response.code) }
-            // Typed as HttpException with the status code so retry classification can
-            // distinguish a deterministic 4xx from a transient 5xx.
+            // Same parsing as listModels and the stream path: Google's own message from the
+            // error envelope as the text, the status code kept for retry classification, and
+            // the server's requested wait (retry-after or RetryInfo.retryDelay).
             val errorBody = me.rerere.ai.util.HttpBodyLimit.readCappedString(response, me.rerere.ai.util.HttpBodyLimit.ERROR_BYTES)
-            throw me.rerere.ai.util.HttpException("Failed to get response: ${response.code} $errorBody", response.code)
-                .withRetryAfter(response.headers, errorBody)
+            throw me.rerere.ai.util.httpErrorFromResponse(response.code, errorBody, response.headers)
         }
 
         val bodyStr = me.rerere.ai.util.HttpBodyLimit.readCappedString(response, me.rerere.ai.util.HttpBodyLimit.CHAT_BYTES)

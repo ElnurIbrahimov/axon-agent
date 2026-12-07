@@ -21,6 +21,7 @@ class ScheduledJobRepository(
     suspend fun getAll(): List<ScheduledJobEntity> = dao.getAll()
     fun observeAll(): Flow<List<ScheduledJobEntity>> = dao.observeAll()
     suspend fun getById(id: String): ScheduledJobEntity? = dao.getById(id)
+    fun observeById(id: String): Flow<ScheduledJobEntity?> = dao.observeById(id)
     suspend fun getEnabled(): List<ScheduledJobEntity> = dao.getEnabled()
 
     suspend fun upsert(job: ScheduledJobEntity) {
@@ -48,6 +49,12 @@ class ScheduledJobRepository(
     /** Column-scoped re-arm. */
     suspend fun setNextRunAtMs(id: String, nextRunAtMs: Long?) =
         dao.setNextRunAtMs(id, nextRunAtMs)
+
+    /**
+     * Column-scoped on/off. Whether a job is on is not part of its content hash, so turning it
+     * off or on keeps its pinned approvals, as a pause always has.
+     */
+    suspend fun setEnabled(id: String, enabled: Boolean) = dao.setEnabled(id, enabled)
 
     suspend fun deleteById(id: String) {
         pinDao.deleteForOwner(PinnedGrantRepository.OWNER_JOB, id)

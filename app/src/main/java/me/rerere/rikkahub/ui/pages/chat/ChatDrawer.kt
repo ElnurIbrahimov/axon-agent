@@ -204,7 +204,7 @@ fun ChatDrawerContent(
     var showLockedChats by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
     val lockChat = rememberLockChatAction()
     if (showLockedChats) {
-        LockedChatsSheet(onDismiss = { showLockedChats = false })
+        LockedChatsSheet(onDismiss = { showLockedChats = false }, onPick = pickChat)
     }
     val binCount by drawerVm.binCount.collectAsStateWithLifecycle()
     var showChatBin by remember { mutableStateOf(false) }
