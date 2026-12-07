@@ -3,7 +3,9 @@ package me.rerere.rikkahub.workflow.trigger
 import android.content.Context
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
+import kotlinx.coroutines.withContext
 import me.rerere.rikkahub.bootRestoreGate
+import me.rerere.rikkahub.workflow.execution.PromotedWorkflowWorker
 import me.rerere.rikkahub.workflow.repository.WorkflowRepository
 import org.koin.core.component.KoinComponent
 import org.koin.core.component.inject
@@ -37,12 +39,17 @@ class WorkflowTimeCronWorker(
         val workflowId = inputData.getString(TimeCronTriggerFamily.KEY_WORKFLOW_ID) ?: return Result.failure()
         // A workflow fire is a long background run; promote the
         // worker so the platform does not cut it off near the non-foreground ceiling.
-        me.rerere.rikkahub.service.BackgroundRunForeground.promote(
+        val promoted = me.rerere.rikkahub.service.BackgroundRunForeground.promote(
             context = applicationContext,
             worker = this,
             runLabel = workflowId,
         )
-        registry.fireFromTimeCronWorker(workflowId)
+        if (promoted) {
+            // Its own notice keeps the run alive: the engine takes no second hold.
+            withContext(PromotedWorkflowWorker()) { registry.fireFromTimeCronWorker(workflowId) }
+        } else {
+            registry.fireFromTimeCronWorker(workflowId)
+        }
         return Result.success()
     }
 }
@@ -57,4 +64,8 @@ internal object TimeCronWorkerHelper {
         val repo = KoinJavaComponent.getKoin().get<WorkflowRepository>()
         repo.getById(workflowId)
     }.getOrNull()
+
+    /** The workflow's row, or null when it is gone. A failed read throws (cancellation included). */
+    suspend fun repositoryRead(workflowId: String): WorkflowRepository.Loaded? =
+        KoinJavaComponent.getKoin().get<WorkflowRepository>().getById(workflowId)
 }

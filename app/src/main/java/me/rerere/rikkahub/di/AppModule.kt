@@ -233,11 +233,24 @@ val appModule = module {
     single { me.rerere.rikkahub.workflow.condition.ContextProvider(get()) }
     single { me.rerere.rikkahub.workflow.execution.WorkflowActionRunner() }
     single {
+        val koin = getKoin()
+        val noHold: () -> Unit = {}
         me.rerere.rikkahub.workflow.execution.WorkflowEngine(
             repository = get(),
             settingsStore = get(),
             contextProvider = get(),
             actionRunner = get(),
+            // A run holds the chat's foreground notice while its steps go on, so the system does
+            // not cut it off in the background. While the Telegram bot runs, its own foreground
+            // service already keeps the app alive. ChatService is resolved at run time: it
+            // reaches this engine through LocalTools.
+            holdForeground = {
+                if (me.rerere.rikkahub.service.TelegramBotService.isRunning) {
+                    noHold
+                } else {
+                    koin.get<ChatService>().foregroundWorkTracker.acquire()
+                }
+            },
         ).also { engine ->
             // Bridge for the repo to notify the engine on delete so the engine's per-workflow
             // lock map doesn't leak. Lazy because both singletons have to exist first.

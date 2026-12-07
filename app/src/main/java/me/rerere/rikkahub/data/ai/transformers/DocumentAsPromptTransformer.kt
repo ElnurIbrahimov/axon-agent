@@ -187,6 +187,8 @@ object DocumentAsPromptTransformer : InputMessageTransformer {
      * [file]'s text for the model (an attachment whose checks already passed), by its MIME type or
      * else its name: PDF (with the OCR pass unless [allowOcr] is false), DOCX, PPTX, XLSX and EPUB
      * through their parsers; an old .doc/.xls/.ppt gets a "save it as …" message, never its raw bytes.
+     * A damaged or refused file (the parsers throw) becomes an "[ERROR" note, which is never cached;
+     * a refusal (too large, a zip bomb, a DOCTYPE) says why.
      */
     internal suspend fun readDocumentFile(file: File, mime: String, fileName: String, allowOcr: Boolean = true): String {
         return runCatching {
@@ -198,8 +200,10 @@ object DocumentAsPromptTransformer : InputMessageTransformer {
                 }
                 else -> DocumentText.parse(file, kind, fileName)
             }
-        }.getOrElse {
-            "[ERROR, failed to read file: $fileName]"
+        }.getOrElse { e ->
+            android.util.Log.w("DocumentAsPrompt", "document could not be read", e)
+            val reason = (e as? me.rerere.document.DocumentUnreadableException)?.message
+            if (reason != null) "[ERROR, failed to read file: $fileName; $reason]" else "[ERROR, failed to read file: $fileName]"
         }
     }
 }
@@ -233,6 +237,7 @@ internal fun readHead(file: File, limit: Int): String {
 /** A stable file-version key for the document text cache. */
 internal fun documentCacheKey(path: String, size: Long, modifiedMs: Long, mime: String): String {
     val digest = java.security.MessageDigest.getInstance("SHA-256")
-        .digest("$path|$size|$modifiedMs|$mime".toByteArray(Charsets.UTF_8))
+        // "v2": older builds cached a damaged file's error text as if it were its content.
+        .digest("v2|$path|$size|$modifiedMs|$mime".toByteArray(Charsets.UTF_8))
     return digest.joinToString("") { "%02x".format(it) }
 }

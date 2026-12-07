@@ -197,14 +197,17 @@ private const val FAILED_KEY_AUTH_TTL_MS = 30 * 60 * 1000L
 private const val FAILED_KEY_QUOTA_TTL_MS = 5 * 60 * 1000L
 
 /**
- * TTL for parking a failed key, by HTTP status. Auth failures park the
- * key for 30 minutes (a revoked/expired key rarely heals sooner, and retrying it on
- * every request re-pins the conversation to it); quota exhaustion for 5 minutes (limits
- * reset on a much shorter cadence). Any other status says nothing about the KEY itself.
+ * TTL for parking a failed key, by HTTP status. 401 and 402 park the key for 30 minutes
+ * (a revoked/expired or unpaid key rarely heals sooner, and retrying it on every request
+ * re-pins the conversation to it); quota exhaustion (429) for 5 minutes (limits reset on a
+ * much shorter cadence). 403 also gets only 5 minutes: "forbidden" often concerns one model,
+ * one region or one message rather than the key, and the park applies to every model of the
+ * provider. A truly dead key still rotates away and is merely re-tried every 5 minutes.
+ * Any other status says nothing about the KEY itself.
  */
 internal fun failedKeyTtlMsFor(httpStatus: Int): Long? = when (httpStatus) {
-    401, 402, 403 -> FAILED_KEY_AUTH_TTL_MS
-    429 -> FAILED_KEY_QUOTA_TTL_MS
+    401, 402 -> FAILED_KEY_AUTH_TTL_MS
+    403, 429 -> FAILED_KEY_QUOTA_TTL_MS
     else -> null
 }
 

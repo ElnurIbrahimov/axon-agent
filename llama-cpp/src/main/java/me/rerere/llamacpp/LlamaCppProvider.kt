@@ -295,8 +295,15 @@ class LlamaCppProvider(
             // alone, so a dropped tool sent anyway overflows the context.
             val droppedTools = runtime.droppedToolNames().toSet()
             val plannedTools = params.tools.filter { it.name !in droppedTools }
+            // The assistant's temperature and top-p ride along in the request; native code
+            // carries them into the applied blob for the sampler (unset keeps its defaults).
             val appliedTemplateJson = runtime.applyTemplate(
-                ChatRequestMapper.toRequestJson(trimmedMessages, plannedTools)
+                ChatRequestMapper.toRequestJson(
+                    messages = trimmedMessages,
+                    tools = plannedTools,
+                    temperature = params.temperature,
+                    topP = params.topP,
+                )
             )
             val tracker = ChatDeltaTracker()
             val accumulated = StringBuilder()

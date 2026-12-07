@@ -5,6 +5,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -52,6 +53,62 @@ class SearchChainEmptyCrossCheckTest {
             crossCheckEmptyPrimary = true,
         ).getOrThrow()
         assertEquals("EmptyA", outcome.answeredBy)
+        assertTrue(outcome.result.items.isEmpty())
+    }
+
+    @Test
+    fun `a lone engine with an empty answer succeeds instead of failing`() = runBlocking {
+        val lone = candidate("Lone") { Result.success(SearchResult(items = emptyList())) }
+        val result = runSearchChain(
+            listOf(lone),
+            primaryIndex = 0,
+            params = params,
+            commonOptions = common,
+            crossCheckEmptyPrimary = true,
+        )
+        assertTrue("an honest empty must not read as every provider failing", result.isSuccess)
+        val outcome = result.getOrThrow()
+        assertEquals("Lone", outcome.answeredBy)
+        assertTrue(outcome.result.items.isEmpty())
+        assertFalse(outcome.truncated)
+    }
+
+    @Test
+    fun `empty primary with a failing alternate returns the empty`() = runBlocking {
+        var alternateCalls = 0
+        val empty = candidate("Empty") { Result.success(SearchResult(items = emptyList())) }
+        val down = candidate("Down") {
+            alternateCalls += 1
+            Result.failure(SearchRetryableException("upstream 503"))
+        }
+        val outcome = runSearchChain(
+            listOf(empty, down),
+            primaryIndex = 0,
+            params = params,
+            commonOptions = common,
+            crossCheckEmptyPrimary = true,
+        ).getOrThrow()
+        assertEquals("the alternate was asked", 1, alternateCalls)
+        assertEquals("Empty", outcome.answeredBy)
+        assertTrue(outcome.result.items.isEmpty())
+    }
+
+    @Test
+    fun `empty primary with a non-retryable alternate error returns the empty`() = runBlocking {
+        val empty = candidate("Empty") { Result.success(SearchResult(items = emptyList())) }
+        val misconfigured = candidate("Misconfigured") {
+            Result.failure(IllegalArgumentException("api key missing"))
+        }
+        val result = runSearchChain(
+            listOf(empty, misconfigured),
+            primaryIndex = 0,
+            params = params,
+            commonOptions = common,
+            crossCheckEmptyPrimary = true,
+        )
+        assertTrue("the alternate's own error must not replace the empty answer", result.isSuccess)
+        val outcome = result.getOrThrow()
+        assertEquals("Empty", outcome.answeredBy)
         assertTrue(outcome.result.items.isEmpty())
     }
 

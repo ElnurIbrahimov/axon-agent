@@ -8,8 +8,7 @@ import org.json.JSONObject
 /**
  * Seam over [LlamaCppJni] so the runtime's state machine is testable on the JVM without
  * loading native code. Mirrors [LlamaCppJni]'s String-in/String-out convenience wrappers
- * rather than the raw byte-array externs. [LlamaCppJni.nativeChatTemplate] has no caller
- * in the runtime, so it is not mirrored here.
+ * rather than the raw byte-array externs.
  */
 interface LlamaCppNative {
     /** Mirrors [LlamaCppJni.loadBackends]: registers ggml's backends from the app's native

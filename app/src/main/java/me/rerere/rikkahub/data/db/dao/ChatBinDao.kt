@@ -76,7 +76,4 @@ interface ChatBinDao {
 
     @Query("DELETE FROM chat_bin WHERE conversation_id = :id")
     suspend fun delete(id: String)
-
-    @Query("SELECT EXISTS(SELECT 1 FROM chat_bin_node WHERE instr(messages, :encodedFileUrl) > 0)")
-    suspend fun hasFileReference(encodedFileUrl: String): Boolean
 }

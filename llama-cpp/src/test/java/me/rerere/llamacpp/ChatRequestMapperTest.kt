@@ -32,6 +32,54 @@ class ChatRequestMapperTest {
     }
 
     @Test
+    fun `temperature and top_p are sent when the assistant sets them`() {
+        val json = JSONObject(
+            ChatRequestMapper.toRequestJson(
+                messages = listOf(UIMessage.user("hi Sam")),
+                tools = emptyList(),
+                temperature = 0.3f,
+                topP = 0.6f,
+            )
+        )
+        assertEquals(0.3, json.getDouble("temperature"), 1e-6)
+        assertEquals(0.6, json.getDouble("top_p"), 1e-6)
+    }
+
+    @Test
+    fun `a temperature of zero is sent, not mistaken for unset`() {
+        // Zero is the greedy setting that makes replies repeatable, so it must reach the sampler.
+        val json = JSONObject(
+            ChatRequestMapper.toRequestJson(listOf(UIMessage.user("hi")), emptyList(), temperature = 0f)
+        )
+        assertEquals(0.0, json.getDouble("temperature"), 0.0)
+        assertFalse("an unset top_p must stay absent", json.has("top_p"))
+    }
+
+    @Test
+    fun `unset sampling settings leave their keys out so llama_cpp keeps its defaults`() {
+        val json = JSONObject(
+            ChatRequestMapper.toRequestJson(listOf(UIMessage.user("hi Dana")), emptyList())
+        )
+        assertFalse("temperature must be absent when unset", json.has("temperature"))
+        assertFalse("top_p must be absent when unset", json.has("top_p"))
+    }
+
+    @Test
+    fun `non-finite sampling settings are left out instead of breaking the request`() {
+        val json = JSONObject(
+            ChatRequestMapper.toRequestJson(
+                messages = listOf(UIMessage.user("hi Leonie")),
+                tools = emptyList(),
+                temperature = Float.NaN,
+                topP = Float.POSITIVE_INFINITY,
+            )
+        )
+        assertFalse("a NaN temperature must be absent", json.has("temperature"))
+        assertFalse("an infinite top_p must be absent", json.has("top_p"))
+        assertEquals("hi Leonie", json.getJSONArray("messages").getJSONObject(0).getString("content"))
+    }
+
+    @Test
     fun `tool declaration byte counts match the emitted json`() {
         // The planner budgets on these counts, so they must describe what is really sent.
         val tools = TestTools.two()

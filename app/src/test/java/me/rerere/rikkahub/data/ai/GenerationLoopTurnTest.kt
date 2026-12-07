@@ -1,6 +1,7 @@
 package me.rerere.rikkahub.data.ai
 
 import android.app.Application
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import me.rerere.ai.core.TokenUsage
 import me.rerere.ai.ui.ToolApprovalState
@@ -66,7 +67,7 @@ class GenerationLoopTurnTest {
         // at the pre-checks, so a Stop during call 2 lost call 1's real output and reported
         // call 3, which never ran, as interrupted mid-execution.
         val ran = mutableListOf<String>()
-        fun tool(name: String, body: () -> Unit) = me.rerere.ai.core.Tool(
+        fun tool(name: String, body: suspend () -> Unit) = me.rerere.ai.core.Tool(
             name = name,
             description = "",
             execute = { _: kotlinx.serialization.json.JsonElement ->
@@ -85,13 +86,31 @@ class GenerationLoopTurnTest {
         )
         val harness = GenerationLoopHarness(context, listOf(reply, text("done")))
 
-        val (last, failure) = harness.runToFailure(
-            listOf(UIMessage.user("q")),
-            listOf(tool("first") {}, tool("second") { throw kotlinx.coroutines.CancellationException("stop") }, tool("third") {}),
-            isToolAutoApproved = { true },
-        )
+        // The owner presses Stop while call 2 runs: the turn's job is cancelled from outside, as
+        // ChatService does, once the chat shows call 2 started.
+        var last: List<UIMessage> = emptyList()
+        val secondStarted = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val turn = launch {
+            harness.loop.generateText(
+                settings = harness.settings,
+                model = harness.model,
+                messages = listOf(UIMessage.user("q")),
+                assistant = harness.assistant,
+                tools = listOf(tool("first") {}, tool("second") { kotlinx.coroutines.awaitCancellation() }, tool("third") {}),
+                isToolAutoApproved = { _, _, _ -> true },
+                probeTarget = { _, _, _ -> null },
+            ).collect { chunk ->
+                if (chunk is GenerationChunk.Messages) {
+                    last = chunk.messages
+                    if (last.tools().any { it.toolCallId == "t2" && it.executionStartedAt != null }) secondStarted.complete(Unit)
+                }
+            }
+        }
+        kotlinx.coroutines.withTimeout(10_000) { secondStarted.await() }
+        turn.cancel()
+        turn.join()
 
-        assertTrue(failure.toString(), failure is kotlinx.coroutines.CancellationException)
+        assertTrue("the turn ended as stopped", turn.isCancelled)
         assertEquals(listOf("first"), ran)
         val byId = last.tools().associateBy { it.toolCallId }
         assertEquals("did first", (byId.getValue("t1").output.single() as UIMessagePart.Text).text)
@@ -116,6 +135,25 @@ class GenerationLoopTurnTest {
         assertEquals(null, failure)
         assertEquals("done", last.finalText())
         assertTrue(last.tools().single().output.isNotEmpty())
+    }
+
+    @Test
+    fun `a cancellation thrown inside a tool is a tool error, not a stop`() = runBlocking {
+        // A connection or wait cancelled under a tool, with nobody pressing Stop, ended the whole
+        // reply as stopped with no error (and a scheduled job was logged as cancelled).
+        val tool = me.rerere.ai.core.Tool(
+            name = "fetch_quote",
+            description = "",
+            execute = { throw kotlinx.coroutines.CancellationException("the socket was closed") },
+        )
+        val harness = GenerationLoopHarness(context, listOf(toolCall("c1", "fetch_quote", "{}"), text("done")))
+
+        val (last, failure) = harness.runToFailure(listOf(UIMessage.user("q")), listOf(tool), isToolAutoApproved = { true })
+
+        assertEquals(null, failure)
+        assertEquals("done", last.finalText())
+        val output = last.tools().single().output.filterIsInstance<UIMessagePart.Text>().joinToString("") { it.text }
+        assertTrue(output, output.contains("tool_failed"))
     }
 
     @Test
@@ -202,6 +240,35 @@ class GenerationLoopTurnTest {
             "an executed tool is not relabelled: ${tool.approvalState}",
             tool.approvalState !is me.rerere.ai.ui.ToolApprovalState.Denied,
         )
+    }
+
+    @Test
+    fun `a failed request during the extra look keeps what the look already did`() = runBlocking {
+        // The answer ends on a tap nobody saw land, so the loop asks for one more look. The look
+        // checks the screen, then its next request fails (the script runs out): the answer stands
+        // and so does the check it ran. The look's snapshot used to be taken once, when it was
+        // asked for, so the failure dropped the check from the chat.
+        val checks = mutableListOf<String>()
+        val tap = me.rerere.ai.core.Tool(
+            name = "flip_switch",
+            description = "",
+            execute = { listOf(UIMessagePart.Text("""{"success":true,"after":{},"effect":"dispatched"}""")) },
+        )
+        val harness = GenerationLoopHarness(
+            context,
+            listOf(toolCall("t1", "flip_switch", "{}"), text("Done."), toolCall("l1", "check_switch", "{}")),
+        )
+
+        val (last, failure) = harness.runToFailure(
+            listOf(UIMessage.user("turn the lamp on")),
+            listOf(tap, recordingTool("check_switch", calls = checks)),
+            isToolAutoApproved = { true },
+        )
+
+        assertEquals("the finished answer stands, no error", null, failure)
+        assertEquals("the look ran its check", 1, checks.size)
+        assertTrue("the look's check stays in the chat", last.tools().single { it.toolCallId == "l1" }.isExecuted)
+        assertTrue(last.flatMap { it.parts }.filterIsInstance<UIMessagePart.Text>().any { it.text == "Done." })
     }
 
     @Test
@@ -322,6 +389,48 @@ class GenerationLoopTurnTest {
     }
 
     @Test
+    fun `an approved hardline command is refused on resume the way a proposal is`() = runBlocking {
+        // An approval stored before the floor matched the command (an old or edited row) resumed
+        // with a shorter refusal of its own, and its card still looked approved.
+        val calls = mutableListOf<String>()
+        val harness = GenerationLoopHarness(context, listOf(text("I can't run that one.")))
+
+        val result = harness.run(
+            listOf(UIMessage.user("clean up"), approvedCall("h1", "termux_run_command", """{"command":"rm -rf /"}""")),
+            listOf(recordingTool("termux_run_command", needsApproval = true, calls = calls)),
+            isToolAutoApproved = { true },
+        )
+
+        assertTrue("a hardline command must never run", calls.isEmpty())
+        val refused = result.tools().single()
+        val state = refused.approvalState as ToolApprovalState.Denied
+        assertEquals(me.rerere.ai.ui.DenialSource.SAFETY_FLOOR, state.source)
+        assertEquals(deniedToolEnvelope(state), refused.output.filterIsInstance<UIMessagePart.Text>().first().text)
+        assertEquals("I can't run that one.", result.finalText())
+    }
+
+    @Test
+    fun `an approved per-call tool is refused on resume in an unattended run the way a proposal is`() = runBlocking {
+        val calls = mutableListOf<String>()
+        val harness = GenerationLoopHarness(context, listOf(text("could not send")))
+
+        val result = harness.run(
+            listOf(UIMessage.user("text Dana"), approvedCall("s1", "send_sms", "{}")),
+            listOf(recordingTool("send_sms", needsApproval = true, calls = calls)),
+            isHeadlessPerCallConsentBlock = { name, _ -> name == "send_sms" },
+        )
+
+        assertTrue(calls.isEmpty())
+        val refused = result.tools().single()
+        val state = refused.approvalState as ToolApprovalState.Denied
+        assertEquals(me.rerere.ai.ui.DenialSource.UNATTENDED, state.source)
+        val output = refused.output.filterIsInstance<UIMessagePart.Text>().first().text
+        assertEquals(deniedToolEnvelope(state), output)
+        // A parked scheduled run is found by these words in the call's output.
+        assertTrue(output, output.contains(me.rerere.rikkahub.service.HEADLESS_BLOCK_MARKER))
+    }
+
+    @Test
     fun `a streamed turn runs the tool once with its split arguments and finishes with text`() = runBlocking {
         val calls = mutableListOf<String>()
         val harness = GenerationLoopHarness(
@@ -369,6 +478,14 @@ class GenerationLoopTurnTest {
         assertEquals(60, usage.completionTokens)
         assertEquals("the context is the last request", 1_600, usage.lastRequestPromptTokens)
     }
+
+    /** A reply holding one call the owner already approved, waiting to resume. */
+    private fun approvedCall(id: String, name: String, input: String) = UIMessage(
+        role = me.rerere.ai.core.MessageRole.ASSISTANT,
+        parts = listOf(
+            UIMessagePart.Tool(toolCallId = id, toolName = name, input = input, approvalState = ToolApprovalState.Approved),
+        ),
+    )
 
     /** The user's answer to the pending prompt, as ChatService records it before resuming. */
     private fun List<UIMessage>.approve(state: ToolApprovalState): List<UIMessage> = map { message ->

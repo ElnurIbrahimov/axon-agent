@@ -106,10 +106,10 @@ class RoomPersistenceTest {
     }
 
     // ---- wiring pins -------------------------------------------------------------------
-    // The three facts below are plumbing a refactor can drop in silence: the turn loses its
-    // speaker, the request stops being projected, or a retry re-enters as the host. None of
-    // them is reachable from a JVM test (they live inside a 5k-line service coroutine), so they
-    // are pinned at the source.
+    // The facts below are plumbing a refactor can drop in silence: the turn loses its speaker or
+    // the request stops being projected. None of them is reachable from a JVM test (they live
+    // inside a 5k-line service coroutine), so they are pinned at the source. That every retry
+    // re-enters as the same member is TurnAttemptTest's (each retry starts from the attempt).
 
     private fun chatServiceSource(): String {
         var dir: java.io.File? = java.io.File(System.getProperty("user.dir") ?: ".").absoluteFile
@@ -125,7 +125,7 @@ class RoomPersistenceTest {
     }
 
     @Test
-    fun `a room turn is projected and tagged, and a retry stays the same member`() {
+    fun `a room turn is projected and tagged`() {
         val source = chatServiceSource()
         // audit/2026-10-29 2.4 - this pin used to require `messages = projectedMessages,`,
         // which is the wiring that corrupted the transcript: the projected list was both the
@@ -141,11 +141,6 @@ class RoomPersistenceTest {
         assertTrue(
             "the produced turn must carry its speaker",
             source.contains("message.copy(speakerId = turnSpeaker)"),
-        )
-        // context-limit retry, failover retry, reflection retry
-        assertTrue(
-            "every retry must forward the speaker",
-            source.split("speakerAssistantId = speakerAssistantId").size - 1 >= 3,
         )
     }
 }

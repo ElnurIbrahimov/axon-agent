@@ -412,6 +412,118 @@ class WorkflowRunControlTest {
         assertTrue(outcome.error, outcome.error.orEmpty().startsWith("process_lost: not resumed"))
     }
 
+    private val holds = java.util.concurrent.atomic.AtomicInteger()
+    private val releases = java.util.concurrent.atomic.AtomicInteger()
+    private val heldInStep = java.util.Collections.synchronizedList(mutableListOf<Int>())
+    private val heldAtClose = java.util.Collections.synchronizedList(mutableListOf<Int>())
+
+    private val countedHold: () -> (() -> Unit) = {
+        holds.incrementAndGet()
+        val release: () -> Unit = { releases.incrementAndGet() }
+        release
+    }
+
+    /**
+     * An engine whose foreground hold is counted: the weather step and every write that closes a
+     * history row note how many holds were open at that moment.
+     */
+    private fun engineWithHold(hold: () -> (() -> Unit) = countedHold): WorkflowEngine {
+        val runDao = db.workflowRunDao()
+        val watching = object : WorkflowRunDao by runDao {
+            override suspend fun updateOutcome(rowId: Long, status: String, durationMs: Long, errorMessage: String?): Int {
+                heldAtClose += holds.get() - releases.get()
+                return runDao.updateOutcome(rowId, status, durationMs, errorMessage)
+            }
+        }
+        return WorkflowEngine(
+            WorkflowRepository(db.workflowDao(), watching),
+            SettingsStore(context, scope, dataStore),
+            ContextProvider(context),
+            WorkflowActionRunner(),
+            toolSurface = {
+                listOf(
+                    Tool(
+                        name = "get_weather",
+                        description = "fake",
+                        parameters = { InputSchema.Obj(properties = buildJsonObject {}) },
+                        execute = { heldInStep += holds.get() - releases.get(); listOf(UIMessagePart.Text("sunny")) },
+                    ),
+                )
+            },
+            holdForeground = hold,
+        )
+    }
+
+    @Test
+    fun `a run holds the foreground through its steps and its closing history write`() = runBlocking {
+        // A workflow started by an event, at boot or from the home-screen shortcut ran on a wake
+        // lock alone, so an idle phone could cut it off part-way and leave it showing as interrupted.
+        val engine = engineWithHold()
+        repo.upsert(weatherWorkflow("fg", 0.5))
+
+        assertEquals(WorkflowRunStatus.SUCCESS, engine.fire("fg").status)
+
+        assertEquals("one hold for the run", 1, holds.get())
+        assertEquals("let go when the run ended", 1, releases.get())
+        assertEquals("held while the step ran", listOf(1), heldInStep.toList())
+        assertEquals("held while the history row was closed", listOf(1), heldAtClose.toList())
+
+        repo.setEnabled("fg", false)
+        assertEquals(WorkflowRunStatus.SKIPPED_DISABLED, engine.fire("fg").status)
+        assertEquals("a skipped fire takes no hold", 1, holds.get())
+    }
+
+    @Test
+    fun `a stopped run lets go of the foreground hold`() = runBlocking {
+        val engine = engineWithHold()
+        repo.upsert(weatherWorkflow("fg", 30.0))
+
+        val run = async(Dispatchers.Default) { engine.fire("fg") }
+        val until = System.currentTimeMillis() + 20_000
+        while (engine.activeRuns.value["fg"]?.status != "running" && System.currentTimeMillis() < until) delay(10)
+        run.cancel()
+        run.join()
+
+        assertEquals(1, holds.get())
+        assertEquals(1, releases.get())
+        assertEquals("the stopped run's row is closed under the hold", listOf(1), heldAtClose.toList())
+    }
+
+    @Test
+    fun `a resumed run holds the foreground too`() = runBlocking {
+        // A run the system killed resumes at the next start, usually with nothing on screen.
+        val engine = engineWithHold()
+        repo.upsert(weatherWorkflow("fg", 0.5))
+
+        val outcome = engine.resume(interrupted("fg"))
+
+        assertEquals(outcome.error, WorkflowRunStatus.SUCCESS, outcome.status)
+        assertEquals(1, holds.get())
+        assertEquals(1, releases.get())
+        assertEquals(listOf(1), heldInStep.toList())
+    }
+
+    @Test
+    fun `a schedule worker already in the foreground takes no second hold`() = runBlocking {
+        val engine = engineWithHold()
+        repo.upsert(weatherWorkflow("fg", 0.5))
+
+        val outcome = kotlinx.coroutines.withContext(PromotedWorkflowWorker()) { engine.fire("fg") }
+
+        assertEquals(WorkflowRunStatus.SUCCESS, outcome.status)
+        assertEquals(0, holds.get())
+        assertEquals(listOf(0), heldInStep.toList())
+    }
+
+    @Test
+    fun `a refused foreground hold does not stop the run`() = runBlocking {
+        val engine = engineWithHold(hold = { error("foreground start not allowed") })
+        repo.upsert(weatherWorkflow("fg", 0.5))
+
+        assertEquals(WorkflowRunStatus.SUCCESS, engine.fire("fg").status)
+        assertEquals(listOf(0), heldInStep.toList())
+    }
+
     @Test
     fun `a resumed run can be stopped`() = runBlocking {
         // Resume never published the run or checked the Stop button, so a resumed run could

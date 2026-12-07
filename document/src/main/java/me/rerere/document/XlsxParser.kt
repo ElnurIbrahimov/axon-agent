@@ -5,7 +5,6 @@ import org.xmlpull.v1.XmlPullParserFactory
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
-import java.io.IOException
 import java.math.BigDecimal
 import java.math.MathContext
 import java.time.LocalDate
@@ -13,18 +12,13 @@ import java.time.LocalDateTime
 import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
 
-/** An xlsx part refused for its size or its compression ratio (a zip bomb). */
-class XlsxTooLargeException(message: String) : IOException(message)
-
-/** An xlsx part refused for what it declares: a DOCTYPE (entity expansion), which OOXML never has. */
-class XlsxRefusedException(message: String) : IOException(message)
-
 /**
  * An .xlsx workbook as Markdown: one table per sheet, first row as the header. Cells show what
  * Excel last calculated (a formula's cached value), shared strings resolved, dates (by the cell's
  * number format) as ISO dates. Bounded: [MAX_SHEETS] sheets, [MAX_ROWS] rows and [MAX_COLUMNS]
  * columns each, [MAX_CHARS] characters in all; every zip part is read through a cap of
  * [MAX_ENTRY_BYTES] and a [MAX_COMPRESSION_RATIO] inflate ratio, so a zip bomb stops early.
+ * The Word, PowerPoint and EPUB parsers read their parts through the same [readPart].
  */
 object XlsxParser {
     const val MAX_SHEETS = 20
@@ -38,15 +32,11 @@ object XlsxParser {
     private const val RATIO_GRACE_BYTES = 1L * 1024 * 1024
     private const val MAX_CELL_CHARS = 500
 
-    fun parse(file: File): String = try {
-        ZipFile(file).use { zip -> parseWorkbook(zip) }
-    } catch (e: XlsxTooLargeException) {
-        "[This spreadsheet was not read: ${e.message}]"
-    } catch (e: XlsxRefusedException) {
-        "[This spreadsheet was not read: ${e.message}]"
-    } catch (e: Exception) {
-        "Error parsing XLSX file: ${e.message}"
-    }
+    /**
+     * Throws [DocumentUnreadableException] for a refused part, and the zip or XML error for a
+     * damaged file: a failure never comes back as text that would pose as the workbook's content.
+     */
+    fun parse(file: File): String = ZipFile(file).use { zip -> parseWorkbook(zip) }
 
     private data class SheetRef(val name: String, val path: String, val hidden: Boolean)
 
@@ -415,11 +405,14 @@ object XlsxParser {
     /**
      * One zip part, inflated through the caps: refused when it declares or reaches more than
      * [MAX_ENTRY_BYTES], or inflates past [MAX_COMPRESSION_RATIO] times its compressed size.
-     * Null when the workbook has no such part.
+     * Null when the file has no such part. The refusal names no part: part names come from
+     * the file itself.
      */
-    private fun readPart(zip: ZipFile, name: String): ByteArray? {
+    internal fun readPart(zip: ZipFile, name: String): ByteArray? {
         val entry: ZipEntry = zip.getEntry(name) ?: return null
-        if (entry.size > MAX_ENTRY_BYTES) throw XlsxTooLargeException("$name is larger than ${MAX_ENTRY_BYTES / 1024 / 1024} MB")
+        if (entry.size > MAX_ENTRY_BYTES) {
+            throw DocumentUnreadableException("a part is larger than ${MAX_ENTRY_BYTES / 1024 / 1024} MB")
+        }
         val compressed = entry.compressedSize
         val out = ByteArrayOutputStream()
         val buffer = ByteArray(16 * 1024)
@@ -430,10 +423,12 @@ object XlsxParser {
                 if (n < 0) break
                 total += n
                 if (total > MAX_ENTRY_BYTES) {
-                    throw XlsxTooLargeException("$name inflates past ${MAX_ENTRY_BYTES / 1024 / 1024} MB")
+                    throw DocumentUnreadableException("a part inflates past ${MAX_ENTRY_BYTES / 1024 / 1024} MB")
                 }
                 if (compressed > 0 && total > RATIO_GRACE_BYTES && total > compressed * MAX_COMPRESSION_RATIO) {
-                    throw XlsxTooLargeException("$name inflates more than $MAX_COMPRESSION_RATIO times its packed size (a zip bomb?)")
+                    throw DocumentUnreadableException(
+                        "a part inflates more than $MAX_COMPRESSION_RATIO times its packed size (a zip bomb?)",
+                    )
                 }
                 out.write(buffer, 0, n)
             }
@@ -446,14 +441,16 @@ object XlsxParser {
      * DOCTYPE (OOXML never does; it is how entity expansion, a billion laughs, gets in) is refused
      * before its root element, so no entity is ever expanded.
      */
-    private fun newParser(xml: ByteArray): XmlPullParser {
+    internal fun newParser(xml: ByteArray): XmlPullParser {
         val factory = XmlPullParserFactory.newInstance()
         factory.isNamespaceAware = true
         factory.setFeature(XmlPullParser.FEATURE_PROCESS_DOCDECL, false)
         val prolog = factory.newPullParser().apply { setInput(ByteArrayInputStream(xml), "UTF-8") }
         while (true) {
             when (prolog.nextToken()) {
-                XmlPullParser.DOCDECL -> throw XlsxRefusedException("a part declares a DOCTYPE, which a real workbook never does")
+                XmlPullParser.DOCDECL -> throw DocumentUnreadableException(
+                    "a part declares a DOCTYPE, which a real Office file never does",
+                )
                 XmlPullParser.START_TAG, XmlPullParser.END_DOCUMENT -> break
             }
         }

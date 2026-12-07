@@ -89,7 +89,7 @@ itself does not change.
 | Running at once | per assistant `maxConcurrentSubAgents` (default 3, 1-8); all assistants 30 |
 | Per member (lane) | `maxTrips` (default 12, max 30), `timeoutSeconds` (default 300, max 1800), `maxTokensPerRun` (force-stops like the assistant's hard cap) |
 | Per team (message) | the sum of its members |
-| Per day | 5M sub-agent tokens (`SubAgentBudget`), plus a live check from the running tallies so a team stops mid-run, not only at the end |
+| Per day | 5M sub-agent tokens, plus $3 (`DAILY_USD_BUDGET`) on pay-per-token models; Codex, Grok and Gemini sign-ins and on-phone models count tokens only (`SubAgentBudget`). A live check from the running tallies stops a team mid-run, not only at the end. A run log that cannot be read refuses dispatch (`budget_unknown`). |
 | Depth | 1: a child can never dispatch |
 
 The tool description asks for a team only for independent sub-tasks, usually 2-3 members.

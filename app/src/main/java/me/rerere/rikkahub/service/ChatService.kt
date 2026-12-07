@@ -1364,8 +1364,7 @@ class ChatService(
         appScope.launch {
             try {
                 // 未打开的会话及未选中的分支也可能引用同一附件。
-                val persistedReferences =
-                    candidates.filter { conversationRepo.hasFileReference(it) }.toSet()
+                val persistedReferences = conversationRepo.referencedFileUrls(candidates)
                 // 数据库查询挂起期间队列可能已推进，删除前重新读取内存引用。
                 val currentSessions = sessions.values.toList()
                 val unusedFiles = unreferencedQueuedAttachmentUrls(
@@ -1720,7 +1719,7 @@ class ChatService(
                     // rosters, so a plain chat and a cron job both keep the old path.
                     val ranRound = roomRound.runIfRoom(conversationId, withUser)
                     if (!ranRound) {
-                        handleMessageComplete(conversationId, turnDeadlineMs = longTaskDeadline(conversationId))
+                        handleMessageComplete(conversationId, TurnAttempt(turnDeadlineMs = longTaskDeadline(conversationId)))
                         // Voice waits on its reply, so a long task does not run under it.
                         if (queued.reply == null) continueLongTask(conversationId)
                     }
@@ -1965,7 +1964,7 @@ class ChatService(
                     if (conversation.roomMode.isRoom && conversation.roomConfig.parallel) {
                         saveConversation(conversationId, conversation.addVariant(indexAt, message.copy(id = Uuid.random())))
                         if (!roomRound.runIfRoom(conversationId, session.state.value)) {
-                            handleMessageComplete(conversationId, modelOverrideId = modelOverrideId)
+                            handleMessageComplete(conversationId, TurnAttempt(modelOverrideId = modelOverrideId))
                         }
                         return@launch
                     }
@@ -1982,10 +1981,12 @@ class ChatService(
                         }
                     handleMessageComplete(
                         conversationId,
-                        messageRange = prepared.messageRange,
-                        modelOverrideId = modelOverrideId,
-                        speakerAssistantId = cutSpeaker,
-                        roomWake = prepared.messageRange?.let { regenerateWake(conversation, indexAt + 1, cutSpeaker) },
+                        TurnAttempt(
+                            messageRange = prepared.messageRange,
+                            modelOverrideId = modelOverrideId,
+                            speakerAssistantId = cutSpeaker,
+                            roomWake = prepared.messageRange?.let { regenerateWake(conversation, indexAt + 1, cutSpeaker) },
+                        ),
                     )
                 } else {
                     if (regenerateAssistantMsg) {
@@ -2003,20 +2004,22 @@ class ChatService(
                         saveConversation(conversationId, if (parallelRoom) conversation else conversation.markBranched(indexAt))
                         handleMessageComplete(
                             conversationId,
-                            messageRange = 0..<indexAt,
-                            modelOverrideId = modelOverrideId,
-                            // audit/rooms P2 - regenerating a member's turn re-runs it as that
-                            // member, not as the conversation's host.
-                            speakerAssistantId = speakerOverride ?: message.speakerId,
-                            // And with the cue it was woken under. A
-                            // regenerate without it re-runs the member under different
-                            // instructions, so the answer is a different question's answer.
-                            // Asked as another member, it answers as if asked by name.
-                            roomWake = if (speakerOverride != null) {
-                                me.rerere.rikkahub.room.RoomWake(speakerOverride, isLast = false, reason = me.rerere.rikkahub.room.WakeReason.MENTIONED)
-                            } else {
-                                regenerateWake(conversation, indexAt, message.speakerId)
-                            },
+                            TurnAttempt(
+                                messageRange = 0..<indexAt,
+                                modelOverrideId = modelOverrideId,
+                                // Regenerating a member's turn re-runs it as that member, not as
+                                // the conversation's host.
+                                speakerAssistantId = speakerOverride ?: message.speakerId,
+                                // And with the cue it was woken under. A
+                                // regenerate without it re-runs the member under different
+                                // instructions, so the answer is a different question's answer.
+                                // Asked as another member, it answers as if asked by name.
+                                roomWake = if (speakerOverride != null) {
+                                    me.rerere.rikkahub.room.RoomWake(speakerOverride, isLast = false, reason = me.rerere.rikkahub.room.WakeReason.MENTIONED)
+                                } else {
+                                    regenerateWake(conversation, indexAt, message.speakerId)
+                                },
+                            ),
                         )
                         // A room's regenerate and "ask as" spend like a round turn does.
                         if (conversation.roomMode.isRoom) {
@@ -2179,12 +2182,14 @@ class ChatService(
             try {
                 handleMessageComplete(
                     conversationId,
-                    continueReplyId = reply.id,
-                    continueMode = mode ?: ContinueMode.TASK,
-                    turnDeadlineMs = longTaskDeadline(conversationId),
-                    // No reflection pass on a round: the forced stop then writes its wrap-up,
-                    // which the next round starts from.
-                    reflectionDepth = 1,
+                    TurnAttempt(
+                        continueReplyId = reply.id,
+                        continueMode = mode ?: ContinueMode.TASK,
+                        turnDeadlineMs = longTaskDeadline(conversationId),
+                        // No reflection pass on a round: the forced stop then writes its wrap-up,
+                        // which the next round starts from.
+                        reflectionDepth = 1,
+                    ),
                 )
                 finished = true
             } finally {
@@ -2264,12 +2269,14 @@ class ChatService(
                 try {
                     handleMessageComplete(
                         conversationId,
-                        continueReplyId = message.id,
-                        continueMode = mode,
-                        turnDeadlineMs = longTaskDeadline(conversationId),
-                        // Rooms: the member who wrote the reply finishes it (no new cue, so it
-                        // writes into its own message), not the conversation's own assistant.
-                        speakerAssistantId = message.speakerId?.takeIf { prepared.conversation.roomMode.isRoom },
+                        TurnAttempt(
+                            continueReplyId = message.id,
+                            continueMode = mode,
+                            turnDeadlineMs = longTaskDeadline(conversationId),
+                            // Rooms: the member who wrote the reply finishes it (no new cue, so it
+                            // writes into its own message), not the conversation's own assistant.
+                            speakerAssistantId = message.speakerId?.takeIf { prepared.conversation.roomMode.isRoom },
+                        ),
                     )
                     finished = true
                 } finally {
@@ -2325,10 +2332,12 @@ class ChatService(
             ) {
                 this@ChatService.handleMessageComplete(
                     conversationId = conversationId,
-                    speakerAssistantId = speakerAssistantId,
-                    turnDeadlineMs = turnDeadlineMs,
-                    roomWake = roomWake,
-                    roomTurn = roomTurn,
+                    attempt = TurnAttempt(
+                        speakerAssistantId = speakerAssistantId,
+                        turnDeadlineMs = turnDeadlineMs,
+                        roomWake = roomWake,
+                        roomTurn = roomTurn,
+                    ),
                 )
             }
             // A message kept from before the app closed waits for his Resume: it pauses nothing.
@@ -2632,45 +2641,28 @@ class ChatService(
 
     internal suspend fun handleMessageComplete(
         conversationId: Uuid,
-        messageRange: ClosedRange<Int>? = null,
-        allowContextRetry: Boolean = true,
-        failoverChain: List<Uuid> = emptyList(),
-        failoverIndex: Int = 0,
-        // SOTA round C - plan->act->reflect: depth 0 = first attempt; one reflection retry
-        // re-enters with depth 1 and a bounded step budget, and never reflects again.
-        reflectionDepth: Int = 0,
-        reflectionNote: String? = null,
-        maxStepsOverride: Int? = null,
-        modelOverrideId: Uuid? = null,
-        // Absolute wall-clock deadline for the whole user turn. A
-        // context-limit retry, a failover and a reflection retry all re-enter this method;
-        // they carry the FIRST attempt's deadline so the budget does not restart.
-        turnDeadlineMs: Long? = null,
-        // The same turn's clock, with what a recording gave back (re-entries pass it on).
-        turnClock: me.rerere.rikkahub.data.ai.TurnClock? = null,
-        // audit/rooms P2 - the member taking THIS turn. Null = a 1:1 turn on the conversation's
-        // own assistant, which is every turn that existed before rooms. A room passes a member
-        // id here and everything downstream (model, tools, memories, sender name, the speaker
-        // tag on the produced message, the per-speaker projection of history) follows from it.
-        speakerAssistantId: Uuid? = null,
-        // audit/rooms P3 - the scheduled wake this turn serves, when it came from a room round.
-        // Only the per-wake cue uses it (why this member was woken, and whether the round is
-        // closing); the stable group preamble is derived from the conversation itself, so a
-        // regenerate of a peer's turn reads the same instructions it did the first time.
-        roomWake: RoomWake? = null,
-        // Continue: the turn writes the rest of this (last, stopped) reply into it.
-        continueReplyId: Uuid? = null,
-        // How: the rest of its text, or the rest of its task (see continueModeFor).
-        continueMode: ContinueMode = ContinueMode.TEXT,
-        // Times this turn already picked its reply up after a dropped connection.
-        resumeAttempt: Int = 0,
-        // Rooms: the messages that existed when this wake started. A fresh wake never writes
-        // into them (not even its own last reply); every retry of the same wake passes them on.
-        roomSealedIds: Set<Uuid>? = null,
-        // Rooms (everyone at once): this member's turn among others writing at the same time.
-        // It shapes what the member sees and writes only the member's own messages, by id.
-        roomTurn: me.rerere.rikkahub.room.RoomMemberTurn? = null,
+        // Everything this attempt runs with (see TurnAttempt); the retries below derive from it.
+        attempt: TurnAttempt = TurnAttempt(),
     ) {
+        val messageRange = attempt.messageRange
+        val allowContextRetry = attempt.allowContextRetry
+        val failoverChain = attempt.failoverChain
+        val failoverIndex = attempt.failoverIndex
+        val reflectionDepth = attempt.reflectionDepth
+        val reflectionNote = attempt.reflectionNote
+        val maxStepsOverride = attempt.maxStepsOverride
+        val modelOverrideId = attempt.modelOverrideId
+        val turnDeadlineMs = attempt.turnDeadlineMs
+        val turnClock = attempt.turnClock
+        val speakerAssistantId = attempt.speakerAssistantId
+        // The stable group preamble is derived from the conversation itself; only the per-wake
+        // cue reads the wake, so a regenerate of a peer's turn reads the instructions it had.
+        val roomWake = attempt.roomWake
+        val continueReplyId = attempt.continueReplyId
+        val continueMode = attempt.continueMode
+        val resumeAttempt = attempt.resumeAttempt
+        val roomSealedIds = attempt.roomSealedIds
+        val roomTurn = attempt.roomTurn
         // Where the last model request started; failover judges only what that step wrote.
         var lastStepStart: me.rerere.rikkahub.data.ai.StepStartMark? = null
         // The reflection the loop ran to decide a forced stop's wrap-up; the retry below reuses it.
@@ -3567,11 +3559,11 @@ withContext(Dispatchers.IO) {
                     messageNodes = live.messageNodes.withReasoningFinished(),
                     updateAt = Instant.now()
                 )
-                // A Stop marks this turn's reply "cancelled" here. The loop's own finalize cannot:
-                // it emits from a cancelled flow, which the flow refuses, so the stopped reply
-                // was saved with no stop mark and read as a finished answer.
+                // A Stop marks this turn's reply "cancelled" here. The loop cannot: a cancelled
+                // flow refuses any further emission, so the stopped reply would be saved with no
+                // stop mark and read as a finished answer.
                 val updatedConversation = if (completionCause is CancellationException) {
-                    withStopMark(finished, messagesForGeneration.mapTo(HashSet()) { it.id }, continueReplyId)
+                    withStopMark(finished, messagesForGeneration.mapTo(HashSet()) { it.id }, continueReplyId ?: attempt.ownReplyId)
                 } else {
                     finished
                 }
@@ -3726,20 +3718,47 @@ withContext(Dispatchers.IO) {
         val lastMessage = getConversationFlow(conversationId).value.let { live ->
             if (roomTurn != null) roomTurn.ownLast(live) else live.currentMessages.lastOrNull()
         }
+        // The messages present when this attempt began (a regenerate's old answer among them).
+        val turnStartIds = initialConversation.currentMessages.mapTo(HashSet()) { it.id }
+        // A regenerate in a 1:1 chat: true once its new version is written (the chat then ends at
+        // that reply), false while the old answer still stands. Null outside a regenerate, in a
+        // room (what follows a member's answer can stay in place there), or when neither holds.
+        val regenerate = messageRange?.takeIf { !initialConversation.roomMode.isRoom }?.let { range ->
+            regenerateLanded(getConversationFlow(conversationId).value, range, turnStartIds)
+        }
+        // Every retry below starts from this: the same turn with its resolved chain, deadline,
+        // clock and sealed ids, and no second compaction for a too-long request. A regenerate whose
+        // new version is written retries as an ordinary turn on that reply: from the range it
+        // would write yet another version without the attempt's tool results and run them again.
+        val carried = attempt.forRetries(effectiveFailoverChain, turnDeadline, clock, sealedForWake)
+            .let { if (regenerate == true) it.withoutRange() else it }
+            .let { base ->
+                // The reply this turn already wrote sits among the retry's input; a Stop during the
+                // retry must still mark it as cancelled.
+                val own = lastMessage?.takeIf { reply ->
+                    reply.role == MessageRole.ASSISTANT &&
+                        (reply.id !in turnStartIds || regenerate == true || reply.id == attempt.ownReplyId)
+                }?.id
+                base.copy(ownReplyId = own)
+            }
         // A tool round normally ends with an ASSISTANT message containing executed
         // tool calls. That message is still a valid point for a context-limit retry:
         // compact the conversation and retry after the tool results have been stored.
         val canRetryAfterContextLimit =
             lastMessage?.role != MessageRole.ASSISTANT ||
                 lastMessage.getTools().any { it.isExecuted }
+        // A regenerate that wrote nothing yet: the chat is summarised only up to the reply it
+        // replaces (that reply must not be folded into the summary), and the retry keeps its range.
+        val shrinkEnd = messageRange?.takeIf { regenerate == false }?.let { it.endInclusive + 1 }
         if (
             roomTurn == null &&
             allowContextRetry &&
-            messageRange == null &&
+            (messageRange == null || regenerate != null) &&
             settings.enableAutoCompaction &&
             generationFailure != null &&
             generationFailure.isContextLimitError() &&
-            canRetryAfterContextLimit
+            // Nothing written by an untouched regenerate can be duplicated by its retry.
+            (shrinkEnd != null || canRetryAfterContextLimit)
         ) {
             // Some providers omit context_length metadata or reject requests because their
             // system/tool schema overhead is larger than the local estimate. Force one
@@ -3756,6 +3775,7 @@ withContext(Dispatchers.IO) {
                     processingStatus = session.processingStatus,
                     force = true,
                     compactEntireContext = true,
+                    endExclusive = shrinkEnd,
                 )
             }.onFailure {
                 Log.w(TAG, "Context-limit retry compaction failed", it)
@@ -3763,6 +3783,7 @@ withContext(Dispatchers.IO) {
             if (forcedView?.compaction != null) {
                 forcedView.newlyCreatedAutoCompaction?.let { compaction ->
                     getConversationFlow(conversationId).value.currentMessages
+                        .let { shown -> if (shrinkEnd != null) shown.take(shrinkEnd) else shown }
                         .lastOrNull { it.role == MessageRole.ASSISTANT }
                         ?.let { sourceMessage ->
                             compactionController.attachAutomaticCompactionPresentation(
@@ -3784,33 +3805,10 @@ withContext(Dispatchers.IO) {
                         )
                     }
                 }
-                handleMessageComplete(
-                    conversationId = conversationId,
-                    messageRange = null,
-                    allowContextRetry = false,
-                    // Carry the one-shot overrides through the
-                    // compaction retry: dropping them silently re-ran the turn on the default
-                    // model / step budget after a regenerate-with-override hit the context limit.
-                    maxStepsOverride = maxStepsOverride,
-                    modelOverrideId = modelOverrideId,
-                    // audit/rooms P2 - the compaction retry is the same member's turn.
-                    speakerAssistantId = speakerAssistantId,
-                    // audit/rooms P3 - a retry re-enters the SAME wake, so it keeps the cue.
-                    roomWake = roomWake,
-                    roomSealedIds = sealedForWake,
-                    // A continuation retried after shrinking still continues the same reply.
-                    continueReplyId = continueReplyId,
-                    continueMode = continueMode,
-                    // The compaction retry spends from the same budget.
-                    turnDeadlineMs = turnDeadline,
-                    turnClock = clock,
-                    // ...and keeps the turn's failover, reflection and resume state.
-                    failoverChain = effectiveFailoverChain,
-                    failoverIndex = failoverIndex,
-                    reflectionDepth = reflectionDepth,
-                    reflectionNote = reflectionNote,
-                    resumeAttempt = resumeAttempt,
-                )
+                // Everything rides along: the one-shot overrides, the member and its wake, a
+                // Continue of the same reply, and the failover, reflection and resume state. An
+                // untouched regenerate keeps its range and picks the new summary up from it.
+                handleMessageComplete(conversationId, carried)
                 return
             }
         }
@@ -3836,38 +3834,9 @@ withContext(Dispatchers.IO) {
                 getOrCreateSession(conversationId).processingStatus.value =
                     context.getString(R.string.chat_page_failover_switched, nextName, reason)
                 Logging.log(TAG, "failover ($reason): switching to $nextName (chain index $nextIndex)")
-                handleMessageComplete(
-                    conversationId = conversationId,
-                    // Carry the ORIGINAL range through the failover retry:
-                    // hardcoding null re-generated the whole conversation, so a failover
-                    // after a regenerate/replay appended a second answer instead of
-                    // replacing the regenerated target.
-                    messageRange = messageRange,
-                    allowContextRetry = false,
-                    failoverChain = effectiveFailoverChain,
-                    failoverIndex = nextIndex,
-                    // Carry reflection state through the failover
-                    // retry: omitting it reset depth to 0, letting failover->reflection->failover
-                    // re-fire reflection once per chain link (multiplicative retry budget).
-                    reflectionDepth = reflectionDepth,
-                    // audit/rooms P2 - a retry must re-enter as the SAME member: dropping it
-                    // would silently swap the speaker to the conversation's host mid-turn.
-                    speakerAssistantId = speakerAssistantId,
-                    // audit/rooms P3 - a retry re-enters the SAME wake, so it keeps the cue.
-                    roomWake = roomWake,
-                    roomSealedIds = sealedForWake,
-                    roomTurn = roomTurn,
-                    reflectionNote = reflectionNote,
-                    modelOverrideId = modelOverrideId,
-                    // The failover retry spends from the same budget.
-                    turnDeadlineMs = turnDeadline,
-                    turnClock = clock,
-                    // ...and from the same resumes: a new model does not restart the count.
-                    resumeAttempt = resumeAttempt,
-                    // No continueReplyId: a failover only happens after a step that wrote no
-                    // text (a tool round), and the retry carries on from that tail as a normal
-                    // turn - continuing the text after a tool result would be the wrong request.
-                )
+                // The same member, wake, range (until a regenerate's new version is written), step
+                // limit, reflection state and resume count: a new model restarts none of them.
+                handleMessageComplete(conversationId, carried.onFallback(nextIndex))
                 return
             }
         }
@@ -3900,31 +3869,9 @@ withContext(Dispatchers.IO) {
                         gaveUp = false,
                         note = outcome.note,
                     )
-                    handleMessageComplete(
-                        conversationId = conversationId,
-                        // Carry the ORIGINAL range through the
-                        // reflection retry: hardcoding null re-generated the whole conversation,
-                        // so a regenerate that force-ended and got guidance appended a duplicate
-                        // answer instead of replacing the target.
-                        messageRange = messageRange,
-                        allowContextRetry = false,
-                        reflectionDepth = reflectionDepth + 1,
-                        reflectionNote = outcome.note,
-                        maxStepsOverride = ReflectionPolicy.REFLECTION_MAX_EXTRA_STEPS,
-                        modelOverrideId = modelOverrideId,
-                        // audit/rooms P2 - a retry must re-enter as the SAME member.
-                        speakerAssistantId = speakerAssistantId,
-                        // audit/rooms P3 - a retry re-enters the SAME wake, so it keeps the cue.
-                        roomWake = roomWake,
-                        roomSealedIds = sealedForWake,
-                        // The reflection retry spends from the same budget.
-                        turnDeadlineMs = turnDeadline,
-                        turnClock = clock,
-                        // ...stays on the model that got this far, and keeps the resume count.
-                        failoverChain = effectiveFailoverChain,
-                        failoverIndex = failoverIndex,
-                        resumeAttempt = resumeAttempt,
-                    )
+                    // Stays on the model that got this far, spends from the same budget and keeps
+                    // the resume count.
+                    handleMessageComplete(conversationId, carried.afterReflection(outcome.note))
                     return
                 }
                 is ReflectionPolicy.Outcome.GiveUp -> attachReflectionAnnotation(
@@ -3943,7 +3890,6 @@ withContext(Dispatchers.IO) {
         else getOrCreateSession(conversationId).processingStatus.value = null
 
         // A connection that dropped after the reply started is picked up where it stopped.
-        val turnStartIds = initialConversation.currentMessages.mapTo(HashSet()) { it.id }
         val dropped = generationResult.exceptionOrNull()
         if (roomTurn == null && dropped != null && dropped !is CancellationException) {
             val resumeId = replyToResume(dropped, getConversationFlow(conversationId).value, turnStartIds, resumeAttempt, continueReplyId)
@@ -3953,28 +3899,11 @@ withContext(Dispatchers.IO) {
                 getOrCreateSession(conversationId).processingStatus.value =
                     context.getString(R.string.chat_resume_after_drop)
                 updateConversationState(conversationId) { prepared.conversation }
-                handleMessageComplete(
-                    conversationId = conversationId,
-                    allowContextRetry = false,
-                    maxStepsOverride = maxStepsOverride,
-                    modelOverrideId = modelOverrideId,
-                    turnDeadlineMs = turnDeadline,
-                    turnClock = clock,
-                    speakerAssistantId = speakerAssistantId,
-                    roomWake = roomWake,
-                    roomSealedIds = sealedForWake,
-                    continueReplyId = resumeId,
-                    resumeAttempt = resumeAttempt + 1,
-                    // The resume stays on the model that dropped (not the chain's first) and keeps
-                    // the reflection state, so it cannot restart the failover or reflection budget.
-                    failoverChain = effectiveFailoverChain,
-                    failoverIndex = failoverIndex,
-                    reflectionDepth = reflectionDepth,
-                    reflectionNote = reflectionNote,
-                )
+                // The resume stays on the model that dropped (not the chain's first) and keeps
+                // the reflection state, so it cannot restart the failover or reflection budget.
+                handleMessageComplete(conversationId, carried.resumeReply(resumeId))
                 updateConversationState(conversationId) { it.withContinuedUsage(resumeId, prepared.priorUsage) }
                 runCatching { saveSettledState(conversationId) }
-                    .onFailure { android.util.Log.w("ChatService", "save before resume failed", it) }
                     .onFailure { saveErr -> Log.w(TAG, "handleMessageComplete: resume save failed", saveErr) }
                 return
             }
@@ -4050,18 +3979,7 @@ withContext(Dispatchers.IO) {
                     try {
                         handleMessageComplete(
                             conversationId,
-                            allowContextRetry = false,
-                            failoverChain = effectiveFailoverChain,
-                            failoverIndex = failoverIndex,
-                            reflectionDepth = reflectionDepth,
-                            reflectionNote = reflectionNote,
-                            maxStepsOverride = maxStepsOverride,
-                            modelOverrideId = modelOverrideId,
-                            turnDeadlineMs = longTaskDeadline(conversationId),
-                            speakerAssistantId = speakerAssistantId,
-                            continueReplyId = halfWritten.id,
-                            continueMode = mode,
-                            resumeAttempt = resumeAttempt + 1,
+                            carried.autoContinue(halfWritten.id, mode, longTaskDeadline(conversationId)),
                         )
                         finished = true
                     } finally {

@@ -95,7 +95,8 @@ class KeyRouletteFailedKeyTest {
     fun `http status to TTL classification`() {
         assertEquals(30 * 60 * 1000L, failedKeyTtlMsFor(401))
         assertEquals(30 * 60 * 1000L, failedKeyTtlMsFor(402))
-        assertEquals(30 * 60 * 1000L, failedKeyTtlMsFor(403))
+        // "Forbidden" often concerns one model or one message, not the key: short park.
+        assertEquals(5 * 60 * 1000L, failedKeyTtlMsFor(403))
         assertEquals(5 * 60 * 1000L, failedKeyTtlMsFor(429))
         assertEquals(null, failedKeyTtlMsFor(400))
         assertEquals(null, failedKeyTtlMsFor(500))
@@ -110,6 +111,16 @@ class KeyRouletteFailedKeyTest {
         repeat(4) {
             assertEquals("key-b", roulette.next("key-a,key-b", "p6", null))
         }
+    }
+
+    @Test
+    fun `a 403 parks the key for about five minutes, not half an hour`() {
+        val before = System.currentTimeMillis()
+        roulette.markFailedForHttpStatus("p8", "key-a", 403)
+        val parkedFor = FailedKeyStore.parkedUntil("p8", listOf("key-a", "key-b")).getValue("key-a") - before
+
+        assertTrue("parked for $parkedFor ms", parkedFor in 4 * 60_000L..5 * 60_000L + 1_000L)
+        assertEquals("the pool rotates off it meanwhile", "key-b", roulette.next("key-a,key-b", "p8", null))
     }
 
     @Test
