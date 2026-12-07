@@ -2,6 +2,7 @@ package me.rerere.rikkahub.data.ai.transformers
 
 import android.app.Application
 import kotlinx.coroutines.runBlocking
+import me.rerere.document.DocumentUnreadableException
 import me.rerere.document.XlsxParser
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -104,13 +105,21 @@ class XlsxParserTest {
         val file = workbook(sheets = listOf("Evil" to evil))
 
         val started = System.nanoTime()
-        val text = XlsxParser.parse(file)
+        val refusal = refusalOf(file)
         val elapsedMs = (System.nanoTime() - started) / 1_000_000
 
-        assertTrue(text, text.startsWith("[This spreadsheet was not read:"))
-        assertTrue(text, text.contains("DOCTYPE"))
-        assertFalse(text.contains("lollol"))
+        // A refusal is thrown, never returned as text that would pose as the sheet's content.
+        val message = refusal.message.orEmpty()
+        assertTrue(message, message.contains("DOCTYPE"))
+        assertFalse(message.contains("lollol"))
         assertTrue("stopped early, took ${elapsedMs}ms", elapsedMs < 5_000)
+    }
+
+    private fun refusalOf(file: File): DocumentUnreadableException = try {
+        XlsxParser.parse(file)
+        throw AssertionError("the spreadsheet was read instead of refused")
+    } catch (e: DocumentUnreadableException) {
+        e
     }
 
     @Test
@@ -121,14 +130,15 @@ class XlsxParserTest {
         val sizeBomb = bomb("size.xlsx", megabytes = 40)
 
         val started = System.nanoTime()
-        val ratioText = XlsxParser.parse(ratioBomb)
-        val sizeText = XlsxParser.parse(sizeBomb)
+        val ratioText = refusalOf(ratioBomb).message.orEmpty()
+        val sizeText = refusalOf(sizeBomb).message.orEmpty()
         val elapsedMs = (System.nanoTime() - started) / 1_000_000
 
-        assertTrue(ratioText, ratioText.startsWith("[This spreadsheet was not read:"))
         assertTrue(ratioText, ratioText.contains("zip bomb"))
-        assertTrue(sizeText, sizeText.startsWith("[This spreadsheet was not read:"))
         assertTrue(sizeText, sizeText.contains("20 MB"))
+        // The refusal never echoes a part name: names come from the file itself.
+        assertFalse(ratioText, ratioText.contains("sheet1.xml"))
+        assertFalse(sizeText, sizeText.contains("sheet1.xml"))
         assertTrue("stopped early, took ${elapsedMs}ms", elapsedMs < 5_000)
     }
 

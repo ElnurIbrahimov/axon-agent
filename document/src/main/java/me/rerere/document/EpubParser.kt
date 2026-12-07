@@ -2,8 +2,8 @@ package me.rerere.document
 
 import org.xmlpull.v1.XmlPullParser
 import org.xmlpull.v1.XmlPullParserFactory
+import java.io.ByteArrayInputStream
 import java.io.File
-import java.io.InputStream
 import java.io.StringReader
 import java.util.zip.ZipFile
 
@@ -26,61 +26,72 @@ internal fun escapeUnresolvableEntities(xml: String): String =
     xml.replace(UNRESOLVABLE_ENTITY_RE, "&amp;")
 
 object EpubParser {
+    /**
+     * The chapters in spine order as Markdown, at most [MAX_DOCUMENT_CHARS] characters. Every part
+     * is read through [XlsxParser.readPart]'s size and zip-bomb caps, all of them together through
+     * [MAX_TOTAL_INFLATED_BYTES]. Chapters keep their own lenient parser (they commonly declare a
+     * DOCTYPE; their entities are disarmed first by [escapeUnresolvableEntities]). Throws
+     * [DocumentUnreadableException] for a refused part or a missing package file, and the zip or
+     * XML error for a damaged one: a failure never comes back as text posing as the book.
+     */
     fun parse(file: File): String {
-        return try {
-            ZipFile(file).use { zip ->
-                val opfPath = findOpfPath(zip)
-                    ?: return "Unable to find OPF file in EPUB"
-                val opfDir = opfPath.substringBeforeLast('/', "")
+        return ZipFile(file).use { zip ->
+            val opfPath = findOpfPath(zip)
+                ?: throw DocumentUnreadableException("it names no package file (OPF)")
+            val opfDir = opfPath.substringBeforeLast('/', "")
 
-                val opfEntry = zip.getEntry(opfPath)
-                    ?: return "Unable to read OPF file in EPUB"
-                val (manifest, spine) = zip.getInputStream(opfEntry).use { parseOpf(it) }
+            val opfXml = XlsxParser.readPart(zip, opfPath)
+                ?: throw DocumentUnreadableException("its package file (OPF) is missing")
+            val (manifest, spine) = parseOpf(opfXml)
 
-                val result = StringBuilder()
-                for (itemId in spine) {
-                    val item = manifest[itemId] ?: continue
-                    if (!item.mediaType.contains("html")) continue
-
-                    val itemPath = if (opfDir.isEmpty()) item.href else "$opfDir/${item.href}"
-                    val entry = zip.getEntry(itemPath) ?: continue
-                    val content = zip.getInputStream(entry).use { parseXhtml(it) }
-                    if (content.isNotBlank()) {
-                        result.append(content)
-                        result.append("\n\n")
-                    }
+            val result = StringBuilder()
+            var inflated = opfXml.size.toLong()
+            var cut = false
+            for (itemId in spine) {
+                if (result.length >= MAX_DOCUMENT_CHARS) {
+                    cut = true
+                    break
                 }
+                val item = manifest[itemId] ?: continue
+                if (!item.mediaType.contains("html")) continue
 
-                result.toString().trim().ifEmpty { "No readable content found in EPUB file" }
+                val itemPath = if (opfDir.isEmpty()) item.href else "$opfDir/${item.href}"
+                val chapter = XlsxParser.readPart(zip, itemPath) ?: continue
+                inflated += chapter.size
+                checkTotalInflated(inflated)
+                val content = parseXhtml(chapter)
+                if (content.isNotBlank()) {
+                    result.append(content)
+                    result.append("\n\n")
+                }
             }
-        } catch (e: Exception) {
-            "Error parsing EPUB file: ${e.message}"
+
+            val text = result.toString().trim()
+            if (text.isEmpty()) "No readable content found in EPUB file" else capDocumentChars(text, more = cut)
         }
     }
 
     private fun findOpfPath(zip: ZipFile): String? {
-        val containerEntry = zip.getEntry("META-INF/container.xml") ?: return null
-        return zip.getInputStream(containerEntry).use { stream ->
-            val factory = XmlPullParserFactory.newInstance()
-            factory.isNamespaceAware = true
-            val parser = factory.newPullParser()
-            parser.setInput(stream, "UTF-8")
-
-            while (parser.eventType != XmlPullParser.END_DOCUMENT) {
-                if (parser.eventType == XmlPullParser.START_TAG && parser.name == "rootfile") {
-                    return@use parser.getAttributeValue(null, "full-path")
-                }
-                parser.next()
-            }
-            null
-        }
-    }
-
-    private fun parseOpf(inputStream: InputStream): Pair<Map<String, ManifestItem>, List<String>> {
+        val container = XlsxParser.readPart(zip, "META-INF/container.xml") ?: return null
         val factory = XmlPullParserFactory.newInstance()
         factory.isNamespaceAware = true
         val parser = factory.newPullParser()
-        parser.setInput(inputStream, "UTF-8")
+        parser.setInput(ByteArrayInputStream(container), "UTF-8")
+
+        while (parser.eventType != XmlPullParser.END_DOCUMENT) {
+            if (parser.eventType == XmlPullParser.START_TAG && parser.name == "rootfile") {
+                return parser.getAttributeValue(null, "full-path")
+            }
+            parser.next()
+        }
+        return null
+    }
+
+    private fun parseOpf(xml: ByteArray): Pair<Map<String, ManifestItem>, List<String>> {
+        val factory = XmlPullParserFactory.newInstance()
+        factory.isNamespaceAware = true
+        val parser = factory.newPullParser()
+        parser.setInput(ByteArrayInputStream(xml), "UTF-8")
 
         val manifest = mutableMapOf<String, ManifestItem>()
         val spine = mutableListOf<String>()
@@ -111,9 +122,9 @@ object EpubParser {
         return manifest to spine
     }
 
-    private fun parseXhtml(inputStream: InputStream): String {
+    private fun parseXhtml(bytes: ByteArray): String {
         return try {
-            val xml = escapeUnresolvableEntities(inputStream.bufferedReader(Charsets.UTF_8).readText())
+            val xml = escapeUnresolvableEntities(bytes.decodeToString())
 
             val factory = XmlPullParserFactory.newInstance()
             factory.isNamespaceAware = false

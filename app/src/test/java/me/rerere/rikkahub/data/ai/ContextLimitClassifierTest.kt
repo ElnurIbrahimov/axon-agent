@@ -1,5 +1,7 @@
 package me.rerere.rikkahub.data.ai
 
+import me.rerere.ai.provider.providers.openai.ResponseStreamErrorException
+import me.rerere.ai.util.HttpException
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -57,5 +59,40 @@ class ContextLimitClassifierTest {
     fun `unrelated failures do not match`() {
         assertFalse(RuntimeException("connection reset").isContextLimitError())
         assertFalse(RuntimeException("unsupported parameter temperature").isContextLimitError())
+    }
+
+    // A rate limit, a sign-in problem or a missing model keeps its own handling (wait and retry,
+    // the error card) even when its text talks about tokens: it must not squash the chat.
+    @Test
+    fun `overflow words on a rate limit, sign-in or missing-model status are not an overflow`() {
+        val words = "Request rejected: too many tokens for the context window right now"
+        assertFalse(HttpException(words, 429).isContextLimitError())
+        assertFalse(HttpException(words, 401).isContextLimitError())
+        assertFalse(HttpException(words, 404).isContextLimitError())
+        assertFalse(RuntimeException("request failed", HttpException(words, 429)).isContextLimitError())
+    }
+
+    @Test
+    fun `a rate-limited in-stream error that names a token limit is not an overflow`() {
+        val failure = ResponseStreamErrorException(
+            code = "rate_limit_exceeded",
+            message = "Rate limit reached: token limit per minute used up, try again shortly",
+            statusCode = 429,
+        )
+        assertFalse(failure.isContextLimitError())
+    }
+
+    @Test
+    fun `the same words on a 400 are an overflow`() {
+        assertTrue(HttpException("Request rejected: too many tokens for the context window right now", 400).isContextLimitError())
+        assertTrue(HttpException("This model's maximum context length is 8192 tokens", 400).isContextLimitError())
+        // A server error keeps its words: a provider may report an overflow as a 5xx.
+        assertTrue(HttpException("prompt is too long for this model", 500).isContextLimitError())
+    }
+
+    @Test
+    fun `an answer-size refusal is not an overflow`() {
+        assertFalse(HttpException("max_tokens: 90000 is above the maximum tokens this model can write", 400).isContextLimitError())
+        assertFalse(HttpException("max_tokens exceeds the model's output limit of 8192", 400).isContextLimitError())
     }
 }

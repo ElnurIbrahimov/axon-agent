@@ -28,6 +28,7 @@ import me.rerere.rikkahub.data.datastore.findProvider
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.repository.ConversationRepository
 import me.rerere.rikkahub.service.ChatService
+import me.rerere.rikkahub.utils.cancellableCatching
 import kotlin.uuid.Uuid
 
 private const val TAG = "SubAgentEngine"
@@ -841,12 +842,12 @@ class SubAgentEngine(
         return settings.assistants.firstOrNull { it.id == id } ?: me.rerere.rikkahub.data.model.Assistant(id = id)
     }
 
-    /** Today's ledger usage plus every child still working; a rejection when the day is used up. */
-    private suspend fun budgetRejection(): Pair<String, String>? {
-        SubAgentBudget.live.refresh(SubAgentBudget.usedToday(agentRunRepo))
-        val exceeded = SubAgentBudget.decide(SubAgentBudget.live.total()) as? SubAgentBudget.Decision.Exceeded ?: return null
-        return "daily_budget_exceeded" to exceeded.detail
-    }
+    /**
+     * Today's ledger usage plus every child still working; a rejection when the day is used up
+     * (tokens, or money on models paid per token), or when the ledger could not be read.
+     */
+    private suspend fun budgetRejection(): Pair<String, String>? =
+        SubAgentBudget.admission(SubAgentBudget.usedToday(agentRunRepo))
 
     private fun activeSlots(): List<SubAgentTeam.ActiveSlot> =
         registry.activeRuns().map { SubAgentTeam.ActiveSlot(it.parentAssistantId, providerKeys[it.id]) }
@@ -1119,7 +1120,7 @@ class SubAgentEngine(
             // A user-stopped child turn is stamped
             // STOP_REASON_CANCELLED and completes from the session's perspective. Record the
             // sub-agent as CANCELLED, not SUCCEEDED with whatever partial text it produced.
-            val childStopReason = runCatching {
+            val childStopReason = cancellableCatching {
                 conversationRepo.getConversationById(runConversation.id)
                     ?.messageNodes
                     ?.flatMap { it.messages }
@@ -1202,12 +1203,12 @@ class SubAgentEngine(
     }
 
     /**
-     * The child's trips and tokens onto the run, into today's live tally, and into its ledger
-     * row's metadata so the daily token budget sums them on later dispatches. Best effort:
-     * a failed read or write only logs.
+     * The child's trips and tokens onto the run, and its tokens and money (on a model paid per
+     * token) into today's live tally and into its ledger row's metadata, so the daily budget sums
+     * them on later dispatches. Best effort: a failed read or write only logs.
      */
     private suspend fun stampChildUsage(runId: String, childId: Uuid) {
-        runCatching {
+        cancellableCatching {
             val child = conversationRepo.getConversationById(childId)
             if (child != null) {
                 val selected = child.messageNodes.mapNotNull { node ->
@@ -1217,8 +1218,9 @@ class SubAgentEngine(
                 registry.update(runId) {
                     it.copy(tripCount = trips, tokensIn = tokensIn, tokensOut = tokensOut)
                 }
+                val paidUsd = SubAgentBudget.paidUsd(selected, settingsStore.settingsFlow.value)
                 // The final count joins today's live tally (the loop reported it per step).
-                SubAgentBudget.live.report(childId.toString(), tokensIn + tokensOut)
+                SubAgentBudget.live.report(childId.toString(), tokensIn + tokensOut, paidUsd)
                 ledgerIds[runId]?.let { ledgerId ->
                     runCatching {
                         agentRunRepo.mergeMetadata(
@@ -1227,6 +1229,7 @@ class SubAgentEngine(
                                 existing = null,
                                 inputTokens = tokensIn,
                                 outputTokens = tokensOut,
+                                costUsd = paidUsd,
                             ),
                         )
                     }.onFailure { Log.w(TAG, "budget metadata write failed for $runId", it) }
@@ -1338,22 +1341,22 @@ class SubAgentEngine(
         // messages and concatenate their Text parts so we don't return empty. Better to
         // surface partial intermediate text than to return "" and lose the sub-agent's
         // work entirely.
-        return runCatching {
-            val conv = conversationRepo.getConversationById(conversationId) ?: return@runCatching ""
+        return cancellableCatching {
+            val conv = conversationRepo.getConversationById(conversationId) ?: return@cancellableCatching ""
             val selectedMessages = conv.messageNodes.mapNotNull { node ->
                 node.messages.getOrNull(node.selectIndex)
             }
             val assistantMessages = selectedMessages.filter { msg ->
                 msg.role.name.equals("assistant", ignoreCase = true)
             }
-            if (assistantMessages.isEmpty()) return@runCatching ""
+            if (assistantMessages.isEmpty()) return@cancellableCatching ""
 
             // Try the last assistant message's text first.
             val lastTexts = assistantMessages.last().parts
                 .filterIsInstance<UIMessagePart.Text>()
                 .joinToString("\n") { it.text }
                 .trim()
-            if (lastTexts.isNotBlank()) return@runCatching lastTexts
+            if (lastTexts.isNotBlank()) return@cancellableCatching lastTexts
 
             // Fallback: collect text from all assistant messages (preserve order).
             assistantMessages

@@ -9,15 +9,27 @@ package me.rerere.rikkahub.data.ai
  *
  * One predicate, union of both marker sets, walking the cause chain. Lowercased and
  * underscore-normalised so `context_length_exceeded` matches `context length exceeded`.
+ *
+ * The HTTP status decides first when there is one: a rate limit, a sign-in or payment problem,
+ * a missing model or a timeout ([NOT_CONTEXT_LIMIT_STATUSES]) is never a too-long chat, even when
+ * its text mentions tokens, so it keeps its own handling (wait and retry, the error card) instead
+ * of squashing the chat into a summary. A provider's "answer too big" (max_tokens) refusal is no
+ * overflow either: phrases that fit it as well as a too-long prompt are not markers.
  */
 internal fun Throwable.isContextLimitError(): Boolean {
+    val status = statusCodeOf(this)
+        ?: generateSequence(this) { it.cause }
+            .take(8)
+            .filterIsInstance<me.rerere.ai.provider.providers.openai.ResponseStreamErrorException>()
+            .firstOrNull()
+            ?.statusCode
+    if (status != null && status in NOT_CONTEXT_LIMIT_STATUSES) return false
     val markers = listOf(
         "context length exceeded",
         "context length",
         "context window",
         "maximum context",
         "max context",
-        "maximum tokens",
         "prompt is too long",
         "prompt too long",
         "too many tokens",
@@ -25,7 +37,6 @@ internal fun Throwable.isContextLimitError(): Boolean {
         "input is too long",
         // Gemini: "The input token count (N) exceeds the maximum number of tokens allowed (M)".
         "exceeds the maximum number of tokens",
-        "exceeds the model",
         // Native llama.cpp: "prompt does not fit the context" is thrown during prefill when
         // the prompt is longer than the planned context, and "ran out of context while
         // generating" when decoding exhausts it. Deterministic for the same prompt.
@@ -48,3 +59,6 @@ internal fun Throwable.isContextLimitError(): Boolean {
             markers.any { marker -> marker in text }
         }
 }
+
+/** Statuses that are never a too-long chat, whatever the error's text says. */
+private val NOT_CONTEXT_LIMIT_STATUSES = setOf(401, 402, 403, 404, 408, 409, 425, 429)

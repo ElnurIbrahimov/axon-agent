@@ -139,6 +139,13 @@ class TelegramBotService : Service() {
     /** The "can't reach Telegram" notice is up for the current outage (posted once). */
     private val unreachableNoticeUp = java.util.concurrent.atomic.AtomicBoolean(false)
 
+    /**
+     * getUpdates 409s in a row: something else (a webhook, another copy of the app, another
+     * tool with the same token) has the bot's update stream. A real answer resets it; it lives
+     * on the service so a recycled poll loop keeps counting.
+     */
+    private val conflictsInARow = java.util.concurrent.atomic.AtomicInteger(0)
+
     /** Update ids already handed out, so a re-delivered batch is not answered twice. */
     private val recentUpdateIds = RecentUpdateIds(256)
 
@@ -249,6 +256,7 @@ class TelegramBotService : Service() {
         if (pollStallCheckerJob?.isActive != true) {
             // A notice left by an earlier run (killed before a poll answered) has no checker to clear it.
             clearUnreachableNotice()
+            clearConflictNotice()
             pollStallTracker.markUpdate()  // fresh baseline so the checker doesn't fire on stale state
             val checker = TelegramPollStallChecker(
                 tracker = pollStallTracker,
@@ -283,6 +291,7 @@ class TelegramBotService : Service() {
     override fun onDestroy() {
         isRunning = false
         clearUnreachableNotice()
+        clearConflictNotice()
         scope.cancel()
         super.onDestroy()
     }
@@ -435,6 +444,8 @@ class TelegramBotService : Service() {
                 // with zero updates — proves the loop is alive; the stall checker only
                 // fires when this stamp goes stale for >90s.
                 pollStallTracker.markUpdate()
+                // The update stream is the bot's again: a conflict notice that went up comes down.
+                if (clearsConflictNotice(conflictsInARow.getAndSet(0))) cancelNotification(CONFLICT_NOTICE_ID)
                 if (cycle <= 2 || updates.isNotEmpty()) {
                     android.util.Log.i(TAG, "pollLoop: cycle=$cycle offset=$offset updates=${updates.size}")
                 }
@@ -498,7 +509,7 @@ class TelegramBotService : Service() {
                 consecutiveErrors = 0
             } catch (e: TelegramApiException) {
                 android.util.Log.e(TAG, "pollLoop: telegram api error ${e.errorCode}: ${e.description}", e)
-                if (e.errorCode == 401 || e.errorCode == 404) {
+                if (pollErrorEndsBot(e.errorCode)) {
                     // Token revoked / wrong / bot deleted. Spinning every 5s forever burns
                     // battery + Telegram quota for no recovery — only the user can fix this
                     // by setting a new token. Disable the bot, surface a notification, and
@@ -508,26 +519,31 @@ class TelegramBotService : Service() {
                     postTokenInvalidNotification(e.errorCode, e.description)
                     stopSelf(); return
                 }
-                if (e.errorCode == 409) {
-                    // getUpdates 409 Conflict: a webhook is set on this bot (BotFather /
-                    // another tool) or a second consumer is polling. Retrying can never
-                    // fix it — surface it once and stop instead of spinning the backoff.
-                    android.util.Log.w(TAG, "pollLoop: getUpdates conflict (409) — a webhook is set elsewhere; stopping")
-                    runCatching { prefs.update { it.copy(enabled = false) } }
-                    postConflictNotification(e.description)
-                    stopSelf(); return
+                val conflict = e.errorCode == 409
+                if (conflict) {
+                    // getUpdates 409 Conflict: a webhook is set on this bot, or another copy of
+                    // the app or another tool polls with the same token. The bot keeps trying
+                    // (switched off, he could not turn it back on from Telegram) and takes the
+                    // stream back once the other one stops. Telegram did answer, so the stall
+                    // checker must not read this as a dead loop; the fifth in a row puts up one notice.
+                    android.util.Log.w(TAG, "pollLoop: getUpdates conflict (409); the bot keeps trying")
+                    pollStallTracker.markUpdate()
+                    if (postsConflictNotice(conflictsInARow.incrementAndGet())) postConflictNotification(e.description)
                 }
                 consecutiveErrors++
                 // Honour Telegram's flood-control retry_after (429) so we don't hammer the
                 // API during a flood-wait; otherwise fall back to exponential backoff.
                 val retryAfterMs = e.retryAfterSec?.let { it * 1000L + 1000L } ?: 0L
-                delay(maxOf(computeBackoffMs(consecutiveErrors), retryAfterMs))
+                delay(maxOf(pollBackoffMs(consecutiveErrors), retryAfterMs))
+                // The wait between two 409s is not silence: the next long poll, which can sit for
+                // most of a minute before the other poller cuts it off, gets a whole stall threshold.
+                if (conflict) pollStallTracker.resetBaseline()
             } catch (c: kotlinx.coroutines.CancellationException) {
                 throw c
             } catch (e: Throwable) {
                 android.util.Log.e(TAG, "pollLoop: unexpected error in cycle=$cycle", e)
                 consecutiveErrors++
-                delay(computeBackoffMs(consecutiveErrors))
+                delay(pollBackoffMs(consecutiveErrors))
             }
         }
     }
@@ -578,14 +594,10 @@ class TelegramBotService : Service() {
         if (!posted) android.util.Log.w(TAG, "unreachable notice not posted")
     }
 
-    /** Capped exponential backoff: 5s, 10s, 20s, 40s, 80s, 120s (capped). */
-    private fun computeBackoffMs(consecutiveErrors: Int): Long {
-        val base = 5_000L
-        val cap = 120_000L
-        if (consecutiveErrors <= 0) return base
-        val shift = (consecutiveErrors - 1).coerceAtMost(20)
-        val computed = base shl shift
-        return computed.coerceAtMost(cap)
+    /** The service ends or starts afresh: the 409 count starts over and its notice comes down. */
+    private fun clearConflictNotice() {
+        conflictsInARow.set(0)
+        cancelNotification(CONFLICT_NOTICE_ID)
     }
 
     /**
@@ -703,9 +715,9 @@ class TelegramBotService : Service() {
     }
 
     /**
-     * Surface a notification when getUpdates returns 409 Conflict (a webhook is set on
-     * the bot, or a second poller owns the update stream). The service stops itself —
-     * without this the user has no way to learn why the bot went quiet.
+     * Tell him, once per run of 409s, that something else has the bot's update stream (a
+     * webhook set on the bot, another copy of the app, another tool with the same token).
+     * The bot stays on and keeps trying; the next real answer takes this notice down.
      */
     private fun postConflictNotification(description: String) {
         try {
@@ -719,16 +731,15 @@ class TelegramBotService : Service() {
                     )
                 )
             }
+            val body = getString(R.string.telegram_conflict_notice_text, description)
             val builder = androidx.core.app.NotificationCompat.Builder(applicationContext, channelId)
-                .setContentTitle("Telegram bot stopped (conflict)")
-                .setContentText("Another consumer owns getUpdates (HTTP 409). Delete the webhook or stop the other instance.")
-                .setStyle(androidx.core.app.NotificationCompat.BigTextStyle().bigText(
-                    "Telegram returned 409: $description The bot has been disabled to stop retrying. This usually means a webhook is set on the bot (e.g. via BotFather or another tool) or a second app instance is polling. Delete the webhook / stop the other instance, then re-enable the bot in Settings → Telegram bot."
-                ))
+                .setContentTitle(getString(R.string.telegram_conflict_notice_title))
+                .setContentText(body)
+                .setStyle(androidx.core.app.NotificationCompat.BigTextStyle().bigText(body))
                 .setSmallIcon(android.R.drawable.stat_notify_error)
                 .setAutoCancel(true)
             androidx.core.app.NotificationManagerCompat.from(applicationContext)
-                .notify(102, builder.build())
+                .notify(CONFLICT_NOTICE_ID, builder.build())
         } catch (_: SecurityException) {
             // POST_NOTIFICATIONS not granted — silent failure is fine
         } catch (e: Throwable) {
@@ -2093,6 +2104,38 @@ class TelegramBotService : Service() {
 
         /** The one "can't reach Telegram; it keeps trying" notice, replaced in place. */
         const val UNREACHABLE_NOTICE_ID = 0xA1B3
+
+        /** The one "something else is using your bot" notice (409 Conflict), replaced in place. */
+        const val CONFLICT_NOTICE_ID = 102
+
+        /** 409s in a row before that notice goes up (about two and a half minutes of back-off). */
+        const val CONFLICT_NOTICE_AFTER = 5
+
+        /**
+         * A getUpdates error only he can fix (token revoked or wrong, bot deleted): the bot
+         * switches itself off. Anything else, a 409 Conflict included, is retried.
+         */
+        fun pollErrorEndsBot(errorCode: Int): Boolean = errorCode == 401 || errorCode == 404
+
+        /** The conflict notice goes up once per run of 409s, at the [CONFLICT_NOTICE_AFTER]-th. */
+        fun postsConflictNotice(conflictsInARow: Int): Boolean = conflictsInARow == CONFLICT_NOTICE_AFTER
+
+        /** A real answer after [conflictsBefore] 409s in a row takes the notice down when it went up. */
+        fun clearsConflictNotice(conflictsBefore: Int): Boolean = conflictsBefore >= CONFLICT_NOTICE_AFTER
+
+        /**
+         * Wait before the next poll after [consecutiveErrors] failed ones: 5 s, 10 s, 20 s, 40 s,
+         * 80 s, then every 2 minutes. Shorter than the stall checker's threshold, so a long run
+         * of 409s (each one an answer from Telegram) never reads as a dead loop.
+         */
+        fun pollBackoffMs(consecutiveErrors: Int): Long {
+            val base = 5_000L
+            val cap = 120_000L
+            if (consecutiveErrors <= 0) return base
+            val shift = (consecutiveErrors - 1).coerceAtMost(20)
+            val computed = base shl shift
+            return computed.coerceAtMost(cap)
+        }
 
         // Telegram's HARD per-message limit is 4096. We chunk at 3500 (was 4000) because
         // chunks are markdown-rendered to HTML downstream and the rendered HTML can be

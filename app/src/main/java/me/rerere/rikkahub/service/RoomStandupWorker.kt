@@ -24,8 +24,9 @@ private const val TAG = "RoomStandup"
 /**
  * The rooms' morning standup: once an hour it looks for rooms whose standup time has come
  * today, and in each one every agent posts a short update for the owner (the app's hidden
- * standup message starts the round). The minutes then put it on the Today page. A room with
- * no standup set costs one small query an hour.
+ * standup message starts the round). The minutes then put it on the Today page. The check is
+ * armed only while some room has a standup set: the app start cancels it when none has, and
+ * switching one on in a room arms it at once.
  */
 class RoomStandupWorker(
     appContext: Context,
@@ -104,6 +105,21 @@ class RoomStandupWorker(
                 ExistingPeriodicWorkPolicy.KEEP,
                 PeriodicWorkRequestBuilder<RoomStandupWorker>(1, TimeUnit.HOURS).build(),
             )
+        }
+
+        /** No room has a standup: the hourly check stops waking the phone. */
+        fun cancel(context: Context) {
+            WorkManager.getInstance(context).cancelUniqueWork(WORK_NAME)
+        }
+
+        /**
+         * A room's standup was just switched on ([before] had none, [after] has one): arm the
+         * hourly check now instead of at the next app start. True when it armed.
+         */
+        fun armIfTurnedOn(context: Context, before: RoomConfig, after: RoomConfig): Boolean {
+            if (before.standupHour != null || after.standupHour == null) return false
+            schedule(context)
+            return true
         }
     }
 }

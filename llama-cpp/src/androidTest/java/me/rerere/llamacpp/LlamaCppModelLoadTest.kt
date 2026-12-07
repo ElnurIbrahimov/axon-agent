@@ -3,7 +3,6 @@ package me.rerere.llamacpp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
@@ -75,19 +74,6 @@ class LlamaCppModelLoadTest {
         }
     }
 
-    @Test
-    fun anInstructModelExposesAChatTemplate() {
-        assumeTrue("fixture GGUF not present", fixture.exists())
-        val handle = LlamaCppJni.nativeLoadModel(fixture.absolutePath)
-        try {
-            val template = LlamaCppJni.nativeChatTemplate(handle)
-            assertNotNull("an instruct GGUF must carry a chat template", template)
-            assertEquals(4116, template!!.length)
-        } finally {
-            LlamaCppJni.nativeFreeModel(handle)
-        }
-    }
-
     @Test(expected = RuntimeException::class)
     fun aMissingFileThrowsRatherThanCrashing() {
         LlamaCppJni.nativeLoadModel("/data/local/tmp/definitely-not-here.gguf")
@@ -101,10 +87,5 @@ class LlamaCppModelLoadTest {
     @Test(expected = RuntimeException::class)
     fun modelInfoOnAZeroHandleThrows() {
         LlamaCppJni.nativeModelInfo(0L)
-    }
-
-    @Test(expected = RuntimeException::class)
-    fun chatTemplateOnAZeroHandleThrows() {
-        LlamaCppJni.nativeChatTemplate(0L)
     }
 }

@@ -3,6 +3,7 @@ package me.rerere.rikkahub.data.repository
 import android.app.Application
 import androidx.room.Room
 import androidx.room.withTransaction
+import androidx.sqlite.db.SimpleSQLiteQuery
 import kotlinx.coroutines.runBlocking
 import me.rerere.rikkahub.data.db.AppDatabase
 import me.rerere.rikkahub.data.db.entity.ChatBinEntity
@@ -11,6 +12,7 @@ import me.rerere.rikkahub.data.db.entity.ConversationEntity
 import me.rerere.rikkahub.data.db.entity.MessageNodeEntity
 import me.rerere.rikkahub.data.db.entity.RoomClaimEntity
 import me.rerere.rikkahub.data.db.entity.RoomTaskEntity
+import me.rerere.rikkahub.utils.JsonInstant
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -193,13 +195,53 @@ class ChatBinStoreTest {
         val withPhoto = """[{"id":"u1","role":"user","parts":[{"type":"image","url":"$photo"}]}]"""
         db.conversationDao().insert(chat(CHAT))
         db.messageNodeDao().insertAll(listOf(MessageNodeEntity(id = "n0", conversationId = CHAT, nodeIndex = 0, messages = withPhoto, selectIndex = 0)))
-        assertTrue(isFileReferenced(db, photo))
+        assertTrue(photo in referencedFileUrls(db, listOf(photo)))
 
         deleteIntoBin(chat(CHAT), entry(fileUrls = """["$photo"]"""))
 
-        assertTrue("the bin still needs it", isFileReferenced(db, photo))
+        assertTrue("the bin still needs it", photo in referencedFileUrls(db, listOf(photo)))
         assertEquals(listOf(photo), store.forget(CHAT))
-        assertFalse(isFileReferenced(db, photo))
+        assertFalse(photo in referencedFileUrls(db, listOf(photo)))
+    }
+
+    @Test
+    fun `many files asked at once get the answer each gets alone`() = runBlocking {
+        // More live files than one query takes, files only the bin holds, unused ones, a longer
+        // name that starts like a live one, and names with quotes in them.
+        val live = (1..450).map { "$UPLOADS/sam-$it.png" } + "$UPLOADS/dana's \"best\" shot.png"
+        val binned = listOf("$IMAGES/leonie-1.jpg", "$VIDEOS/leonie-2.mp4")
+        val unused = (1..30).map { "$UPLOADS/unused-$it.png" } +
+            listOf("$UPLOADS/sam-1.png.old", "$UPLOADS/dana's \"other\" shot.png", "content://media/external/images/7")
+        db.conversationDao().insert(chat(CHAT))
+        db.messageNodeDao().insertAll(live.chunked(50).mapIndexed { i, urls -> imageNode("live-$i", CHAT, i, urls) })
+        db.conversationDao().insert(chat(OTHER_CHAT))
+        db.messageNodeDao().insertAll(listOf(imageNode("gone-0", OTHER_CHAT, 0, binned)))
+        deleteIntoBin(chat(OTHER_CHAT))
+        val all = live + binned + unused
+
+        val found = referencedFileUrls(db, all)
+
+        assertEquals((live + binned).toSet(), found)
+        all.forEach { url -> assertEquals(url, pointedAtAlone(url), url in found) }
+        for (url in listOf(live.last(), binned.first(), unused.last(), "$UPLOADS/dana's \"other\" shot.png")) {
+            assertEquals(url, url in found, url in referencedFileUrls(db, listOf(url)))
+        }
+        assertEquals(emptySet<String>(), referencedFileUrls(db, emptyList()))
+    }
+
+    /** One message showing [urls] as pictures, each url written as the app writes it. */
+    private fun imageNode(id: String, chatId: String, index: Int, urls: List<String>): MessageNodeEntity {
+        val parts = urls.joinToString(",") { """{"type":"image","url":${JsonInstant.encodeToString(it)}}""" }
+        return MessageNodeEntity(
+            id = id, conversationId = chatId, nodeIndex = index, selectIndex = 0,
+            messages = """[{"id":"$id","role":"user","parts":[$parts]}]""",
+        )
+    }
+
+    /** The one-file-at-a-time check the batched lookup replaced: the url's JSON text in any row. */
+    private fun pointedAtAlone(url: String): Boolean = listOf("message_node", "chat_bin_node").any { table ->
+        db.query(SimpleSQLiteQuery("SELECT EXISTS(SELECT 1 FROM $table WHERE instr(messages, ?) > 0)", arrayOf(JsonInstant.encodeToString(url))))
+            .use { c -> c.moveToFirst() && c.getInt(0) == 1 }
     }
 
     /** A bin entry's rows. */
@@ -225,6 +267,10 @@ class ChatBinStoreTest {
         const val NOW = 1_800_000_000_000L
         const val ASSISTANT = "b6f1c0de-5a0c-4d6e-9a43-2f7d1c9e8a01"
         const val CHAT = "7d3c6a52-0c1e-4f53-9d55-3f0e8b1d2a10"
+        const val OTHER_CHAT = "4b1e9f20-6a3d-4c8e-8f21-9d0c7b5e3a44"
+        const val UPLOADS = "file:///app/files/upload"
+        const val IMAGES = "file:///app/files/images"
+        const val VIDEOS = "file:///app/files/videos"
         const val QUESTION = """[{"id":"u1","role":"user","parts":[{"type":"text","text":"Where should I stay?"}]}]"""
         const val ANSWERS = """[{"id":"a1","role":"assistant","parts":[{"type":"text","text":"Old town."}]},""" +
             """{"id":"a2","role":"assistant","parts":[{"type":"text","text":"Near the boulevard."}]}]"""

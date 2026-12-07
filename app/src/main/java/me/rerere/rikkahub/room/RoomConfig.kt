@@ -32,9 +32,13 @@ enum class RoomVoice {
 data class RoomSpend(
     val day: String = "",
     val usd: Double = 0.0,
-    /** Uncached input + output tokens: the cap for members whose model has no price. */
+    /** Uncached input + output tokens of every turn and helper call, priced or not. */
     val tokens: Long = 0,
-    val unpricedTurns: Int = 0,
+    /**
+     * The part of [tokens] written by members whose model has no price (a sign-in or a local
+     * server): only these count toward the room's token allowance ([RoomConfig.overBudget]).
+     */
+    val unpricedTokens: Long = 0,
 )
 
 /** How one member's turn ended in the last round (for the roster strip after a reload). */
@@ -282,11 +286,15 @@ data class RoomConfig(
 
     fun modelOf(member: Uuid): Uuid? = models[member.toString()]?.let(::parseUuid)
 
-    /** Whether today's limit is reached (money, or tokens for unpriced models). */
+    /**
+     * Whether today's limit is reached: money, or the unpriced members' own tokens against an
+     * allowance of [DAILY_TOKEN_CAP] per [DEFAULT_DAILY_CAP_USD] of the limit, so raising the limit
+     * raises both and "No limit" lifts both.
+     */
     fun overBudget(day: String): Boolean {
         val cap = capUsd ?: return false
         val spent = spentToday(day)
-        return spent.usd >= cap || (spent.unpricedTurns > 0 && spent.tokens >= DAILY_TOKEN_CAP)
+        return spent.usd >= cap || spent.unpricedTokens >= unpricedTokenAllowance(cap)
     }
 
     /** Today's spend, or nothing when the stored day is another day. */
@@ -298,8 +306,11 @@ data class RoomConfig(
         /** A chat room's default limit is this many times the work default. */
         const val SOCIAL_CAP_FACTOR = 2.0
 
-        /** Uncached tokens a day for a room whose models have no price. */
+        /** Uncached tokens a day, per [DEFAULT_DAILY_CAP_USD] of the room's limit, for members whose model has no price. */
         const val DAILY_TOKEN_CAP = 400_000L
+
+        /** The unpriced members' daily token allowance under a limit of [capUsd]. */
+        fun unpricedTokenAllowance(capUsd: Double): Long = (DAILY_TOKEN_CAP * (capUsd / DEFAULT_DAILY_CAP_USD)).toLong()
 
         /** Agent-to-agent hand-offs per owner message before the room asks to continue. */
         const val MAX_HOPS = 3

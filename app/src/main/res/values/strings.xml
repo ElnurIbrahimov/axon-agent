@@ -5309,6 +5309,8 @@
   <string name="offphone_telegram_caption">Axon backup, %1$s. Locked with your backup passphrase. To restore: save this file, then in Axon open Backup, tap Restore from a file and type the passphrase.</string>
   <string name="offphone_telegram_caption_core">Axon backup, %1$s, without pictures, videos and files (Telegram takes up to 50 MB). Locked with your backup passphrase. To restore: save this file, then in Axon open Backup, tap Restore from a file and type the passphrase.</string>
   <string name="offphone_stopped">Stopped by the phone before the copy left; the next daily backup tries again.</string>
+  <string name="telegram_conflict_notice_title">Something else is using your Telegram bot</string>
+  <string name="telegram_conflict_notice_text">Telegram is giving this bot\'s messages to something else: another copy of the app, another tool with the same token, or a webhook set on the bot. The bot here keeps trying every two minutes and works again by itself once the other one stops. Telegram said: %1$s</string>
   <string name="backup_browse_merge_finishing">A merge is still finishing. Leaving this page will not stop it.</string>
   <plurals name="offphone_today_stale">
     <item quantity="one">No backup copy has left this phone for %1$d day</item>

@@ -499,6 +499,129 @@ internal enum class ContinueMode {
 }
 
 /**
+ * One attempt at a turn: what [ChatService.handleMessageComplete] runs with. A first entry sets
+ * only what it needs. Every retry of the same turn (the context-limit retry, a failover, the
+ * reflection retry, the resume after a dropped connection, the auto-continue after a failed
+ * stream) starts from [forRetries] and changes only what that retry changes, so state one retry
+ * keeps cannot be reset by another that forgot to pass it on.
+ */
+internal data class TurnAttempt(
+    /** A regenerate: the messages the new version is written from (null = the whole chat). */
+    val messageRange: ClosedRange<Int>? = null,
+    /** False once the turn has compacted for a too-long request: it never does so twice. */
+    val allowContextRetry: Boolean = true,
+    /** The models to fail over through, built on the first entry; [failoverIndex] walks it. */
+    val failoverChain: List<Uuid> = emptyList(),
+    val failoverIndex: Int = 0,
+    /** 0 = the first attempt; the one reflection retry runs at 1 and never reflects again. */
+    val reflectionDepth: Int = 0,
+    val reflectionNote: String? = null,
+    /** A step limit for this turn only (the reflection retry's short second try). */
+    val maxStepsOverride: Int? = null,
+    /** A model for this turn only (a regenerate with another model). */
+    val modelOverrideId: Uuid? = null,
+    /** The whole turn's wall-clock deadline: every retry spends from the first attempt's. */
+    val turnDeadlineMs: Long? = null,
+    /** The same turn's clock, with what a recording gave back. */
+    val turnClock: me.rerere.rikkahub.data.ai.TurnClock? = null,
+    /**
+     * The room member taking this turn. Null = a 1:1 turn on the conversation's own assistant;
+     * a member id makes the model, tools, memories, sender name and the speaker tag its own.
+     */
+    val speakerAssistantId: Uuid? = null,
+    /** The room round's wake this turn serves: why the member was woken, and whether it closes. */
+    val roomWake: me.rerere.rikkahub.room.RoomWake? = null,
+    /** Continue: the stopped reply this turn writes the rest of. */
+    val continueReplyId: Uuid? = null,
+    /** How: the rest of its text, or the rest of its task (see continueModeFor). */
+    val continueMode: ContinueMode = ContinueMode.TEXT,
+    /** Times this turn already picked its reply up after a dropped connection. */
+    val resumeAttempt: Int = 0,
+    /** A retry: the reply this turn already wrote, which a Stop must still mark as cancelled. */
+    val ownReplyId: Uuid? = null,
+    /** Rooms: the messages present when the wake started; no retry of it writes into them. */
+    val roomSealedIds: Set<Uuid>? = null,
+    /** Rooms (everyone at once): this member's turn among others writing at the same time. */
+    val roomTurn: me.rerere.rikkahub.room.RoomMemberTurn? = null,
+) {
+    /**
+     * What every retry starts from: the same turn, with the chain, deadline, clock and sealed ids
+     * the first attempt resolved, and no second compaction for a too-long request.
+     */
+    fun forRetries(
+        failoverChain: List<Uuid>,
+        turnDeadlineMs: Long,
+        turnClock: me.rerere.rikkahub.data.ai.TurnClock,
+        roomSealedIds: Set<Uuid>?,
+    ) = copy(
+        allowContextRetry = false,
+        failoverChain = failoverChain,
+        turnDeadlineMs = turnDeadlineMs,
+        turnClock = turnClock,
+        roomSealedIds = roomSealedIds,
+    )
+
+    /** An ordinary turn on what the chat now ends with (a regenerate whose new version is written). */
+    fun withoutRange() = copy(messageRange = null)
+
+    /**
+     * The failover to chain link [nextIndex]. It only follows a step that wrote no text, so it
+     * carries on from that tail as a normal turn, never as a Continue of the reply's text.
+     */
+    fun onFallback(nextIndex: Int) = copy(
+        failoverIndex = nextIndex,
+        continueReplyId = null,
+        continueMode = ContinueMode.TEXT,
+    )
+
+    /** The one reflection retry: [note] steers it, with a short step limit of its own. */
+    fun afterReflection(note: String) = copy(
+        reflectionDepth = reflectionDepth + 1,
+        reflectionNote = note,
+        maxStepsOverride = ReflectionPolicy.REFLECTION_MAX_EXTRA_STEPS,
+        continueReplyId = null,
+        continueMode = ContinueMode.TEXT,
+    )
+
+    /** Picks reply [replyId] up after its connection dropped, on the same model. */
+    fun resumeReply(replyId: Uuid) = copy(
+        messageRange = null,
+        continueReplyId = replyId,
+        continueMode = ContinueMode.TEXT,
+        resumeAttempt = resumeAttempt + 1,
+    )
+
+    /**
+     * Continues reply [replyId], half written when its stream failed, in [mode]. It gets a fresh
+     * time budget ([turnDeadlineMs]: a long task's, or null for a new one) and, in a room, no
+     * wake or sealed ids: the member finishes its own reply without a new cue.
+     */
+    fun autoContinue(replyId: Uuid, mode: ContinueMode, turnDeadlineMs: Long?) = copy(
+        messageRange = null,
+        turnDeadlineMs = turnDeadlineMs,
+        turnClock = null,
+        roomWake = null,
+        roomSealedIds = null,
+        continueReplyId = replyId,
+        continueMode = mode,
+        resumeAttempt = resumeAttempt + 1,
+    )
+}
+
+/**
+ * Where a regenerate over [range] stands once its attempt ended. True: its new version is written
+ * and the chat ends at it (what followed stays with the old version). False: the old answer still
+ * stands right after the range, so nothing was written. Null: neither (the chat changed under the
+ * turn, or the new version did not become the end of the chat).
+ */
+internal fun regenerateLanded(conversation: Conversation, range: ClosedRange<Int>, idsBeforeTurn: Set<Uuid>): Boolean? {
+    val at = range.endInclusive + 1
+    val shown = conversation.messageNodes.getOrNull(at)?.currentMessage ?: return null
+    if (shown.id in idsBeforeTurn) return false
+    return if (conversation.messageNodes.size == at + 1) true else null
+}
+
+/**
  * The Continue that fits why [reply] stopped, or null when Continue cannot help (the token cap
  * or a safety filter; Retry is the way there). A reply cut off mid-text continues its text; a
  * task the app stopped between steps carries on with the task.

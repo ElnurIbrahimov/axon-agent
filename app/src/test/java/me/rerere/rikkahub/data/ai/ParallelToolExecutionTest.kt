@@ -3,6 +3,8 @@ package me.rerere.rikkahub.data.ai
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.cancellation.CancellationException
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.runBlocking
 import me.rerere.ai.ui.UIMessagePart
 import org.junit.Assert.assertEquals
@@ -11,15 +13,21 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * Wire-up round - the concurrent tool batch primitive used for parallel-safe tool groups:
- * overlap, order preservation, per-tool failure isolation, and cancellation propagation.
+ * Wire-up round - the concurrent tool batch primitive used for parallel-safe tool groups
+ * ([launchToolBatch]): overlap, order preservation, per-tool failure isolation, and
+ * cancellation propagation.
  */
 class ParallelToolExecutionTest {
+
+    /** Every body of the batch, awaited in order, as the loop's parallel path awaits them. */
+    private suspend fun runBatch(
+        bodies: List<suspend () -> List<UIMessagePart>>,
+    ): List<Result<List<UIMessagePart>>> = coroutineScope { launchToolBatch(bodies).awaitAll() }
 
     @Test
     fun `bodies overlap`() = runBlocking {
         val started = CountDownLatch(2)
-        val both = runToolBatchConcurrently(
+        val both = runBatch(
             listOf(
                 {
                     started.countDown()
@@ -41,7 +49,7 @@ class ParallelToolExecutionTest {
 
     @Test
     fun `results keep input order`() = runBlocking {
-        val results = runToolBatchConcurrently(
+        val results = runBatch(
             (1..4).map { index ->
                 {
                     if (index == 2) Thread.sleep(30)
@@ -55,7 +63,7 @@ class ParallelToolExecutionTest {
 
     @Test
     fun `one failure does not sink its siblings`() = runBlocking {
-        val results = runToolBatchConcurrently(
+        val results = runBatch(
             listOf(
                 { throw IllegalStateException("boom") },
                 { listOf(UIMessagePart.Text("ok")) },
@@ -70,7 +78,7 @@ class ParallelToolExecutionTest {
     fun `cancellation propagates instead of being captured`() = runBlocking {
         var caught = false
         try {
-            runToolBatchConcurrently(
+            runBatch(
                 listOf(
                     { throw CancellationException("user stopped") },
                     { listOf(UIMessagePart.Text("never")) },
@@ -84,7 +92,7 @@ class ParallelToolExecutionTest {
 
     @Test
     fun `single body list still works`() = runBlocking {
-        val results = runToolBatchConcurrently(
+        val results = runBatch(
             listOf({ listOf(UIMessagePart.Text("solo")) })
         )
         assertEquals(1, results.size)
