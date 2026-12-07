@@ -4,13 +4,16 @@ import android.app.Application
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
+import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.ui.context.LocalSettings
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 
 /** R9.5: the normal renderer draws inline HTML tags itself, without showing their markup. */
@@ -45,5 +48,13 @@ class InlineHtmlTagRenderTest {
     fun `tags inside bold text are drawn too`() {
         show("**x<sup>2</sup> grows**")
         compose.onNodeWithText("x2 grows").assertExists()
+    }
+
+    @Test
+    fun `a remote image in an html reply waits for a tap`() {
+        show("<img src=\"https://img.example/p.png\" alt=\"Dana sales chart\">")
+        val chip = RuntimeEnvironment.getApplication().getString(R.string.image_load_remote, "img.example")
+        compose.onNodeWithText(chip).assertExists()
+        compose.onNodeWithContentDescription("Dana sales chart").assertDoesNotExist()
     }
 }

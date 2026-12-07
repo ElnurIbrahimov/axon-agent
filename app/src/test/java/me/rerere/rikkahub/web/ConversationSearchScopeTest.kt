@@ -8,8 +8,8 @@ import org.junit.Test
 /**
  * Audit 2026-10-18 P0.6.6/P0.6.5 - the web conversation search must be scoped exactly like
  * the sidebar list (active assistant; incognito hidden by the search layer), and the
- * documented security posture must state the cleartext-LAN transport instead of implying
- * the session is protected.
+ * documented security posture must state the LAN transport truthfully (HTTPS through the TLS
+ * front, with the certificate check the owner does).
  */
 class ConversationSearchScopeTest {
 
@@ -109,15 +109,17 @@ class ConversationSearchScopeTest {
     @Test
     fun `web companion docs state transport and auth truthfully`() {
         val doc = repoFile("docs/references/web-companion.md").readText().replace("\r\n", "\n")
-        // P0.6.5 decision (b): cleartext LAN is documented as a threat, not papered over.
-        assertTrue(doc.contains("cleartext HTTP in LAN mode"))
-        assertTrue(doc.contains("can read and replay them"))
+        // LAN mode is HTTPS through the TLS front; the doc says so and how to check the certificate.
+        assertTrue(doc.contains("Transport is HTTPS in LAN mode"))
+        assertFalse(doc.contains("cleartext HTTP in LAN mode"))
+        assertTrue(doc.contains("Plain `http://` on the Wi-Fi port gets no answer"))
+        assertTrue(doc.contains("fingerprint (tap copies it)"))
         // P0.6.1: logout revokes server-side, and the doc says so.
         assertTrue(doc.contains("/api/auth/revoke"))
         assertTrue(doc.contains("expires the cookie"))
         // P0.6.6: search scoping stated.
         assertTrue(doc.contains("scoped to the active assistant"))
-        // PWA secure-context caveat (no false installability claim on LAN HTTP).
+        // PWA secure-context caveat (no false installability claim behind a certificate warning).
         assertTrue(doc.contains("secure context"))
     }
 }

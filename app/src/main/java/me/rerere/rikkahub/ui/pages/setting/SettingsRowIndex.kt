@@ -144,7 +144,9 @@ internal val settingsRowIndex: List<Pair<Screen, List<Int>>> = listOf(
         R.string.setting_termux_help_allow_external_apps_title,
     ),
     Screen.SettingVideoGen to listOf(
+        R.string.video_gen_page_base_url,
         R.string.video_gen_page_note,
+        R.string.video_gen_page_caps_desc,
     ),
     Screen.SettingWeb to listOf(
         R.string.setting_page_web_server_localhost_only,
@@ -152,6 +154,7 @@ internal val settingsRowIndex: List<Pair<Screen, List<Int>>> = listOf(
         R.string.setting_page_web_server_sessions_empty,
         R.string.setting_page_web_server_lan_address,
         R.string.setting_page_web_server_mdns_address,
+        R.string.setting_page_web_tls_fingerprint,
         R.string.setting_page_web_server_local_address,
         R.string.setting_page_web_server_address_note,
         R.string.setting_page_web_server_error,

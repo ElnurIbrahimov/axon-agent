@@ -597,6 +597,56 @@ internal fun applyJobEdit(job: ScheduledJobEntity, obj: JsonObject): ScheduledJo
     return updated
 }
 
+/** What saving an edit to a job came to: the row as stored, or why it was refused (edit_job's error envelope). */
+internal sealed interface JobEditOutcome {
+    data class Saved(val updated: ScheduledJobEntity) : JobEditOutcome
+    data class Refused(val code: String, val detail: String, val extra: JsonObject? = null) : JobEditOutcome
+}
+
+/**
+ * The one way a job is edited in place, for edit_job and the job screen alike. Only the fields
+ * present in [obj] change (edit_job's names); they are checked as at creation, a schedule with no
+ * upcoming run is refused before anything is stored, and the stored edit re-arms the job without
+ * stopping a fire that is running (the run's end re-arms from the edited row). Storing goes through
+ * [ScheduledJobRepository.update], so a new time, prompt or anything else the job's approvals were
+ * given for cancels them.
+ */
+internal suspend fun saveJobEdit(
+    repo: ScheduledJobRepository,
+    scheduler: CronJobScheduler,
+    job: ScheduledJobEntity,
+    obj: JsonObject,
+    knownToolNames: () -> List<String>,
+): JobEditOutcome {
+    val updated = applyJobEdit(job, obj)
+    validateJobEdit(updated, obj, knownToolNames())?.let { err ->
+        return JobEditOutcome.Refused(err.code, err.detail, err.extra)
+    }
+    // Only a newly supplied expression is checked: a stored legacy one keeps working.
+    if ("cron_expression" in obj) {
+        updated.cronExpression?.let(CronExpressionParser::unevenEveryReason)?.let { reason ->
+            return JobEditOutcome.Refused("uneven_every", reason)
+        }
+    }
+    // A schedule that cannot produce an upcoming run is refused BEFORE persisting:
+    // the caller fixes the expression instead of the job silently disabling itself.
+    val now = System.currentTimeMillis()
+    val next = runCatching { CronJobScheduler.nextRunMs(updated, now) }.getOrElse { failure ->
+        return JobEditOutcome.Refused("invalid_schedule", "the new schedule could not be parsed: ${failure.message}")
+    }
+    if (next == null && updated.enabled) {
+        return JobEditOutcome.Refused(
+            "no_upcoming_run",
+            "the new schedule has no upcoming run; disable the job or fix its window",
+        )
+    }
+    repo.update(updated)
+    // A job editing itself mid-run must not replace (cancel) its own running fire: the run's
+    // end re-arms from the edited row.
+    if (updated.enabled) scheduler.schedule(updated, replaceRunning = false) else scheduler.cancel(updated.id)
+    return JobEditOutcome.Saved(updated)
+}
+
 fun editJobTool(
     repo: ScheduledJobRepository,
     scheduler: CronJobScheduler,
@@ -658,36 +708,10 @@ fun editJobTool(
             ?: return@Tool textPart(errEnvelope("missing_id", "id is required"))
         val job = repo.getById(id)
             ?: return@Tool textPart(errEnvelope("not_found", "no job with id '$id'"))
-        val updated = applyJobEdit(job, obj)
-        validateJobEdit(updated, obj, knownToolNamesProvider())?.let { err ->
-            return@Tool textPart(errEnvelope(err.code, err.detail, err.extra))
+        val updated = when (val outcome = saveJobEdit(repo, scheduler, job, obj, knownToolNamesProvider)) {
+            is JobEditOutcome.Refused -> return@Tool textPart(errEnvelope(outcome.code, outcome.detail, outcome.extra))
+            is JobEditOutcome.Saved -> outcome.updated
         }
-        // Only a newly supplied expression is checked: a stored legacy one keeps working.
-        if ("cron_expression" in obj) {
-            updated.cronExpression?.let(CronExpressionParser::unevenEveryReason)?.let { reason ->
-                return@Tool textPart(errEnvelope("uneven_every", reason))
-            }
-        }
-        // A schedule that cannot produce an upcoming run is refused BEFORE persisting:
-        // the caller fixes the expression instead of the job silently disabling itself.
-        val now = System.currentTimeMillis()
-        val next = runCatching { CronJobScheduler.nextRunMs(updated, now) }.getOrElse { failure ->
-            return@Tool textPart(
-                errEnvelope("invalid_schedule", "the new schedule could not be parsed: ${failure.message}"),
-            )
-        }
-        if (next == null && updated.enabled) {
-            return@Tool textPart(
-                errEnvelope(
-                    "no_upcoming_run",
-                    "the new schedule has no upcoming run; disable the job or fix its window",
-                ),
-            )
-        }
-        repo.update(updated)
-        // A job editing itself mid-run must not replace (cancel) its own running fire: the run's
-        // end re-arms from the edited row.
-        if (updated.enabled) scheduler.schedule(updated, replaceRunning = false) else scheduler.cancel(updated.id)
         // edit_job was the last deferred tool because a multi-field update
         // needs a per-field answer, not a boolean. Re-read the row and compare every field the caller
         // could have changed; report the ones that did not stick instead of a flat success.

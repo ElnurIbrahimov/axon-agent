@@ -14,10 +14,13 @@ import androidx.work.testing.TestListenableWorkerBuilder
 import androidx.work.testing.WorkManagerTestInitHelper
 import androidx.work.workDataOf
 import io.pebbletemplates.pebble.PebbleEngine
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import me.rerere.rikkahub.AppScope
 import me.rerere.rikkahub.bootRestoreGate
@@ -126,6 +129,89 @@ class CronFireGatesTest {
 
     private suspend fun outcomes(jobId: String) =
         db.scheduledJobRunDao().getRecent(jobId, 200).sortedBy { it.startedAtMs }.map { it.outcome }
+
+    private fun states(jobId: String) = TestWorkManager.infos(context, "cron_job_$jobId").map { it.id to it.state }
+
+    @Test
+    fun `a retry or a spent catch-up that loses to the running natural fire leaves it running`() = runBlocking {
+        insertJob()
+        CronJobScheduler(context, ScheduledJobRepository(db.scheduledJobDao(), db.pinnedGrantDao()))
+            .schedule(db.scheduledJobDao().getById("job1")!!)
+        TestWorkManager.runPending(context, "cron_job_job1")
+        val running = states("job1")
+        assertEquals("precondition: the natural fire is running", WorkInfo.State.RUNNING, running.single().second)
+
+        // The natural fire's worker holds the job while it generates.
+        assertTrue(CronJobRunningTracker.start("job1"))
+        try {
+            TestListenableWorkerBuilder<CronJobWorker>(context)
+                .setInputData(
+                    workDataOf(
+                        CronJobWorker.KEY_JOB_ID to "job1",
+                        CronJobWorker.KEY_RETRY_SLOT to System.currentTimeMillis() - 15 * 60_000L,
+                    ),
+                )
+                .build()
+                .doWork()
+            TestListenableWorkerBuilder<CronJobWorker>(context)
+                .setInputData(workDataOf(CronJobWorker.KEY_JOB_ID to "job1", CronJobWorker.KEY_CATCHUP to true))
+                // Its waits for the running twin are used up.
+                .setRunAttemptCount(10)
+                .build()
+                .doWork()
+        } finally {
+            CronJobRunningTracker.stop("job1")
+        }
+
+        assertEquals(listOf("concurrent_skip", "concurrent_skip"), outcomes("job1"))
+        assertEquals("the natural fire was neither replaced nor cancelled", running, states("job1"))
+    }
+
+    @Test
+    fun `a natural fire that loses to a running manual one still re-arms the job`() = runBlocking {
+        insertJob()
+
+        // A manual run holds the job.
+        assertTrue(CronJobRunningTracker.start("job1"))
+        try {
+            fire("job1", manual = false)
+        } finally {
+            CronJobRunningTracker.stop("job1")
+        }
+
+        assertEquals(listOf("concurrent_skip"), outcomes("job1"))
+        val now = System.currentTimeMillis()
+        assertTrue("the next slot is armed", db.scheduledJobDao().getById("job1")!!.nextRunAtMs!! > now)
+        val armed = TestWorkManager.infos(context, "cron_job_job1").single { it.state == WorkInfo.State.ENQUEUED }
+        assertTrue(armed.nextScheduleTimeMillis > now)
+    }
+
+    @Test
+    fun `a fire stopped while it waits at the fire gate leaves no trace`() = runBlocking {
+        insertJob()
+        val before = db.scheduledJobDao().getById("job1")
+        val worker = TestListenableWorkerBuilder<CronJobWorker>(context)
+            .setInputData(workDataOf(CronJobWorker.KEY_JOB_ID to "job1", CronJobWorker.KEY_MANUAL to false))
+            .build()
+
+        // The exact alarm is deciding to replace this fire's request.
+        cronFireGate.lock()
+        try {
+            val waiting = launch(start = CoroutineStart.UNDISPATCHED) { worker.doWork() }
+            assertTrue("the fire waits at the gate", waiting.isActive)
+            // The replace stops it.
+            waiting.cancelAndJoin()
+        } finally {
+            cronFireGate.unlock()
+        }
+
+        assertEquals("no run row", emptyList<String>(), outcomes("job1"))
+        assertEquals("nothing re-armed over the alarm's request", emptyList<Any>(), states("job1"))
+        assertEquals("the job row is untouched", before, db.scheduledJobDao().getById("job1"))
+
+        fire("job1", manual = false)
+        assertEquals("the gate is open again", listOf("failed"), outcomes("job1"))
+    }
 
     @Test
     fun `a natural fire during a pause is skipped and pushed past the pause`() = runBlocking {

@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.data.ai.tools.local
 
+import android.util.Log
 import java.net.ProtocolException
 import java.util.Base64
 import kotlinx.serialization.SerializationException
@@ -11,16 +12,19 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.put
+import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.ai.mcp.control.isInteractiveCaller
 import me.rerere.rikkahub.data.ai.net.FilledSecrets
 import me.rerere.rikkahub.data.ai.net.isBlockedTarget
 import me.rerere.rikkahub.data.ai.tools.ToolInvocationContext
 import me.rerere.rikkahub.data.datastore.secure.HttpKey
+import me.rerere.rikkahub.data.datastore.secure.HttpKeyInfo
 import me.rerere.rikkahub.data.datastore.secure.HttpKeyLookup
 import me.rerere.rikkahub.data.datastore.secure.HttpKeyStore
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Interceptor
 import okhttp3.Response
+import org.koin.core.context.GlobalContext
 
 /*
  * web_fetch's `{{key:NAME}}`: API keys from Settings › Keys filled in inside execute, after the
@@ -47,6 +51,87 @@ internal fun webFetchKeyNames(args: JsonObject?): List<String> {
     return (listOf(url) + headerValues)
         .flatMap { text -> KEY_PLACEHOLDER.findAll(text).map { it.groupValues[1] } }
         .distinct()
+}
+
+/**
+ * The refusal for a call whose keys may not go where it sends them, judged on names and hosts
+ * alone, so no key is opened: a name with no saved key ([saved]), or a URL host one of its keys
+ * is not bound to. The host is read from [url] as written: a placeholder can't sit in the host,
+ * so filling the keys in never changes it. Null when every key may go there, or when [url] has no
+ * host to judge (the fill refuses such a URL on its own). Names the key and the host, never a value.
+ */
+internal fun webFetchKeyBindingRefusal(url: String, names: List<String>, saved: List<HttpKeyInfo>): KeyFill.Refused? {
+    val byName = saved.associateBy { it.name }
+    names.firstOrNull { it !in byName }?.let { name ->
+        return refusal(
+            "unknown_key",
+            "No saved key is named '$name'. Saved keys: ${saved.joinToString { it.name }.ifEmpty { "none" }}.",
+            "Use one of the saved key names, or ask the user to add the key in Settings › Keys.",
+        )
+    }
+    val host = url.toHttpUrlOrNull()?.host ?: return null
+    names.mapNotNull { byName[it] }.firstOrNull { !HttpKeyStore.hostAllowed(it.hosts, host) }?.let { key ->
+        return refusal(
+            "key_host_refused",
+            "Key '${key.name}' may only be sent to ${key.hosts.joinToString(", ")}, not $host.",
+            "Use the key only with its own hosts, or ask the user to add $host to it in Settings › Keys.",
+        )
+    }
+    return null
+}
+
+/**
+ * True when web_fetch refuses this call over its keys before sending anything: it names a key
+ * with no saved entry, or a key not bound to the URL's host ([webFetchKeyBindingRefusal]). Its
+ * approval card is skipped, so he is never asked to allow a request the app then refuses anyway.
+ * A call with no `{{key:…}}`, or no readable Settings › Keys, is false and asks as before.
+ */
+internal fun webFetchKeyCallRefused(
+    toolName: String,
+    args: JsonElement,
+    saved: () -> List<HttpKeyInfo>? = ::savedHttpKeys,
+): Boolean {
+    if (toolName != "web_fetch") return false
+    val obj = args as? JsonObject ?: return false
+    val names = webFetchKeyNames(obj)
+    if (names.isEmpty()) return false
+    val keys = saved() ?: return false
+    val url = (obj["url"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+    return webFetchKeyBindingRefusal(url, names, keys) != null
+}
+
+/** Settings › Keys' names and hosts (never a value); null when the store can't be read. */
+private fun savedHttpKeys(): List<HttpKeyInfo>? = try {
+    GlobalContext.getOrNull()?.getOrNull<HttpKeyStore>()?.list()
+} catch (e: Exception) {
+    Log.w("WebFetchKeys", "Settings › Keys unreadable; the web_fetch card asks as usual", e)
+    null
+}
+
+/** Metadata on a keyed web_fetch whose card [webFetchKeyCallRefused] skipped. */
+internal const val KEY_REFUSED_UNASKED_KEY = "web_fetch_key_refused_unasked"
+
+internal fun markedKeyRefusedUnasked(tool: UIMessagePart.Tool): UIMessagePart.Tool = tool.copy(
+    metadata = JsonObject(tool.metadata.orEmpty() + (KEY_REFUSED_UNASKED_KEY to JsonPrimitive(true))),
+)
+
+/**
+ * Just before a [markedKeyRefusedUnasked] call runs: null while the tool still refuses it over its
+ * keys (it runs into that refusal and sends nothing). When Settings › Keys changed since it was
+ * proposed (a sibling's card waited) so it would now go out, the refusal to give instead: he never
+ * saw its card.
+ */
+internal fun keyRefusedUnaskedRecheck(
+    tool: UIMessagePart.Tool,
+    saved: () -> List<HttpKeyInfo>? = ::savedHttpKeys,
+): String? {
+    if (tool.metadata?.get(KEY_REFUSED_UNASKED_KEY) == null) return null
+    if (webFetchKeyCallRefused(tool.toolName, tool.inputAsJson(), saved)) return null
+    return buildJsonObject {
+        put("error", "key_binding_changed")
+        put("detail", "Settings › Keys changed after this call was proposed. It was not sent, and the user has not approved it.")
+        put("recovery", "Propose the call again so the user can approve it.")
+    }.toString()
 }
 
 /**
@@ -165,22 +250,15 @@ internal fun fillWebFetchKeys(
     }
 
     val names = (inUrl + inHeaderValues).map { it.groupValues[1] }.distinct()
-    val saved = lookup?.list()?.map { it.name }.orEmpty()
+    // Names and hosts first: a call refused for them never opens a key.
+    webFetchKeyBindingRefusal(url, names, lookup?.list().orEmpty())?.let { return it }
     val keys = names.map { name ->
-        lookup?.get(name) ?: return if (name in saved) {
-            // Listed, but this phone can't open it (its Keystore key is gone, or it was rebound).
-            refusal(
-                "key_unavailable",
-                "The phone couldn't open the saved key '$name'.",
-                "Ask the user to re-enter it in Settings › Keys.",
-            )
-        } else {
-            refusal(
-                "unknown_key",
-                "No saved key is named '$name'. Saved keys: ${saved.joinToString().ifEmpty { "none" }}.",
-                "Use one of the saved key names, or ask the user to add the key in Settings › Keys.",
-            )
-        }
+        // Listed, but this phone can't open it (its Keystore key is gone, or it was rebound).
+        lookup?.get(name) ?: return refusal(
+            "key_unavailable",
+            "The phone couldn't open the saved key '$name'.",
+            "Ask the user to re-enter it in Settings › Keys.",
+        )
     }
     val byName = keys.associateBy { it.name }
 
@@ -197,14 +275,9 @@ internal fun fillWebFetchKeys(
             "Use the https:// address of the API.",
         )
     }
-    val host = parsed.host
-    keys.firstOrNull { !HttpKeyStore.hostAllowed(it.hosts, host) }?.let { key ->
-        return refusal(
-            "key_host_refused",
-            "Key '${key.name}' may only be sent to ${key.hosts.joinToString(", ")}, not $host.",
-            "Use the key only with its own hosts, or ask the user to add $host to it in Settings › Keys.",
-        )
-    }
+    // The opened keys' own hosts (sealed with each value) have the last word, should the Keys page
+    // have changed since the check above.
+    webFetchKeyBindingRefusal(filledUrl, names, keys.map { HttpKeyInfo(it.name, it.hosts) })?.let { return it }
 
     val basicNames = mutableSetOf<String>()
     val filledHeaders = headers.map { (name, value) ->

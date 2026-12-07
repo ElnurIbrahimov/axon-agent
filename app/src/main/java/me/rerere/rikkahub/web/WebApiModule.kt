@@ -5,6 +5,7 @@ import android.util.Log
 import com.auth0.jwt.JWT
 import com.auth0.jwt.JWTVerifier
 import com.auth0.jwt.algorithms.Algorithm
+import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpMethod
 import io.ktor.http.HttpStatusCode
@@ -22,6 +23,8 @@ import io.ktor.server.request.path
 import io.ktor.server.request.receive
 import io.ktor.server.response.header
 import io.ktor.server.response.respond
+import io.ktor.server.response.respondOutputStream
+import io.ktor.server.routing.Route
 import io.ktor.server.routing.get
 import io.ktor.server.routing.post
 import io.ktor.server.routing.route
@@ -45,6 +48,7 @@ import me.rerere.rikkahub.web.routes.filesRoutes
 import me.rerere.rikkahub.web.routes.folderRoutes
 import me.rerere.rikkahub.web.routes.settingsRoutes
 import java.io.File
+import java.io.IOException
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Base64
@@ -85,7 +89,16 @@ fun Application.configureWebApi(
     filesManager: FilesManager,
     /** Named, individually revocable browser sessions, shared with the settings screen. */
     webSessions: WebSessions,
+    /** Wi-Fi mode is served over TLS, so the session cookie is marked Secure there. */
+    secureCookies: Boolean = false,
+    /**
+     * Who sent a call, for the login throttle. Behind the Wi-Fi mode TLS front every call arrives
+     * from 127.0.0.1, so the front's own record of the real client is passed in there.
+     */
+    clientAddress: (ApplicationCall) -> String = { it.request.origin.remoteHost },
 ) {
+    val cookieFlags = webSessionCookieFlags(secureCookies)
+
     install(ContentNegotiation) {
         json(JsonInstant)
     }
@@ -129,7 +142,7 @@ fun Application.configureWebApi(
                     throw BadRequestException("Access password is not configured")
                 }
 
-                val clientIp = call.request.origin.remoteHost
+                val clientIp = clientAddress(call)
                 val now = System.currentTimeMillis()
                 // Counted as a failure up front (cleared on success): checking first and recording
                 // after the password check let parallel requests all pass the check at once.
@@ -164,7 +177,7 @@ fun Application.configureWebApi(
                     buildString {
                         append(WEB_ACCESS_COOKIE_NAME).append('=').append(token)
                         append("; Path=/; Max-Age=").append(WEB_JWT_TTL_MILLIS / 1000)
-                        append("; HttpOnly; SameSite=Strict")
+                        append(cookieFlags)
                     }
                 )
                 call.respond(
@@ -189,7 +202,7 @@ fun Application.configureWebApi(
                     throw BadRequestException("Access password is not configured")
                 }
 
-                val clientIp = call.request.origin.remoteHost
+                val clientIp = clientAddress(call)
                 val now = System.currentTimeMillis()
                 // Counted as a failure up front (cleared on success): checking first and recording
                 // after the password check let parallel requests all pass the check at once.
@@ -217,7 +230,7 @@ fun Application.configureWebApi(
                     buildString {
                         append(WEB_ACCESS_COOKIE_NAME).append('=').append(token)
                         append("; Path=/; Max-Age=").append(WEB_JWT_TTL_MILLIS / 1000)
-                        append("; HttpOnly; SameSite=Strict")
+                        append(cookieFlags)
                     },
                 )
                 call.respond(HttpStatusCode.OK, WebAuthTokenResponse(token = token, expiresAt = expiresAt))
@@ -234,7 +247,7 @@ fun Application.configureWebApi(
                 // server-side, not rely on the client deleting its bearer token.
                 call.response.header(
                     HttpHeaders.SetCookie,
-                    "$WEB_ACCESS_COOKIE_NAME=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict",
+                    "$WEB_ACCESS_COOKIE_NAME=; Path=/; Max-Age=0$cookieFlags",
                 )
                 call.respond(HttpStatusCode.OK, mapOf("status" to "revoked"))
             }
@@ -311,6 +324,33 @@ fun Application.configureWebApi(
             get("{...}") {
                 throw NotFoundException("Not found")
             }
+        }
+
+        // Outside /api, so it loads before sign-in like the SPA's own files.
+        mermaidVendorRoute(context)
+    }
+}
+
+/** Where the workbench preview page loads Mermaid from. */
+internal const val MERMAID_VENDOR_PATH = "/vendor/mermaid.min.js"
+
+/**
+ * The web workbench draws Mermaid diagrams in its sandboxed preview page with the Mermaid build the
+ * app already ships for its own diagram view, so the web UI loads no code from a CDN. It is a
+ * public library, not user data, so it is served without sign-in.
+ */
+internal fun Route.mermaidVendorRoute(context: Context) {
+    get(MERMAID_VENDOR_PATH) {
+        val input = try {
+            context.assets.open("html/mermaid.min.js")
+        } catch (e: IOException) {
+            Log.w(TAG, "The bundled mermaid.min.js could not be opened", e)
+            throw NotFoundException("Not found")
+        }
+        call.response.header(HttpHeaders.CacheControl, "public, max-age=86400")
+        // The writer runs after this handler returns, so the file is closed only once it is sent.
+        call.respondOutputStream(contentType = ContentType.Text.JavaScript) {
+            input.use { stream -> stream.copyTo(this) }
         }
     }
 }
@@ -412,6 +452,13 @@ internal fun cookieTokenFor(method: HttpMethod, path: String, cookieToken: Strin
     val media = canonical.startsWith("/api/files/") || canonical.startsWith("/api/assets/")
     return if (media) cookieTokenForMethod(method, cookieToken) else null
 }
+
+/**
+ * The attributes every session cookie carries, after its Max-Age. Over HTTPS (Wi-Fi mode) it is
+ * also Secure, so a browser never sends it back over plain HTTP.
+ */
+internal fun webSessionCookieFlags(secure: Boolean): String =
+    "; HttpOnly; SameSite=Strict" + if (secure) "; Secure" else ""
 
 /**
  * Reads a single cookie value out of a Cookie request header. Extracted (and tested) because

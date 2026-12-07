@@ -8,8 +8,8 @@ import org.junit.Test
 /**
  * 2026-10-29 - removing the check-in must not leave its cron row behind.
  *
- * A deleted feature whose job row survives is worse than the feature: it keeps firing with no UI
- * left to stop it. These cases pin what the boot cleanup considers stale, and - just as important -
+ * A deleted feature whose job row survives is worse than the feature: it keeps firing until he
+ * finds and deletes it on the Scheduled jobs page. These cases pin what the boot cleanup considers stale, and - just as important -
  * what it leaves alone.
  */
 class CompanionCheckInCleanupTest {
@@ -49,7 +49,7 @@ class CompanionCheckInCleanupTest {
         // Only the old check-in had both the tag and its name; his own "companion" job is his.
         val ids = CompanionCheckInCleanup.staleJobIds(
             listOf(
-                job("job-8", tags = "companion", name = "Evening walk with Leyla"),
+                job("job-8", tags = "companion", name = "Evening walk with Dana"),
                 job("job-9", tags = "work, companion", name = "Weekly companion notes"),
             ),
         )

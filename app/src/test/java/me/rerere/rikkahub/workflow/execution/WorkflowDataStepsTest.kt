@@ -1,5 +1,7 @@
 package me.rerere.rikkahub.workflow.execution
 
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -307,6 +309,43 @@ class WorkflowDataStepsTest {
         val failed = WorkflowActionRunner().run(listOf(action("get_weather")), listOf(broken))
         assertFalse(failed.success)
         assertTrue(failed.error, failed.error!!.contains("quota_exceeded"))
+    }
+
+    @Test
+    fun `a stop during a re-find stops the run instead of failing the step`() = runBlocking {
+        // The re-find caught everything, a Stop included: a run stopped while it read the screen
+        // went on and recorded the step as failed instead of stopping.
+        calls.clear()
+        val readingScreen = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val steps = listOf(action("click_node", buildJsonObject { put("by", "text"); put("value", "Archive") }))
+        val screen = Tool(
+            name = "read_window_tree",
+            description = "read_window_tree",
+            parameters = { InputSchema.Obj(properties = buildJsonObject {}) },
+            execute = { readingScreen.complete(Unit); kotlinx.coroutines.awaitCancellation() },
+        )
+        val phoneKey = "workflow/refind-stop-test"
+        var returned: WorkflowActionRunner.RunResult? = null
+        val run = launch(kotlinx.coroutines.Dispatchers.Default) {
+            returned = WorkflowActionRunner().run(
+                steps,
+                listOf(tool("click_node") { """{"error":"no_match: nothing on screen says Archive"}""" }, screen),
+                recordedGrant = me.rerere.rikkahub.workflow.model.RecordedGrant(
+                    tools = listOf("click_node"),
+                    actionsHash = me.rerere.rikkahub.workflow.model.recordedActionsHash(steps),
+                ),
+                extras = WorkflowActionRunner.Extras(phoneKey = phoneKey, modelCaller = { null }),
+            )
+        }
+        try {
+            kotlinx.coroutines.withTimeout(20_000) { readingScreen.await() }
+        } finally {
+            run.cancelAndJoin()
+            me.rerere.rikkahub.data.ai.tools.DeviceLock.release(phoneKey)
+        }
+
+        assertEquals("the stopped run returned no result", null, returned)
+        assertEquals("the saved tap ran once and nothing was tapped after the stop", 1, calls.size)
     }
 
     @Test

@@ -5,6 +5,10 @@ import me.rerere.rikkahub.data.db.entity.ScheduledJobRunEntity
 
 class ScheduledJobRunRepository(private val dao: ScheduledJobRunDao) {
     suspend fun getRecent(jobId: String, limit: Int) = dao.getRecent(jobId, limit)
+    fun observeRecent(jobId: String, limit: Int) = dao.observeRecent(jobId, limit)
+
+    /** The start of each job's newest real run, manual runs included ([ScheduledJobRunDao.observeLastRealRuns]). */
+    fun observeLastRealRuns() = dao.observeLastRealRuns()
     suspend fun getById(id: String) = dao.getById(id)
     suspend fun getStranded(cutoffMs: Long) = dao.getStranded(cutoffMs)
     suspend fun insert(row: ScheduledJobRunEntity) = dao.insert(row)

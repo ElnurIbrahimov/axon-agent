@@ -20,6 +20,10 @@ interface ScheduledJobDao {
     @Query("SELECT * FROM scheduled_jobs WHERE id = :id LIMIT 1")
     suspend fun getById(id: String): ScheduledJobEntity?
 
+    /** Live [getById] for the job screen: null while no job has [id] (never stored, or deleted). */
+    @Query("SELECT * FROM scheduled_jobs WHERE id = :id LIMIT 1")
+    fun observeById(id: String): Flow<ScheduledJobEntity?>
+
     @Query("SELECT * FROM scheduled_jobs WHERE enabled = 1")
     suspend fun getEnabled(): List<ScheduledJobEntity>
 
@@ -54,6 +58,13 @@ interface ScheduledJobDao {
     /** Column-scoped re-arm: never rewrites the user-editable fields. */
     @Query("UPDATE scheduled_jobs SET nextRunAtMs = :nextRunAtMs WHERE id = :id")
     suspend fun setNextRunAtMs(id: String, nextRunAtMs: Long?)
+
+    /**
+     * Column-scoped on/off switch. A whole-row write from a row read a moment earlier reverted the
+     * last-run time and count a run that finished in between had just written.
+     */
+    @Query("UPDATE scheduled_jobs SET enabled = :enabled WHERE id = :id")
+    suspend fun setEnabled(id: String, enabled: Boolean)
 
     @Delete
     suspend fun delete(job: ScheduledJobEntity)

@@ -50,8 +50,6 @@ import me.rerere.rikkahub.ui.components.ui.AppBottomSheet
 import me.rerere.rikkahub.ui.components.ui.AppPage
 import me.rerere.rikkahub.ui.components.ui.AppPrimaryButton
 import me.rerere.rikkahub.ui.context.LocalToaster
-import me.rerere.rikkahub.utils.switchToChatPage
-import me.rerere.rikkahub.ui.context.LocalNavController
 import org.koin.compose.koinInject
 import java.util.UUID
 import kotlin.uuid.Uuid
@@ -184,13 +182,15 @@ internal fun LockedChatsRow(refreshKey: Any?, onOpen: () -> Unit) {
     )
 }
 
-/** The locked chats: a tap opens one, the open lock removes its lock. */
+/**
+ * The locked chats: a tap opens one through [onPick] (the drawer's pick, which closes the drawer
+ * when it is the chat already open), the open lock removes its lock.
+ */
 @OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
-internal fun LockedChatsSheet(onDismiss: () -> Unit) {
+internal fun LockedChatsSheet(onDismiss: () -> Unit, onPick: (Uuid) -> Unit) {
     val repository = koinInject<ConversationRepository>()
     val settingsStore = koinInject<SettingsStore>()
-    val navController = LocalNavController.current
     val scope = rememberCoroutineScope()
     val locked by LockedChats.ids.collectAsStateWithLifecycle()
     val untitled = stringResource(R.string.locked_chat_untitled)
@@ -221,7 +221,7 @@ internal fun LockedChatsSheet(onDismiss: () -> Unit) {
                         .clip(MaterialTheme.shapes.medium)
                         .clickable {
                             onDismiss()
-                            switchToChatPage(navController, chatId = Uuid.parse(id))
+                            onPick(Uuid.parse(id))
                         }
                         .padding(start = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,

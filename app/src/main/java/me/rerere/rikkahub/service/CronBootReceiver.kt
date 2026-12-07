@@ -129,12 +129,14 @@ class CronBootReceiver : BroadcastReceiver(), KoinComponent {
                     android.util.Log.w("CronBootReceiver", "places log restart at boot failed", e)
                 }
 
-                // Phase 12 — fire any boot-completed workflows. The dispatcher reads the
-                // boot trigger family which has been bound to current matching workflows
-                // by TriggerRegistry.start(). Only on BOOT_COMPLETED: an app update is not a boot.
+                // Phase 12 — fire any boot-completed workflows. The dispatcher reads them from
+                // the repository itself, so it does not wait on the trigger registry's start.
+                // Only on BOOT_COMPLETED: an app update is not a boot.
                 if (action == Intent.ACTION_BOOT_COMPLETED) {
-                    runCatching {
+                    try {
                         me.rerere.rikkahub.workflow.trigger.WorkflowBootDispatcher.onBoot()
+                    } catch (e: Exception) {
+                        android.util.Log.w("CronBootReceiver", "boot workflow dispatch failed", e)
                     }
                 }
             } finally {

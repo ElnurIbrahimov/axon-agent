@@ -1,5 +1,6 @@
 package me.rerere.ai.ui
 
+import kotlinx.serialization.descriptors.elementNames
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.buildJsonArray
@@ -51,5 +52,40 @@ class UIMessagePartTest {
 
         assertEquals(ServerToolStatus.IN_PROGRESS, part.status)
         assertFalse(part.isFinished)
+    }
+
+    @Test
+    fun `the part types the web client draws are every part type there is`() {
+        // The browser remote (web-ui/app/types/parts.ts and message-part.tsx) draws the nine
+        // live types and shows the three retired ones as unsupported content. A new part type
+        // fails here until the web client is taught to draw it.
+        val sealed = UIMessagePart.serializer().descriptor
+        val typeNames = sealed.getElementDescriptor(1).elementNames.toSet()
+
+        assertEquals(
+            setOf(
+                "text", "image", "video", "audio", "document", "reasoning",
+                "tool", "server_tool", "subagent_result",
+                "search", "tool_call", "tool_result",
+            ),
+            typeNames,
+        )
+    }
+
+    @Test
+    fun `a sub-agent result carries the fields the web card reads`() {
+        val part: UIMessagePart = UIMessagePart.SubAgentResult(
+            runId = "run-7",
+            label = "Leonie's trip notes",
+            status = "SUCCEEDED",
+            result = "Three trains leave before noon.",
+        )
+
+        val encoded = json.parseToJsonElement(json.encodeToString(part)).jsonObject
+
+        assertEquals("subagent_result", encoded["type"]?.jsonPrimitive?.content)
+        assertEquals("Leonie's trip notes", encoded["label"]?.jsonPrimitive?.content)
+        assertEquals("SUCCEEDED", encoded["status"]?.jsonPrimitive?.content)
+        assertEquals("Three trains leave before noon.", encoded["result"]?.jsonPrimitive?.content)
     }
 }

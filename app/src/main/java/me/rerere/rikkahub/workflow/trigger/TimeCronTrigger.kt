@@ -179,21 +179,23 @@ internal class TimeCronTriggerFamily(
             }
         // This slot is firing: a late exact alarm for it must not fire it again.
         me.rerere.rikkahub.service.ExactAlarmScheduler.consumeWorkflowSlot(context, workflowId)
-        // days_of_week gate. The time_of_day path runs as a fixed 24h PeriodicWorkRequest
-        // which fires every day; the day restriction is only honoured here. Without this
-        // gate a "Mondays 09:00" workflow fires daily after its first Monday.
+        // days_of_week gate. Time-of-day schedules run on the one-shot chain, which always arms
+        // an allowed day; but a fire held back past midnight (the phone was off at its time)
+        // wakes on a day that is not allowed. That fire is skipped and waits for the next
+        // allowed day. It still re-arms below: returning here left the workflow with nothing
+        // armed, so it stopped for good after one late wake-up.
         val spec = wf.trigger as? TriggerSpec.TimeCron
+        var dayOff: DayOfWeek? = null
         if (spec != null && !spec.timeOfDay.isNullOrBlank() && spec.daysOfWeek.isNotEmpty()) {
             val zone = spec.timezone?.let { runCatching { ZoneId.of(it) }.getOrNull() }
                 ?: ZoneId.systemDefault()
             val today = ZonedDateTime.now(zone).dayOfWeek
-            if (today !in spec.daysOfWeek.map { isoDow(it) }) {
-                Log.d(TAG, "time_cron: $workflowId skipped, $today not in days_of_week")
-                return
-            }
+            if (today !in spec.daysOfWeek.map { isoDow(it) }) dayOff = today
         }
         val cb = fireCallback
-        if (cb != null) {
+        if (dayOff != null) {
+            Log.d(TAG, "time_cron: $workflowId skipped, $dayOff not in days_of_week; it waits for its next allowed day")
+        } else if (cb != null) {
             // This used to launch a detached coroutine: the worker
             // returned success in milliseconds while the workflow ran for up to
             // WORKFLOW_MAX_RUN_MS on a long-lived scope, so the FGS promotion it had just
@@ -215,7 +217,8 @@ internal class TimeCronTriggerFamily(
             Log.w(TAG, "time_cron: no fire callback for $workflowId; fire dropped (chain re-armed)")
         }
         // The one-shot chain re-enqueues with the next fire. This runs REGARDLESS of the
-        // callback above so the chain survives a dropped fire instead of dying with it.
+        // callback above so the chain survives a dropped fire or a day off instead of dying
+        // with it.
         if ((wf.trigger as? TriggerSpec.TimeCron)?.let { periodicMs(it) } == null) {
             // This worker is still RUNNING under the same name, so KEEP would drop the next
             // link of the chain; REPLACE hands the name over to it.
@@ -248,10 +251,11 @@ internal class TimeCronTriggerFamily(
         }
 
         /**
-         * Returns null for arbitrary cron (one-shot path) or the period in ms for the
-         * supported subset. Daily HH:mm = 24h. @every Ns = N seconds. @hourly = 1h.
-         * @daily = 24h. days_of_week with time_of_day still uses 24h period (worker's
-         * fire skips when day doesn't match).
+         * The nominal period in ms, or null for 5-field cron and sub-minute @every (the
+         * validator then asks the cron parser). Daily HH:mm = 24h. @every Ns = N seconds.
+         * @hourly = 1h. @daily = 24h. Only [periodicMs] decides what repeats as a periodic
+         * request: a time of day (with or without days_of_week), @daily and @weekly run on
+         * the one-shot chain, recomputed in the zone at every fire.
          */
         fun derivePeriodMs(spec: TriggerSpec.TimeCron): Long? {
             if (!spec.timeOfDay.isNullOrBlank()) return 24L * 60 * 60 * 1000

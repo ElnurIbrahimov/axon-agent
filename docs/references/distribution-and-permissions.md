@@ -45,8 +45,10 @@ feature; denying one degrades that feature, it does not crash the app.
   monitor. No runtime prompt.
 - `ACCESS_WIFI_STATE`, `CHANGE_WIFI_MULTICAST_STATE`, `ACCESS_LOCAL_NETWORK` (Android 17 /
   API 37 local-network gate) — the LAN web companion server and LAN MCP servers. The web
-  companion is loopback-default; LAN mode is **cleartext HTTP** and documented as
-  sniffable in the web-companion security section. Only start LAN mode on trusted networks.
+  companion's LAN mode is **HTTPS** with a self-signed certificate made on the phone (its
+  SHA-256 fingerprint is shown in Settings -> Web server, to compare with the browser's
+  warning); loopback mode stays plain HTTP on the phone and the USB cable. See the
+  web-companion security section.
 - `NFC` — NFC read/write tool. Runtime prompt.
 - `BLUETOOTH_CONNECT` — Bluetooth-connected/disconnected workflow triggers. Runtime prompt.
 
@@ -122,11 +124,14 @@ maintaining a store-facing feature subset.
 
 ## Supply chain notes (audit P1.5.7)
 
-- **Mermaid**: the web workbench previews render diagrams by importing mermaid inside a
-  sandboxed `srcdoc` iframe. The import is pinned to an exact version
-  (`https://esm.sh/mermaid@11.4.1`); it was previously `mermaid@11`, which auto-resolved any
-  11.x release from the CDN. Self-hosting/vendoring mermaid (removing the `esm.sh`
-  `script-src` exception from the web CSP) is a follow-up.
+- **Mermaid**: the web workbench draws diagrams with the Mermaid build the APK already ships
+  for the app's own diagram view (`app/src/main/assets/html/mermaid.min.js`), served by the
+  phone at `/vendor/mermaid.min.js`; nothing is imported from a CDN for it any more. The web
+  UI's own script policy has no `esm.sh` exception and no `'unsafe-inline'` (its inline
+  start-up scripts are allowed by hash). Pages the AI writes may still load libraries from
+  `esm.sh`, but only inside the preview page (`/preview.html`), which the server always serves
+  as an origin-less sandbox: code there cannot read the sign-in token or cookies, and its policy
+  allows it no requests to the phone's API. See the web-companion security section.
 - **Conditional headers**: the `ktor-server-conditional-headers` dependency was declared but
   never installed; the web server now installs it (ETag/Last-Modified revalidation for static
   assets) instead of carrying a dead dependency.

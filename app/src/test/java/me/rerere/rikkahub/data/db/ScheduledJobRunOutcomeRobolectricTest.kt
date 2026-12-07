@@ -137,6 +137,30 @@ class ScheduledJobRunOutcomeRobolectricTest {
         }
 
     @Test
+    fun `the on-off switch writes only enabled, so a run that just ended keeps its counters`() = runBlocking {
+        val dao = db.scheduledJobDao()
+        dao.upsert(job().copy(nextRunAtMs = 9_000L))
+
+        // The screen showed the row, then the run ended and wrote its counters, then he flipped
+        // the switch. A whole-row write of the row he saw would put lastRunAtMs and runsSoFar back.
+        dao.applyRunOutcome(id = "job-1", lastRunAtMs = 5_000L, runsSoFar = 3, disable = false)
+        dao.setEnabled("job-1", false)
+
+        val off = dao.getById("job-1")!!
+        assertFalse(off.enabled)
+        assertEquals(5_000L, off.lastRunAtMs)
+        assertEquals(3, off.runsSoFar)
+        assertEquals("Morning brief", off.name)
+        assertEquals("summarise", off.prompt)
+
+        dao.setEnabled("job-1", true)
+        val on = dao.getById("job-1")!!
+        assertTrue(on.enabled)
+        assertEquals(5_000L, on.lastRunAtMs)
+        assertEquals(3, on.runsSoFar)
+    }
+
+    @Test
     fun `setNextRunAtMs touches no user-editable field`() = runBlocking {
         val dao = db.scheduledJobDao()
         dao.upsert(job())

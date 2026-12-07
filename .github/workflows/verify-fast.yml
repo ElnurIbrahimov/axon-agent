@@ -68,25 +68,16 @@ jobs:
         with:
           node-version: "22"
 
+      # pnpm is the only JavaScript package manager the build uses: :web runs
+      # `pnpm install --frozen-lockfile` and `pnpm run build` in web-ui/. The version is the
+      # one web-ui/package.json declares in "packageManager", and the store is cached on
+      # the hash of web-ui/pnpm-lock.yaml.
       - name: Set up pnpm
         uses: pnpm/action-setup@v5
         with:
-          version: "9.15.4"
-
-      - name: Set up bun
-        uses: oven-sh/setup-bun@v2
-        with:
-          # Exact, not "1.x": :web runs `bun install --frozen-lockfile`, which migrates
-          # pnpm-lock.yaml into bun.lock, and a new bun release must not change that
-          # between two runs of one commit. 1.4.5 is what "1.x" resolved to on CI last.
-          bun-version: "1.4.5"
-
-      - name: Cache bun store
-        uses: actions/cache@v5
-        with:
-          path: ~/.bun/install/cache
-          key: bun-${{ runner.os }}-${{ hashFiles('web-ui/pnpm-lock.yaml') }}
-          restore-keys: bun-${{ runner.os }}-
+          package_json_file: web-ui/package.json
+          cache: true
+          cache_dependency_path: web-ui/pnpm-lock.yaml
 
       # No local.properties on purpose: ANDROID_HOME from setup-android is enough for
       # debug/test tasks, and the run must not depend on a maintainer's machine state.
@@ -176,18 +167,11 @@ jobs:
         with:
           node-version: "22"
 
+      # :web installs and builds web-ui with pnpm, at the version web-ui/package.json declares.
       - name: Set up pnpm
         uses: pnpm/action-setup@v5
         with:
-          version: "9.15.4"
-
-      - name: Set up bun
-        uses: oven-sh/setup-bun@v2
-        with:
-          # Exact, not "1.x": :web runs `bun install --frozen-lockfile`, which migrates
-          # pnpm-lock.yaml into bun.lock, and a new bun release must not change that
-          # between two runs of one commit. 1.4.5 is what "1.x" resolved to on CI last.
-          bun-version: "1.4.5"
+          package_json_file: web-ui/package.json
 
       - name: Throwaway signing config (benchmark variant needs a complete config)
         run: |
@@ -279,7 +263,7 @@ jobs:
       - name: Set up pnpm
         uses: pnpm/action-setup@v5
         with:
-          version: 9.15.4
+          package_json_file: web-ui/package.json
 
       - name: Install web-ui dependencies
         working-directory: web-ui

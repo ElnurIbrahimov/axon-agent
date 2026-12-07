@@ -1036,7 +1036,21 @@ class ChatVM(
 
     /** Any room setting (voices, per-room models, budget, agent talk, purpose). */
     fun updateRoomConfig(transform: (me.rerere.rikkahub.room.RoomConfig) -> me.rerere.rikkahub.room.RoomConfig) {
-        updateRoom { it.copy(roomConfig = transform(it.roomConfig)) }
+        // The last pass of the state update is the one kept, so its before and after are what changed.
+        var change: Pair<me.rerere.rikkahub.room.RoomConfig, me.rerere.rikkahub.room.RoomConfig>? = null
+        updateRoom { conversation ->
+            val next = transform(conversation.roomConfig)
+            change = conversation.roomConfig to next
+            conversation.copy(roomConfig = next)
+        }
+        // A standup just switched on: the hourly check is armed now (with none set it is not armed).
+        change?.let { (before, after) ->
+            try {
+                me.rerere.rikkahub.service.RoomStandupWorker.armIfTurnedOn(context, before, after)
+            } catch (e: Exception) {
+                Log.w("ChatVM", "standup check not armed; the next app start arms it", e)
+            }
+        }
     }
 
     /** The "+" sheet's Model in a room: [modelId] for every member, in this room only. */

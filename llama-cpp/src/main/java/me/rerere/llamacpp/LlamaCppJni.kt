@@ -56,12 +56,11 @@ object LlamaCppJni {
     /** Model metadata as a JSON object, shaped for [GgufModelInfo]. */
     external fun nativeModelInfo(handle: Long): String
 
-    /** The model's own Jinja chat template, or null when it declares none. */
-    external fun nativeChatTemplate(handle: Long): String?
-
     /**
      * Renders an OpenAI-shaped request through the model's own chat template.
-     * Returns prompt, grammar and stop conditions as JSON.
+     * Returns prompt, grammar and stop conditions as JSON. Optional numeric "temperature" and
+     * "top_p" in the request are copied into the result for [nativeGenerate]'s sampler; left
+     * out, the sampler keeps llama.cpp's defaults (0.8 and 0.95).
      *
      * Bytes, not a String: request or rendered prompt text containing a supplementary-plane
      * character (an emoji, for example) is not valid Modified UTF-8, which is what a jstring

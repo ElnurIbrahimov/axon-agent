@@ -80,18 +80,11 @@ jobs:
         with:
           node-version: "22"
 
+      # :web installs and builds web-ui with pnpm, at the version web-ui/package.json declares.
       - name: Set up pnpm
         uses: pnpm/action-setup@v5
         with:
-          version: "9.15.4"
-
-      - name: Set up bun
-        uses: oven-sh/setup-bun@v2
-        with:
-          # Exact, not "1.x": :web runs `bun install --frozen-lockfile`, which migrates
-          # pnpm-lock.yaml into bun.lock, and a new bun release must not change that
-          # between two runs of one commit. 1.4.5 is what "1.x" resolved to on CI last.
-          bun-version: "1.4.5"
+          package_json_file: web-ui/package.json
 
       # The full lane assembles the release-like benchmark variant, which needs a complete
       # signing config. Generate a throwaway key and write local.properties here (sdk.dir and
@@ -239,18 +232,11 @@ jobs:
         with:
           node-version: "22"
 
+      # :web installs and builds web-ui with pnpm, at the version web-ui/package.json declares.
       - name: Set up pnpm
         uses: pnpm/action-setup@v5
         with:
-          version: "9.15.4"
-
-      - name: Set up bun
-        uses: oven-sh/setup-bun@v2
-        with:
-          # Exact, not "1.x": :web runs `bun install --frozen-lockfile`, which migrates
-          # pnpm-lock.yaml into bun.lock, and a new bun release must not change that
-          # between two runs of one commit. 1.4.5 is what "1.x" resolved to on CI last.
-          bun-version: "1.4.5"
+          package_json_file: web-ui/package.json
 
       - name: Enable KVM
         run: |

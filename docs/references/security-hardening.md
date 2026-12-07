@@ -313,17 +313,16 @@ Same-install rollback restores are unaffected (key still present).
 
 `network_security_config.xml` carries the explicit policy: cleartext permitted at base
 config, because endpoints are user-configured LAN/self-hosted services (Ollama box, NAS
-WebDAV, S3-compatible, custom OpenAI-compatible URLs) and the embedded web server is HTTP
-for LAN browsers. All first-party provider + OAuth endpoints are https in code, and since the 2026-10-11
+WebDAV, S3-compatible, custom OpenAI-compatible URLs); the embedded web server's LAN mode is
+HTTPS through its own TLS front. All first-party provider + OAuth endpoints are https in code, and since the 2026-10-11
 round (P3-2) they are also PINNED to HTTPS in that file (`domain-config
 cleartextTrafficPermitted="false"`): a cleartext downgrade for those hosts is now
 impossible even if a future change regressed a URL. NetworkConfigPinningTest keeps the
 pinned list in sync with the provider sources. The base config stays cleartext-permitted
 for user-configured / LAN endpoints only.
 
-The embedded web server's session cookie is `HttpOnly; SameSite=Strict` WITHOUT `Secure`
-by design — the LAN server speaks HTTP; add `Secure` only if TLS termination ever lands
-locally (deep-10 06-F14).
+The embedded web server's session cookie is `HttpOnly; SameSite=Strict`, plus `Secure` in
+Wi-Fi mode (served over HTTPS); localhost-only mode leaves `Secure` off.
 
 The named transport clients (codex / grok / gemini account flows) derive from the shared
 client, so they use the in-app proxy and appear in the request log ring like chat traffic. The ring masks credential-shaped headers, query parameters and body
@@ -381,7 +380,7 @@ phone cannot resolve is left to the proxy, an accepted residual for a proxy insi
   is a copy too, his own workspace terminal binds the same copies, an approved edit of an AGENTS.md
   keeps it trusted only if it already was, and "Load it" shows the first 40 lines of every changed
   AGENTS.md (per-folder ones included) before trusting exactly that text.
-- **LAN cleartext** (section 3) — accepted for personal use.
+- **LAN web companion** (section 3): HTTPS with a self-signed certificate checked by fingerprint.
 - This is a **local-only fork**: no upstream push, releases are local tags + built APKs.
 
 ## 5. Verification pointers

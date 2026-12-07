@@ -1,8 +1,11 @@
 package me.rerere.rikkahub.ui.pages.setting.scheduledjobs
 
+import android.database.SQLException
+import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.map
@@ -10,7 +13,10 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonObject
 import me.rerere.rikkahub.data.ai.tools.LocalToolOption
+import me.rerere.rikkahub.data.ai.tools.local.JobEditOutcome
+import me.rerere.rikkahub.data.ai.tools.local.saveJobEdit
 import me.rerere.rikkahub.data.brief.DailyBriefJob
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.datastore.getCurrentAssistant
@@ -19,6 +25,7 @@ import me.rerere.rikkahub.data.db.entity.ScheduledJobRunEntity
 import me.rerere.rikkahub.data.repository.ScheduledJobRepository
 import me.rerere.rikkahub.data.repository.ScheduledJobRunRepository
 import me.rerere.rikkahub.service.CronJobScheduler
+import me.rerere.rikkahub.utils.UiState
 
 /**
  * Backs the Settings → Scheduled Jobs list + detail screens. Mirrors the responsibilities
@@ -41,6 +48,19 @@ class ScheduledJobsViewModel(
 
     val jobs: StateFlow<List<ScheduledJobEntity>> =
         repository.observeAll().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    /** The start of each job's newest real run by job id, manual runs included (see [lastFiredMs]). */
+    val lastFiredAt: StateFlow<Map<String, Long>> = runRepository.observeLastRealRuns()
+        .map { rows -> rows.associate { it.jobId to it.startedAtMs } }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
+
+    /** The job's row as stored now; Success(null) when no job has [id] (deleted, or an old link). */
+    fun observeJob(id: String): Flow<UiState<ScheduledJobEntity?>> =
+        repository.observeById(id).map { UiState.Success(it) }
+
+    /** The job's newest runs, newest first; a run appears as it starts and updates as it ends. */
+    fun observeHistory(id: String, limit: Int = 20): Flow<List<ScheduledJobRunEntity>> =
+        runRepository.observeRecent(id, limit)
 
     /** Completion-notification preference (default ON when the key has never been written). */
     val notifyOnSuccess: StateFlow<Boolean> = settingsStore.settingsFlow
@@ -83,22 +103,62 @@ class ScheduledJobsViewModel(
         }
     }
 
-    fun setEnabled(id: String, enabled: Boolean) {
+    /**
+     * Turns a job on or off through the scheduler, so its alarm and pending work follow at once.
+     * [onDone] gets false when the job could not be turned on (it can never fire again) or is gone.
+     */
+    fun setEnabled(id: String, enabled: Boolean, onDone: (Boolean) -> Unit = {}) {
         viewModelScope.launch(Dispatchers.IO) {
-            val job = repository.getById(id) ?: return@launch
-            val updated = job.copy(enabled = enabled)
-            repository.update(updated)
-            if (enabled) scheduler.schedule(updated) else scheduler.cancel(id)
+            val applied = scheduler.setEnabled(id, enabled)
+            withContext(Dispatchers.Main) { onDone(applied) }
         }
     }
 
-    fun delete(id: String, onDone: () -> Unit = {}) {
+    /**
+     * Deletes the job and its history, then cancels its pending work. [onDone] gets false when the
+     * database refused, so the screen stays and says so instead of the app crashing; the job then
+     * keeps its schedule, because the cancel comes last.
+     */
+    fun delete(id: String, onDone: (Boolean) -> Unit = {}) {
         viewModelScope.launch(Dispatchers.IO) {
-            scheduler.cancel(id)
-            runRepository.deleteAllForJob(id)
-            repository.deleteById(id)
+            val deleted = try {
+                runRepository.deleteAllForJob(id)
+                repository.deleteById(id)
+                scheduler.cancel(id)
+                true
+            } catch (e: SQLException) {
+                Log.w(TAG, "deleting job $id failed", e)
+                false
+            }
             // Callers pass UI work (nav.popBackStack) — must not run on the IO dispatcher.
-            withContext(Dispatchers.Main) { onDone() }
+            withContext(Dispatchers.Main) { onDone(deleted) }
+        }
+    }
+
+    /**
+     * Saves the job screen's editor. [fields] holds only what he changed, under edit_job's names,
+     * and goes the same way as edit_job: checked, stored (a new time or prompt cancels the job's
+     * approvals) and re-armed without stopping a run in progress. [onDone] gets null when saved,
+     * otherwise why not.
+     */
+    fun saveEdit(id: String, fields: JsonObject, onDone: (String?) -> Unit) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val refusal = try {
+                val job = repository.getById(id)
+                when {
+                    job == null -> "no job with id '$id'"
+                    fields.isEmpty() -> null
+                    // Known tools: none beyond the job's own, which validateJobEdit accepts as stored.
+                    else -> when (val outcome = saveJobEdit(repository, scheduler, job, fields) { emptyList() }) {
+                        is JobEditOutcome.Saved -> null
+                        is JobEditOutcome.Refused -> outcome.detail
+                    }
+                }
+            } catch (e: SQLException) {
+                Log.w(TAG, "saving an edit to job $id failed", e)
+                e.message ?: e.javaClass.simpleName
+            }
+            withContext(Dispatchers.Main) { onDone(refusal) }
         }
     }
 
@@ -109,11 +169,6 @@ class ScheduledJobsViewModel(
         scheduler.triggerNow(id)
         return RunNowOutcome.Fired
     }
-
-    suspend fun history(id: String, limit: Int = 20): List<ScheduledJobRunEntity> =
-        runRepository.getRecent(id, limit)
-
-    suspend fun get(id: String): ScheduledJobEntity? = repository.getById(id)
 
     /** Toggle the parked-approval policy for a job. */
     suspend fun setAskPolicy(id: String, ask: Boolean) {
@@ -230,4 +285,8 @@ class ScheduledJobsViewModel(
     }
 
     enum class RunNowOutcome { Fired, NotFound, Disabled }
+
+    private companion object {
+        const val TAG = "ScheduledJobsVM"
+    }
 }

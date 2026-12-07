@@ -1,11 +1,11 @@
 package me.rerere.document
 
+import android.util.Log
 import org.xmlpull.v1.XmlPullParser
-import org.xmlpull.v1.XmlPullParserFactory
 import java.io.File
-import java.io.InputStream
-import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
+
+private const val TAG = "PptxParser"
 
 private data class SlideContent(
     val slideNumber: Int,
@@ -14,45 +14,51 @@ private data class SlideContent(
 )
 
 object PptxParser {
+    /**
+     * The slides (and their speaker notes) as Markdown, at most [MAX_DOCUMENT_CHARS] characters.
+     * Every part is read through [XlsxParser.readPart]'s size and zip-bomb caps, all of them
+     * together through [MAX_TOTAL_INFLATED_BYTES], and parsed with no DOCTYPE allowed. Throws
+     * [DocumentUnreadableException] for a refused part, and the zip error for a damaged file;
+     * a single malformed slide keeps a bracketed note and the others are still read.
+     */
     fun parse(file: File): String {
-        return try {
-            ZipFile(file).use { zipFile ->
-                val slides = mutableListOf<SlideContent>()
+        return ZipFile(file).use { zipFile ->
+            val slides = mutableListOf<SlideContent>()
 
-                // Find all slide XML files and sort them by number
-                val slideEntries = zipFile.entries().toList()
-                    .filter { it.name.matches(Regex("ppt/slides/slide\\d+\\.xml")) }
-                    .sortedBy { entry ->
-                        entry.name.substringAfter("slide").substringBefore(".xml").toIntOrNull() ?: 0
-                    }
-
-                if (slideEntries.isEmpty()) {
-                    return "No slides found in PPTX file"
+            // Find all slide XML files and sort them by number
+            val slideEntries = zipFile.entries().toList()
+                .filter { it.name.matches(Regex("ppt/slides/slide\\d+\\.xml")) }
+                .sortedBy { entry ->
+                    // "ppt/slides/slide12.xml" -> 12 (the folder name holds "slide" too).
+                    entry.name.substringAfterLast("/slide").substringBefore(".xml").toIntOrNull() ?: 0
                 }
 
-                // Parse each slide
-                slideEntries.forEachIndexed { index, entry ->
-                    val slideNumber = index + 1
-                    val slideContent = zipFile.getInputStream(entry).use { stream ->
-                        parseSlideXml(stream)
-                    }
-
-                    // Try to get notes for this slide
-                    val notesEntry = zipFile.getEntry("ppt/notesSlides/notesSlide${slideNumber}.xml")
-                    val notes = if (notesEntry != null) {
-                        zipFile.getInputStream(notesEntry).use { stream ->
-                            parseNotesXml(stream)
-                        }
-                    } else ""
-
-                    slides.add(SlideContent(slideNumber, slideContent, notes))
-                }
-
-                // Format output
-                formatOutput(slides)
+            if (slideEntries.isEmpty()) {
+                return "No slides found in PPTX file"
             }
-        } catch (e: Exception) {
-            "Error parsing PPTX file: ${e.message}"
+
+            var chars = 0L
+            var inflated = 0L
+            var cut = false
+            for ((index, entry) in slideEntries.withIndex()) {
+                if (chars >= MAX_DOCUMENT_CHARS) {
+                    cut = true
+                    break
+                }
+                val slideNumber = index + 1
+                val slideXml = XlsxParser.readPart(zipFile, entry.name) ?: continue
+                // Try to get notes for this slide
+                val notesXml = XlsxParser.readPart(zipFile, "ppt/notesSlides/notesSlide${slideNumber}.xml")
+                inflated += slideXml.size + (notesXml?.size ?: 0)
+                checkTotalInflated(inflated)
+
+                val slideContent = parseSlideXml(slideXml)
+                val notes = notesXml?.let(::parseNotesXml).orEmpty()
+                slides.add(SlideContent(slideNumber, slideContent, notes))
+                chars += slideContent.length + notes.length
+            }
+
+            capDocumentChars(formatOutput(slides), more = cut)
         }
     }
 
@@ -74,12 +80,9 @@ object PptxParser {
         return result.toString().trim()
     }
 
-    private fun parseSlideXml(inputStream: InputStream): String {
+    private fun parseSlideXml(xml: ByteArray): String {
         return try {
-            val factory = XmlPullParserFactory.newInstance()
-            factory.isNamespaceAware = true
-            val parser = factory.newPullParser()
-            parser.setInput(inputStream, "UTF-8")
+            val parser = XlsxParser.newParser(xml)
 
             val result = StringBuilder()
 
@@ -96,8 +99,12 @@ object PptxParser {
             }
 
             result.toString()
+        } catch (e: DocumentUnreadableException) {
+            // A DOCTYPE refuses the whole file, not just this slide.
+            throw e
         } catch (e: Exception) {
-            "Error parsing slide XML: ${e.message}\n"
+            Log.w(TAG, "a slide could not be parsed", e)
+            "[This slide could not be read.]\n"
         }
     }
 
@@ -367,12 +374,9 @@ object PptxParser {
         return result.toString().trim()
     }
 
-    private fun parseNotesXml(inputStream: InputStream): String {
+    private fun parseNotesXml(xml: ByteArray): String {
         return try {
-            val factory = XmlPullParserFactory.newInstance()
-            factory.isNamespaceAware = true
-            val parser = factory.newPullParser()
-            parser.setInput(inputStream, "UTF-8")
+            val parser = XlsxParser.newParser(xml)
 
             val result = StringBuilder()
             var inNotesShape = false
@@ -401,7 +405,11 @@ object PptxParser {
             }
 
             result.toString().trim()
+        } catch (e: DocumentUnreadableException) {
+            // A DOCTYPE refuses the whole file, not just these notes.
+            throw e
         } catch (e: Exception) {
+            Log.w(TAG, "speaker notes could not be parsed", e)
             ""
         }
     }

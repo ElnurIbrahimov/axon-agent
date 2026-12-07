@@ -25,16 +25,12 @@ class SettingsTreeTest {
         "Setting" to "the settings home itself",
         "SettingsSearch" to "opened from the home's search bar",
         "SettingGroup" to "the group pages the tree generates",
-        "SettingPreferences" to "removed hub; the route redirects to Chat & appearance",
-        "Extensions" to "removed hub; the route redirects to Chat & appearance",
         "SettingResearch" to "Research history lives in the sidebar",
         "SettingAgentActivity" to "Agent activity lives in the sidebar",
         "ResearchReport" to "one report, opened from Research history",
         "Chat" to "the chat itself",
         "ShareHandler" to "the share-sheet entry into a chat",
-        "MessageSearch" to "message search, opened from the sidebar and History",
-        "History" to "a sidebar page",
-        "Favorite" to "a sidebar page",
+        "MessageSearch" to "message search, opened from the sidebar",
         "Artifacts" to "a sidebar page",
         "Today" to "the first sidebar page",
         "TodayHub" to "the Activity page (Today, Timeline, Runs), opened from the sidebar",
@@ -60,7 +56,6 @@ class SettingsTreeTest {
         "AssistantMcp" to "a tab of one assistant's page",
         "AssistantLocalTool" to "a tab of one assistant's page",
         "AssistantInjections" to "a tab of one assistant's page",
-        "SettingDonate" to "removed page; the route opens About so a saved back stack cannot crash",
     )
 
     private fun routeCounts(): Map<KClass<out Screen>, Int> =

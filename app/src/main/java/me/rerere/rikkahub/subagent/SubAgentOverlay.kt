@@ -272,14 +272,15 @@ internal object SubAgentChildren {
     fun tokensOf(conversationId: Uuid): Long = SubAgentBudget.live.tokensOf(conversationId.toString())
 
     /**
-     * Called by the loop at every step of a child's turn with its spend so far. Non-null = stop
-     * now, and why ([SubAgentBudget.capStop]). Null for any chat that is not a working child.
+     * Called by the loop at every step of a child's turn with its spend so far: tokens, and money
+     * on a model paid per token ([SubAgentBudget.paidUsd]). Non-null = stop now, and why
+     * ([SubAgentBudget.capStop]). Null for any chat that is not a working child.
      */
-    fun stepStop(conversationId: Uuid, tokensSoFar: () -> Long): String? {
+    fun stepStop(conversationId: Uuid, tokensSoFar: () -> Long, usdSoFar: () -> Double): String? {
         val entry = entries[conversationId.toString()] ?: return null
         val used = tokensSoFar()
-        val today = SubAgentBudget.live.report(conversationId.toString(), used)
-        return SubAgentBudget.capStop(entry.maxTokensPerRun, used, today)
+        val today = SubAgentBudget.live.report(conversationId.toString(), used, usdSoFar())
+        return SubAgentBudget.capStop(entry.maxTokensPerRun, used, today.tokens, dailyUsd = today.usd)
     }
 }
 

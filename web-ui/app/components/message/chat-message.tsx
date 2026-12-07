@@ -70,6 +70,11 @@ function hasRenderablePart(part: UIMessagePart): boolean {
     case "reasoning":
       return part.reasoning.trim().length > 0;
     case "tool":
+    case "server_tool":
+    case "subagent_result":
+      return true;
+    default:
+      // An unknown type still draws an "unsupported content" line.
       return true;
   }
 }
@@ -89,7 +94,12 @@ function formatPartForCopy(part: UIMessagePart, t: TFunction): string | null {
     case "reasoning":
       return part.reasoning;
     case "tool":
+    case "server_tool":
       return `[${t("chat_message.copy_tool")}] ${part.toolName}`;
+    case "subagent_result":
+      return `[${part.label}] ${part.result ?? part.error ?? part.status}`;
+    default:
+      return null;
   }
 }
 

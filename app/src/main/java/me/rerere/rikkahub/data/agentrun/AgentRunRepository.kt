@@ -9,6 +9,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlin.uuid.Uuid
+import me.rerere.rikkahub.utils.cancellableCatching
 import me.rerere.rikkahub.utils.escapeLikeWildcards
 
 private const val TAG = "AgentRunRepository"
@@ -191,11 +192,14 @@ class AgentRunRepository(private val dao: AgentRunDao) {
     suspend fun getRecent(limit: Int = 50): List<AgentRun> =
         runCatching { dao.getRecent(limit) }.getOrDefault(emptyList())
 
-    /** One kind's rows touched since [sinceMs]; a failed read is logged and reads as none. */
-    suspend fun getByKindSince(kind: AgentRunKind, sinceMs: Long): List<AgentRun> =
-        runCatching { dao.getByKindSince(kind.wire, sinceMs) }
-            .onFailure { android.util.Log.w("AgentRunRepository", "kind query failed", it) }
-            .getOrDefault(emptyList())
+    /**
+     * One kind's rows touched since [sinceMs], or null when the read failed (logged): a caller
+     * summing a budget from them must tell "none today" from "unknown".
+     */
+    suspend fun getByKindSince(kind: AgentRunKind, sinceMs: Long): List<AgentRun>? =
+        cancellableCatching { dao.getByKindSince(kind.wire, sinceMs) }
+            .onFailure { logSafe { Log.w(TAG, "kind query failed", it) } }
+            .getOrNull()
 
     /** Brief round - search arm for the unified search page (kind/domain/error/metadata). */
     suspend fun search(query: String, limit: Int = 30): List<AgentRun> =

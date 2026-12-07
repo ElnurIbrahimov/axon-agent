@@ -61,14 +61,15 @@ class ToolBudgetEnvelopeTest {
     fun `the budget is re-checked inside every batch and in-flight tools are cancelled`() {
         val src = source()
         // Between batches: remaining time is recomputed at execution time, not frozen at
-        // enqueue time. Three sites: enqueue pre-check, parallel batch body, sequential body.
+        // enqueue time. Two sites: parallel batch body, sequential body (the queue no longer
+        // carries a budget of its own).
         // audit-2026-10-23 3.1 - the recomputation now derives from the turn's ABSOLUTE
         // deadline (remainingTurnMs(deadlineMs, now)) instead of subtracting from a fixed
-        // budget, so a retry cannot reset the clock. Same three sites.
+        // budget, so a retry cannot reset the clock. Same two sites.
         val recomputes = Regex(
             "val remainingMs = remainingTurnMs\\(deadlineMs, android\\.os\\.SystemClock\\.elapsedRealtime\\(\\)\\)",
         ).findAll(src).count()
-        assertTrue("budget must be recomputed per batch/tool (found $recomputes)", recomputes >= 3)
+        assertTrue("budget must be recomputed per batch/tool (found $recomputes)", recomputes >= 2)
         // Parallel batch body recomputes inside launchToolBatch.
         val parallelBody = src.substringAfter("batchScope.launchToolBatch(", "")
         assertTrue(

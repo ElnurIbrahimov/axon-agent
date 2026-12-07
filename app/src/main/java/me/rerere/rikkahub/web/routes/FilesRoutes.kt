@@ -18,6 +18,8 @@ import io.ktor.server.routing.route
 import io.ktor.utils.io.readAvailable
 import me.rerere.rikkahub.data.db.entity.ManagedFileEntity
 import me.rerere.rikkahub.data.files.CredentialPaths
+import me.rerere.rikkahub.data.files.FileFolders
+import me.rerere.rikkahub.data.files.FileUtils
 import me.rerere.rikkahub.data.files.FilesManager
 import me.rerere.rikkahub.data.files.saveUploadFromBytes
 import me.rerere.rikkahub.web.BadRequestException
@@ -127,10 +129,9 @@ fun Route.filesRoutes(
             val entity = filesManager.get(id)
                 ?: throw NotFoundException("File not found")
 
-            val file = filesManager.getFile(entity)
-            if (!file.exists()) {
-                throw NotFoundException("File not found on disk")
-            }
+            // Same allowlist as the path route: a file row outside the served folders is a 404.
+            val file = servedFile(context.filesDir, entity.relativePath)
+                ?: throw NotFoundException("File not found")
 
             call.response.header("Content-Type", neutralizeScriptableContentType(entity.mimeType))
             call.respondFile(file)
@@ -146,27 +147,11 @@ fun Route.filesRoutes(
                 throw BadRequestException("Invalid file path")
             }
 
-            // Credential stores under filesDir (DataStore preference files - including the
-            // raw provider API keys - plus any backup dirs) are never served by this route.
+            // Only the files the web UI shows are served (see isServedFilesRoutePath); the
+            // credential stores, logs, trash and workspace rootfs under filesDir never are.
             // 404 (not 400) so the response does not confirm the path exists.
-            if (isDeniedFilesRoutePath(relativePath)) {
-                throw NotFoundException("File not found")
-            }
-
-            val filesDir = context.filesDir
-            val file = File(filesDir, relativePath)
-
-            // Ensure the file is within the app's files directory. The
-            // check needs the separator boundary: a sibling like ".../filesX" must not
-            // pass a bare prefix match, and canonicalPath resolves symlinks so a link
-            // pointing outside the root fails here too.
-            if (!isWithinFilesDir(file.canonicalPath, filesDir.canonicalPath)) {
-                throw BadRequestException("Invalid file path")
-            }
-
-            if (!file.exists() || !file.isFile) {
-                throw NotFoundException("File not found")
-            }
+            val file = servedFile(context.filesDir, relativePath)
+                ?: throw NotFoundException("File not found")
 
             // Use managed file MIME type first because on-disk file names are UUID-only.
             val managedFileMime = filesManager.getByRelativePath(relativePath)?.mimeType
@@ -178,6 +163,7 @@ fun Route.filesRoutes(
                     "png" -> ContentType.Image.PNG.toString()
                     "gif" -> ContentType.Image.GIF.toString()
                     "webp" -> ContentType("image", "webp").toString()
+                    "bmp" -> ContentType("image", "bmp").toString()
                     "svg" -> ContentType.Image.SVG.toString()
                     "pdf" -> ContentType.Application.Pdf.toString()
                     "json" -> ContentType.Application.Json.toString()
@@ -281,24 +267,58 @@ private fun ManagedFileEntity.toUploadedFileDto(filesManager: FilesManager) = Up
 
 /**
  * Credential paths under filesDir that the file server must never expose.
- * The list moved to the shared [CredentialPaths] (one source of truth for this route AND
- * the agent's file tools): it now also covers `web_auth_salt`, `browser-profile/` (WebView
- * cookies), `known_hosts`, `mcp/`, `cost/` and `model_metadata.json`. Workspaces, skills,
- * images, videos, uploads and fonts stay fully servable.
+ * The list lives in the shared [CredentialPaths] (one source of truth for this route AND
+ * the agent's file tools): it also covers `web_auth_salt`, `browser-profile/` (WebView
+ * cookies), `known_hosts`, `mcp/`, `cost/` and `model_metadata.json`. This route serves
+ * far less than "not denied": see [isServedFilesRoutePath].
  */
 internal fun isDeniedFilesRoutePath(relativePath: String): Boolean =
     CredentialPaths.isDeniedRelativePath(relativePath)
 
+/** Folders whose every file the web UI may show: attachments, avatars, audio, made pictures, videos. */
+private val SERVED_FILES_ROUTE_FOLDERS = setOf(FileFolders.UPLOAD, FileFolders.IMAGES, FileFolders.VIDEOS)
+
+/** The picture types show_image displays: the only files served from the agent home and workspace files. */
+private val SERVED_PICTURE_EXTENSIONS = setOf("png", "jpg", "jpeg", "webp", "gif", "bmp")
+
+/** A workspace's user files sit in `workspaces/<root>/files/`; its `linux/` rootfs and `tmp/` are never served. */
+private const val WORKSPACE_USER_FILES = "files"
+
 /**
- * Canonical containment with a separator boundary: the target must BE the
- * root or live under it. A bare prefix compare would admit a sibling directory whose name
- * starts with the root's name; canonicalPath already resolves symlinks, so a link that
- * escapes the root fails this test.
+ * True when GET /files/path or GET /files/id may serve this filesDir-relative path. An allowlist,
+ * so a new internal folder stays private by default: every file under `upload/`, `images/` and
+ * `videos/`, plus pictures (png, jpg, jpeg, webp, gif, bmp) under the agent home `workspace/`
+ * and a workspace's `workspaces/<root>/files/`, where show_image finds them. A path the
+ * credential deny-list refuses is never served, even inside those folders. Backslashes,
+ * empty, `.` and `..` segments are refused outright.
  */
-internal fun isWithinFilesDir(canonicalPath: String, canonicalRoot: String): Boolean {
-    if (canonicalPath == canonicalRoot) return true
-    val prefix = canonicalRoot + File.separator
-    return canonicalPath.startsWith(prefix)
+internal fun isServedFilesRoutePath(relativePath: String): Boolean {
+    if ('\\' in relativePath) return false
+    val segments = relativePath.split('/')
+    if (segments.size < 2 || segments.any { it.isEmpty() || it == "." || it == ".." }) return false
+    if (isDeniedFilesRoutePath(relativePath)) return false
+    val folder = segments.first()
+    if (folder in SERVED_FILES_ROUTE_FOLDERS) return true
+    val isPicture = segments.last().substringAfterLast('.', "").lowercase() in SERVED_PICTURE_EXTENSIONS
+    if (!isPicture) return false
+    return when (folder) {
+        FileFolders.AGENT_HOME -> true
+        FileFolders.WORKSPACES -> segments.size >= 4 && segments[2] == WORKSPACE_USER_FILES
+        else -> false
+    }
+}
+
+/**
+ * The file the files routes may send for [relativePath], or null (the caller answers 404).
+ * Both the path as asked and the path it really resolves to (canonical, links followed) must
+ * pass [isServedFilesRoutePath]: a link inside a served folder that points at the datastore,
+ * the journal or anywhere outside filesDir is refused. The returned file is the resolved one.
+ */
+internal fun servedFile(filesDir: File, relativePath: String): File? {
+    if (!isServedFilesRoutePath(relativePath)) return null
+    val resolved = FileUtils.getRelativePathInFilesDir(filesDir, File(filesDir, relativePath)) ?: return null
+    if (!isServedFilesRoutePath(resolved)) return null
+    return File(filesDir, resolved).takeIf { it.isFile }
 }
 
 private val SCRIPTABLE_MIME_TYPES = setOf(

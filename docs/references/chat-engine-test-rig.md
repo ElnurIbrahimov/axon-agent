@@ -84,6 +84,7 @@ rig.drive {
 `TelegramBotService` keeps what is not the turn itself: the whitelist, commands, the conversation
 lookup, downloads, the ledger row, the headless marks and the session reference.
 
-Found with the rig on its first run: the cancellation finalize in `GenerationLoop` emits from a
-cancelled flow, which the flow refuses. Every stopped reply was saved without its `cancelled`
-stop mark. `ChatService` now stamps it (`withStopMark`).
+Found with the rig on its first run: `GenerationLoop` cannot finalize a stopped reply itself, since
+a cancelled flow refuses any further emission. Every stopped reply was saved without its
+`cancelled` stop mark. `ChatService` stamps it (`withStopMark`, `withRoomStopMark` in rooms), and
+the loop no longer tries.

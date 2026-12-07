@@ -4,6 +4,8 @@ import android.app.Application
 import androidx.room.Room
 import androidx.work.WorkInfo
 import androidx.work.testing.WorkManagerTestInitHelper
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import me.rerere.rikkahub.data.db.AppDatabase
 import me.rerere.rikkahub.data.db.entity.ScheduledJobEntity
@@ -50,14 +52,14 @@ class CronExactAlarmFireTest {
         TestWorkManager.shutdown(context)
     }
 
-    private suspend fun armOnceJob(): ScheduledJobEntity {
+    private suspend fun armOnceJob(atMs: Long = System.currentTimeMillis() + 60 * 60_000L): ScheduledJobEntity {
         val job = ScheduledJobEntity(
             id = "once1",
             name = "reminder",
             prompt = "remind me",
             assistantId = "a",
             scheduleType = "once",
-            atUnixMs = System.currentTimeMillis() + 60 * 60_000L,
+            atUnixMs = atMs,
             createdAtMs = 1L,
         )
         repo.upsert(job)
@@ -65,12 +67,17 @@ class CronExactAlarmFireTest {
         return job
     }
 
+    /** The alarm rings at the job's moment: the row's next run has just been reached. */
+    private suspend fun armDueOnceJob(): ScheduledJobEntity = armOnceJob(atMs = System.currentTimeMillis() - 1_000L)
+
+    private fun states() = TestWorkManager.infos(context, workName).map { it.id to it.state }
+
     @Test
     fun `the alarm runs a waiting job now, exactly once`() = runBlocking {
         TestWorkManager.park = false
-        armOnceJob()
+        armDueOnceJob()
         val fallback = TestWorkManager.infos(context, workName).single()
-        assertEquals("precondition: the fallback waits for its delay", WorkInfo.State.ENQUEUED, fallback.state)
+        assertEquals("precondition: the fallback has not started", WorkInfo.State.ENQUEUED, fallback.state)
         assertTrue(TestWorkManager.started.isEmpty())
 
         scheduler.triggerNaturalFireNow("once1")
@@ -101,5 +108,76 @@ class CronExactAlarmFireTest {
         val infos = TestWorkManager.infos(context, workName)
         assertEquals(listOf(running.id to WorkInfo.State.RUNNING), infos.map { it.id to it.state })
         assertEquals("nothing started a second time", 1, TestWorkManager.started.size)
+    }
+
+    @Test
+    fun `a late alarm whose slot already ran leaves the next slot waiting`() = runBlocking {
+        TestWorkManager.park = false
+        // WorkManager ran the alarm's slot first and re-armed: the row points at the next slot.
+        val job = ScheduledJobEntity(
+            id = "daily1",
+            name = "morning brief",
+            prompt = "brief me",
+            assistantId = "a",
+            scheduleType = "cron",
+            cronExpression = "0 9 * * *",
+            startAtUnixMs = System.currentTimeMillis() + 2 * 60 * 60_000L,
+            createdAtMs = 1L,
+        )
+        repo.upsert(job)
+        scheduler.schedule(job)
+        val next = TestWorkManager.infos(context, "cron_job_daily1").single()
+
+        scheduler.triggerNaturalFireNow("daily1")
+        TestWorkManager.networkUp(context, "cron_job_daily1")
+
+        assertEquals(
+            "the next slot's request is untouched",
+            listOf(next.id to WorkInfo.State.ENQUEUED),
+            TestWorkManager.infos(context, "cron_job_daily1").map { it.id to it.state },
+        )
+        assertTrue("nothing ran early", TestWorkManager.started.isEmpty())
+    }
+
+    @Test
+    fun `the alarm replaces nothing while the fire gate is held`() = runBlocking {
+        armDueOnceJob()
+        val fallback = TestWorkManager.infos(context, workName).single()
+
+        cronFireGate.lock()
+        val alarm = try {
+            launch(start = CoroutineStart.UNDISPATCHED) { scheduler.triggerNaturalFireNow("once1") }.also {
+                assertTrue("the alarm waits for the gate", it.isActive)
+                assertEquals("nothing replaced yet", listOf(fallback.id to WorkInfo.State.ENQUEUED), states())
+            }
+        } finally {
+            cronFireGate.unlock()
+        }
+        alarm.join()
+
+        val infos = TestWorkManager.infos(context, workName)
+        assertTrue("then the alarm's request replaces the fallback", infos.none { it.id == fallback.id && !it.state.isFinished })
+        assertEquals(1, infos.count { it.state == WorkInfo.State.ENQUEUED })
+    }
+
+    @Test
+    fun `a re-arm that spares running fires also waits for the fire gate`() = runBlocking {
+        val job = armOnceJob()
+        val waiting = TestWorkManager.infos(context, workName).single()
+
+        cronFireGate.lock()
+        val rearm = try {
+            launch(start = CoroutineStart.UNDISPATCHED) { scheduler.schedule(job, replaceRunning = false) }.also {
+                assertTrue("the re-arm waits for the gate", it.isActive)
+                assertEquals("nothing replaced yet", listOf(waiting.id to WorkInfo.State.ENQUEUED), states())
+            }
+        } finally {
+            cronFireGate.unlock()
+        }
+        rearm.join()
+
+        val infos = TestWorkManager.infos(context, workName)
+        assertTrue("then the waiting request is replaced", infos.none { it.id == waiting.id && !it.state.isFinished })
+        assertEquals(1, infos.count { it.state == WorkInfo.State.ENQUEUED })
     }
 }

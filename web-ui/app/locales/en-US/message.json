@@ -4,7 +4,8 @@
     "collapse_thinking": "Collapse thinking",
     "expand_thinking_steps": "Expand {{count}} thinking step(s)",
     "deep_thinking": "Deep Thinking",
-    "thinking_seconds": "Thought for {{seconds}} seconds"
+    "thinking_seconds": "Thought for {{seconds}} seconds",
+    "unsupported_part": "Unsupported content: {{type}}"
   },
   "chat_message": {
     "copy_image": "Image",

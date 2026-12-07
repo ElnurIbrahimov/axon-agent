@@ -214,7 +214,7 @@ Three layers of protection:
 2. **Per-call approval** — Tools that change something ask before running.
 3. **HARDLINE floor** — Genuinely dangerous commands (wipe, reboot, fork bombs, system file destruction) are blocked unconditionally.
 
-Passwords and API keys never hit log files. Cloud backups skip saved credentials. The web server listens on loopback only by default; LAN mode is plain HTTP and warning-logged on every start, because a LAN client drives the agent. The Telegram bot ignores everyone except your allowlist. Web fetches are refused at DNS resolution if they resolve to a private network address, so the assistant cannot be talked into probing your LAN or a cloud metadata endpoint.
+Passwords and API keys never hit log files. Cloud backups skip saved credentials. The web server listens on loopback only by default; LAN mode is HTTPS with a certificate made on the phone (compare its fingerprint in Settings -> Web server with the browser's warning). The Telegram bot ignores everyone except your allowlist. Web fetches are refused at DNS resolution if they resolve to a private network address, so the assistant cannot be talked into probing your LAN or a cloud metadata endpoint.
 
 ---
 
@@ -327,7 +327,7 @@ Screen readers are supported throughout: icon-only buttons, attachment chips, an
 
 ## Building from Source
 
-Requires [bun](https://bun.sh) and [pnpm](https://pnpm.io) on your PATH — bun installs the web-ui dependencies, pnpm builds the bundle.
+Requires Node.js and [pnpm](https://pnpm.io) on your PATH (the version `web-ui/package.json` declares) — the Gradle build runs `pnpm install --frozen-lockfile` and `pnpm run build` in `web-ui/` and packs the bundle into the APK.
 
 llama.cpp and Material Color Utilities are git submodules and real build inputs, so clone recursively (in an existing clone, run `git submodule update --init --recursive` first).
 

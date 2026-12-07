@@ -6,13 +6,13 @@ import me.rerere.rikkahub.data.db.entity.ScheduledJobEntity
  * 2026-10-29 - the daily companion check-in was removed from the app on request.
  *
  * Removing a feature is not enough when the feature is a CRON JOB: the row lives in the database
- * and keeps waking the worker with its old prompt, and with the controller and the toggle gone there
- * is no UI left to switch it off. The nuisance would survive the deletion - worse, it would be
- * unstoppable, which is the one outcome a removal must not produce.
+ * and keeps waking the worker with its old prompt. The Scheduled jobs page can still delete it by
+ * hand, but its own toggle is gone, so he would have to notice it first. Restoring a backup made
+ * before the removal swaps in the whole database and brings the row back.
  *
- * So the id set is still identifiable and gets deleted on every boot. Kept pure and separate from
- * [me.rerere.rikkahub.AxonApp] so the matching rule can be tested: the app class is Android
- * plumbing, the rule is the thing that can be wrong.
+ * So the id set is still identifiable and gets deleted on every boot (one query when nothing
+ * matches). Kept pure and separate from [me.rerere.rikkahub.AxonApp] so the matching rule can be
+ * tested: the app class is Android plumbing, the rule is the thing that can be wrong.
  */
 internal object CompanionCheckInCleanup {
 

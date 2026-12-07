@@ -8,7 +8,9 @@ package me.rerere.rikkahub.data.files
  * credential store silently became readable by whichever surface forgot it.
  *
  * Deliberately NOT denied: workspaces/, skills/, images/, videos/, upload/, fonts/ and
- * tool_outputs/ - the user-facing file surfaces stay fully servable.
+ * tool_outputs/ - the agent's file tools keep working in them. Not being denied here does not
+ * make a path public: the web file route serves only its own short allowlist on top of this
+ * list (isServedFilesRoutePath in web/routes/FilesRoutes.kt).
  */
 object CredentialPaths {
 

@@ -257,24 +257,27 @@ private fun WebViewHost(
                     if (url != null) onUrlChange(url)
                     onCanGoBackChange(view?.canGoBack() == true)
                     onCanGoForwardChange(view?.canGoForward() == true)
-                    // Adb-friendly white-page diagnostic. Tag = "AxonWebView". Filter:
-                    //   adb logcat -s RikkaWebView
+                    // Adb-friendly white-page diagnostic, debug builds only. Filter:
+                    //   adb logcat -s AxonWebView
                     // Dumps body innerText length + first 100 chars + meta viewport so
                     // you can tell at a glance whether the DOM is populated (render bug)
-                    // or empty (load bug) without needing chrome://inspect.
-                    view?.evaluateJavascript(
-                        """
-                        JSON.stringify({
-                          rs: document.readyState,
-                          docLen: (document.documentElement ? document.documentElement.outerHTML.length : 0),
-                          bodyLen: (document.body ? document.body.innerText.length : 0),
-                          children: (document.body ? document.body.children.length : 0),
-                          firstText: (document.body ? document.body.innerText.slice(0, 100) : ''),
-                          viewport: (function(){var m=document.querySelector('meta[name=viewport]');return m?m.content:'';})()
-                        })
-                        """.trimIndent(),
-                    ) { json ->
-                        Log.d("AxonWebView", "onPageFinished $url -> $json")
+                    // or empty (load bug) without needing chrome://inspect. Release builds
+                    // neither run the script nor write page text to the system log.
+                    if (BuildConfig.DEBUG) {
+                        view?.evaluateJavascript(
+                            """
+                            JSON.stringify({
+                              rs: document.readyState,
+                              docLen: (document.documentElement ? document.documentElement.outerHTML.length : 0),
+                              bodyLen: (document.body ? document.body.innerText.length : 0),
+                              children: (document.body ? document.body.children.length : 0),
+                              firstText: (document.body ? document.body.innerText.slice(0, 100) : ''),
+                              viewport: (function(){var m=document.querySelector('meta[name=viewport]');return m?m.content:'';})()
+                            })
+                            """.trimIndent(),
+                        ) { json ->
+                            Log.d("AxonWebView", "onPageFinished $url -> $json")
+                        }
                     }
                 }
 
@@ -285,9 +288,11 @@ private fun WebViewHost(
                 ) {
                     super.onReceivedError(view, request, error)
                     val isMainFrame = request?.isForMainFrame == true
+                    // The address and the error text name the site being browsed: debug builds only.
+                    val detail = if (BuildConfig.DEBUG) " url=${request?.url} desc=${error?.description}" else ""
                     Log.w(
                         "AxonWebView",
-                        "onReceivedError mainFrame=$isMainFrame url=${request?.url} code=${error?.errorCode} desc=${error?.description}",
+                        "onReceivedError mainFrame=$isMainFrame code=${error?.errorCode}$detail",
                     )
                 }
             }
@@ -299,9 +304,11 @@ private fun WebViewHost(
                     if (title != null) onTitleChange(title)
                 }
                 override fun onConsoleMessage(message: ConsoleMessage?): Boolean {
-                    // Surface page-side console.log / console.error to logcat so the user
-                    // can debug white pages from a terminal without DevTools.
-                    if (message != null) {
+                    // Surface page-side console.log / console.error to logcat so a debug build
+                    // can be checked for white pages from a terminal without DevTools. Release
+                    // drops the line: it carries the page's script address and whatever the page
+                    // prints. Returning true either way stops Chromium printing it itself.
+                    if (message != null && BuildConfig.DEBUG) {
                         val priority = when (message.messageLevel()) {
                             ConsoleMessage.MessageLevel.ERROR -> Log.ERROR
                             ConsoleMessage.MessageLevel.WARNING -> Log.WARN

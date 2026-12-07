@@ -5,6 +5,7 @@ import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.Update
+import kotlinx.coroutines.flow.Flow
 import me.rerere.rikkahub.data.db.entity.ScheduledJobRunEntity
 
 @Dao
@@ -16,6 +17,23 @@ interface ScheduledJobRunDao {
 
     @Query("SELECT * FROM scheduled_job_runs WHERE jobId = :jobId ORDER BY startedAtMs DESC LIMIT :limit")
     suspend fun getRecent(jobId: String, limit: Int): List<ScheduledJobRunEntity>
+
+    /** Live [getRecent] for the job screen: a run shows up as it starts and again as it ends. */
+    @Query("SELECT * FROM scheduled_job_runs WHERE jobId = :jobId ORDER BY startedAtMs DESC LIMIT :limit")
+    fun observeRecent(jobId: String, limit: Int): Flow<List<ScheduledJobRunEntity>>
+
+    /**
+     * When each job last really started a run, manual runs included: the newest startedAtMs per
+     * job, leaving out the skips and suppressed duplicates [countRealRunsSince] leaves out. A
+     * manual run never moves the job's lastRunAtMs (on a one-time job that would mean "done"), so
+     * the jobs screens read this to say when a job last fired.
+     */
+    @Query(
+        "SELECT jobId, MAX(startedAtMs) AS startedAtMs FROM scheduled_job_runs " +
+            "WHERE outcome NOT IN ('concurrent_skip', 'skipped_catchup', 'skipped_daily_cap', 'skipped_quiet', " +
+            "'skipped_paused', 'skipped_cap', 'process_killed_replay') GROUP BY jobId",
+    )
+    fun observeLastRealRuns(): Flow<List<JobLastRun>>
 
     /** SOTA plan 1.1 - timeline substrate: recent scheduled-job runs across all jobs. */
     @Query("SELECT * FROM scheduled_job_runs ORDER BY startedAtMs DESC LIMIT :limit")
@@ -174,3 +192,6 @@ interface ScheduledJobRunDao {
     @Query("SELECT COUNT(*) FROM scheduled_job_runs WHERE delivery = 'sent' AND finishedAtMs >= :sinceMs")
     suspend fun countDeliveredSince(sinceMs: Long): Int
 }
+
+/** Projection for [ScheduledJobRunDao.observeLastRealRuns]: a job and the start of its newest real run. */
+data class JobLastRun(val jobId: String, val startedAtMs: Long)

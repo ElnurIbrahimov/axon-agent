@@ -1614,17 +1614,22 @@ internal class ChatRoomParallel(private val engine: RoomHost, private val rooms:
      * Adds [messages]' usage to today's room spend. A round's turns come through here one by one,
      * each as it ends (runTurn's finally), and the round itself adds nothing. A resumed member
      * turn, a regenerate, an "ask as" and a sequential room's turns go through this too: they used
-     * to add nothing, so a room past its daily cap kept spending.
+     * to add nothing, so a room past its daily cap kept spending. Only the tokens of a message
+     * whose model has no price count toward the unpriced allowance.
      */
     fun recordSpend(conversationId: Uuid, messages: List<UIMessage>, settings: Settings) {
         val priced = messages.filter { it.usage != null }
         if (priced.isEmpty()) return
-        val cost = roundCost(priced, settings)
-        val tokens = priced.sumOf { message ->
-            val usage = message.usage!!
-            (usage.promptTokens - usage.cachedTokens + usage.completionTokens).toLong().coerceAtLeast(0)
+        // A sign-in (Codex, Grok, Gemini) or an on-phone model has a list price but costs him
+        // nothing per token: it counts toward the unpriced allowance, never the dollar limit.
+        val (paid, free) = priced.partition { message ->
+            me.rerere.rikkahub.subagent.SubAgentBudget.paysPerToken(
+                settings.findModelById(message.modelId)?.findProvider(settings.providers),
+            ) && rooms.roomPriceOf(message, settings) != null
         }
-        val unpriced = priced.count { rooms.roomPriceOf(it, settings) == null }
+        val cost = roundCost(paid, settings)
+        val tokens = priced.sumOf { uncachedTokens(it) }
+        val unpriced = free.sumOf { uncachedTokens(it) }
         val day = LocalDate.now().toString()
         engine.updateConversationState(conversationId) { current ->
             val today = current.roomConfig.spentToday(day)
@@ -1634,11 +1639,16 @@ internal class ChatRoomParallel(private val engine: RoomHost, private val rooms:
                         day = day,
                         usd = today.usd + cost,
                         tokens = today.tokens + tokens,
-                        unpricedTurns = today.unpricedTurns + unpriced,
+                        unpricedTokens = today.unpricedTokens + unpriced,
                     ),
                 ),
             )
         }
+    }
+
+    private fun uncachedTokens(message: UIMessage): Long {
+        val usage = message.usage ?: return 0
+        return (usage.promptTokens - usage.cachedTokens + usage.completionTokens).toLong().coerceAtLeast(0)
     }
 
     private fun roundCost(messages: List<UIMessage>, settings: Settings): Double {

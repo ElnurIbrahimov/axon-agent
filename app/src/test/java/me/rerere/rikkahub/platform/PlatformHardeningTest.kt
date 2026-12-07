@@ -147,11 +147,13 @@ class PlatformHardeningTest {
     }
 
     @Test
-    fun `supply chain pins the cdn mermaid import and installs conditional headers`() {
-        // Audit 2026-10-18 P1.5.7.
+    fun `supply chain serves mermaid from the phone and installs conditional headers`() {
+        // The web workbench draws Mermaid with the copy the APK ships, not a CDN import, and its
+        // previews load the sandboxed preview page instead of inheriting the app's policy via srcdoc.
         val webUi = File("../web-ui/app/components/workbench/workbench-host.tsx").readText().replace("\r\n", "\n")
-        assertTrue("mermaid import is version-pinned", webUi.contains("esm.sh/mermaid@11.4.1"))
-        assertFalse("no floating major import", webUi.contains("esm.sh/mermaid@11\""))
+        assertFalse("no mermaid from a CDN", webUi.contains("esm.sh/mermaid"))
+        assertTrue("mermaid is the phone's bundled copy", webUi.contains("\"/vendor/mermaid.min.js\""))
+        assertFalse("previews no longer use srcdoc", webUi.contains("srcDoc="))
         val entry = File("../web/src/main/java/me/rerere/rikkahub/webserver/Entry.kt").readText().replace("\r\n", "\n")
         assertTrue("conditional-headers dependency is actually installed", entry.contains("ConditionalHeaders"))
         val doc = File("../docs/references/distribution-and-permissions.md")

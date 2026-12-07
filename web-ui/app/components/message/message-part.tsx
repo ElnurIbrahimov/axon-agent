@@ -1,9 +1,17 @@
 import * as React from "react";
+import { Bot, CircleCheck, CircleX, Loader2, Wrench } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
-import type { ReasoningPart, ToolPart, UIMessagePart } from "~/types";
+import { cn } from "~/lib/utils";
+import type {
+  ReasoningPart,
+  ServerToolPart,
+  SubAgentResultPart,
+  ToolPart,
+  UIMessagePart,
+} from "~/types";
 
-import { ChainOfThought } from "./chain-of-thought";
+import { ChainOfThought, ChainOfThoughtStep } from "./chain-of-thought";
 import { AudioPart } from "./parts/audio-part";
 import { DocumentPart } from "./parts/document-part";
 import { ImagePart } from "./parts/image-part";
@@ -21,6 +29,10 @@ type ThinkingStep =
   | {
       type: "tool";
       tool: ToolPart;
+    }
+  | {
+      type: "server_tool";
+      serverTool: ServerToolPart;
     };
 
 type MessagePartBlock =
@@ -55,6 +67,12 @@ export function groupMessageParts(parts: UIMessagePart[]): MessagePartBlock[] {
       return;
     }
 
+    // The provider's own web search or code run is a step of the same work, as on the phone.
+    if (part.type === "server_tool") {
+      currentThinkingSteps.push({ type: "server_tool", serverTool: part });
+      return;
+    }
+
     flushThinkingSteps();
     result.push({ type: "content", part, index });
   });
@@ -68,6 +86,72 @@ interface MessagePartsProps {
   loading?: boolean;
   onToolApproval?: (toolCallId: string, approved: boolean, reason: string, answer?: string) => void | Promise<void>;
   onClickCitation?: (id: string) => void;
+}
+
+function ServerToolStepPart({
+  tool,
+  label,
+  isFirst,
+  isLast,
+}: {
+  tool: ServerToolPart;
+  label: string;
+  isFirst?: boolean;
+  isLast?: boolean;
+}) {
+  const icon =
+    tool.status === "in_progress" ? (
+      <Loader2 className="h-4 w-4 animate-spin text-primary" />
+    ) : tool.status === "failed" ? (
+      <CircleX className="h-4 w-4 text-destructive" />
+    ) : (
+      <Wrench className="h-4 w-4 text-primary" />
+    );
+
+  return (
+    <ChainOfThoughtStep
+      isFirst={isFirst}
+      isLast={isLast}
+      icon={icon}
+      label={<span className="text-foreground line-clamp-2 text-sm font-medium">{label}</span>}
+    />
+  );
+}
+
+function SubAgentResultCard({
+  part,
+  onClickCitation,
+}: {
+  part: SubAgentResultPart;
+  onClickCitation?: (id: string) => void;
+}) {
+  const succeeded = part.status === "SUCCEEDED";
+  const failed = part.status === "FAILED" || part.status === "TIMED_OUT";
+  const statusText = part.status.toLowerCase().replace(/_/g, " ");
+  const result = part.result?.trim() ? part.result : null;
+  const error = part.error?.trim() ? part.error : null;
+
+  return (
+    <div data-part="subagent_result" className="space-y-2 rounded-lg border border-muted bg-card p-3">
+      <div className="flex items-center gap-2 text-sm">
+        <Bot className="size-4 shrink-0 text-primary" />
+        <span className="min-w-0 flex-1 truncate font-medium text-foreground">{part.label}</span>
+        <span
+          className={cn(
+            "inline-flex shrink-0 items-center gap-1 text-xs",
+            failed ? "text-destructive" : "text-muted-foreground",
+          )}
+        >
+          {succeeded ? <CircleCheck className="size-3.5" /> : <CircleX className="size-3.5" />}
+          {statusText}
+        </span>
+      </div>
+      {result && <TextPart text={result} onClickCitation={onClickCitation} />}
+      {error && (
+        <div className="whitespace-pre-wrap break-words text-destructive text-xs">{error}</div>
+      )}
+    </div>
+  );
 }
 
 function renderContentPart(
@@ -92,9 +176,22 @@ function renderContentPart(
         <ReasoningFallbackPart reasoning={part.reasoning} isFinished={part.finishedAt != null} />
       );
     case "tool":
+    case "server_tool":
       return (
         <div className="text-xs text-muted-foreground">{t("message_parts.tool_step_hint")}</div>
       );
+    case "subagent_result":
+      return <SubAgentResultCard part={part} onClickCitation={onClickCitation} />;
+    default: {
+      // A type this client does not know (a retired one, or one added on the phone later)
+      // says so instead of drawing nothing.
+      const type = String((part as { type?: unknown }).type ?? "");
+      return (
+        <div className="text-xs text-muted-foreground">
+          {t("message_parts.unsupported_part", { type })}
+        </div>
+      );
+    }
   }
 }
 
@@ -137,6 +234,21 @@ export const MessageParts = React.memo(({
                       key={stepKey}
                       reasoning={step.reasoning}
                       collapsedAdaptiveWidth={enableAdaptiveWidth}
+                      isFirst={isFirst}
+                      isLast={isLast}
+                    />
+                  );
+                }
+
+                if (step.type === "server_tool") {
+                  const stepKey = step.serverTool.toolCallId || `${blockIndex}-${stepIndex}`;
+                  return (
+                    <ServerToolStepPart
+                      key={stepKey}
+                      tool={step.serverTool}
+                      label={t("tool_part.tool_call_with_name", {
+                        toolName: step.serverTool.toolName,
+                      })}
                       isFirst={isFirst}
                       isLast={isLast}
                     />

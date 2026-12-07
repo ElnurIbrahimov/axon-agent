@@ -19,7 +19,8 @@ internal fun mergeSearchResults(
     semanticOrdered: List<MessageSearchResult>,
     sort: MessageSearchSort,
 ): List<MessageSearchResult> {
-    if (semanticOrdered.isEmpty()) return ftsResults
+    // The page keys its rows by chat and message; a repeated pair would crash the list.
+    if (semanticOrdered.isEmpty()) return ftsResults.distinctBy { it.conversationId to it.messageId }
     val ftsIds = ftsResults.mapTo(HashSet()) { it.messageId }
     val rrfK = 60.0
     val fusedById = HashMap<String, Double>(ftsResults.size + semanticOrdered.size)

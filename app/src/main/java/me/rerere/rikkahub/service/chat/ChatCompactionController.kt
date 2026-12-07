@@ -98,11 +98,18 @@ internal class ChatCompactionController(private val service: ChatService) {
         compactEntireContext: Boolean = false,
         /** A fresh turn or a room wave: compact first when its request would already be over the trigger. */
         atTurnStart: Boolean = false,
+        /**
+         * A regenerate that has written nothing yet: only the nodes before this index are read and
+         * summarised, so the reply it replaces (and what follows) stays out of the summary.
+         */
+        endExclusive: Int? = null,
     ): CompactedMessageView {
-        var view = loadCompactedMessageView(conversation)
+        fun clipped(whole: Conversation): Conversation =
+            if (endExclusive == null) whole else whole.copy(messageNodes = whole.messageNodes.take(endExclusive))
+        var view = loadCompactedMessageView(clipped(conversation))
         if (!settings.enableAutoCompaction) {
             return if (view.compaction?.isAuto == true) {
-                ContextCompactionView.build(conversation, null)
+                ContextCompactionView.build(clipped(conversation), null)
             } else {
                 view
             }
@@ -129,7 +136,7 @@ internal class ChatCompactionController(private val service: ChatService) {
         try {
             var newlyCreatedAutoCompaction: ConversationCompaction? = null
             val compaction = service.compactionMutexFor(conversation.id).withLock {
-                val latestConversation = service.getConversationFlow(conversation.id).value
+                val latestConversation = clipped(service.getConversationFlow(conversation.id).value)
                 view = loadCompactedMessageView(latestConversation)
                 // A previous compaction may already cover every raw message. This can
                 // happen when the provider reports another boundary before a new message
@@ -201,7 +208,7 @@ internal class ChatCompactionController(private val service: ChatService) {
                     }
                 }
             }
-            val latestConversation = service.getConversationFlow(conversation.id).value
+            val latestConversation = clipped(service.getConversationFlow(conversation.id).value)
             return ContextCompactionView.build(latestConversation, compaction).copy(
                 newlyCreatedAutoCompaction = newlyCreatedAutoCompaction,
             )

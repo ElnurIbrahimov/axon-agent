@@ -2,15 +2,19 @@ package me.rerere.rikkahub.web.routes
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assume
 import org.junit.Test
 import java.io.File
+import java.io.IOException
 import java.nio.file.Files
+import java.nio.file.Path
 
 /**
- * Guard tests for the phase-3 file-route hardening: credential stores are refused and
- * scriptable content is neutralized on the same-origin file server.
+ * Guard tests for the file-route hardening: only the allowlisted folders are served,
+ * credential stores are refused and scriptable content is neutralized on the same-origin
+ * file server.
  */
 class FilesRoutesGuardTest {
 
@@ -30,13 +34,20 @@ class FilesRoutesGuardTest {
 
     @Test
     fun `chat file paths stay served`() {
-        // web-ui consumes this route for chat file links (upload/, images/, tool_outputs/).
-        assertFalse(isDeniedFilesRoutePath("upload/1234-abcd.png"))
-        assertFalse(isDeniedFilesRoutePath("images/hero.jpg"))
-        assertFalse(isDeniedFilesRoutePath("tool_outputs/1710000000.txt"))
-        assertFalse(isDeniedFilesRoutePath("workspaces/w1/file.md"))
+        // web-ui consumes this route for chat media: attachments and avatars (upload/), made
+        // pictures (images/), videos, and show_image pictures in the agent home or workspace files.
+        assertTrue(isServedFilesRoutePath("upload/1234-abcd.png"))
+        assertTrue(isServedFilesRoutePath("upload/5678-efgh.pdf"))
+        assertTrue(isServedFilesRoutePath("images/hero.jpg"))
+        assertTrue(isServedFilesRoutePath("videos/v1.mp4"))
+        assertTrue(isServedFilesRoutePath("workspace/charts/sales.png"))
+        assertTrue(isServedFilesRoutePath("workspaces/w1/files/shot.webp"))
         // a file merely NAMED datastore is not a credential directory
-        assertFalse(isDeniedFilesRoutePath("upload/datastore.png"))
+        assertTrue(isServedFilesRoutePath("upload/datastore.png"))
+        // nothing in the web UI asks for these, so they are no longer served
+        assertFalse(isServedFilesRoutePath("tool_outputs/1710000000.txt"))
+        assertFalse(isServedFilesRoutePath("workspaces/w1/files/file.md"))
+        assertFalse(isServedFilesRoutePath("skills/my-skill/SKILL.md"))
     }
 
     @Test
@@ -69,32 +80,45 @@ class FilesRoutesGuardTest {
         assertTrue(isDeniedFilesRoutePath("mcp/telemetry.json"))
         assertTrue(isDeniedFilesRoutePath("cost/budget_alerts.json"))
         assertTrue(isDeniedFilesRoutePath("model_metadata.json"))
-        // the user-facing surfaces stay servable
+        // not credential stores (the agent's file tools use them); the route's allowlist decides serving
         assertFalse(isDeniedFilesRoutePath("skills/my-skill/SKILL.md"))
         assertFalse(isDeniedFilesRoutePath("fonts/inter.ttf"))
         assertFalse(isDeniedFilesRoutePath("videos/v1.mp4"))
     }
 
     @Test
-    fun `containment needs a separator boundary`() {
-        val root = File("/data/user/0/app/files").path
-        assertTrue(isWithinFilesDir(root, root))
-        assertTrue(isWithinFilesDir(root + File.separator + "upload/1.png", root))
-        assertFalse(isWithinFilesDir(root + "X/1.png", root))
-        assertFalse(isWithinFilesDir(root + "-backup/1.png", root))
-        assertFalse(isWithinFilesDir(File("/data/user/0/app/other").path, root))
+    fun `traversal and malformed paths are not served`() {
+        assertFalse(isServedFilesRoutePath("upload/../datastore/settings.preferences_pb"))
+        assertFalse(isServedFilesRoutePath("upload/./a.png"))
+        assertFalse(isServedFilesRoutePath("/upload/a.png"))
+        assertFalse(isServedFilesRoutePath("upload//a.png"))
+        assertFalse(isServedFilesRoutePath("upload/"))
+        assertFalse(isServedFilesRoutePath("upload"))
+        assertFalse(isServedFilesRoutePath(""))
+        // a backslash is an ordinary name character on the phone, never a separator here
+        assertFalse(isServedFilesRoutePath("upload\\a.png"))
+        // folder names match exactly: the phone's storage is case-sensitive
+        assertFalse(isServedFilesRoutePath("Upload/a.png"))
+        assertFalse(isServedFilesRoutePath("uploadX/a.png"))
     }
 
     @Test
-    fun `symlinked file escaping the root fails canonical containment`() {
+    fun `symlinked file escaping the root is not served`() {
         val base = Files.createTempDirectory("filesroutes-containment")
         try {
             val root = Files.createDirectory(base.resolve("files"))
+            val upload = Files.createDirectory(root.resolve("upload"))
             val outside = Files.createDirectory(base.resolve("outside"))
-            val secret = Files.writeString(outside.resolve("secret.txt"), "x")
-            val link = runCatching { Files.createSymbolicLink(root.resolve("link.txt"), secret) }.getOrNull()
+            val secret = Files.writeString(outside.resolve("secret.png"), "x")
+            val link: Path? = try {
+                Files.createSymbolicLink(upload.resolve("link.png"), secret)
+            } catch (_: IOException) {
+                null
+            } catch (_: UnsupportedOperationException) {
+                null
+            }
             Assume.assumeTrue("symlinks unavailable on this host", link != null)
-            assertFalse(isWithinFilesDir(link!!.toFile().canonicalPath, root.toFile().canonicalPath))
+            assertNull(servedFile(root.toFile(), "upload/link.png"))
         } finally {
             base.toFile().deleteRecursively()
         }

@@ -77,6 +77,7 @@ import androidx.compose.ui.text.input.KeyboardType
 fun ScheduledJobsScreen(vm: ScheduledJobsViewModel = koinViewModel()) {
     val nav = LocalNavController.current
     val jobs by vm.jobs.collectAsStateWithLifecycle()
+    val lastFiredAt by vm.lastFiredAt.collectAsStateWithLifecycle()
     val notifyOnSuccess by vm.notifyOnSuccess.collectAsStateWithLifecycle()
     var showHowItWorks by remember { mutableStateOf(false) }
     var showBriefDialog by remember { mutableStateOf(false) }
@@ -318,6 +319,7 @@ fun ScheduledJobsScreen(vm: ScheduledJobsViewModel = koinViewModel()) {
                 items(jobs, key = { it.id }) { job ->
                     ScheduledJobRow(
                         job = job,
+                        lastFiredAtMs = lastFiredMs(job, lastFiredAt[job.id]),
                         onToggle = { enabled -> vm.setEnabled(job.id, enabled) },
                         onTap = { nav.navigate(Screen.ScheduledJobDetail(job.id)) },
                     )
@@ -528,19 +530,21 @@ private fun NotifyOnSuccessRow(
     )
 }
 
+/** [lastFiredAtMs] counts a manual run too, which never moves the job's own lastRunAtMs. */
 @Composable
 private fun ScheduledJobRow(
     job: ScheduledJobEntity,
+    lastFiredAtMs: Long?,
     onToggle: (Boolean) -> Unit,
     onTap: () -> Unit,
 ) {
     val rel = relativeStrings()
     val nowMs by rememberTickingNowMs()
     val schedule = summariseSchedule(job)
-    val statusLine: String = when (job.lastRunAtMs) {
+    val statusLine: String = when (lastFiredAtMs) {
         null -> stringResource(R.string.setting_page_scheduled_jobs_subtitle_never_run)
         else -> {
-            val ago = formatRelativeAgo(job.lastRunAtMs, nowMs, rel)
+            val ago = formatRelativeAgo(lastFiredAtMs, nowMs, rel)
             stringResource(R.string.setting_page_scheduled_jobs_subtitle_ran, ago)
         }
     }

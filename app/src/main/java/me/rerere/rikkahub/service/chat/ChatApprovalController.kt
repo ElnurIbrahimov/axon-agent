@@ -341,8 +341,10 @@ internal class ChatApprovalController(private val service: ChatService) {
                     } else if (decisionApplied && !pendingNow) {
                         service.handleMessageComplete(
                             conversationId = conversationId,
-                            speakerAssistantId = parkedSpeaker,
-                            turnDeadlineMs = service.longTaskDeadline(conversationId),
+                            attempt = me.rerere.rikkahub.service.TurnAttempt(
+                                speakerAssistantId = parkedSpeaker,
+                                turnDeadlineMs = service.longTaskDeadline(conversationId),
+                            ),
                         )
                         service.continueLongTask(conversationId)
                     }

@@ -25,6 +25,35 @@ function readStringField(payload: Record<string, unknown>, key: string): string 
   return typeof value === "string" ? value : "";
 }
 
+// AI-written pages render inside this page. The server gives it alone a looser script policy
+// (inline scripts, libraries from esm.sh) and always makes it an origin-less sandbox, so nothing
+// in it can read this app's sign-in token or cookies, or call its API.
+const PREVIEW_PAGE_URL = "/preview.html";
+// Served by the phone from the mermaid file the app already ships; the preview page may load it.
+const MERMAID_SCRIPT_URL = "/vendor/mermaid.min.js";
+
+function SandboxedPreview({ title, doc }: { title: string; doc: string }) {
+  const posted = React.useRef(false);
+
+  return (
+    <iframe
+      title={title}
+      // No allow-same-origin: the page runs with an opaque origin, and the server's policy for
+      // the preview page adds the same sandbox, so it holds even when the page is opened alone.
+      sandbox="allow-scripts"
+      src={PREVIEW_PAGE_URL}
+      className="h-full w-full border-0"
+      onLoad={(event) => {
+        // The preview page replaces itself with the document, which fires load again: post once.
+        if (posted.current) return;
+        posted.current = true;
+        // An opaque origin cannot be named as the target, hence "*"; only this frame receives it.
+        event.currentTarget.contentWindow?.postMessage(doc, "*");
+      }}
+    />
+  );
+}
+
 function CodePreviewPanel({ panel }: { panel: WorkbenchPanel }) {
   const { t } = useTranslation();
   const [mode, setMode] = React.useState<"preview" | "source">("preview");
@@ -95,23 +124,22 @@ function CodePreviewPanel({ panel }: { panel: WorkbenchPanel }) {
       <div id="diagram"></div>
       <pre id="error"></pre>
     </div>
+    <!-- The phone's own copy of mermaid (the one the app's diagram view uses), not a CDN. -->
+    <script src="${MERMAID_SCRIPT_URL}"></script>
     <script type="module">
-      // Audit 2026-10-18 P1.5.7 - pinned to an EXACT version: the old mermaid@11 let esm.sh resolve
-      // any 11.x release, so a compromised/deprecated minor would auto-load in previews. The
-      // srcdoc runs sandboxed under the app's CSP (script-src https://esm.sh); self-hosting
-      // mermaid is tracked as a follow-up in docs/references/distribution-and-permissions.md.
-      import mermaid from "https://esm.sh/mermaid@11.4.1";
-
+      const mermaid = window.mermaid;
       const source = decodeURIComponent("${encodedCode}");
       const diagram = document.getElementById("diagram");
       const errorEl = document.getElementById("error");
 
-      mermaid.initialize({
-        startOnLoad: false,
-        securityLevel: "strict",
-      });
-
       try {
+        if (!mermaid) {
+          throw new Error("Mermaid could not be loaded from the phone");
+        }
+        mermaid.initialize({
+          startOnLoad: false,
+          securityLevel: "strict",
+        });
         const id = "mermaid-" + Math.random().toString(36).slice(2);
         const result = await mermaid.render(id, source.trim());
         if (diagram) {
@@ -170,14 +198,8 @@ function CodePreviewPanel({ panel }: { panel: WorkbenchPanel }) {
               <Markdown content={code} allowCodePreview={false} />
             </div>
           ) : (
-            <iframe
-              title={panel.title}
-              // No allow-same-origin: rendered HTML/SVG runs with an opaque origin, so model
-              // content can't reach this app's storage or cookies even if it runs scripts.
-              sandbox="allow-scripts"
-              srcDoc={iframeDoc}
-              className="h-full w-full border-0"
-            />
+            // A new document gets a fresh frame: the preview page accepts only one.
+            <SandboxedPreview key={iframeDoc} title={panel.title} doc={iframeDoc} />
           )
         ) : (
           <pre className="h-full overflow-auto bg-muted/30 p-4 text-xs">

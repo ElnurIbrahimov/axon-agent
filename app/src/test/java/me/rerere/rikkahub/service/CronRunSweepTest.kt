@@ -47,6 +47,10 @@ class CronRunSweepTest {
             rows.count { it.delivery == "sent" && (it.finishedAtMs ?: 0L) >= sinceMs }
         override suspend fun getRecent(jobId: String, limit: Int) =
             rows.filter { it.jobId == jobId }.sortedByDescending { it.startedAtMs }.take(limit)
+        override fun observeRecent(jobId: String, limit: Int): kotlinx.coroutines.flow.Flow<List<ScheduledJobRunEntity>> =
+            kotlinx.coroutines.flow.flowOf(rows.filter { it.jobId == jobId }.sortedByDescending { it.startedAtMs }.take(limit))
+        override fun observeLastRealRuns(): kotlinx.coroutines.flow.Flow<List<me.rerere.rikkahub.data.db.dao.JobLastRun>> =
+            kotlinx.coroutines.flow.flowOf(emptyList())
         override suspend fun recentAll(limit: Int) =
             rows.sortedByDescending { it.startedAtMs }.take(limit)
         override suspend fun getStranded(stalenessMs: Long) =

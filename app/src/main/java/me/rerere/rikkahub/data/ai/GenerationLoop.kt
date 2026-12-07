@@ -16,10 +16,7 @@ import me.rerere.ai.logging.AILogging
 import me.rerere.common.android.Logging
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -31,7 +28,6 @@ import kotlinx.coroutines.flow.produceIn
 import kotlinx.coroutines.flow.retryWhen
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
-import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import me.rerere.rikkahub.service.AgentOverlay
 import me.rerere.rikkahub.service.agentOverlayStatus
@@ -698,8 +694,9 @@ internal fun resolveStopReason(forcedStop: String?, exitedNaturally: Boolean): S
 }
 
 /**
- * A stopped turn is stamped with this marker before the
- * CancellationException is rethrown. Without it a user-stopped turn looked byte-identical
+ * A stopped turn's reply carries this marker. The loop cannot write it (a cancelled flow refuses
+ * any further emission), so ChatService stamps it when it saves the stopped reply (withStopMark,
+ * withRoomStopMark). Without it a user-stopped turn looked byte-identical
  * to a natural completion: cron/sub-agent runners recorded success and posted success
  * notifications for work the user had just interrupted. Downstream consumers (cron,
  * sub-agent, ledger, UI) treat [isCancelledTurn] as a terminal, non-success outcome.
@@ -959,37 +956,6 @@ internal fun needsSyntheticStopTail(stopReason: String?, messages: List<UIMessag
     stopReason != null && messages.lastOrNull()?.role != MessageRole.ASSISTANT
 
 /**
- * Finalize a cancelled turn without ever stamping a non-assistant
- * message.
- *
- * The cancellation finalize used to write `finishedAt` + `stopReason` onto `messages.last()`
- * unconditionally. A stop before the first token left the USER's message carrying the
- * "cancelled" marker (rendered as a stopped label under their own bubble) and produced no
- * assistant tail, so `isCancelledTurn` consumers saw a normal-looking turn. The forced-stop
- * path already had [needsSyntheticStopTail]; cancellation now follows the same rule.
- */
-internal fun finalizeCancelledMessages(
-    messages: List<UIMessage>,
-    finishedAt: kotlinx.datetime.LocalDateTime,
-): List<UIMessage> {
-    if (messages.isEmpty()) return messages
-    val last = messages.last()
-    return if (last.role == MessageRole.ASSISTANT) {
-        messages.slice(0 until messages.lastIndex) + last.copy(
-            finishedAt = finishedAt,
-            stopReason = last.stopReason ?: STOP_REASON_CANCELLED,
-        )
-    } else {
-        messages + UIMessage(
-            role = MessageRole.ASSISTANT,
-            parts = emptyList(),
-            stopReason = STOP_REASON_CANCELLED,
-            finishedAt = finishedAt,
-        )
-    }
-}
-
-/**
  * The interactive approval decision, extracted from the loop so it
  * can be tested as behaviour instead of by matching the source text.
  *
@@ -1020,25 +986,11 @@ internal suspend fun decideApprovalState(
     parksWhenAway: Boolean = false,
 ): ToolApprovalState {
     if (approvalState !is ToolApprovalState.Auto) return approvalState
-    if (hardlineReason != null) {
-        return ToolApprovalState.Denied(
-            "blocked by safety floor (hardline): $hardlineReason. " +
-                "This command cannot run via the agent under any circumstances. If the user " +
-                "genuinely needs it, they should run it themselves in a terminal outside the agent.",
-            source = me.rerere.ai.ui.DenialSource.SAFETY_FLOOR,
-        )
-    }
+    if (hardlineReason != null) return hardlineDenial(hardlineReason)
     // Before any grant, YOLO or card: nobody in this turn may approve it.
     if (othersRefused) return othersTurnDenial(othersRefusal)
     if (personalReadNotPresent) return personalReadNotPresentDenial()
-    if (headlessBlocked) {
-        return ToolApprovalState.Denied(
-            "This tool cannot run in an unattended run (cron / sub-agent / workflow) because " +
-                "it needs a live approval channel. Ask the user to run it from a chat where " +
-                "they can approve it.",
-            source = me.rerere.ai.ui.DenialSource.UNATTENDED,
-        )
-    }
+    if (headlessBlocked) return headlessDenial()
     if (parksWhenAway) return ToolApprovalState.Pending
     if (!needsApproval) return approvalState
     return if (isAutoApproved()) approvalState else ToolApprovalState.Pending
@@ -1060,6 +1012,29 @@ internal fun personalReadNotPresentDenial(): ToolApprovalState.Denied = ToolAppr
  */
 internal fun othersTurnDenial(reason: String = me.rerere.rikkahub.data.ai.tools.OTHERS_REFUSAL): ToolApprovalState.Denied =
     ToolApprovalState.Denied(reason, source = me.rerere.ai.ui.DenialSource.NOT_PRESENT)
+
+/**
+ * The safety floor matched the command ([reason] says how): it never runs, whatever was approved,
+ * when it is proposed and again when an approved call resumes.
+ */
+internal fun hardlineDenial(reason: String): ToolApprovalState.Denied = ToolApprovalState.Denied(
+    "blocked by safety floor (hardline): $reason. " +
+        "This command cannot run via the agent under any circumstances. If the user " +
+        "genuinely needs it, they should run it themselves in a terminal outside the agent.",
+    source = me.rerere.ai.ui.DenialSource.SAFETY_FLOOR,
+)
+
+/**
+ * A per-call consent tool in a run with no live approval channel (cron / sub-agent / workflow).
+ * Keep the words "cannot run in an unattended run": a parked cron run is found by them
+ * (CronApprovalSupport's HEADLESS_BLOCK_MARKER).
+ */
+internal fun headlessDenial(): ToolApprovalState.Denied = ToolApprovalState.Denied(
+    "This tool cannot run in an unattended run (cron / sub-agent / workflow) because " +
+        "it needs a live approval channel. Ask the user to run it from a chat where " +
+        "they can approve it.",
+    source = me.rerere.ai.ui.DenialSource.UNATTENDED,
+)
 
 // Marks the retry loop's "meaningful output already arrived" flag. Only chunks that carry
 // actual model output (text/reasoning/tool/image content, or annotations) count - the bare
@@ -2010,7 +1985,8 @@ class GenerationLoop(
         // request until the model answers without tools again.
         var verifyAsked = false
         var verifyActive = false
-        // The messages as they were when the look was asked for: its answer was already there.
+        // The messages as they were when the look's latest request started: its answer was
+        // already there.
         var preVerifyMessages: List<UIMessage>? = null
         // Per-turn tool outcome accounting for the no-progress classifier.
         var toolCallsThisTurn = 0
@@ -2073,11 +2049,16 @@ class GenerationLoop(
                 }
             }
             // A sub-agent child: its agent's per-run token cap, and today's sub-agent budget
-            // counted live, force-stop it like the hard cap (null for every other chat).
+            // (tokens, and money on a model paid per token) counted live, force-stop it like the
+            // hard cap (null for every other chat).
             val childCapStop = conversationId?.let { id ->
-                me.rerere.rikkahub.subagent.SubAgentChildren.stepStop(id) {
-                    me.rerere.rikkahub.costguards.TokenBudgetTracker.aggregateTurn(messages, budgetBaseline, turnUsage).totalTokens
-                }
+                me.rerere.rikkahub.subagent.SubAgentChildren.stepStop(
+                    id,
+                    tokensSoFar = {
+                        me.rerere.rikkahub.costguards.TokenBudgetTracker.aggregateTurn(messages, budgetBaseline, turnUsage).totalTokens
+                    },
+                    usdSoFar = { me.rerere.rikkahub.subagent.SubAgentBudget.paidUsdSoFar(messages, turnUsage, settings) },
+                )
             }
             if (childCapStop != null) {
                 Log.w(TAG, "generateText: sub-agent $childCapStop at step #$stepIndex; force-ending turn")
@@ -2207,6 +2188,9 @@ class GenerationLoop(
                             }
                         }
                     }
+                    // Each request of the extra look starts from here: if it fails, only its own
+                    // half-written output goes, and what the look already did and his notes stay.
+                    if (verifyActive) preVerifyMessages = messages
                     val tail = messages.lastOrNull()?.takeIf { it.role == MessageRole.ASSISTANT }
                     // A continuation's first step writes into the existing last part, so none of
                     // that part counts as "earlier" text.
@@ -2277,8 +2261,9 @@ class GenerationLoop(
                     )
                 } catch (t: Throwable) {
                     // CancellationException is honoured verbatim — stopGeneration has its
-                    // own cancelToolByUser path that marks tools cancelled. We only need
-                    // to handle non-cancel failures here.
+                    // own cancelToolByUser path that marks tools cancelled, and ChatService
+                    // marks the stopped reply (this flow cannot emit once cancelled). We only
+                    // need to handle non-cancel failures here.
                     if (t !is CancellationException) {
                         // Server 5xx, JSON parse failure, OOM during chunk-merge, etc. Without
                         // this transition, any tool already at Auto/Pending in the just-built
@@ -2304,55 +2289,9 @@ class GenerationLoop(
                             messages = messages.dropLast(1) + lastMsg.copy(parts = newParts)
                             emit(GenerationChunk.Messages(messages))
                         }
-                    } else {
-                        // A stop mid-turn must leave the assistant message finalized the same
-                        // way a normal completion does below (e.g. ThinkTagTransformer closing
-                        // an unclosed <think> block) — otherwise stopGeneration persists a shape
-                        // the rest of the app never produces on its own. Reuse the exact same
-                        // transformer chain calls the success path runs, just before rethrowing.
-                        // The coroutine's Job is already cancelled here, so a plain suspend call
-                        // (transformer I/O, or emit reaching ChatService's collector and its own
-                        // suspend writes) would immediately re-throw — run under NonCancellable,
-                        // same as ChatService's own onCompletion persist for this exact reason.
-                        //
-                        // This flow ends in .flowOn(Dispatchers.IO), so this block runs in the
-                        // upstream producer coroutine: emit() can still throw (e.g. the
-                        // downstream channel already closed because the consumer tore down
-                        // first) even under NonCancellable. That must never replace the
-                        // original CancellationException — best-effort only: log and fall
-                        // through to the unconditional rethrow below regardless.
-                        // (stopGeneration itself persists after joining these jobs, so skipping
-                        // this finalize on failure is safe — see ChatService.stopGeneration.)
-                        try {
-                            withContext(NonCancellable) {
-                                messages = messages.visualTransforms(
-                                    transformers = outputTransformers,
-                                    context = context,
-                                    model = model,
-                                    assistant = assistant,
-                                    settings = settings
-                                )
-                                messages = messages.onGenerationFinish(
-                                    transformers = outputTransformers,
-                                    context = context,
-                                    model = model,
-                                    assistant = assistant,
-                                    settings = settings
-                                )
-                                // Never stamp a non-assistant
-                                // message. See finalizeCancelledMessages.
-                                messages = finalizeCancelledMessages(
-                                    messages,
-                                    Clock.System.now()
-                                        .toLocalDateTime(TimeZone.currentSystemDefault()),
-                                )
-                                emit(GenerationChunk.Messages(messages))
-                            }
-                        } catch (finalizeError: Throwable) {
-                            Log.w(TAG, "generateText: cancellation finalize failed, stop proceeds without it", finalizeError)
-                        }
                     }
-                    // The extra look before "done" failed: the answer before it stands.
+                    // The extra look before "done" failed: the answer, and what the look did before
+                    // this request, stand.
                     val answered = preVerifyMessages
                     if (t !is CancellationException && verifyActive && answered != null) {
                         Log.w(TAG, "generateText: the verify look failed; keeping the finished answer", t)
@@ -2418,7 +2357,6 @@ class GenerationLoop(
                     if (forcedStop == null && !verifyAsked && roomToLook && needsVerification(messages)) {
                         verifyAsked = true
                         verifyActive = true
-                        preVerifyMessages = messages
                         continue
                     }
                     exitedNaturally = true
@@ -2517,6 +2455,10 @@ class GenerationLoop(
                     } else {
                         null
                     }
+                    // A keyed web_fetch the tool refuses before sending anything (a key name with no
+                    // saved key, or a host the key is not bound to) skips its card and runs into that
+                    // refusal; it is marked so the keys are checked again just before it runs.
+                    val keyRefusedUnasked = me.rerere.rikkahub.data.ai.tools.local.webFetchKeyCallRefused(tool.toolName, tool.inputAsJson())
                     // Fix round 2: the host when his host grant covered this call; the part is marked
                     // with it, and termux_run_command then runs it clean (hostGrantInvocation).
                     var coveredHost: String? = null
@@ -2534,7 +2476,8 @@ class GenerationLoop(
                             // (ToolApprovalDefaults.OWNER_REQUEST_CONSENT lists both and why).
                             (toolDef?.needsApproval(tool.inputAsJson()) == true &&
                                 !me.rerere.rikkahub.data.ai.tools.ownerAskedToRemember(tool.toolName, tool.inputAsJson(), messages) &&
-                                !me.rerere.rikkahub.subagent.ownerAskedToDelegate(tool.toolName, tool.inputAsJson(), messages, assistant.subAgents)) ||
+                                !me.rerere.rikkahub.subagent.ownerAskedToDelegate(tool.toolName, tool.inputAsJson(), messages, assistant.subAgents) &&
+                                !keyRefusedUnasked) ||
                             // A workspace command the review flags, or one proposed after outside
                             // text came in, asks even where the workspace runs commands unasked.
                             (tool.toolName in me.rerere.rikkahub.data.ai.tools.ShellRisk.WORKSPACE_SHELLS && review?.suspendsGrant == true),
@@ -2632,6 +2575,8 @@ class GenerationLoop(
                                     ),
                             ),
                         )
+                    } else if (keyRefusedUnasked && decision is ToolApprovalState.Auto) {
+                        me.rerere.rikkahub.data.ai.tools.local.markedKeyRefusedUnasked(transformed)
                     } else {
                         transformed
                     }
@@ -2732,17 +2677,11 @@ class GenerationLoop(
                             .HardlineCommandGuard.checkTool(tool.toolName, tool.input)
                         if (resumeHardlineReason != null) {
                             Log.w(TAG, "generateText: resume-path hardline re-check blocked ${tool.toolName}: $resumeHardlineReason")
+                            // Refused like a proposal: same wording, and the card shows it blocked.
+                            val denial = hardlineDenial(resumeHardlineReason)
                             executedById[tool.toolCallId] = tool.copy(
-                                output = listOf(
-                                    UIMessagePart.Text(
-                                        json.encodeToString(buildJsonObject {
-                                            put("error", JsonPrimitive(
-                                                "blocked by safety floor (hardline): $resumeHardlineReason. " +
-                                                    "This command cannot run via the agent under any circumstances."
-                                            ))
-                                        })
-                                    )
-                                )
+                                approvalState = denial,
+                                output = listOf(UIMessagePart.Text(deniedToolEnvelope(denial))),
                             )
                             return@forEach
                         }
@@ -2767,17 +2706,8 @@ class GenerationLoop(
                         if (isHeadlessPerCallConsentBlock(tool.toolName, tool.input)) {
                             Log.w(TAG, "generateText: resume-path headless re-check blocked ${tool.toolName}")
                             executedById[tool.toolCallId] = tool.copy(
-                                output = listOf(
-                                    UIMessagePart.Text(
-                                        json.encodeToString(buildJsonObject {
-                                            put("error", JsonPrimitive(
-                                                "This tool cannot run in an unattended run (cron / sub-agent / " +
-                                                    "workflow) because it needs a live approval channel. Ask "
-                                                    + "the user to run it from a chat where they can approve it."
-                                            ))
-                                        })
-                                    )
-                                )
+                                approvalState = headlessDenial(),
+                                output = listOf(UIMessagePart.Text(deniedToolEnvelope(headlessDenial()))),
                             )
                             return@forEach
                         }
@@ -2790,6 +2720,15 @@ class GenerationLoop(
                                 approvalState = personalReadNotPresentDenial(),
                                 output = listOf(UIMessagePart.Text(deniedToolEnvelope(personalReadNotPresentDenial()))),
                             )
+                            return@forEach
+                        }
+
+                        // A keyed web_fetch that skipped its card because the tool refuses it: if
+                        // Settings › Keys changed while it waited (a sibling's card), it would now be
+                        // sent unasked, so it is refused here instead.
+                        me.rerere.rikkahub.data.ai.tools.local.keyRefusedUnaskedRecheck(tool)?.let { refusal ->
+                            Log.w(TAG, "generateText: ${tool.toolName} keys changed since its card was skipped")
+                            executedById[tool.toolCallId] = tool.copy(output = listOf(UIMessagePart.Text(refusal)))
                             return@forEach
                         }
 
@@ -2972,14 +2911,12 @@ class GenerationLoop(
                         // tools 2-3 marked as started, and the repair reported calls that never
                         // ran as "interrupted mid-execution".
                         val markedTool = tool
-                        val remainingMs = remainingTurnMs(deadlineMs, android.os.SystemClock.elapsedRealtime())
                         acceptedInStep[signature] = (acceptedInStep[signature] ?: 0) + 1
                         readyExecutions += ReadyExecution(
                             tool = tool,
                             toolDef = toolDef,
                             args = parsedArgs.getOrThrow(),
                             markedTool = markedTool,
-                            remainingMs = remainingMs,
                         )
                     }
                 }
@@ -3021,9 +2958,9 @@ class GenerationLoop(
                 val outputs = batchScope.launchToolBatch(
                     run.map { exec ->
                         {
-                            // Recompute at execution time: the
-                            // queued remainingMs froze during pre-checks, before the batch
-                            // window; the sequential path recomputes per tool for the same reason.
+                            // Computed at execution time, not when the call was queued: the
+                            // pre-checks already used part of the turn; the sequential path
+                            // computes it per tool for the same reason.
                             val remainingMs = remainingTurnMs(deadlineMs, android.os.SystemClock.elapsedRealtime())
                             executeReadyTool(
                                 toolDef = exec.toolDef,
@@ -3109,8 +3046,8 @@ class GenerationLoop(
                         messages = messages.dropLast(1) + lastMsg.copy(parts = lastMsg.parts.map { p -> withStartStamp(p, startedAt) })
                         emit(GenerationChunk.Messages(messages))
                     }
-                    // Recompute per tool: the queued remainingMs predates
-                    // the earlier tools in this sequential batch consuming the turn budget.
+                    // Computed per tool: the earlier tools in this sequential batch used up part
+                    // of the turn budget.
                     val remainingMs = remainingTurnMs(deadlineMs, android.os.SystemClock.elapsedRealtime())
                     val toolStartedElapsedMs = android.os.SystemClock.elapsedRealtime()
                     val output = runCatching {
@@ -3360,28 +3297,9 @@ class GenerationLoop(
                     ),
                 )
             } catch (t: Throwable) {
-                if (t is CancellationException) {
-                    // Stopped mid wrap-up: finish the reply the way a stopped step does, with
-                    // the turn's stop mark and usage back on it.
-                    try {
-                        withContext(NonCancellable) {
-                            messages = stampTurnEnd(
-                                withoutWrapUpCalls(messages, partsBeforeWrapUp).visualTransforms(
-                                    transformers = outputTransformers,
-                                    context = context,
-                                    model = model,
-                                    assistant = assistant,
-                                    settings = settings
-                                ),
-                                stopReason,
-                            )
-                            emit(GenerationChunk.Messages(messages))
-                        }
-                    } catch (finalizeError: Throwable) {
-                        Log.w(TAG, "generateText: wrap-up stop finalize failed", finalizeError)
-                    }
-                    throw t
-                }
+                // Stopped mid wrap-up: ChatService saves the reply as it stands (this flow cannot
+                // emit once cancelled); the turn's stop mark went on it above.
+                if (t is CancellationException) throw t
                 Log.w(TAG, "generateText: wrap-up reply failed; the turn keeps its stop mark", t)
             }
             // Nothing the wrap-up asked for runs: the turn is over, so its calls are dropped
@@ -3789,6 +3707,8 @@ class GenerationLoop(
         // figure into this one, so the turn total counted it twice.
         val stepStartMessages = messages.withStepUsageCleared(room?.replyOwner)
         var emittedMessages: List<UIMessage> = stepStartMessages
+        // The level this request is sent with also sizes its stall timeouts below.
+        val reasoningLevel = reasoningOverride ?: assistant.reasoningLevel
         val params = TextGenerationParams(
             model = model,
             temperature = assistant.temperature,
@@ -3796,7 +3716,7 @@ class GenerationLoop(
             maxTokens = assistant.maxTokens,
             maxStreamRetries = if (settings.networkSetting.enableAutoRetry) settings.responseStreamMaxRetries else 0,
             tools = tools,
-            reasoningLevel = reasoningOverride ?: assistant.reasoningLevel,
+            reasoningLevel = reasoningLevel,
             customHeaders = buildList {
                 addAll(assistant.customHeaders)
                 addAll(model.customHeaders)
@@ -3833,8 +3753,8 @@ class GenerationLoop(
                     params = params
                 ).let { upstream -> room?.speakerCut?.let { upstream.roomSpeakerCut(it) } ?: upstream }
                     .inactivityTimeout(
-                    firstChunkTimeoutMs = firstChunkTimeoutFor(assistant.reasoningLevel),
-                    chunkTimeoutMs = chunkGapTimeoutFor(assistant.reasoningLevel),
+                    firstChunkTimeoutMs = firstChunkTimeoutFor(reasoningLevel),
+                    chunkTimeoutMs = chunkGapTimeoutFor(reasoningLevel),
                     deadlineElapsedMs = turnDeadlineElapsedMs,
                     onDeadline = { stoppedAtDeadline = true },
                     isHeartbeat = { it is StreamChunk.Heartbeat },
@@ -4096,13 +4016,14 @@ class GenerationLoop(
                     // bodies block (OkHttp execute(), file and database reads); a handful of
                     // parallel page reads used to stall every other coroutine in the app.
                     kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { toolDef.execute(args) }
-                } catch (e: kotlinx.coroutines.TimeoutCancellationException) {
-                    // The tool's OWN inner timeout escaped its body. Thrown on, it is a
-                    // cancellation and ended the whole turn as if the owner had pressed Stop.
-                    // Our envelope or a real Stop still cancels: this coroutine is then inactive.
+                } catch (e: CancellationException) {
+                    // A cancellation escaped the tool's body while this turn was not stopped: its
+                    // own inner timeout, or a connection or wait cancelled under it. Thrown on, it
+                    // ended the whole turn as if the owner had pressed Stop. Our envelope or a
+                    // real Stop still cancels: this coroutine is then inactive.
                     kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]?.let { if (!it.isActive) throw e }
                     outcomeKind = "error"
-                    Log.w(TAG, "generateText: ${toolDef.name} timed out inside its own body", e)
+                    Log.w(TAG, "generateText: ${toolDef.name} was cancelled inside its own body", e)
                     listOf(UIMessagePart.Text(toolFailureEnvelope(e)))
                 }
             }
@@ -4298,33 +4219,14 @@ private class ReadyExecution(
     val toolDef: Tool,
     val args: JsonElement,
     val markedTool: UIMessagePart.Tool,
-    val remainingMs: Long,
 )
 
 /**
- * Wire-up round - runs independent tool bodies concurrently on Dispatchers.Default.
- * Each body's ordinary failure is captured into its Result; CancellationException is
- * rethrown so a stop mid-batch cancels the siblings and propagates (never swallowed).
- */
-internal suspend fun runToolBatchConcurrently(
-    bodies: List<suspend () -> List<UIMessagePart>>,
-): List<Result<List<UIMessagePart>>> = coroutineScope {
-    bodies
-        .map { body ->
-            async(Dispatchers.Default) {
-                runCatching { body() }.onFailure { failure ->
-                    if (failure is CancellationException) throw failure
-                }
-            }
-        }
-        .awaitAll()
-}
-
-/**
- * Non-awaiting batch variant: bodies run concurrently on the caller's job, the
- * caller awaits IN ORDER and applies + emits each completed tool immediately. A mid-batch
- * cancel therefore keeps every finished read; the all-await primitive above only returned
- * once the slowest sibling finished, so the UI saw nothing until then.
+ * Runs independent tool bodies concurrently on Dispatchers.Default, on the caller's job. Each
+ * body's ordinary failure is captured into its Result; CancellationException is rethrown so a
+ * stop mid-batch propagates (never swallowed). The caller awaits IN ORDER and applies + emits
+ * each completed tool immediately, so a mid-batch cancel keeps every finished read, and the UI
+ * does not wait for the slowest sibling.
  */
 internal fun kotlinx.coroutines.CoroutineScope.launchToolBatch(
     bodies: List<suspend () -> List<UIMessagePart>>,
