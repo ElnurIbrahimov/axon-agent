@@ -18,13 +18,31 @@ import org.json.JSONObject
  */
 object ChatRequestMapper {
 
-    fun toRequestJson(messages: List<UIMessage>, tools: List<Tool>): String {
+    /**
+     * [temperature] and [topP] are the assistant's own sampling settings. The native side
+     * copies them into the applied-template blob and hands them to the sampler; a null or
+     * non-finite value leaves its key out, so the sampler keeps llama.cpp's defaults (0.8 and
+     * 0.95). A temperature of 0 samples greedily, which makes replies repeatable.
+     */
+    fun toRequestJson(
+        messages: List<UIMessage>,
+        tools: List<Tool>,
+        temperature: Float? = null,
+        topP: Float? = null,
+    ): String {
         val root = JSONObject()
         root.put("messages", messagesArray(messages))
         // Absent rather than empty: an empty array makes some templates emit a tool
         // preamble describing no tools at all.
         if (tools.isNotEmpty()) {
             root.put("tools", toolsArray(tools))
+        }
+        // JSON has no NaN or infinity, so such a value could not be written at all.
+        if (temperature != null && temperature.isFinite()) {
+            root.put("temperature", temperature.toDouble())
+        }
+        if (topP != null && topP.isFinite()) {
+            root.put("top_p", topP.toDouble())
         }
         return root.toString()
     }

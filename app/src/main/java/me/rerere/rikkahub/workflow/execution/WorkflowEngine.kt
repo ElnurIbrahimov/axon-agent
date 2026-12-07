@@ -32,6 +32,7 @@ import me.rerere.rikkahub.workflow.model.WorkflowDefinition
 import me.rerere.rikkahub.workflow.model.WorkflowRunStatus
 import me.rerere.rikkahub.workflow.repository.WorkflowRepository
 import me.rerere.rikkahub.workflow.trigger.TriggerFireCallback
+import me.rerere.rikkahub.utils.cancellableCatching
 import java.time.LocalDate
 import java.time.ZoneId
 
@@ -75,6 +76,11 @@ class WorkflowEngine(
     private val actionRunner: WorkflowActionRunner,
     /** Test seam: the tools a workflow runs with. Null resolves them from its assistant ([toolsFor]). */
     private val toolSurface: (suspend (me.rerere.rikkahub.workflow.model.WorkflowDefinition) -> List<me.rerere.ai.core.Tool>?)? = null,
+    /**
+     * Takes the foreground hold that keeps the process alive while a run's steps go on, and
+     * returns its release. The default holds nothing. See [holdingForeground].
+     */
+    private val holdForeground: () -> (() -> Unit) = { {} },
 ) {
 
     /**
@@ -394,7 +400,37 @@ class WorkflowEngine(
             RunCheckpoint(it, workflowId, firedAtMs, ledgerId, 0, runContext(trigger), epoch = me.rerere.rikkahub.service.LiveWork.epoch)
                 .also { cp -> WorkflowCheckpoints.write(contextProvider.appContext, cp) }
         }
-        return execute(workflowId, entity.name, def, tools, firedAtMs, started, ledgerId, runRowId, checkpoint, trigger, resumed = false, manual = manual)
+        return holdingForeground {
+            execute(workflowId, entity.name, def, tools, firedAtMs, started, ledgerId, runRowId, checkpoint, trigger, resumed = false, manual = manual)
+        }
+    }
+
+    /**
+     * Runs [block] (a run's steps and the write that closes its history row) under the
+     * foreground hold, so a run started by an event, at boot, from the home-screen shortcut or
+     * by a resume is not cut off while the phone is idle. A time-schedule worker that is
+     * already a foreground service ([PromotedWorkflowWorker]) runs without it. Best effort: a
+     * refused hold is logged and the run goes on as before.
+     */
+    private suspend fun <T> holdingForeground(block: suspend () -> T): T {
+        if (kotlinx.coroutines.currentCoroutineContext()[PromotedWorkflowWorker] != null) return block()
+        val release = try {
+            holdForeground()
+        } catch (failure: Exception) {
+            Log.w(TAG, "foreground hold refused; the run goes on without it", failure)
+            null
+        }
+        try {
+            return block()
+        } finally {
+            if (release != null) {
+                try {
+                    release()
+                } catch (failure: Exception) {
+                    Log.w(TAG, "foreground hold release failed", failure)
+                }
+            }
+        }
     }
 
     /**
@@ -658,10 +694,12 @@ class WorkflowEngine(
             }
             val trigger = checkpoint.context["trigger"] as? kotlinx.serialization.json.JsonObject
                 ?: kotlinx.serialization.json.JsonObject(emptyMap())
-            execute(
-                checkpoint.workflowId, loaded.entity.name, def, tools, checkpoint.firedAtMs, started,
-                checkpoint.ledgerId, checkpoint.runRowId, checkpoint, trigger, resumed = true,
-            )
+            holdingForeground {
+                execute(
+                    checkpoint.workflowId, loaded.entity.name, def, tools, checkpoint.firedAtMs, started,
+                    checkpoint.ledgerId, checkpoint.runRowId, checkpoint, trigger, resumed = true,
+                )
+            }
         }
     }
 
@@ -855,6 +893,14 @@ class WorkflowEngine(
         val error: String?,
         val summary: String,
     )
+}
+
+/**
+ * Marks a fire that runs inside a time-schedule worker already promoted to a foreground
+ * service: its own notice keeps the process alive, so the engine takes no second hold.
+ */
+internal class PromotedWorkflowWorker : kotlin.coroutines.AbstractCoroutineContextElement(Key) {
+    companion object Key : kotlin.coroutines.CoroutineContext.Key<PromotedWorkflowWorker>
 }
 
 /**
@@ -1240,7 +1286,7 @@ class WorkflowActionRunner {
         val treeTool = availableTools.find { it.name == READ_TREE_TOOL } ?: return null
         val clickTool = availableTools.find { it.name == CLICK_NODE_TOOL } ?: return null
         val asJson = kotlinx.serialization.json.buildJsonObject { put("format", kotlinx.serialization.json.JsonPrimitive("json")) }
-        val tree = runCatching { treeTool.execute(asJson) }
+        val tree = cancellableCatching { treeTool.execute(asJson) }
             .onFailure { logSafe("workflow re-find: tree read failed: ${it.message}") }
             .getOrNull()
             ?.filterIsInstance<me.rerere.ai.ui.UIMessagePart.Text>()?.joinToString("") { it.text }
@@ -1259,7 +1305,7 @@ class WorkflowActionRunner {
             return StepOutcome.Fail("action $idx: the saved element is gone and the closest one, \"${target.label}\", would ${target.kind.wire} something", "sensitive_target")
         }
         val result = withTimeoutOrNull(REFIND_TIMEOUT_MS) {
-            runCatching { clickTool.execute(repaired) }.onFailure { logSafe("workflow re-find: click failed: ${it.message}") }.getOrNull()
+            cancellableCatching { clickTool.execute(repaired) }.onFailure { logSafe("workflow re-find: click failed: ${it.message}") }.getOrNull()
         } ?: return null
         if (me.rerere.rikkahub.data.ai.toolErrorMessage(result) != null) return null
         val label = nodes.first { it.first == nodeId }.second

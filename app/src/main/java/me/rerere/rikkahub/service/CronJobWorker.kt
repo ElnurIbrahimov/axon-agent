@@ -21,8 +21,11 @@ import androidx.work.WorkerParameters
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.uuid.Uuid
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -595,7 +598,7 @@ private const val MAX_CATCHUP_RETRIES = 10
  * concurrent fires from racing on the same job — the second one writes a
  * 'concurrent_skip' history row and returns immediately.
  */
-private object CronJobRunningTracker {
+internal object CronJobRunningTracker {
     private val running = ConcurrentHashMap.newKeySet<String>()
     fun start(jobId: String): Boolean = running.add(jobId)
     fun stop(jobId: String) { running.remove(jobId) }
@@ -668,6 +671,12 @@ class CronJobWorker(
     override suspend fun doWork(): Result {
         // A WorkManager-only wakeup must not race a staged restore install.
         bootRestoreGate.await()
+        // The exact alarm and a re-arm that spares a running fire check "nothing running" and
+        // then replace under this gate. A fire started in between waits here and is stopped by
+        // that replace before it has written anything; the new request takes over.
+        cronFireGate.withLock { }
+        if (isStopped) return Result.success()
+        currentCoroutineContext().ensureActive()
         val jobId = inputData.getString(KEY_JOB_ID) ?: return Result.failure()
         // Retire parked approvals past their TTL on every fire.
         // Without this a parked row stayed answerable forever: its notification lingered in the
@@ -723,8 +732,11 @@ class CronJobWorker(
             // on !isManual) and this early return consumes the natural request: the job
             // would stay enabled with no pending WorkManager request until a reboot or an
             // edit. Re-arm from here for natural fires; a natural twin re-arms at its own
-            // tail anyway (ExistingWorkPolicy.REPLACE makes the overlap safe).
-            if (!isManual) {
+            // tail anyway, and the later of the two re-arms replaces the earlier.
+            // A retry or a catch-up runs under its own work name, so losing here consumes
+            // nothing under the job's name and leaves nothing to re-arm; a re-arm from it would
+            // replace the job's work and so cancel the natural fire that holds the job, mid-run.
+            if (!isManual && !isCatchup && !isRetry) {
                 runCatching { repo.getById(jobId) }.getOrNull()?.let { job ->
                     reArmPastSlot(
                         job = job,

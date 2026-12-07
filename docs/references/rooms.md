@@ -102,12 +102,15 @@ runs, through `ChatRoomParallel.recordSpend`:
 - every turn of a room taking turns;
 - every helper call tagged with the room (the pick, memory relevance checks, the standing, the
   split check, the minutes, the title, extraction, compaction): `generateBackgroundText` hands it
-  to `HelperSpend.sink`, which adds its price and tokens (`RoomHelperSpend`). A helper never counts
-  as an unpriced turn, so a free fast model cannot switch on the token cap of a priced room.
+  to `HelperSpend.sink`, which adds its price and tokens (`RoomHelperSpend`). A helper never
+  touches the unpriced members' token allowance.
   Embeddings are not booked anywhere and stay out.
 
-A model with no price counts toward `DAILY_TOKEN_CAP` (400k tokens) instead. Over the cap, the host
-answers alone; "Everyone, just this once" lifts it for one round.
+A member on a model with no price (a sign-in or a local server) has a token allowance instead:
+`DAILY_TOKEN_CAP` (400k) uncached tokens per $0.50 of the room's daily limit
+(`RoomConfig.unpricedTokenAllowance`), counted only on its own replies (`RoomSpend.unpricedTokens`).
+Raise limit raises it and No limit lifts it. Over either limit the host answers alone; "Everyone,
+just this once" lifts it for one round.
 
 ## Morning standup and minutes
 With a `standupHour`, `RoomStandupWorker` posts "Morning standup." once a day, within 4 hours of
@@ -115,6 +118,12 @@ that hour (`STANDUP_WINDOW_HOURS`), and only when the room is calm (no round run
 waiting). Every member who speaks unasked posts a short update. The worker waits for its own turn
 (a `TurnTicket`), not for "any job". The day's minutes are written by the fast model once the room has been
 quiet a moment after a round (never after a whisper round), and shown on the Today page.
+
+The worker's hourly check is armed only while some room has a standup set (locked rooms count,
+`ConversationRepository.anyRoomStandup`): the app start schedules it then and cancels it otherwise
+(`RoomStandupWorker.cancel`), so a phone with no standup is never woken for one. Switching a standup
+on in a room's settings arms it at once (`RoomStandupWorker.armIfTurnedOn`, from
+`ChatVM.updateRoomConfig`); switching the last one off takes effect at the next app start.
 
 ## Sum up and memory
 "Sum up" (`ChatRoomOrchestrator.sumUp`, `ChatService.sumUpRoom`) runs the host once as a

@@ -287,6 +287,42 @@ class RoomSocialScenarioTest {
     }
 
     @Test
+    fun `only the unpriced member's own tokens count toward the token allowance`() {
+        // One reply from a model with no price used to put every turn's tokens under the 400k test,
+        // so a priced host's busy day could lock the room although almost nothing was spent.
+        val junoModel = me.rerere.ai.provider.Model(modelId = "rig-juno", displayName = "Juno model")
+        val juno = Assistant(name = "Juno", chatModelId = junoModel.id)
+        val rig = ChatEngineRig { s ->
+            s.copy(
+                providers = s.providers.map { p ->
+                    val openAi = p as me.rerere.ai.provider.ProviderSetting.OpenAI
+                    val priced = openAi.models.map { m ->
+                        if (m.modelId == MODEL_ID) m.copy(pricePromptPerToken = 0.000001, priceCompletionPerToken = 0.000002) else m
+                    }
+                    openAi.copy(models = priced + junoModel)
+                },
+                assistants = s.assistants + juno,
+            )
+        }.also { rig = it }
+        val hostUsage = me.rerere.ai.core.TokenUsage(promptTokens = 200, completionTokens = 20)
+        val junoUsage = me.rerere.ai.core.TokenUsage(promptTokens = 3_000, completionTokens = 300)
+        rig.provider.script(MODEL_ID, reply("Hey there!", usage = hostUsage), *spares())
+        rig.provider.script(junoModel.modelId, reply("Hi from Juno!", usage = junoUsage), *spares())
+        val id = room(rig, "", juno)
+
+        rig.send(id, "hey")
+        rig.awaitState(id, timeoutMs = 10_000) { c -> c.currentMessages.any { it.toText() == "Hi from Juno!" } }
+        rig.awaitState(id, timeoutMs = 10_000) { c -> c.roomConfig.spend.tokens >= 220L + 3_300L }
+        val after = rig.awaitIdle(id, timeoutMs = 10_000)
+
+        val spend = after.roomConfig.spend
+        assertEquals("every turn stays in the day's record", 220L + 3_300L, spend.tokens)
+        assertEquals("only Juno's reply counts toward the allowance", 3_300L, spend.unpricedTokens)
+        assertTrue("the host's reply is priced", spend.usd > 0.0)
+        assertTrue(rig.uncaught.toString(), rig.uncaught.isEmpty())
+    }
+
+    @Test
     fun `with no nickname the room calls him by the name his profile uses`() {
         val leonie = Assistant(name = "Leonie")
         val rig = ChatEngineRig { s -> s.copy(assistants = s.assistants + leonie) }.also { rig = it }

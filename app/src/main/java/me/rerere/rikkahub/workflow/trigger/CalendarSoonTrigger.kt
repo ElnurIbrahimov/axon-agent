@@ -237,8 +237,24 @@ internal class CalendarSoonTriggerFamily(
         // worker re-runs; never mark the event as seen when nothing could fire).
         val wf = lastSnapshot.firstOrNull { it.id == workflowId }
             ?: run {
-                val loaded = TimeCronWorkerHelper.repositoryLookup(workflowId) ?: return
-                if (!loaded.entity.enabled) return
+                val loaded = try {
+                    TimeCronWorkerHelper.repositoryRead(workflowId)
+                } catch (e: kotlin.coroutines.cancellation.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    // A failed read is not a deleted workflow: keep the scan, the next one tries again.
+                    android.util.Log.w(TAG, "calendar_soon: could not read $workflowId; the next scan tries again", e)
+                    return
+                }
+                if (loaded == null || !loaded.entity.enabled) {
+                    // Deleted or switched off while no registry was watching (a restore, a
+                    // kill): nothing will cancel this scan, so it stops itself here instead of
+                    // waking the phone every 15 minutes for nothing.
+                    android.util.Log.i(TAG, "calendar_soon: $workflowId is gone or off; its scan is cancelled")
+                    cancelWork(workflowId)
+                    cancelWake(workflowId)
+                    return
+                }
                 loaded.definition
             }
         val spec = wf.trigger as? TriggerSpec.CalendarEventSoon ?: return

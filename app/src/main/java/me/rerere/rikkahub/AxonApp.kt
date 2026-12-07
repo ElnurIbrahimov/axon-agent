@@ -1538,12 +1538,25 @@ class AxonApp : Application() {
      * worker re-checks the toggle at run time; this only keeps the periodic registration in
      * sync so a disabled setting never wakes the device.
      */
-    /** Rooms' morning standups: an hourly check (a no-op unless a room has one set). */
+    /**
+     * Rooms' morning standups: the hourly check is armed while some room has one set and
+     * cancelled when none has, so it never wakes the phone for nothing. Switching a standup on
+     * arms it at once (ChatVM); switching the last one off takes effect at the next start.
+     */
     private fun startRoomStandupWorker() {
         get<AppScope>().launch(Dispatchers.IO) {
             bootRestoreGate.await()
-            runCatching { me.rerere.rikkahub.service.RoomStandupWorker.schedule(this@AxonApp) }
-                .onFailure { Log.e(TAG, "startRoomStandupWorker failed", it) }
+            try {
+                if (get<ConversationRepository>().anyRoomStandup()) {
+                    me.rerere.rikkahub.service.RoomStandupWorker.schedule(this@AxonApp)
+                } else {
+                    me.rerere.rikkahub.service.RoomStandupWorker.cancel(this@AxonApp)
+                }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (e: Exception) {
+                Log.e(TAG, "startRoomStandupWorker failed", e)
+            }
         }
     }
 

@@ -11,6 +11,7 @@ import me.rerere.rikkahub.data.files.SkillFrontmatterParser
 import me.rerere.rikkahub.data.files.SkillManager
 import me.rerere.rikkahub.data.files.SkillMetadata
 import me.rerere.rikkahub.data.files.SkillPaths
+import me.rerere.rikkahub.data.model.Assistant
 
 fun createSkillTools(
     enabledSkills: Set<String>,
@@ -23,9 +24,17 @@ fun createSkillTools(
      * content tool is not offered.
      */
     skillManager: SkillManager? = null,
+    /**
+     * False: `auto_load` skills are listed under `<available_skills>` like any other, and loaded
+     * with use_skill when needed, instead of riding the system prompt ([inlinesAutoLoadSkills]).
+     */
+    inlineAutoLoad: Boolean = true,
 ): List<Tool> {
     val available = allSkills.filter { it.name in enabledSkills }
     if (available.isEmpty()) return emptyList()
+    // An imported skill never auto-loads: its frontmatter came from elsewhere, and
+    // `auto_load: true` would inline a stranger's text into every turn.
+    val autoLoaded = if (inlineAutoLoad) available.filter { it.autoLoad && it.importedFrom == null } else emptyList()
 
     return listOfNotNull(
         // Phase 16 audit fix — read-only accessor so the LLM can show a skill's content
@@ -50,9 +59,6 @@ fun createSkillTools(
                     // the system prompt every turn, no `use_skill` call needed. Use for the
                     // "core persona" skills (agent-core/SOUL.md). Models that previously
                     // never bothered to discover the SOUL via use_skill now see it on turn 1.
-                    // An imported skill never auto-loads: its frontmatter came from elsewhere,
-                    // and `auto_load: true` would inline a stranger's text into every turn.
-                    val autoLoaded = available.filter { it.autoLoad && it.importedFrom == null }
                     autoLoaded.forEach { skill ->
                         val path = skill.autoLoadPath
                         // Both branches go through SkillManager's mtime-aware cache so
@@ -78,7 +84,7 @@ fun createSkillTools(
                     }
 
                     // Lazy skills — listed for discovery; loaded on demand via `use_skill`.
-                    val lazy = available.filterNot { it.autoLoad && it.importedFrom == null }
+                    val lazy = available.filterNot { it in autoLoaded }
                     if (lazy.isNotEmpty()) {
                         appendLine("**Skills**")
                         appendLine("You have access to the following skills. Use the `use_skill` tool to load a skill's instructions when the user's request matches.")
@@ -206,6 +212,17 @@ fun createSkillTools(
         )
     )
 }
+
+/**
+ * Whether [assistant]'s `auto_load` skills (agent-core's SOUL) ride its system prompt. In a room
+ * with other members ([sharedRoom]), a character with a persona of its own (instructions, a room
+ * role or a room voice) gets them listed instead and opens them with use_skill when it needs the
+ * phone tools: the built-in "You are the Axon Agent" text pulled it out of character on every
+ * reply. The main agent with no persona of its own keeps it, and so does every chat that is not
+ * a shared room.
+ */
+internal fun inlinesAutoLoadSkills(assistant: Assistant, sharedRoom: Boolean): Boolean =
+    !sharedRoom || (assistant.systemPrompt.isBlank() && assistant.roomRole.isBlank() && assistant.roomVoice.isBlank())
 
 /** An imported skill's text, prefixed with where it came from; any other skill's, unchanged. */
 internal fun withImportedHeader(skill: SkillMetadata, body: String): String =

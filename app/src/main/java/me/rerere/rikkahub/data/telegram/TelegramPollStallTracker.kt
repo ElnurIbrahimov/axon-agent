@@ -8,8 +8,9 @@ import java.util.concurrent.atomic.AtomicLong
  * `TelegramBotHealthWorker` only knows whether the foreground service is alive — it can't
  * see a `getUpdates` loop that's gone silent INSIDE a live FGS (stuck socket, OEM network
  * freeze, DNS wedge after a background transition). This tracker closes that gap: the poll
- * loop calls [markUpdate] on every successful `getUpdates` (success OR empty), and a
- * companion checker periodically asks [isStalled].
+ * loop calls [markUpdate] on every `getUpdates` Telegram answers (updates, an empty result,
+ * or a 409 Conflict while something else holds the bot's update stream), and a companion
+ * checker periodically asks [isStalled].
  *
  * One instance per [me.rerere.rikkahub.service.TelegramBotService] lifecycle. Thread-safe:
  * the poll loop and the checker run on different coroutines.
@@ -33,10 +34,13 @@ class TelegramPollStallTracker {
 
     private val successes = AtomicLong(0L)
 
-    /** Successful `getUpdates` round trips; the checker's [resetBaseline] calls do not count. */
+    /** `getUpdates` round trips Telegram answered; [resetBaseline] calls do not count. */
     val successCount: Long get() = successes.get()
 
-    /** Called on every successful `getUpdates` round-trip — success or empty result. */
+    /**
+     * Called on every `getUpdates` round trip Telegram answers: updates, an empty result, or a
+     * 409 Conflict (Telegram is reachable; another poller or a webhook has the stream).
+     */
     fun markUpdate() {
         lastUpdateAtMs.set(now())
         successes.incrementAndGet()
@@ -45,7 +49,8 @@ class TelegramPollStallTracker {
     /**
      * Restart the silence clock without counting an answer: the checker calls this after it
      * recycles the loop, so the fresh loop gets a whole threshold, and an outage it is waiting
-     * out does not read as over.
+     * out does not read as over. The poll loop calls it after waiting out a 409 back-off, so
+     * the wait and the next long poll are not added up into a false stall.
      */
     fun resetBaseline() {
         lastUpdateAtMs.set(now())

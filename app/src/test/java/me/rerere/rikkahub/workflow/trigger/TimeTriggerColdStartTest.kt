@@ -166,6 +166,44 @@ class TimeTriggerColdStartTest {
     }
 
     @Test
+    fun `a weekday workflow woken late on a day off skips that day and stays armed`() = runBlocking {
+        // The phone was off at its time, so the overdue fire ran on a day the workflow is not
+        // allowed. That fire returned before re-arming, and the workflow never ran again.
+        // The allowed day is three days ahead, so neither today nor a midnight during the test matches.
+        val zone = java.time.ZoneId.of("Europe/Berlin")
+        val allowed = java.time.ZonedDateTime.now(zone).plusDays(3).dayOfWeek.value
+        val wf = workflow(TriggerSpec.TimeCron(timeOfDay = "09:00", daysOfWeek = listOf(allowed), timezone = "Europe/Berlin"))
+        val name = TimeCronTriggerFamily.workName(wf.id)
+        var fires = 0
+        val family = TimeCronTriggerFamily(context, scope)
+        family.sync(listOf(wf), TriggerFireCallback { _, _ -> fires++ })
+        TestWorkManager.runPending(context, name)
+        val old = runningIds(name).single()
+
+        family.onWorkerFired(wf.id)
+
+        assertEquals("not an allowed day: the steps do not run", 0, fires)
+        val next = TestWorkManager.infos(context, name).single { it.state == WorkInfo.State.ENQUEUED }
+        assertNotEquals("the next allowed day is armed", old, next.id)
+    }
+
+    @Test
+    fun `a calendar scan whose workflow is gone cancels itself`() = runBlocking {
+        // A scan left behind by a restore or a kill (the workflow deleted or switched off while
+        // the app was not running) woke every 15 minutes for nothing, forever.
+        val wf = workflow(TriggerSpec.CalendarEventSoon(minutesBefore = 10), id = "gone")
+        val name = CalendarSoonTriggerFamily.workName(wf.id)
+        CalendarSoonTriggerFamily(context, scope).sync(listOf(wf), noFire)
+        assertTrue("precondition: the scan is armed", TestWorkManager.infos(context, name).any { !it.state.isFinished })
+
+        // A new process whose registry does not know the workflow, and no stored row for it.
+        CalendarSoonTriggerFamily(context, scope).onWorkerFired(wf.id)
+
+        val infos = TestWorkManager.infos(context, name)
+        assertTrue("the scan ends cancelled: ${infos.map { it.state }}", infos.isNotEmpty() && infos.all { it.state == WorkInfo.State.CANCELLED })
+    }
+
+    @Test
     fun `a cold sync keeps a calendar workflow's running scan`() = runBlocking {
         val wf = workflow(TriggerSpec.CalendarEventSoon(minutesBefore = 10))
         val name = CalendarSoonTriggerFamily.workName(wf.id)

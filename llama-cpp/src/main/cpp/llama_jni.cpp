@@ -298,19 +298,6 @@ Java_me_rerere_llamacpp_LlamaCppJni_nativeModelInfo(JNIEnv *env, jobject, jlong 
     })
 }
 
-extern "C" JNIEXPORT jstring JNICALL
-Java_me_rerere_llamacpp_LlamaCppJni_nativeChatTemplate(JNIEnv *env, jobject, jlong handle) {
-    JNI_GUARD(env, nullptr, {
-        auto *model = reinterpret_cast<llama_model *>(handle);
-        if (model == nullptr) {
-            throwJava(env, "model handle is null");
-            return nullptr;
-        }
-        const char *tmpl = llama_model_chat_template(model, nullptr);
-        return tmpl == nullptr ? nullptr : env->NewStringUTF(tmpl);
-    })
-}
-
 // Emits the trigger type by name rather than the enum's positional ordinal
 // (common_grammar_trigger_type has no explicit values), so a llama.cpp bump that inserts a new
 // variant produces a visible lookup miss on the Kotlin side instead of silently relabelling
@@ -397,6 +384,16 @@ Java_me_rerere_llamacpp_LlamaCppJni_nativeApplyTemplate(
         out["thinking_end_tags"]  = params.thinking_end_tags;
         out["format"]             = common_chat_format_name(params.format);
         out["generation_prompt"]  = params.generation_prompt;
+
+        // The assistant's own sampling settings, carried through for samplingFromApplied. Only
+        // a number is copied; an absent or non-numeric value leaves the key out, and the sampler
+        // then keeps llama.cpp's defaults (temperature 0.8, top_p 0.95).
+        if (request.contains("temperature") && request.at("temperature").is_number()) {
+            out["temperature"] = request.at("temperature").get<double>();
+        }
+        if (request.contains("top_p") && request.at("top_p").is_number()) {
+            out["top_p"] = request.at("top_p").get<double>();
+        }
 
         // The parser the template layer built for this exact request, serialized. This is the
         // whole of what reading the response back needs: common_chat_parse does NOT dispatch on
@@ -640,6 +637,17 @@ static common_params_sampling samplingFromApplied(const nlohmann::ordered_json &
     }
     sparams.grammar_lazy      = applied.value("grammar_lazy", false);
     sparams.generation_prompt = applied.value("generation_prompt", std::string());
+
+    // The assistant's temperature and top-p, when it set them (nativeApplyTemplate copies them
+    // in). Absent, the struct defaults stay: temp 0.8, top_p 0.95. The default sampler chain
+    // already has a top-p and a temperature stage, so nothing else changes; a temperature of 0
+    // or below makes the temperature stage keep only the likeliest token (greedy).
+    if (applied.contains("temperature") && applied.at("temperature").is_number()) {
+        sparams.temp = applied.at("temperature").get<float>();
+    }
+    if (applied.contains("top_p") && applied.at("top_p").is_number()) {
+        sparams.top_p = applied.at("top_p").get<float>();
+    }
 
     // Preserved tokens are resolved first: the trigger conversion below refuses a single-token
     // trigger word that is not in this set, exactly as the server does.

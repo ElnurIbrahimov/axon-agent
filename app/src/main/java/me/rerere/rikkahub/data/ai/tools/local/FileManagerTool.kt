@@ -632,7 +632,9 @@ private suspend fun readDocumentAsText(file: File, kind: me.rerere.rikkahub.data
         throw e
     } catch (e: Exception) {
         android.util.Log.w("read_file", "document parse failed", e)
-        return fmErrEnvelope("parse_failed", "Could not read this ${kind.name.lowercase()} file: ${e.javaClass.simpleName}")
+        // A refusal (too large, a zip bomb, a DOCTYPE) says why; a damaged file names the error kind.
+        val reason = (e as? me.rerere.document.DocumentUnreadableException)?.message ?: e.javaClass.simpleName
+        return fmErrEnvelope("parse_failed", "Could not read this ${kind.name.lowercase()} file: $reason")
     } catch (e: OutOfMemoryError) {
         // Z1-B minor: a small file that inflates past memory (a zip bomb in a .docx) must not crash the app.
         android.util.Log.w("read_file", "document too complex to parse", e)
@@ -642,7 +644,8 @@ private suspend fun readDocumentAsText(file: File, kind: me.rerere.rikkahub.data
     return buildJsonObject {
         put("content", capped)
         put("document", if (kind == me.rerere.rikkahub.data.ai.transformers.DocumentKind.LEGACY_OFFICE) "legacy_office" else kind.name.lowercase())
-        put("truncated", capped.length != text.length)
+        // The parsers cut very long documents themselves and end the text with a "[truncated:" note.
+        put("truncated", capped.length != text.length || text.contains("\n[truncated: the document text is longer than"))
         put("chars", text.length)
     }.toString()
 }

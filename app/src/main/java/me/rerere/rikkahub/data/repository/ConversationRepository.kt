@@ -72,8 +72,11 @@ class ConversationRepository(
     /** "Recently deleted" chats (see [ChatBinStore]). */
     private val chatBin = ChatBinStore(database)
 
-    /** A binned chat's files are still in use: Restore brings it back with them. */
-    suspend fun hasFileReference(fileUrl: String): Boolean = isFileReferenced(database, fileUrl)
+    /**
+     * The [fileUrls] a chat still points at. A binned chat's files count as in use: Restore
+     * brings it back with them.
+     */
+    suspend fun referencedFileUrls(fileUrls: Collection<String>): Set<String> = referencedFileUrls(database, fileUrls)
 
     /** Every file name a chat (live or in the bin) or a chat wallpaper points at, in one pass. */
     suspend fun referencedFileNames(): Set<String> = referencedFileNames(database)
@@ -555,7 +558,8 @@ class ConversationRepository(
         // commit: a file another chat or a bin entry still points at stays, so a machine delete
         // cannot trash a binned chat's files either.
         if (!binned && !alreadyGone) {
-            val unused = fullConversation.fileUrls.filterNot { hasFileReference(it) }
+            val stillUsed = referencedFileUrls(fullConversation.fileUrls)
+            val unused = fullConversation.fileUrls.filterNot { it in stillUsed }
             filesManager.deleteChatFiles(unused.map { it.toUri() }, immediate = fullConversation.isEphemeral)
         }
         // L03-02 - favorites point at node ref keys with no FK; reclaim them with the chat so
@@ -628,7 +632,8 @@ class ConversationRepository(
     suspend fun forgetBinEntry(conversationId: Uuid, dropFiles: Boolean) {
         val urls = chatBin.forget(conversationId.toString())
         if (!dropFiles || urls.isEmpty()) return
-        val unused = urls.filterNot { hasFileReference(it) }
+        val stillUsed = referencedFileUrls(urls)
+        val unused = urls.filterNot { it in stillUsed }
         if (unused.isEmpty()) return
         withContext(Dispatchers.IO) {
             filesManager.deleteChatFiles(unused.map { it.toUri() }, immediate = true)
@@ -791,6 +796,13 @@ class ConversationRepository(
     suspend fun roomConfigs(): List<Pair<String, String>> = conversationDAO.roomConfigRows()
         .filter { !LockedChats.isLocked(it.id) }
         .map { it.id to it.roomConfig }
+
+    /**
+     * Some room has its morning standup switched on, locked rooms included (one unlocked later
+     * must find the hourly check already armed). With none, the check is not armed at all.
+     */
+    suspend fun anyRoomStandup(): Boolean = conversationDAO.roomConfigRows()
+        .any { me.rerere.rikkahub.room.RoomConfig.decode(it.roomConfig).standupHour != null }
 
     /** Every room's id, title and settings, live (locked ones left out). */
     fun observeRoomConfigs(): Flow<List<me.rerere.rikkahub.data.db.dao.RoomConfigRow>> = conversationDAO.observeRoomConfigRows()

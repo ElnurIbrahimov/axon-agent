@@ -73,7 +73,9 @@ suspend fun runSearchChain(
      * still an answer for interactive search (the user sees it), but for research an empty
      * primary usually means one engine had a bad day. With this flag an empty primary gets
      * ONE alternate engine tried before the empty answer is accepted; the first empty is
-     * kept as the fallback result so behavior stays honest when both are empty.
+     * kept as the fallback result and stands whenever no alternate confirms or beats it
+     * (the alternate is empty too, fails, is missing, or the deadline runs out). An engine
+     * that honestly found nothing is never reported as "all providers failed".
      */
     crossCheckEmptyPrimary: Boolean = false,
     /**
@@ -184,6 +186,9 @@ suspend fun runSearchChain(
             SearchEngineGate.recordFailure(engineId)
         }
         if (!isRetryableSearchFailure(error)) {
+            // A cross-check alternate's own misconfiguration does not cancel the empty answer
+            // the primary already gave.
+            firstEmptyOutcome?.let { return Result.success(it) }
             return Result.failure(error)
         }
         failed += "${candidate.displayName}: ${shortSearchFailureReason(error)}"
@@ -194,6 +199,9 @@ suspend fun runSearchChain(
     if (deadlineMs != null && System.currentTimeMillis() >= deadlineMs) {
         truncated = true
     }
+    // The cross-checked empty answer was not beaten by any alternate: it is the answer.
+    // A deadline that cut the cross-check short still marks the outcome as truncated.
+    firstEmptyOutcome?.let { return Result.success(it.copy(truncated = truncated)) }
     return if (truncated) {
         Result.failure(
             SearchTimedOutException(

@@ -73,6 +73,13 @@ object SubAgentDefaults {
     const val DAILY_TOKEN_BUDGET = 5_000_000L
 
     /**
+     * Aggregate daily money limit in USD across all sub-agent runs on models paid per token. A
+     * sign-in (Codex, Grok, Gemini) or a model on the phone counts toward [DAILY_TOKEN_BUDGET]
+     * only ([SubAgentBudget.paysPerToken]).
+     */
+    const val DAILY_USD_BUDGET = 3.0
+
+    /**
      * Foreground dispatch waits this long for a concurrency slot instead of failing fast.
      * A foreground dispatch past the cap (background runs still going) queues behind them;
      * ten minutes covers the runs ahead of it (the caller waits for the result anyway).
