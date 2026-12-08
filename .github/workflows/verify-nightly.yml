@@ -111,7 +111,7 @@ jobs:
       # downloaded by the first test JVM that needs it; keeping it between runs means most runs
       # download nothing (Robolectric uses a jar already in ~/.m2 as is).
       - name: Cache Robolectric's Android jar
-        uses: actions/cache@v5
+        uses: actions/cache@v6
         with:
           path: ~/.m2/repository/org/robolectric
           key: robolectric-${{ runner.os }}-${{ hashFiles('gradle/libs.versions.toml') }}
@@ -243,7 +243,7 @@ jobs:
       # tools/fetch-test-fixtures.sh. The key follows that script, so a changed pin starts a new
       # entry; the older one is still restored, and only files whose pin changed download again.
       - name: Cache the test models
-        uses: actions/cache@v5
+        uses: actions/cache@v6
         with:
           path: ${{ runner.temp }}/axon-test-fixtures
           key: test-fixtures-${{ runner.os }}-${{ hashFiles('tools/fetch-test-fixtures.sh') }}
