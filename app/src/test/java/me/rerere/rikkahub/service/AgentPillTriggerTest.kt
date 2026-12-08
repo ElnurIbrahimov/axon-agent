@@ -14,7 +14,7 @@ class AgentPillTriggerTest {
     fun `only steps that act on the screen bring up the agent pill`() {
         assertTrue(bringsUpAgentPill("tap"))
         assertTrue(bringsUpAgentPill("launch_app"))
-        assertTrue(bringsUpAgentPill("keyboard_type"))
+        assertTrue(bringsUpAgentPill("keyboard_press_key"))
         assertFalse(bringsUpAgentPill("search_web"))
         assertFalse(bringsUpAgentPill("update_plan"))
         assertFalse(bringsUpAgentPill("workspace_shell"))

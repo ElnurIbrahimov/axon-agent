@@ -6,7 +6,7 @@ import org.junit.Test
 /**
  * R4.11: tools that do the same kind of thing carry the same grant rules. The rules live in
  * several name lists, and a new tool added to one family but not another list drifted
- * (write_text_file vs write_binary_file, browser_type vs keyboard_type). The families are listed
+ * (write_text_file vs write_binary_file, browser_type vs its device twin). The families are listed
  * once, in [TOOL_FAMILIES]; a tool added to a family must match its siblings here.
  */
 class ToolFamilyConsistencyTest {

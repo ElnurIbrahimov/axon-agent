@@ -41,11 +41,13 @@ New tools must add a row or extend an existing one here before they are merged.
 
 ## Budget
 
-`ToolSurfaceBudget.MAX_REGISTERED_TOOLS = 253` (240 until 2026-11-20, when `commitments` made it 241;
+`ToolSurfaceBudget.MAX_REGISTERED_TOOLS = 246` (240 until 2026-11-20, when `commitments` made it 241;
 2026-12-03 added the three read-only email tools `email_list_unread`, `email_search`, `email_read`,
 then the three document makers `make_document`, `make_slides`, `make_spreadsheet`, then `set_alarm`,
 `set_timer`, `calendar_add_event`, `calendar_update_event`, `calendar_delete_event`; 2026-12-07 added
-`room_pass`, to come down again when the keyboard tools go).
+`room_pass` (253); 2026-12-08 removed the seven companion-keyboard tools `keyboard_type`,
+`keyboard_read_field`, `keyboard_delete`, `keyboard_clear`, `keyboard_editor_info`,
+`keyboard_set_cursor`, `keyboard_select_range`, leaving `keyboard_press_key` as Enter only (246)).
 `ToolPolicyMetadataTest` fails the build when the scraped registry exceeds the ceiling, a
 name violates the pattern, or the registry stops matching the policy table. Raising the
 budget is deliberately a code change with a reviewer-visible diff — not a side effect of
@@ -115,6 +117,11 @@ New abilities ride existing tools as parameters (the registry sits at its 240-to
   `read_window_tree` adds `checked` / `selected` / `focused` / `password` / `hint` / `range` per node and
   lists the other visible windows' nodes tagged with their `package`, which `click_node` and `set_text`
   act on (the screen guard judges that node's own window) (P2).
+- `keyboard_press_key.key` (string, optional): Enter only (`enter`, `return`, `search`, `go`, `send`,
+  `done`, `66`; none means Enter), the focused field's own action key pressed through accessibility
+  with any keyboard (Android 11+); any other key is `unsupported_key`. It registers with Screen
+  automation, asks every call (chat grant at most), never runs unattended, and asks again for an
+  Enter in a message field (`SensitiveTargetProbe`). The companion-keyboard tools and switch are gone.
 - `find_node.match`, `click_node.match`, `set_text.match` (exact | contains | ignore_case) and
   `click_node.locator` (object: text, description, view_id, class, nx, ny, row): a recorded workflow's
   click carries its locator; when by/value finds nothing the best-fitting element is clicked (never a

@@ -50,7 +50,15 @@ soft pressure behavior of `check_token_usage` is unchanged.
 
 ## Where things live
 
-- Aggregation: `MessageNodeDAO.getCostAggregates` (SQLite `json_each` buckets).
+- Aggregation: `MessageNodeDAO.getMessageStats`, one SQLite `json_each` pass over
+  every stored message grouped by (day, chat, model); `messageTokenStats`,
+  `messageCountPerDay` and `messageCostBuckets` turn its rows into the totals, the
+  activity map and the cost buckets. The androidTest `MessageNodeStatsTest` checks
+  it against the three separate queries it replaced.
+- Speed: `MessageStatsMemory` keeps the last read while the app runs and reads again
+  only after Room reports a write to `message_node` or `ConversationEntity` (a
+  chat's `update_at` misses room turns and in-place rewrites). A repeat visit shows
+  the last numbers at once, with a thin progress bar while they refresh.
 - Background calls: `generateBackgroundText` books each call in
   `BackgroundUsageLedger` (table `background_usage`, schema v57: day, kind,
   chat, model id -> calls, tokens, provider-reported cost); `StatsVM` merges

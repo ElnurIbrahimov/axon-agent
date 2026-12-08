@@ -41,8 +41,9 @@ class EntitiesWiringTest {
         val screen = read("app/src/main/java/me/rerere/rikkahub/RouteActivity.kt")
         assertTrue(screen.contains("data object Entities : Screen"))
         assertTrue(screen.contains("entry<Screen.Entities>"))
-        assertTrue(screen.contains("EntitiesPage()"))
-        // The sidebar entry is SidebarTest's behaviour test (More -> People).
+        // The old route opens the Me page on its People tab; MePageTest covers the tabs.
+        assertTrue(screen.contains("MePage(initialTab = MeTab.People)"))
+        // The sidebar entry is SidebarTest's behaviour test (Me).
         val module = read("app/src/main/java/me/rerere/rikkahub/di/ViewModelModule.kt")
         assertTrue(module.contains("viewModelOf(::EntitiesVM)"))
     }

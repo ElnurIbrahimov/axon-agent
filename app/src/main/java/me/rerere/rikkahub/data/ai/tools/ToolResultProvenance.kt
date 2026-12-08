@@ -46,7 +46,7 @@ internal object ToolResultProvenance {
         listOf("list_call_log").forEach { put(it, "call_log") }
         // Screen/file content: whatever the foreground app or a file happens to contain.
         listOf(
-            "read_window_tree", "find_node", "clipboard_tool", "keyboard_read_field",
+            "read_window_tree", "find_node", "clipboard_tool",
             // F8 - a screenshot shows whatever the foreground app shows, other people's text included.
             "take_screenshot",
             "read_file", "list_files", "find_files", "file_info", "get_job_history",
@@ -108,8 +108,13 @@ internal object ToolResultProvenance {
     /** The source tag for [toolName], or null for a tool whose result is not outside text. */
     internal fun sourceOf(toolName: String): String? = when {
         toolName.startsWith("mcp__") -> MCP_SOURCE
+        // A removed reader: its results saved in older chats are still someone else's text.
+        toolName == RETIRED_FIELD_READER -> "local"
         else -> SOURCES[toolName]
     }
+
+    /** The removed companion-keyboard field reader; older chats still hold its results. */
+    internal const val RETIRED_FIELD_READER = "keyboard_read_field"
 
     internal fun headerFor(toolName: String): String? {
         val source = when {

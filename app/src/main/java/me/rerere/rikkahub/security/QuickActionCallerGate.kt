@@ -11,7 +11,6 @@ import me.rerere.rikkahub.ACTION_OPEN_RUNS
 import me.rerere.rikkahub.ACTION_OPEN_SCHEDULED_JOBS
 import me.rerere.rikkahub.ACTION_QUICK_ASK
 import me.rerere.rikkahub.ACTION_SCREEN_CONTEXT
-import me.rerere.rikkahub.ACTION_TRANSLATE
 import me.rerere.rikkahub.ACTION_VOICE
 import me.rerere.rikkahub.ui.activity.homeAppPackages
 import me.rerere.rikkahub.ui.activity.isTrustedShortcutCaller
@@ -27,7 +26,6 @@ internal val QUICK_ACTION_GATED = setOf(
     ACTION_NEW_CHAT,
     ACTION_ASK_CLIPBOARD,
     ACTION_VOICE,
-    ACTION_TRANSLATE,
     ACTION_SCREEN_CONTEXT,
     ACTION_OPEN_RECORD_REVIEW,
     ACTION_OPEN_RUNS,

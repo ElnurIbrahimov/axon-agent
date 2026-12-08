@@ -1396,6 +1396,7 @@ data class Settings(
      */
     val deletedBundledSkills: Set<String> = emptySet(),
     val assistantTags: List<Tag> = emptyList(),
+    @Serializable(with = LenientSearchServiceListSerializer::class)
     val searchServices: List<SearchServiceOptions> = listOf(SearchServiceOptions.DEFAULT),
     val searchCommonOptions: SearchCommonOptions = SearchCommonOptions(),
     val searchServiceSelected: Int = 0,

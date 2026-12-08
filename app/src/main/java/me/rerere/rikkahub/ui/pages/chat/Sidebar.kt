@@ -52,9 +52,7 @@ import me.rerere.hugeicons.stroke.Cancel01
 import me.rerere.hugeicons.stroke.ChartColumn
 import me.rerere.hugeicons.stroke.GlobalSearch
 import me.rerere.hugeicons.stroke.History
-import me.rerere.hugeicons.stroke.Idea01
 import me.rerere.hugeicons.stroke.Image02
-import me.rerere.hugeicons.stroke.LanguageCircle
 import me.rerere.hugeicons.stroke.ListTodo
 import me.rerere.hugeicons.stroke.LookTop
 import me.rerere.hugeicons.stroke.MoreHorizontal
@@ -64,8 +62,8 @@ import me.rerere.hugeicons.stroke.Search01
 import me.rerere.hugeicons.stroke.Settings03
 import me.rerere.hugeicons.stroke.TransactionHistory
 import me.rerere.hugeicons.stroke.Sun01
+import me.rerere.hugeicons.stroke.UserAccount
 import me.rerere.hugeicons.stroke.UserGroup
-import me.rerere.hugeicons.stroke.UserMultiple
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.Screen
 import me.rerere.rikkahub.ui.components.ui.AppBottomSheet
@@ -82,18 +80,16 @@ internal val sidebarRows = listOf(
     SidebarDestination(R.string.today_title, HugeIcons.Sun01, Screen.Today),
     SidebarDestination(R.string.hub_tab_runs, HugeIcons.Robot01, Screen.SettingAgentActivity),
     SidebarDestination(R.string.library_title, HugeIcons.Bookshelf01, Screen.Library()),
+    // Commitments, Journal, Ideas, People, Knows you and Memory review: the tabs of one Me page.
+    SidebarDestination(R.string.me_title, HugeIcons.UserAccount, Screen.Me()),
 )
 
 /**
- * Every page that left the sidebar, one tap away under More. History, Timeline, Commitments and
- * Journal are reached from the Activity page (its tabs and its Due/Calls links).
+ * Every page that left the sidebar, one tap away under More. History and Timeline are reached
+ * from the Activity page; People and Ideas are tabs of the Me page.
  */
 internal val sidebarMoreDestinations = listOf(
     SidebarDestination(R.string.drawer_tile_stats, HugeIcons.ChartColumn, Screen.Stats),
-    // People have faces, not the brain glyph Memory and Models use.
-    SidebarDestination(R.string.drawer_tile_people, HugeIcons.UserMultiple, Screen.Entities),
-    SidebarDestination(R.string.ideas_title, HugeIcons.Idea01, Screen.Ideas),
-    SidebarDestination(R.string.drawer_tile_translate, HugeIcons.LanguageCircle, Screen.Translator),
     SidebarDestination(R.string.drawer_tile_images, HugeIcons.Image02, Screen.ImageGen),
     SidebarDestination(R.string.drawer_tile_assistants, HugeIcons.LookTop, Screen.Assistant),
 )

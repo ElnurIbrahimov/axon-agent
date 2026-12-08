@@ -76,11 +76,9 @@ fun probeSensitiveTarget(toolName: String, input: JsonElement, cautious: Boolean
             }
             "click_node" -> clickTarget(svc, input as? JsonObject ?: return null, cautious)
             "keyboard_press_key" -> {
-                val key = (input as? JsonObject)?.get("key")?.jsonPrimitive?.contentOrNull?.lowercase() ?: return null
-                // "return" and the raw keycode 66 are Enter too.
-                val enter = key == "send" || key == "ime_action" ||
-                    me.rerere.rikkahub.data.ai.tools.resolveKeyCode(key) == android.view.KeyEvent.KEYCODE_ENTER
-                if (!enter) return null
+                // Enter is its only key, and a call naming no key presses Enter too.
+                val key = (input as? JsonObject)?.get("key")?.jsonPrimitive?.contentOrNull
+                if (!me.rerere.rikkahub.data.ai.tools.isEnterKey(key)) return null
                 enterTarget(svc)
             }
             else -> {

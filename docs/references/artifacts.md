@@ -5,7 +5,7 @@ HTML/SVG documents produced in chat are first-class, saveable mini-apps.
 ## Lifecycle
 
 1. A tool result carries an HTML/SVG document - either a JS skill's result (`run_js`,
-   e.g. `virtual-piano`, `mood-tracker`) or an `eval_javascript` string that is a document.
+   e.g. `mood-tracker`) or an `eval_javascript` string that is a document.
 2. The chat tool step detects it and offers the artifact preview sheet: **Open rendered
    preview** (sandboxed WebView), **Copy code**, **Share** (HTML/SVG file via the system
    share sheet), and **Save to gallery**.

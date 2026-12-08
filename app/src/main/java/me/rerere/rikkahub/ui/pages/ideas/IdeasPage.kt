@@ -62,7 +62,6 @@ import me.rerere.rikkahub.data.ai.memory.ideas.IdeaView
 import me.rerere.rikkahub.ui.components.ui.AppBottomSheet
 import me.rerere.rikkahub.ui.components.ui.AppCard
 import me.rerere.rikkahub.ui.components.ui.AppFilterChip
-import me.rerere.rikkahub.ui.components.ui.AppPage
 import me.rerere.rikkahub.ui.components.ui.AppQuietButton
 import me.rerere.rikkahub.ui.components.ui.AppSecondaryButton
 import me.rerere.rikkahub.ui.components.ui.AppSheetItem
@@ -94,9 +93,10 @@ private val ThreadDotY = 24.dp
  * Memory plan Batch 3 - Ideas: where each idea stands, where it came from, what would revive it,
  * and the papers that may have. Tap an idea for Park, Drop, Revive, Realized and Watch. Each idea
  * reads in the serif with its lifecycle mark; a return hangs off its first time on a thin thread.
+ * The Ideas tab of the Me page: an idea from the journal opens the Journal tab in place.
  */
 @Composable
-fun IdeasPage(vm: IdeasVM = koinViewModel()) {
+fun IdeasBody(padding: PaddingValues, onOpenJournal: () -> Unit, vm: IdeasVM = koinViewModel()) {
     val state by vm.state.collectAsStateWithLifecycle()
     val nav = LocalNavController.current
     val reducedMotion = rememberReducedMotion()
@@ -107,58 +107,56 @@ fun IdeasPage(vm: IdeasVM = koinViewModel()) {
 
     val openOrigin: (IdeaOrigin) -> Unit = { origin ->
         when (origin.kind) {
-            OriginKind.JOURNAL -> nav.navigate(Screen.Journal)
+            OriginKind.JOURNAL -> onOpenJournal()
             OriginKind.CHAT, OriginKind.ROOM -> origin.conversationId?.let { nav.navigate(Screen.Chat(id = it)) }
         }
     }
     val openReport: (String) -> Unit = { runId -> nav.navigate(Screen.ResearchReport(runId)) }
 
-    AppPage(title = stringResource(R.string.ideas_title)) { padding ->
-        when {
-            // The page keeps its shape while it loads instead of a spinner that jumps to content.
-            state.loading -> SkeletonList(modifier = Modifier.padding(padding), rows = 4)
+    when {
+        // The page keeps its shape while it loads instead of a spinner that jumps to content.
+        state.loading -> SkeletonList(modifier = Modifier.padding(padding), rows = 4)
 
-            state.isEmpty && !state.error -> EmptyState(
-                icon = HugeIcons.Idea01,
-                text = stringResource(R.string.ideas_empty),
-                modifier = Modifier.padding(padding),
-            )
+        state.isEmpty && !state.error -> EmptyState(
+            icon = HugeIcons.Idea01,
+            text = stringResource(R.string.ideas_empty),
+            modifier = Modifier.padding(padding),
+        )
 
-            else -> LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = padding + PaddingValues(vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(CardGap),
-            ) {
-                if (state.error) {
-                    item(key = "error") { LoadFailed(onRetry = vm::load) }
+        else -> LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = padding + PaddingValues(vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(CardGap),
+        ) {
+            if (state.error) {
+                item(key = "error") { LoadFailed(onRetry = vm::load) }
+            }
+            if (!state.isEmpty) {
+                val selected = tabIndex.coerceIn(0, state.groups.lastIndex)
+                val group = state.groups[selected]
+                item(key = "filters") {
+                    IdeaFilters(groups = state.groups, selected = selected, onSelect = { tabIndex = it })
                 }
-                if (!state.isEmpty) {
-                    val selected = tabIndex.coerceIn(0, state.groups.lastIndex)
-                    val group = state.groups[selected]
-                    item(key = "filters") {
-                        IdeaFilters(groups = state.groups, selected = selected, onSelect = { tabIndex = it })
+                if (group.rows.isEmpty()) {
+                    item(key = "tab-none") {
+                        Text(
+                            text = stringResource(R.string.ideas_tab_none),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp),
+                        )
                     }
-                    if (group.rows.isEmpty()) {
-                        item(key = "tab-none") {
-                            Text(
-                                text = stringResource(R.string.ideas_tab_none),
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp),
-                            )
-                        }
-                    } else {
-                        itemsIndexed(group.rows, key = { _, row -> "idea-" + row.idea.memoryId }) { index, row ->
-                            IdeaCard(
-                                row = row,
-                                // The thread runs on while the next card is another return to the same idea.
-                                threadBelow = row.depth > 0 && (group.rows.getOrNull(index + 1)?.depth ?: 0) > 0,
-                                onOpen = { menuFor = row },
-                                onOrigin = openOrigin,
-                                onReport = openReport,
-                                modifier = if (reducedMotion) Modifier else Modifier.animateItem(),
-                            )
-                        }
+                } else {
+                    itemsIndexed(group.rows, key = { _, row -> "idea-" + row.idea.memoryId }) { index, row ->
+                        IdeaCard(
+                            row = row,
+                            // The thread runs on while the next card is another return to the same idea.
+                            threadBelow = row.depth > 0 && (group.rows.getOrNull(index + 1)?.depth ?: 0) > 0,
+                            onOpen = { menuFor = row },
+                            onOrigin = openOrigin,
+                            onReport = openReport,
+                            modifier = if (reducedMotion) Modifier else Modifier.animateItem(),
+                        )
                     }
                 }
             }

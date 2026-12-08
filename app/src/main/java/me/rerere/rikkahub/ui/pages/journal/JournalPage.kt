@@ -42,7 +42,6 @@ import me.rerere.rikkahub.ui.components.ui.AppCard
 import me.rerere.rikkahub.ui.components.ui.AppCardGroup
 import me.rerere.rikkahub.ui.components.ui.AppDropdownMenu
 import me.rerere.rikkahub.ui.components.ui.AppMenuItem
-import me.rerere.rikkahub.ui.components.ui.AppPage
 import me.rerere.rikkahub.ui.components.ui.AppPrimaryButton
 import me.rerere.rikkahub.ui.components.ui.AppQuietButton
 import me.rerere.rikkahub.ui.components.ui.AppSecondaryButton
@@ -61,10 +60,10 @@ private fun pct(value: Double) = (value * 100).roundToInt()
 
 /**
  * Phase 4 - the decision journal: calls ready to check, the track record, calls still
- * waiting, the nightly day pages, and the personal recall check.
+ * waiting, the nightly day pages, and the personal recall check. The Journal tab of the Me page.
  */
 @Composable
-fun JournalPage(vm: JournalVM = koinViewModel()) {
+fun JournalBody(padding: PaddingValues, vm: JournalVM = koinViewModel()) {
     val entries by vm.entries.collectAsStateWithLifecycle()
     val episodes by vm.episodes.collectAsStateWithLifecycle()
     val learn by vm.learnEnabled.collectAsStateWithLifecycle()
@@ -77,82 +76,80 @@ fun JournalPage(vm: JournalVM = koinViewModel()) {
     val checked = all.filter { it.outcome != null }.sortedByDescending { it.resolvedAtMs ?: 0L }.take(20)
     val records = trackRecord(all)
 
-    AppPage(title = stringResource(R.string.journal_title)) { innerPadding ->
-        // A skeleton until the journal is read: the "no calls" hints used to flash on open.
-        if (!loaded) {
-            SkeletonList(modifier = Modifier.fillMaxSize().padding(innerPadding))
-        } else LazyColumn(
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = innerPadding + PaddingValues(vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            if (due.isNotEmpty()) {
-                item(key = "h-due") { AppSectionHeader(stringResource(R.string.journal_section_due), modifier = appItemMotion()) }
-                items(due, key = { "due-" + it.id }) { entry -> DueCard(entry, vm, modifier = appItemMotion()) }
+    // A skeleton until the journal is read: the "no calls" hints used to flash on open.
+    if (!loaded) {
+        SkeletonList(modifier = Modifier.fillMaxSize().padding(padding))
+    } else LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = padding + PaddingValues(vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        if (due.isNotEmpty()) {
+            item(key = "h-due") { AppSectionHeader(stringResource(R.string.journal_section_due), modifier = appItemMotion()) }
+            items(due, key = { "due-" + it.id }) { entry -> DueCard(entry, vm, modifier = appItemMotion()) }
+        }
+        item(key = "h-record") { AppSectionHeader(stringResource(R.string.journal_section_record), modifier = appItemMotion()) }
+        item(key = "record") { TrackRecordCard(records, modifier = appItemMotion()) }
+        if (waiting.isNotEmpty()) {
+            item(key = "h-waiting") { AppSectionHeader(stringResource(R.string.journal_section_waiting), modifier = appItemMotion()) }
+            items(waiting, key = { "w-" + it.id }) { entry -> EntryRow(entry, vm, modifier = appItemMotion()) }
+        } else if (due.isEmpty() && checked.isEmpty()) {
+            item(key = "calls-empty") { Hint(stringResource(R.string.journal_empty_calls), modifier = appItemMotion()) }
+        }
+        if (checked.isNotEmpty()) {
+            item(key = "h-checked") { AppSectionHeader(stringResource(R.string.journal_section_checked), modifier = appItemMotion()) }
+            items(checked, key = { "c-" + it.id }) { entry -> EntryRow(entry, vm, modifier = appItemMotion()) }
+        }
+        item(key = "h-days") { AppSectionHeader(stringResource(R.string.journal_section_days), modifier = appItemMotion()) }
+        item(key = "write-now") {
+            var started by remember { mutableStateOf(false) }
+            var tapped by remember { mutableStateOf(false) }
+            val result by vm.writeResult.collectAsStateWithLifecycle()
+            // A finished run frees the button and says what came of it.
+            androidx.compose.runtime.LaunchedEffect(result) { if (result != null) started = false }
+            AppSecondaryButton(
+                enabled = !started,
+                onClick = {
+                    started = true
+                    tapped = true
+                    vm.writeYesterdayNow()
+                },
+            ) {
+                Text(stringResource(if (started) R.string.journal_writing else R.string.journal_write_yesterday))
             }
-            item(key = "h-record") { AppSectionHeader(stringResource(R.string.journal_section_record), modifier = appItemMotion()) }
-            item(key = "record") { TrackRecordCard(records, modifier = appItemMotion()) }
-            if (waiting.isNotEmpty()) {
-                item(key = "h-waiting") { AppSectionHeader(stringResource(R.string.journal_section_waiting), modifier = appItemMotion()) }
-                items(waiting, key = { "w-" + it.id }) { entry -> EntryRow(entry, vm, modifier = appItemMotion()) }
-            } else if (due.isEmpty() && checked.isEmpty()) {
-                item(key = "calls-empty") { Hint(stringResource(R.string.journal_empty_calls), modifier = appItemMotion()) }
+            result?.takeIf { tapped && !started }?.let {
+                Text(
+                    stringResource(
+                        when (it) {
+                            me.rerere.rikkahub.service.DreamResult.WRITTEN -> R.string.journal_write_written
+                            me.rerere.rikkahub.service.DreamResult.ALREADY -> R.string.journal_write_already
+                            me.rerere.rikkahub.service.DreamResult.EMPTY -> R.string.journal_write_empty
+                            me.rerere.rikkahub.service.DreamResult.NO_MODEL -> R.string.journal_write_no_model
+                            me.rerere.rikkahub.service.DreamResult.FAILED -> R.string.journal_write_failed
+                        },
+                    ),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (it == me.rerere.rikkahub.service.DreamResult.FAILED) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
-            if (checked.isNotEmpty()) {
-                item(key = "h-checked") { AppSectionHeader(stringResource(R.string.journal_section_checked), modifier = appItemMotion()) }
-                items(checked, key = { "c-" + it.id }) { entry -> EntryRow(entry, vm, modifier = appItemMotion()) }
-            }
-            item(key = "h-days") { AppSectionHeader(stringResource(R.string.journal_section_days), modifier = appItemMotion()) }
-            item(key = "write-now") {
-                var started by remember { mutableStateOf(false) }
-                var tapped by remember { mutableStateOf(false) }
-                val result by vm.writeResult.collectAsStateWithLifecycle()
-                // A finished run frees the button and says what came of it.
-                androidx.compose.runtime.LaunchedEffect(result) { if (result != null) started = false }
-                AppSecondaryButton(
-                    enabled = !started,
-                    onClick = {
-                        started = true
-                        tapped = true
-                        vm.writeYesterdayNow()
-                    },
-                ) {
-                    Text(stringResource(if (started) R.string.journal_writing else R.string.journal_write_yesterday))
-                }
-                result?.takeIf { tapped && !started }?.let {
-                    Text(
-                        stringResource(
-                            when (it) {
-                                me.rerere.rikkahub.service.DreamResult.WRITTEN -> R.string.journal_write_written
-                                me.rerere.rikkahub.service.DreamResult.ALREADY -> R.string.journal_write_already
-                                me.rerere.rikkahub.service.DreamResult.EMPTY -> R.string.journal_write_empty
-                                me.rerere.rikkahub.service.DreamResult.NO_MODEL -> R.string.journal_write_no_model
-                                me.rerere.rikkahub.service.DreamResult.FAILED -> R.string.journal_write_failed
-                            },
-                        ),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = if (it == me.rerere.rikkahub.service.DreamResult.FAILED) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
-            val days = episodes.orEmpty().take(14)
-            if (days.isEmpty()) {
-                item(key = "days-empty") { Hint(stringResource(R.string.journal_days_empty), modifier = appItemMotion()) }
-            } else {
-                items(days, key = { "d-" + it.date }) { episode -> DayCard(episode, modifier = appItemMotion()) }
-            }
-            item(key = "h-recall") { AppSectionHeader(stringResource(R.string.journal_section_recall), modifier = appItemMotion()) }
-            item(key = "recall") { RecallCard(vm, modifier = appItemMotion()) }
-            // The setting comes last: the page opens on the calls, not on a switch.
-            item(key = "learn") {
-                AppCardGroup(modifier = appItemMotion()) {
-                    row(
-                        title = R.string.journal_learn_title,
-                        subtitle = R.string.journal_learn_desc,
-                        checked = learn,
-                        onCheckedChange = vm::setLearnEnabled,
-                    )
-                }
+        }
+        val days = episodes.orEmpty().take(14)
+        if (days.isEmpty()) {
+            item(key = "days-empty") { Hint(stringResource(R.string.journal_days_empty), modifier = appItemMotion()) }
+        } else {
+            items(days, key = { "d-" + it.date }) { episode -> DayCard(episode, modifier = appItemMotion()) }
+        }
+        item(key = "h-recall") { AppSectionHeader(stringResource(R.string.journal_section_recall), modifier = appItemMotion()) }
+        item(key = "recall") { RecallCard(vm, modifier = appItemMotion()) }
+        // The setting comes last: the page opens on the calls, not on a switch.
+        item(key = "learn") {
+            AppCardGroup(modifier = appItemMotion()) {
+                row(
+                    title = R.string.journal_learn_title,
+                    subtitle = R.string.journal_learn_desc,
+                    checked = learn,
+                    onCheckedChange = vm::setLearnEnabled,
+                )
             }
         }
     }

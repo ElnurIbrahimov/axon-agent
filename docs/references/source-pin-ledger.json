@@ -2,10 +2,10 @@
   "generatedBy": "tools/classify-source-pins.mjs",
   "notes": "Frozen baseline for P2.4.1. Counts may only go DOWN; raising one is a reviewed diff. Target: pinFiles < 60.",
   "targetPinFiles": 60,
-  "totalTestFiles": 1805,
+  "totalTestFiles": 1807,
   "pinFiles": 251,
   "categories": {
-    "behavior": 1551,
+    "behavior": 1553,
     "mixed": 179,
     "source": 64,
     "other-pin": 5,

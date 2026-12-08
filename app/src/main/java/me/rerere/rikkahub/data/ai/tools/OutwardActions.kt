@@ -70,7 +70,7 @@ internal object OutwardActions {
     val CAPTURE = setOf("record_audio", "speech_to_text", "take_photo")
 
     /** Say delete/post but keep an undo (7-day trash) or leave nothing lasting. */
-    val UNDOABLE = setOf("delete_file", "batch_delete", "keyboard_delete", "post_notification")
+    val UNDOABLE = setOf("delete_file", "batch_delete", "post_notification")
 
     /**
      * Type, click, pick an option or press a key on the open page: after a personal read that can

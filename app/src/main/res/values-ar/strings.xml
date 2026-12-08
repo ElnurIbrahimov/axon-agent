@@ -1004,11 +1004,6 @@
   <string name="translation_clear">مسح الترجمة</string>
   <string name="translation_language_selection_title">اختيار لغة الترجمة</string>
   <string name="translation_text">الترجمة</string>
-  <string name="translator_page_cancel">إلغاء</string>
-  <string name="translator_page_input_placeholder">أدخل نصًا للترجمة...</string>
-  <string name="translator_page_result_placeholder">ستظهر نتيجة الترجمة هنا</string>
-  <string name="translator_page_title">المترجم</string>
-  <string name="translator_page_translate">ترجمة</string>
   <string name="tts">تحويل النص إلى كلام</string>
   <string name="unpin_chat">إلغاء تثبيت الدردشة</string>
   <string name="upload_file">رفع ملف</string>
@@ -1403,9 +1398,6 @@
   <string name="image_preview_saving">جارٍ الحفظ…</string>
   <string name="image_preview_saved">تم حفظ الصورة</string>
   <string name="attachment_open_failed">يتعذر فتح هذا الملف</string>
-  <string name="translator_error_generic">خطأ</string>
-  <string name="translator_paste_text">لصق نص</string>
-  <string name="translator_copy_result">نسخ الترجمة</string>
   <string name="provider_test_non_streaming">بدون تدفق</string>
   <string name="provider_test_streaming">تدفق</string>
   <string name="provider_test_tool_call">استدعاء الأدوات</string>
@@ -1587,13 +1579,6 @@
   <string name="assistant_page_local_tools_archive_desc">إنشاء واستخراج أرشيفات .zip مباشرةً. لا يوجد دعم لكمات المرور في الإصدار الأول. يعمل على المسارات file:// و content://.</string>
   <string name="assistant_page_local_tools_shizuku_title">Shizuku</string>
   <string name="assistant_page_local_tools_shizuku_desc">تشغيل أوامر سطر الأوامر بصلاحيات Shizuku (معرّف مستخدم shell، بدون root). يتطلب تثبيت تطبيق Shizuku وتشغيل خدمته، ومنح الإذن من الإعدادات ← Shizuku. يتطلب موافقة لكل استدعاء.</string>
-  <string name="assistant_page_local_tools_section_keyboard">التحكم بلوحة المفاتيح</string>
-  <string name="assistant_page_local_tools_keyboard_title">التحكم بلوحة المفاتيح</string>
-  <string name="assistant_page_local_tools_keyboard_desc">قيادة حقل النص النشط عبر تطبيق agent-keyboard المساعد الموقّع مشتركًا: الكتابة والقراءة والضغط على المفاتيح والحذف وتحريك المؤشر وتحديد النص. 8 أدوات. تتطلب أدوات الكتابة موافقة لكل استدعاء.</string>
-  <string name="assistant_page_local_tools_keyboard_setup_title">إعداد agent-keyboard</string>
-  <string name="assistant_page_local_tools_keyboard_setup_message">يتطلب التحكم بلوحة المفاتيح تثبيت تطبيق agent-keyboard المساعد وتعيينه كلوحة مفاتيح نشطة. قم بتثبيته، ثم انتقل إلى الإعدادات &gt; النظام &gt; اللغات والإدخال &gt; لوحة المفاتيح على الشاشة واقتطع إلى agent-keyboard. بدون كلاهما، ستعيد كل أداة لوحة مفاتيح خطأً.</string>
-  <string name="assistant_page_local_tools_keyboard_status_not_installed">تطبيق agent-keyboard غير مثبت</string>
-  <string name="assistant_page_local_tools_keyboard_status_installed">تم تثبيت agent-keyboard — عيّنه كلوحة المفاتيح النشطة لاستخدام هذه الأدوات</string>
   <string name="setting_browser_per_tool_timeout_desc">ميزانية زمنية صارمة لكل استدعاء لأداة المتصفح. النطاق من 10 ثوانٍ إلى 10 دقائق.</string>
   <string name="setting_browser_per_tool_timeout_unit">ثواني</string>
   <string name="setting_browser_single_task_timeout_desc">حد أقصى صارم لزمن مهمة المتصفح المدعومة بالذكاء الاصطناعي لمنع الحلقات غير المنتهية. النطاق من 1 إلى 60 دقيقة.</string>

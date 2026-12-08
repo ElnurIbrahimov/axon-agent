@@ -68,7 +68,10 @@ Red is for actions that delete or overwrite something.
 From top to bottom:
 - The assistant's name in serif (tap to switch assistant).
 - "Search chats" (the title filter) with "Search everything".
-- Rows: Today, Runs, Library, and More (Stats, People, Translate, Images, Assistants).
+- Rows: Today, Runs, Library, Me, and More (Stats, Images, Assistants). People and Ideas left
+  More for the Me page's tabs (see Me below); an old pin on either is skipped. The
+  Translator page is gone (a message still translates from its action row): its old route
+  opens Today, an old pin on it is skipped, and the Translate home-screen shortcut is removed.
 - Today and Runs open the Activity page (`TodayHubPage`): one page titled "Today" with three tabs,
   Today, Timeline and Runs. The Today tab's "All" links for Running and Today so far switch tabs
   in place; Due and Calls open Commitments and Journal. The Runs tab is the agent activity list,
@@ -105,6 +108,21 @@ listed twice.
 
 `Screen.Library(tab)` holds the artifact gallery and the favourites as two tabs.
 `Screen.Artifacts` opens it on the Artifacts tab.
+
+## Me
+
+`Screen.Me(tab)` (`ui/pages/personal/MePage.kt`) is one page titled "Me" with six scrolling
+tabs: Commitments (the sidebar row opens here), Journal, Ideas, People, Knows you and Memory
+review. Each tab is the old page's body (`CommitmentsBody`, `JournalBody`, `IdeasBody`,
+`EntitiesBody`, `KnowsYouBody`, `MemoryReviewBody`) and builds its ViewModel the first time it
+is shown, so opening Me does not start the weekly memory check. The old routes
+(`Screen.Commitments`, `Journal`, `Ideas`, `Entities`, `KnowsYou`, `MemoryReview`) stay and open
+Me on their tab, so Today's links, the nudge and journal notifications, the widget and intents
+keep working. The Commitments gear and + sit in the top bar and the + button only on that tab.
+Links between tabs switch in place: an idea from the journal opens Journal, and Memory review's
+"may be two people" card and its open loops open People and Commitments. Memory review's undo
+snackbar is the page's and outlives a tab switch; its Done still closes the page. A tab keeps
+its scroll and filters while another is shown. `MePageTest` covers the tabs.
 
 ## Chat
 

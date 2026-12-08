@@ -81,6 +81,6 @@ class McpAlwaysAllowExclusionTest {
         for (name in listOf("browser_type", "browser_click", "browser_submit", "browser_select", "browser_press_key", "browser_click_and_read")) {
             assertFalse("$name must not get Always", ToolApprovalDefaults.allowsAlwaysAllow(name))
         }
-        assertFalse(ToolApprovalDefaults.allowsAlwaysAllow("keyboard_type"))
+        assertFalse(ToolApprovalDefaults.allowsAlwaysAllow("set_text"))
     }
 }

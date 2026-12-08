@@ -21,13 +21,13 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import me.rerere.hugeicons.HugeIcons
 import me.rerere.hugeicons.stroke.Brain02
@@ -36,10 +36,8 @@ import me.rerere.rikkahub.data.ai.memory.ReviewPick
 import me.rerere.rikkahub.data.ai.memory.ReviewReason
 import me.rerere.rikkahub.ui.components.ui.AppCard
 import me.rerere.rikkahub.ui.components.ui.AppDangerButton
-import me.rerere.rikkahub.ui.components.ui.AppPage
 import me.rerere.rikkahub.ui.components.ui.AppPrimaryButton
 import me.rerere.rikkahub.ui.components.ui.AppQuietButton
-import me.rerere.rikkahub.ui.components.ui.AppSnackbarHost
 import me.rerere.rikkahub.ui.components.ui.AppTextField
 import me.rerere.rikkahub.ui.components.ui.EmptyState
 import me.rerere.rikkahub.ui.context.LocalNavController
@@ -47,97 +45,103 @@ import me.rerere.rikkahub.ui.theme.appSurfaces
 import me.rerere.rikkahub.utils.plus
 import org.koin.androidx.compose.koinViewModel
 
-/** The weekly "What I know about you" check: a few memory cards, each Keep, Edit or Forget. */
+/**
+ * The weekly "What I know about you" check: a few memory cards, each Keep, Edit or Forget. The
+ * Memory review tab of the Me page: the undo snackbar is the page's (its flow runs in the page's
+ * [scope], so a tab switch does not cancel it), and People and the open loops switch tabs in place.
+ */
 @Composable
-fun MemoryReviewPage(vm: MemoryReviewVM = koinViewModel()) {
+fun MemoryReviewBody(
+    padding: PaddingValues,
+    snackbar: SnackbarHostState,
+    scope: CoroutineScope,
+    onOpenPeople: () -> Unit,
+    onOpenCommitments: () -> Unit,
+    /** After Done; null leaves the page (opened on its own), a tab of the Me page stays there. */
+    onDone: (() -> Unit)? = null,
+    vm: MemoryReviewVM = koinViewModel(),
+) {
     val picks by vm.picks.collectAsStateWithLifecycle()
     val twoPeople by vm.twoPeople.collectAsStateWithLifecycle()
     val stillOpen by vm.stillOpen.collectAsStateWithLifecycle()
     val nav = LocalNavController.current
-    val snackbar = remember { SnackbarHostState() }
-    val scope = rememberCoroutineScope()
     var editing by remember { mutableStateOf<ReviewPick?>(null) }
     val forgotText = stringResource(R.string.memory_undo_deleted)
     val undoText = stringResource(R.string.memory_undo_action)
 
-    AppPage(
-        title = stringResource(R.string.memory_review_week_title),
-        snackbarHost = { AppSnackbarHost(snackbar) },
-    ) { padding ->
-        val list = picks
-        when {
-            list == null -> Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.Center) {
-                LoadingIndicator()
-            }
-            list.isEmpty() && stillOpen.isEmpty() -> Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.Center) {
-                EmptyState(icon = HugeIcons.Brain02, text = stringResource(R.string.memory_review_week_empty))
-            }
-            else -> LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = padding + PaddingValues(vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                // M4 - a name that may be two people is the owner's call, on the People page.
-                if (twoPeople.isNotEmpty()) {
-                    item(key = "two-people") {
-                        me.rerere.rikkahub.ui.components.ui.AppCard(
-                            onClick = { nav.navigate(me.rerere.rikkahub.Screen.Entities) },
-                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
-                        ) {
-                            Text(
-                                text = stringResource(R.string.memory_review_two_people, twoPeople.joinToString(", ")),
-                                style = MaterialTheme.typography.bodyMedium,
-                            )
-                        }
-                    }
-                }
-                item(key = "intro") {
-                    Text(
-                        text = stringResource(R.string.memory_review_week_intro),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(horizontal = 4.dp),
-                    )
-                }
-                items(list, key = { it.memory.id }) { pick ->
-                    ReviewCard(
-                        pick = pick,
-                        onKeep = { vm.keep(pick) },
-                        onMerge = { vm.merge(pick) },
-                        onEdit = { editing = pick },
-                        onForget = {
-                            vm.forget(pick)
-                            scope.launch {
-                                val result = snackbar.showSnackbar(forgotText, undoText, duration = SnackbarDuration.Short)
-                                if (result == SnackbarResult.ActionPerformed) vm.undoForget(pick.memory)
-                            }
-                        },
-                        modifier = Modifier.animateItem(),
-                    )
-                }
-                // T3 - the week's look back: the oldest loops with no date, to close or date.
-                if (stillOpen.isNotEmpty()) {
-                    item(key = "still-open") {
-                        me.rerere.rikkahub.ui.components.ui.AppSectionHeader(text = stringResource(R.string.today_still_open))
-                    }
-                    items(stillOpen, key = { "s-" + it.id }) { row ->
-                        me.rerere.rikkahub.ui.pages.today.StillOpenRow(
-                            item = row,
-                            onDone = { vm.markDone(row.id) },
-                            onSnooze = { vm.snoozeTomorrow(row.id) },
-                            onSetDate = { days -> vm.setDate(row.id, days) },
-                            onOpen = { nav.navigate(me.rerere.rikkahub.Screen.Commitments) },
-                            modifier = Modifier.animateItem(),
+    val list = picks
+    when {
+        list == null -> Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.Center) {
+            LoadingIndicator()
+        }
+        list.isEmpty() && stillOpen.isEmpty() -> Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.Center) {
+            EmptyState(icon = HugeIcons.Brain02, text = stringResource(R.string.memory_review_week_empty))
+        }
+        else -> LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = padding + PaddingValues(vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            // M4 - a name that may be two people is the owner's call, on the People tab.
+            if (twoPeople.isNotEmpty()) {
+                item(key = "two-people") {
+                    me.rerere.rikkahub.ui.components.ui.AppCard(
+                        onClick = onOpenPeople,
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.memory_review_two_people, twoPeople.joinToString(", ")),
+                            style = MaterialTheme.typography.bodyMedium,
                         )
                     }
                 }
-                item(key = "done") {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                        AppQuietButton(onClick = {
-                            vm.finish()
-                            nav.popBackStack()
-                        }) { Text(stringResource(R.string.memory_review_week_done)) }
-                    }
+            }
+            item(key = "intro") {
+                Text(
+                    text = stringResource(R.string.memory_review_week_intro),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 4.dp),
+                )
+            }
+            items(list, key = { it.memory.id }) { pick ->
+                ReviewCard(
+                    pick = pick,
+                    onKeep = { vm.keep(pick) },
+                    onMerge = { vm.merge(pick) },
+                    onEdit = { editing = pick },
+                    onForget = {
+                        vm.forget(pick)
+                        scope.launch {
+                            val result = snackbar.showSnackbar(forgotText, undoText, duration = SnackbarDuration.Short)
+                            if (result == SnackbarResult.ActionPerformed) vm.undoForget(pick.memory)
+                        }
+                    },
+                    modifier = Modifier.animateItem(),
+                )
+            }
+            // T3 - the week's look back: the oldest loops with no date, to close or date.
+            if (stillOpen.isNotEmpty()) {
+                item(key = "still-open") {
+                    me.rerere.rikkahub.ui.components.ui.AppSectionHeader(text = stringResource(R.string.today_still_open))
+                }
+                items(stillOpen, key = { "s-" + it.id }) { row ->
+                    me.rerere.rikkahub.ui.pages.today.StillOpenRow(
+                        item = row,
+                        onDone = { vm.markDone(row.id) },
+                        onSnooze = { vm.snoozeTomorrow(row.id) },
+                        onSetDate = { days -> vm.setDate(row.id, days) },
+                        onOpen = onOpenCommitments,
+                        modifier = Modifier.animateItem(),
+                    )
+                }
+            }
+            item(key = "done") {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    AppQuietButton(onClick = {
+                        vm.finish()
+                        onDone?.invoke() ?: nav.popBackStack()
+                    }) { Text(stringResource(R.string.memory_review_week_done)) }
                 }
             }
         }

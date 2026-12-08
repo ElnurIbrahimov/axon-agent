@@ -41,7 +41,6 @@ import me.rerere.rikkahub.data.model.AssistantMemory
 import me.rerere.rikkahub.ui.components.ui.AppBottomSheet
 import me.rerere.rikkahub.ui.components.ui.AppCard
 import me.rerere.rikkahub.ui.components.ui.AppCheck
-import me.rerere.rikkahub.ui.components.ui.AppPage
 import me.rerere.rikkahub.ui.components.ui.AppPrimaryButton
 import me.rerere.rikkahub.ui.components.ui.AppQuietButton
 import me.rerere.rikkahub.ui.components.ui.AppSectionHeader
@@ -60,42 +59,41 @@ import org.koin.androidx.compose.koinViewModel
 /**
  * Backlog - People & things: read-only browser over the entities (people, places,
  * projects) extracted from memories. Each row is a face: the name's monogram, how many memories
- * name it and when it last came up. Tap an entity to see every linked memory.
+ * name it and when it last came up. Tap an entity to see every linked memory. The People tab of
+ * the Me page.
  */
 @Composable
-fun EntitiesPage(vm: EntitiesVM = koinViewModel()) {
+fun EntitiesBody(padding: PaddingValues, vm: EntitiesVM = koinViewModel()) {
     val state by vm.state.collectAsStateWithLifecycle()
     val reducedMotion = rememberReducedMotion()
 
-    AppPage(title = stringResource(R.string.entities_title)) { innerPadding ->
-        when {
-            state.loading -> {
-                SkeletonList(modifier = Modifier.padding(innerPadding))
-            }
+    when {
+        state.loading -> {
+            SkeletonList(modifier = Modifier.padding(padding))
+        }
 
-            state.entities.isEmpty() -> {
-                EmptyState(
-                    icon = HugeIcons.UserGroup,
-                    text = stringResource(R.string.entities_empty),
-                    modifier = Modifier.padding(innerPadding),
-                )
-            }
+        state.entities.isEmpty() -> {
+            EmptyState(
+                icon = HugeIcons.UserGroup,
+                text = stringResource(R.string.entities_empty),
+                modifier = Modifier.padding(padding),
+            )
+        }
 
-            else -> {
-                LazyColumn(
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = innerPadding + PaddingValues(vertical = 8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    items(state.entities, key = { it.id }) { entity ->
-                        EntityRow(
-                            entity = entity,
-                            stats = state.stats[entity.id],
-                            maybeTwo = entity.id in state.ambiguous,
-                            onClick = { vm.select(entity) },
-                            modifier = if (reducedMotion) Modifier else Modifier.animateItem(),
-                        )
-                    }
+        else -> {
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = padding + PaddingValues(vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                items(state.entities, key = { it.id }) { entity ->
+                    EntityRow(
+                        entity = entity,
+                        stats = state.stats[entity.id],
+                        maybeTwo = entity.id in state.ambiguous,
+                        onClick = { vm.select(entity) },
+                        modifier = if (reducedMotion) Modifier else Modifier.animateItem(),
+                    )
                 }
             }
         }

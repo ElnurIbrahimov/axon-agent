@@ -1,6 +1,6 @@
 {
   "note": "audit-2026-10-25 1.5 - mutating tools with an effect contract. May only grow.",
-  "totalMutating": 160,
+  "totalMutating": 154,
   "accounted": [
     "batch_copy",
     "batch_delete",
@@ -41,13 +41,7 @@
     "generate_video",
     "global_action",
     "grant_directory_access",
-    "keyboard_clear",
-    "keyboard_delete",
     "keyboard_press_key",
-    "keyboard_read_field",
-    "keyboard_select_range",
-    "keyboard_set_cursor",
-    "keyboard_type",
     "keystore_decrypt",
     "keystore_delete_key",
     "keystore_encrypt",
@@ -165,5 +159,5 @@
   ],
   "backlog": [],
   "noReadback": [],
-  "minimumAccounted": 160
+  "minimumAccounted": 154
 }

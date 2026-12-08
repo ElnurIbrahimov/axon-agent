@@ -1628,11 +1628,6 @@
   <string name="translation_clear">Clear translation</string>
   <string name="translation_language_selection_title">Select translation language</string>
   <string name="translation_text">Translation</string>
-  <string name="translator_page_cancel">Cancel</string>
-  <string name="translator_page_input_placeholder">Enter text to translate...</string>
-  <string name="translator_page_result_placeholder">Translation result will be shown here</string>
-  <string name="translator_page_title">Translator</string>
-  <string name="translator_page_translate">Translate</string>
   <string name="tts">TTS</string>
   <string name="unpin_chat">Unpin the chat</string>
   <string name="upload_file">File</string>
@@ -2505,13 +2500,6 @@
   <string name="assistant_page_local_tools_archive_desc">Create and extract .zip archives directly. No password support in v1. Works on file:// and content:// URIs.</string>
   <string name="assistant_page_local_tools_shizuku_title">Shizuku</string>
   <string name="assistant_page_local_tools_shizuku_desc">Run shell commands with Shizuku\'s privileges (the shell UID, no root). Requires the Shizuku app installed and running; grant permission from Settings → Shizuku. Approval required per call.</string>
-  <string name="assistant_page_local_tools_section_keyboard">Keyboard control</string>
-  <string name="assistant_page_local_tools_keyboard_title">Keyboard control</string>
-  <string name="assistant_page_local_tools_keyboard_desc">Drive the active text field through the co-signed agent-keyboard app: type, read, press keys, delete, move the cursor, and select text. 8 tools. Write tools require approval per call.</string>
-  <string name="assistant_page_local_tools_keyboard_setup_title">Set up agent-keyboard</string>
-  <string name="assistant_page_local_tools_keyboard_setup_message">Keyboard control needs the companion agent-keyboard app installed AND set as the active keyboard. Install it, then go to Settings &gt; System &gt; Languages &amp; input &gt; On-screen keyboard and switch to agent-keyboard. Without both, every keyboard tool will return an error.</string>
-  <string name="assistant_page_local_tools_keyboard_status_not_installed">agent-keyboard app not installed</string>
-  <string name="assistant_page_local_tools_keyboard_status_installed">agent-keyboard installed - set it as the active keyboard to use these tools</string>
   <string name="setting_browser_title">Browser</string>
   <string name="setting_browser_section_browser">Browser</string>
   <string name="setting_browser_open">Open browser</string>
@@ -2934,9 +2922,6 @@
   <string name="image_preview_saved">Image saved</string>
   <string name="image_preview_save_failed">Couldn\'t save the image</string>
   <string name="attachment_open_failed">Cannot open this file</string>
-  <string name="translator_error_generic">Error</string>
-  <string name="translator_paste_text">Paste text</string>
-  <string name="translator_copy_result">Copy translation</string>
   <string name="provider_test_non_streaming">Non-streaming</string>
   <string name="provider_test_streaming">Streaming</string>
   <string name="provider_test_tool_call">Tool calling</string>
@@ -3512,7 +3497,6 @@
   <string name="tool_name_archive">Archive (zip)</string>
   <string name="tool_name_shizuku">Shizuku</string>
   <string name="tool_name_app_launcher">App launcher</string>
-  <string name="tool_name_keyboard">Agent keyboard</string>
 
   <!-- Doctor: check labels -->
   <string name="doctor_check_post_notifications">Post-notifications permission</string>
@@ -3541,7 +3525,6 @@
   <string name="doctor_check_subagent_rosters">Assistant teams</string>
   <string name="doctor_check_screen_automation">Screen automation</string>
   <string name="doctor_check_app_launcher">App launcher</string>
-  <string name="doctor_check_agent_keyboard">Agent keyboard</string>
   <string name="doctor_check_notif_listener">Notification listener</string>
   <string name="doctor_check_termux">Termux</string>
   <string name="doctor_check_shizuku">Shizuku</string>
@@ -3641,9 +3624,6 @@
   <string name="doctor_detail_backend_acc_not_bound">Accessibility service is NOT bound; every gesture/read tool will fail.</string>
   <string name="doctor_detail_backend_launch_acc_available">Foreground verification available.</string>
   <string name="doctor_detail_backend_launch_no_acc">Works, but launch results are best-effort without the accessibility service.</string>
-  <string name="doctor_detail_kb_not_installed">agent-keyboard is not installed.</string>
-  <string name="doctor_detail_kb_installed_not_enabled">Installed but not enabled in the system keyboard list.</string>
-  <string name="doctor_detail_kb_ok">Installed and enabled as an IME.</string>
   <string name="doctor_detail_nl_granted">Listener access is granted.</string>
   <string name="doctor_detail_backend_nl_not_granted">Listener access is not granted; notification tools will fail.</string>
   <string name="doctor_detail_termux_installed">Termux is installed.</string>
@@ -3689,11 +3669,9 @@
   <string name="doctor_detail_android">API %1$d (%2$s) on %3$s %4$s</string>
   <string name="doctor_unnamed">Unnamed</string>
   <string name="doctor_unnamed_paren">(unnamed)</string>
-  <string name="doctor_fix_open_keyboard_settings">Open keyboard settings</string>
   <string name="doctor_fix_open_local_litert">Open local LiteRT</string>
   <string name="doctor_relies_on_acc_overlay">accessibility service (required), overlay permission (optional banner)</string>
   <string name="doctor_relies_on_launch">nothing (standalone); uses the accessibility service only to verify the app reached the foreground when it happens to be on</string>
-  <string name="doctor_relies_on_keyboard">the co-signed agent-keyboard app, installed and enabled as an IME</string>
   <string name="doctor_relies_on_notification_listener">Notification Listener access, granted in system settings</string>
   <string name="doctor_relies_on_termux">the Termux app installed, with the RUN_COMMAND permission granted</string>
   <string name="doctor_relies_on_shizuku">Shizuku (or Sui) installed, running, with permission granted</string>
@@ -4379,7 +4357,6 @@
     <string name="chat_drawer_search_hint">Search chats</string>
     <string name="drawer_tile_stats">Stats</string>
     <string name="drawer_tile_people">People</string>
-    <string name="drawer_tile_translate">Translate</string>
     <string name="drawer_tile_images">Images</string>
     <string name="drawer_tile_assistants">Assistants</string>
     <string name="drawer_tile_more">More</string>
@@ -5305,4 +5282,20 @@
   <string name="jobs_page_edit_pins_note">Saving a new time or new instructions removes the approvals you allowed for this job.</string>
   <string name="jobs_page_edit_refused">Not saved: %1$s</string>
   <string name="workspace_download_mount_needs_access">The Download folder needs All files access. Allow it, then turn this on.</string>
+    <string name="assistant_page_local_tools_preset_basic_title">Basic</string>
+    <string name="assistant_page_local_tools_preset_basic_desc">Built-in and output tools: JavaScript, time, weather, clipboard, speech, questions to you, toasts, notifications and sharing.</string>
+    <string name="assistant_page_local_tools_preset_phone_title">Phone control</string>
+    <string name="assistant_page_local_tools_preset_phone_desc">Basic plus device info, hardware, personal data, media players, scheduled jobs, files, the browser, screen taps, app launching and system intents.</string>
+    <string name="assistant_page_local_tools_preset_everything_title">Everything</string>
+    <string name="assistant_page_local_tools_preset_everything_desc">Phone control plus Termux, Shizuku, SSH, Telegram, MCP, skills, workflows, sub-agents, SMS sending, Keystore, paid image and video generation and the rest.</string>
+    <string name="assistant_page_local_tools_preset_custom_title">Custom</string>
+    <string name="assistant_page_local_tools_preset_custom_desc">Your own mix of switches. Open Advanced to change them.</string>
+    <string name="assistant_page_local_tools_advanced_title">Advanced</string>
+    <string name="assistant_page_local_tools_advanced_desc">Every switch, one by one. Switches that still need a permission are marked there.</string>
+    <string name="assistant_page_local_tools_preset_replace_title">Replace your own mix?</string>
+    <string name="assistant_page_local_tools_preset_replace_message">This preset replaces the switches you picked by hand. You can change any of them again in Advanced.</string>
+    <string name="assistant_page_local_tools_preset_replace_confirm">Replace</string>
+    <string name="me_title">Me</string>
+    <string name="me_tab_knows_you">Knows you</string>
+    <string name="me_tab_memory_review">Memory review</string>
 </resources>

@@ -141,7 +141,6 @@ private fun LocalToolOption.shortName(ctx: Context): String = when (this) {
     LocalToolOption.Archive -> ctx.getString(R.string.tool_name_archive)
     LocalToolOption.Shizuku -> ctx.getString(R.string.tool_name_shizuku)
     LocalToolOption.AppLauncher -> ctx.getString(R.string.tool_name_app_launcher)
-    LocalToolOption.KeyboardControl -> ctx.getString(R.string.tool_name_keyboard)
     else -> this::class.simpleName ?: "?"
 }
 
@@ -833,26 +832,6 @@ class DoctorChecks(
                 backendDetail = if (accBound) context.getString(R.string.doctor_detail_backend_launch_acc_available)
                 else context.getString(R.string.doctor_detail_backend_launch_no_acc),
                 fix = null,
-            )
-        )
-        val kbInstalled = me.rerere.rikkahub.data.keyboard.KeyboardApiClient(context).isKeyboardInstalled()
-        val kbIme = me.rerere.rikkahub.data.keyboard.KeyboardApiClient.isEnabledAsIme(context)
-        add(
-            groupRow(
-                id = "tools.keyboard",
-                option = LocalToolOption.KeyboardControl,
-                label = context.getString(R.string.doctor_check_agent_keyboard),
-                reliesOn = context.getString(R.string.doctor_relies_on_keyboard),
-                backendReady = kbInstalled && kbIme,
-                backendDetail = when {
-                    !kbInstalled -> context.getString(R.string.doctor_detail_kb_not_installed)
-                    !kbIme -> context.getString(R.string.doctor_detail_kb_installed_not_enabled)
-                    else -> context.getString(R.string.doctor_detail_kb_ok)
-                },
-                fix = FixAction.OpenIntent(
-                    context.getString(R.string.doctor_fix_open_keyboard_settings),
-                    android.content.Intent(android.provider.Settings.ACTION_INPUT_METHOD_SETTINGS),
-                ),
             )
         )
         // Notification listener / Termux / Shizuku / Files / Browser rows reuse the

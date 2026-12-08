@@ -1555,11 +1555,6 @@ mDNS 地址：使用 .local 主机名，同一网络中的其他设备可通过�
   <string name="translation_clear">清空翻译</string>
   <string name="translation_language_selection_title">选择翻译语言</string>
   <string name="translation_text">译文</string>
-  <string name="translator_page_cancel">取消</string>
-  <string name="translator_page_input_placeholder">请输入要翻译的文本...</string>
-  <string name="translator_page_result_placeholder">翻译结果将显示在这里</string>
-  <string name="translator_page_title">翻译</string>
-  <string name="translator_page_translate">翻译</string>
   <string name="tts">语音</string>
   <string name="unpin_chat">取消置顶聊天</string>
   <string name="upload_file">文件</string>
@@ -2628,9 +2623,6 @@ mDNS 地址：使用 .local 主机名，同一网络中的其他设备可通过�
   <string name="skill_webview_card_direct">直接查看器</string>
   <string name="skill_webview_card_embedded">内嵌查看器</string>
   <string name="skill_webview_card_open">在浏览器中打开</string>
-  <string name="translator_copy_result">复制翻译结果</string>
-  <string name="translator_error_generic">错误</string>
-  <string name="translator_paste_text">粘贴文本</string>
   <string name="update_download_description">正在下载更新包…</string>
   <string name="assistant_page_gradient_background">渐变背景</string>
   <string name="assistant_page_gradient_background_desc">在聊天页面使用动态渐变背景</string>
@@ -2929,13 +2921,6 @@ mDNS 地址：使用 .local 主机名，同一网络中的其他设备可通过�
   <string name="assistant_page_local_tools_archive_desc">直接创建和解压 .zip 压缩包。v1 暂不支持密码。可在 file:// 和 content:// URI 上使用。</string>
   <string name="assistant_page_local_tools_shizuku_title">Shizuku</string>
   <string name="assistant_page_local_tools_shizuku_desc">以 Shizuku 的权限（shell UID，无需 root）运行 shell 命令。需要安装并运行 Shizuku 应用；请在设置 → Shizuku 中授权。每次调用都需授权。</string>
-  <string name="assistant_page_local_tools_section_keyboard">键盘控制</string>
-  <string name="assistant_page_local_tools_keyboard_title">键盘控制</string>
-  <string name="assistant_page_local_tools_keyboard_desc">通过联合签名的 agent-keyboard 应用操控当前活动的文本框：输入、读取、按键、删除、移动光标和选择文本。共 8 个工具。写入类工具每次调用都需授权。</string>
-  <string name="assistant_page_local_tools_keyboard_setup_title">设置 agent-keyboard</string>
-  <string name="assistant_page_local_tools_keyboard_setup_message">键盘控制需要安装配套的 agent-keyboard 应用，并将其设置为当前使用的输入法。安装后，前往 设置 &gt; 系统 &gt; 语言和输入法 &gt; 屏幕键盘 并切换到 agent-keyboard。两者缺一，所有键盘工具都会返回错误。</string>
-  <string name="assistant_page_local_tools_keyboard_status_not_installed">未安装 agent-keyboard 应用</string>
-  <string name="assistant_page_local_tools_keyboard_status_installed">已安装 agent-keyboard - 将其设置为当前输入法以使用这些工具</string>
   <string name="setting_browser_per_tool_timeout_desc">每次浏览器工具调用的硬性时间上限。范围为 10 秒到 10 分钟。</string>
   <string name="setting_browser_per_tool_timeout_unit">秒</string>
   <string name="setting_browser_single_task_timeout_desc">单次 AI 驱动浏览器任务的硬性上限，用于限制失控循环。范围为 1 分钟到 60 分钟。</string>
@@ -3399,7 +3384,6 @@ mDNS 地址：使用 .local 主机名，同一网络中的其他设备可通过�
   <string name="tool_name_archive">归档（zip）</string>
   <string name="tool_name_shizuku">Shizuku</string>
   <string name="tool_name_app_launcher">应用启动器</string>
-  <string name="tool_name_keyboard">代理键盘</string>
   <string name="table">表格</string>
   <string name="chat_page_voice_title">语音模式</string>
   <string name="chat_page_queue_resume">继续发送</string>
@@ -3576,7 +3560,6 @@ mDNS 地址：使用 .local 主机名，同一网络中的其他设备可通过�
   <string name="doctor_cat_toolgroups">工具组</string>
   <string name="doctor_check_accessibility">无障碍服务</string>
   <string name="doctor_check_accessibility_bound">AccessibilityService 已绑定</string>
-  <string name="doctor_check_agent_keyboard">智能体键盘</string>
   <string name="doctor_check_all_files">所有文件访问权限</string>
   <string name="doctor_check_android">Android</string>
   <string name="doctor_check_app_build">应用版本</string>
@@ -3690,9 +3673,6 @@ mDNS 地址：使用 .local 主机名，同一网络中的其他设备可通过�
   <string name="doctor_detail_heap">堆：%1$d MB 可用 / 共 %2$d MB（上限 %3$d MB）</string>
   <string name="doctor_detail_images_all_ok">%1$d 条生成图片记录均有磁盘文件对应。</string>
   <string name="doctor_detail_images_orphan">%1$d / %2$d 条生成图片记录指向的磁盘文件已不存在。</string>
-  <string name="doctor_detail_kb_installed_not_enabled">已安装，但未在系统键盘列表中启用。</string>
-  <string name="doctor_detail_kb_not_installed">agent-keyboard 未安装。</string>
-  <string name="doctor_detail_kb_ok">已安装并作为输入法启用。</string>
   <string name="doctor_detail_llamacpp_missing">%1$d / %2$d 个已安装的 llama.cpp 模型在磁盘上缺失：%3$s。文件可能被移动、删除，或所在存储卷未挂载。</string>
   <string name="doctor_detail_mcp_not_connected">已启用但未连接：%1$s。</string>
   <string name="doctor_detail_model_rates">最近已知的各模型速度（基于字符的估算，英文文本约 10%% 准确）：\n%1$s</string>
@@ -3806,7 +3786,6 @@ mDNS 地址：使用 .local 主机名，同一网络中的其他设备可通过�
   <string name="doctor_fix_db_rebuilt">已从 %1$d 个对话重建 message_fts。</string>
   <string name="doctor_fix_db_repair_failed">修复失败：%1$s：%2$s</string>
   <string name="doctor_fix_open_assistants">打开助手</string>
-  <string name="doctor_fix_open_keyboard_settings">打开键盘设置</string>
   <string name="doctor_fix_open_litert">打开本地 LiteRT</string>
   <string name="doctor_fix_open_llamacpp">打开本地 llama.cpp</string>
   <string name="doctor_fix_open_local_litert">打开本地 LiteRT</string>
@@ -3831,7 +3810,6 @@ mDNS 地址：使用 .local 主机名，同一网络中的其他设备可通过�
   <string name="doctor_relies_on_acc_overlay">无障碍服务（必需）、悬浮窗权限（可选的横幅）</string>
   <string name="doctor_relies_on_all_files">Android 11+ 上的所有文件访问权限，以访问任意路径</string>
   <string name="doctor_relies_on_browser_profile">可写的配置文件目录，用于持久化 Cookie 和 localStorage</string>
-  <string name="doctor_relies_on_keyboard">共同签名的 agent-keyboard 应用，已安装并作为输入法启用</string>
   <string name="doctor_relies_on_launch">无（独立运行）；仅在应用恰好在前台时用无障碍服务验证其到达前台</string>
   <string name="doctor_relies_on_notification_listener">通知监听访问权限，需在系统设置中授予</string>
   <string name="doctor_relies_on_shizuku">已安装并运行且有权限的 Shizuku（或 Sui）</string>
@@ -4302,7 +4280,6 @@ mDNS 地址：使用 .local 主机名，同一网络中的其他设备可通过�
     <string name="chat_drawer_search_hint">搜索对话</string>
     <string name="drawer_tile_stats">统计</string>
     <string name="drawer_tile_people">人物</string>
-    <string name="drawer_tile_translate">翻译</string>
     <string name="drawer_tile_images">图像</string>
     <string name="drawer_tile_assistants">助手</string>
     <string name="drawer_tile_more">更多</string>

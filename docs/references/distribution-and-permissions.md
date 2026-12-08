@@ -108,7 +108,6 @@ feature; denying one degrades that feature, it does not crash the app.
 ### Third-party keys / integrations (declared to interoperate, no data is collected by us)
 
 - `com.termux.permission.RUN_COMMAND` — Termux command execution (the user installs Termux).
-- `dev.patrickgold.florisboard.permission.AGENT_KEYBOARD_API` — Florisboard agent-keyboard API.
 - `moe.shizuku.manager.permission.API_V23` — Shizuku shell automation (the user installs
   Shizuku and grants it).
 

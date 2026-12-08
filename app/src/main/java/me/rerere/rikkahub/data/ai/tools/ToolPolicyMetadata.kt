@@ -63,7 +63,7 @@ internal val TOOL_FAMILIES: Map<String, Set<String>> = mapOf(
     ),
     "device control" to setOf(
         "tap", "long_press", "swipe", "scroll", "set_text", "click_node", "global_action",
-        "keyboard_type", "keyboard_press_key", "keyboard_delete", "keyboard_clear",
+        "keyboard_press_key",
     ),
     "personal data reads" to setOf(
         "list_call_log", "list_contacts", "search_contacts", "list_sms_inbox", "search_sms",
@@ -82,13 +82,13 @@ internal val TOOL_FAMILIES: Map<String, Set<String>> = mapOf(
 
 /**
  * Every read of his personal data: the pinnable "personal data reads" family (email, SMS,
- * notifications, contacts, call log) plus what no pin covers: his screen, a field's text, a
- * decrypted secret, where he is, his calendar. The one list behind ShellRisk.readsPersonalData
+ * notifications, contacts, call log) plus what no pin covers: his screen, a decrypted secret,
+ * where he is, his calendar. The one list behind ShellRisk.readsPersonalData
  * (a later unvouched link counts as carrying data out) and the not_present refusal
  * (personalReadRefused: only he may ask for any of them).
  */
 internal val PERSONAL_READ_TOOLS: Set<String> = TOOL_FAMILIES.getValue("personal data reads") + setOf(
-    "keystore_decrypt", "read_window_tree", "find_node", "keyboard_read_field", "take_screenshot", "get_location",
+    "keystore_decrypt", "read_window_tree", "find_node", "take_screenshot", "get_location",
     "calendar_query",
 )
 
@@ -248,14 +248,7 @@ internal val TOOL_POLICY_CLASSES: Map<String, ToolPolicyClass> = mapOf(
         "get_wifi_info" to ToolPolicyClass.READ_ONLY,
         "global_action" to ToolPolicyClass.PRIVILEGED,
         "grant_directory_access" to ToolPolicyClass.PRIVILEGED,
-        "keyboard_clear" to ToolPolicyClass.PRIVILEGED,
-        "keyboard_delete" to ToolPolicyClass.PRIVILEGED,
-        "keyboard_editor_info" to ToolPolicyClass.READ_ONLY,
         "keyboard_press_key" to ToolPolicyClass.PRIVILEGED,
-        "keyboard_read_field" to ToolPolicyClass.PRIVILEGED,
-        "keyboard_select_range" to ToolPolicyClass.PRIVILEGED,
-        "keyboard_set_cursor" to ToolPolicyClass.PRIVILEGED,
-        "keyboard_type" to ToolPolicyClass.PRIVILEGED,
         "keystore_decrypt" to ToolPolicyClass.PRIVILEGED,
         "keystore_delete_key" to ToolPolicyClass.PRIVILEGED,
         "keystore_encrypt" to ToolPolicyClass.PRIVILEGED,
@@ -348,7 +341,7 @@ internal val TOOL_POLICY_CLASSES: Map<String, ToolPolicyClass> = mapOf(
         "set_ringer_mode" to ToolPolicyClass.WRITE_LOCAL,
         "set_timer" to ToolPolicyClass.WRITE_LOCAL,
         // Typing into the focused field is input injection,
-        // the same class as keyboard_type.
+        // the same class as tap.
         "set_text" to ToolPolicyClass.PRIVILEGED,
         "set_torch" to ToolPolicyClass.WRITE_LOCAL,
         "set_volume" to ToolPolicyClass.WRITE_LOCAL,

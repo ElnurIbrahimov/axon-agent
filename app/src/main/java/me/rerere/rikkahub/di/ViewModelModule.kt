@@ -29,7 +29,6 @@ import me.rerere.rikkahub.ui.pages.setting.email.EmailAccountVM
 import me.rerere.rikkahub.ui.pages.setting.locallm.SettingLocalLlmViewModel
 import me.rerere.rikkahub.ui.pages.share.handler.ShareHandlerVM
 import me.rerere.rikkahub.ui.pages.timeline.RecapVM
-import me.rerere.rikkahub.ui.pages.translator.TranslatorVM
 import me.rerere.rikkahub.ui.pages.commitments.CommitmentsVM
 import me.rerere.rikkahub.ui.pages.today.TodayVM
 import me.rerere.rikkahub.ui.pages.memoryreview.MemoryReviewVM
@@ -84,7 +83,6 @@ val viewModelModule = module {
             phoneLogDao = get(),
         )
     }
-    viewModelOf(::TranslatorVM)
     viewModel<ShareHandlerVM> {
         ShareHandlerVM(
             text = it.get(),

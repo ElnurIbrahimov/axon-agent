@@ -261,8 +261,7 @@ class ToolApprovalDefaultsTest {
         // 06-F1/F2/F3/F4/F6/F9/F11/F12: name-set gaps - keyboard family, a11y screen reads,
         // precise location, workspace mutators, physical mutators, bug-report writer, TOFU/NFC.
         val newlyForbidden = listOf(
-            "keyboard_type", "keyboard_press_key", "keyboard_delete", "keyboard_clear",
-            "keyboard_set_cursor", "keyboard_select_range", "keyboard_read_field", "keyboard_editor_info",
+            "keyboard_press_key",
             "read_window_tree", "find_node",
             "get_location",
             "workspace_write_file", "workspace_edit_file", "workspace_create_folder",
@@ -274,12 +273,10 @@ class ToolApprovalDefaultsTest {
             assertFalse("$it must be unattended-forbidden", ToolApprovalDefaults.allowedUnattended(it))
             assertTrue("$it must be in UNATTENDED_FORBIDDEN", it in ToolApprovalDefaults.UNATTENDED_FORBIDDEN)
         }
-        // Interactive contrast: the field reader is now gated; editor metadata stays free.
         // Audit 2026-10-18 P0.3 - accessibility screen reads are now gated too: they dump
         // the live screen's node text (OTP banners, private apps), the same content class
         // as take_screenshot/read_window_tree. Previously only unattended runs refused.
-        assertTrue(ToolApprovalDefaults.requiresApproval("keyboard_read_field"))
-        assertFalse(ToolApprovalDefaults.requiresApproval("keyboard_editor_info"))
+        assertTrue(ToolApprovalDefaults.requiresApproval("keyboard_press_key"))
         assertTrue(ToolApprovalDefaults.requiresApproval("read_window_tree"))
         assertTrue(ToolApprovalDefaults.requiresApproval("find_node"))
         assertTrue(ToolApprovalDefaults.requiresApproval("take_screenshot"))
@@ -394,8 +391,8 @@ class ToolApprovalDefaultsTest {
     @Test
     fun `acting as the owner on his phone is never a permanent grant`() {
         val devicePiiAndSensors = listOf(
-            "tap", "set_text", "click_node", "launch_app", "open_url", "keyboard_type",
-            "keyboard_read_field", "clipboard_tool", "list_sms_inbox", "search_sms",
+            "tap", "set_text", "click_node", "launch_app", "open_url", "keyboard_press_key",
+            "clipboard_tool", "list_sms_inbox", "search_sms",
             "list_contacts", "list_recent_notifications", "take_photo", "record_audio",
         )
         devicePiiAndSensors.forEach { name ->

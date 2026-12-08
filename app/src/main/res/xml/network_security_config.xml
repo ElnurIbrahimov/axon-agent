@@ -59,7 +59,6 @@
         <domain includeSubdomains="true">api.openalex.org</domain>
         <domain includeSubdomains="true">api.perplexity.ai</domain>
         <domain includeSubdomains="true">api.replicate.com</domain>
-        <domain includeSubdomains="true">api.rikka-ai.com</domain>
         <domain includeSubdomains="true">api.sambanova.ai</domain>
         <domain includeSubdomains="true">api.siliconflow.cn</domain>
         <domain includeSubdomains="true">api.stability.ai</domain>

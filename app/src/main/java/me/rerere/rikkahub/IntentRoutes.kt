@@ -12,7 +12,6 @@ import me.rerere.rikkahub.utils.isSafeConversationId
  * device.
  */
 internal fun resolveStaticActionScreen(action: String?): Screen? = when (action) {
-    ACTION_TRANSLATE -> Screen.Translator
     ACTION_OPEN_RUNS -> Screen.SettingAgentActivity
     // Direct-mode cron runs have no conversation; their failure notification
     // must still land on the job list.

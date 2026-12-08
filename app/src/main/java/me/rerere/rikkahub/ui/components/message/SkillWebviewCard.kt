@@ -146,7 +146,7 @@ internal fun UIMessagePart.Text.hasSkillWebviewMeta(): Boolean =
 
 /**
  * True only when the skill declared `iframe: true` and [url] is a remote `http`/`https`
- * address. A `file://` skill page (e.g. the virtual-piano skill) is already local and
+ * address. A `file://` skill page (e.g. the mood-tracker skill) is already local and
  * full-screen - wrapping it in an iframe buys nothing and would break any relative asset
  * paths inside it.
  */

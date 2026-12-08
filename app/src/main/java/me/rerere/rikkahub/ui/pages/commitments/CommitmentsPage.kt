@@ -64,14 +64,12 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import me.rerere.hugeicons.HugeIcons
-import me.rerere.hugeicons.stroke.Add01
 import me.rerere.hugeicons.stroke.Bolt
 import me.rerere.hugeicons.stroke.Calendar03
 import me.rerere.hugeicons.stroke.Hashtag
 import me.rerere.hugeicons.stroke.ListTodo
 import me.rerere.hugeicons.stroke.MapPin
 import me.rerere.hugeicons.stroke.MoreVertical
-import me.rerere.hugeicons.stroke.Settings02
 import me.rerere.hugeicons.stroke.SmartPhone01
 import me.rerere.hugeicons.stroke.Tick01
 import me.rerere.hugeicons.stroke.Wifi01
@@ -92,10 +90,8 @@ import me.rerere.rikkahub.ui.components.ui.AppCard
 import me.rerere.rikkahub.ui.components.ui.AppCardGroup
 import me.rerere.rikkahub.ui.components.ui.AppCheck
 import me.rerere.rikkahub.ui.components.ui.AppDropdownMenu
-import me.rerere.rikkahub.ui.components.ui.AppFab
 import me.rerere.rikkahub.ui.components.ui.AppFilterChip
 import me.rerere.rikkahub.ui.components.ui.AppMenuItem
-import me.rerere.rikkahub.ui.components.ui.AppPage
 import me.rerere.rikkahub.ui.components.ui.AppPrimaryButton
 import me.rerere.rikkahub.ui.components.ui.AppQuietButton
 import me.rerere.rikkahub.ui.components.ui.AppSectionHeader
@@ -117,85 +113,77 @@ import org.koin.androidx.compose.koinViewModel
  * chat turns (gated like memory extraction) and can be curated here. Each cue chip shows its
  * situation: the person's monogram, the real app icon, a pin, Wi-Fi with a bolt, a calendar or a
  * hashtag; "Waiting" breathes as a sage dot and "Needs your OK" carries its own Arm.
+ *
+ * The Commitments tab of the Me page. The gear and the + sit in the page's frame, so the two
+ * sheet flags live there and come in here.
  */
 @Composable
-fun CommitmentsPage(vm: CommitmentsVM = koinViewModel()) {
+fun CommitmentsBody(
+    padding: PaddingValues,
+    showAdd: Boolean,
+    onShowAddChange: (Boolean) -> Unit,
+    showSettings: Boolean,
+    onShowSettingsChange: (Boolean) -> Unit,
+    vm: CommitmentsVM = koinViewModel(),
+) {
     val items by vm.state.collectAsStateWithLifecycle()
     val cues by vm.cues.collectAsStateWithLifecycle()
     val appIcons by vm.appIcons.collectAsStateWithLifecycle()
     val reducedMotion = rememberReducedMotion()
-    var showAdd by remember { mutableStateOf(false) }
-    var showSettings by remember { mutableStateOf(false) }
 
     // App cues show the app's own icon, read once per package off the main thread.
     val cuePackages = cues.values.mapNotNullTo(HashSet()) { cue -> cue.spec.pkg?.takeIf { cue.spec.type == CueTypes.APP } }
     LaunchedEffect(cuePackages) { vm.loadAppIcons(cuePackages) }
 
-    AppPage(
-        title = stringResource(R.string.commitments_title),
-        actions = {
-            IconButton(onClick = { showSettings = true }) {
-                Icon(HugeIcons.Settings02, contentDescription = stringResource(R.string.commitments_settings_title))
-            }
-        },
-        floatingActionButton = {
-            AppFab(
-                onClick = { showAdd = true },
-                icon = HugeIcons.Add01,
-                contentDescription = stringResource(R.string.commitments_add_title),
-            )
-        },
-    ) { innerPadding ->
-        // Null means the first emission has not arrived yet;
-        // an empty seed used to paint "No commitments yet" for those frames.
-        if (items == null) {
-            SkeletonList(modifier = Modifier.padding(innerPadding))
-        } else if (items!!.isEmpty()) {
-            EmptyState(
-                icon = HugeIcons.ListTodo,
-                text = stringResource(R.string.commitments_empty),
-                modifier = Modifier.padding(innerPadding),
-            )
-        } else {
-            val ordered = items!!
-            val open = ordered.filter {
-                it.status == CommitmentStatus.OPEN || it.status == CommitmentStatus.SNOOZED
-            }
-            val due = open.filter { it.dueAt != null }.sortedBy { it.dueAt }
-            val openNoDue = open.filter { it.dueAt == null }
-            val closed = ordered
-                .filter { it.status == CommitmentStatus.DONE || it.status == CommitmentStatus.DROPPED }
-                .sortedByDescending { it.updatedAt }
-                .take(30)
-            LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = innerPadding + PaddingValues(top = 8.dp, bottom = 96.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                val section: (String, Int, List<CommitmentEntity>) -> Unit = { key, title, rows ->
-                    if (rows.isNotEmpty()) {
-                        item(key = "header-$key") { AppSectionHeader(text = stringResource(title)) }
-                        items(rows, key = { it.id }) { row ->
-                            val cue = cues[row.id]
-                            CommitmentRow(
-                                item = row,
-                                cue = cue,
-                                appIcon = cue?.spec?.pkg?.let { appIcons[it] },
-                                vm = vm,
-                                modifier = if (reducedMotion) Modifier else Modifier.animateItem(),
-                            )
-                        }
+    // Null means the first emission has not arrived yet;
+    // an empty seed used to paint "No commitments yet" for those frames.
+    if (items == null) {
+        SkeletonList(modifier = Modifier.padding(padding))
+    } else if (items!!.isEmpty()) {
+        EmptyState(
+            icon = HugeIcons.ListTodo,
+            text = stringResource(R.string.commitments_empty),
+            modifier = Modifier.padding(padding),
+        )
+    } else {
+        val ordered = items!!
+        val open = ordered.filter {
+            it.status == CommitmentStatus.OPEN || it.status == CommitmentStatus.SNOOZED
+        }
+        val due = open.filter { it.dueAt != null }.sortedBy { it.dueAt }
+        val openNoDue = open.filter { it.dueAt == null }
+        val closed = ordered
+            .filter { it.status == CommitmentStatus.DONE || it.status == CommitmentStatus.DROPPED }
+            .sortedByDescending { it.updatedAt }
+            .take(30)
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = padding + PaddingValues(top = 8.dp, bottom = 96.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            val section: (String, Int, List<CommitmentEntity>) -> Unit = { key, title, rows ->
+                if (rows.isNotEmpty()) {
+                    item(key = "header-$key") { AppSectionHeader(text = stringResource(title)) }
+                    items(rows, key = { it.id }) { row ->
+                        val cue = cues[row.id]
+                        CommitmentRow(
+                            item = row,
+                            cue = cue,
+                            appIcon = cue?.spec?.pkg?.let { appIcons[it] },
+                            vm = vm,
+                            modifier = if (reducedMotion) Modifier else Modifier.animateItem(),
+                        )
                     }
                 }
-                section("due", R.string.commitments_section_due, due)
-                section("open", R.string.commitments_section_open, openNoDue)
-                section("closed", R.string.commitments_section_closed, closed)
             }
+            section("due", R.string.commitments_section_due, due)
+            section("open", R.string.commitments_section_open, openNoDue)
+            section("closed", R.string.commitments_section_closed, closed)
         }
     }
 
     if (showSettings) {
-        CommitmentSettingsSheet(vm = vm, onDismiss = { showSettings = false })
+        CommitmentSettingsSheet(vm = vm, onDismiss = { onShowSettingsChange(false) })
     }
 
     if (showAdd) {
@@ -207,10 +195,10 @@ fun CommitmentsPage(vm: CommitmentsVM = koinViewModel()) {
             appIcons = appIcons,
             onOpenPicker = vm::loadCueTargets,
             onNeedIcons = vm::loadAppIcons,
-            onDismiss = { showAdd = false },
+            onDismiss = { onShowAddChange(false) },
             onAdd = { text, dueAt, cue ->
                 vm.add(text, dueAt, cue)
-                showAdd = false
+                onShowAddChange(false)
             },
         )
     }

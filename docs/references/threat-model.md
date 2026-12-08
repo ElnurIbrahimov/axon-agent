@@ -12,7 +12,7 @@ where the trust boundaries sit. It is the contract the permission surface
 |---|---|---|
 | Provider API keys, OAuth tokens | `AppKeystoreAliases` registry + encrypted prefs | Spend/impersonation; never logged (secret redaction) |
 | Conversations, memories, attachments | Room DB, chat files, workspaces | Private content; backup/snapshot exposure |
-| Device control capability | Tools: shell, files, keyboard, accessibility, SMS, calls, screen capture | An injected instruction could act as the user |
+| Device control capability | Tools: shell, files, accessibility (taps, typing, Enter), SMS, calls, screen capture | An injected instruction could act as the user |
 | Local web server (`:web`) | LAN listener with token auth | Same data from another device on the network |
 | The device's other apps | Accessibility, notification listener, all-files access | Broad read surface if the agent is manipulated |
 

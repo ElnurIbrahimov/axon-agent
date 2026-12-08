@@ -150,7 +150,7 @@ tool's name:
 
   It reads each command both as written and with quotes and backslashes removed. The target may
   come after other arguments. Plain `curl … | sh` is left to the approval card.
-- **Screen and keyboard tools** refuse to type or tap while Termux is focused. Back, home, recents
+- **Screen tools** (and `keyboard_press_key`'s Enter) refuse to type, tap or press Enter while Termux is focused. Back, home, recents
   and scrolling still work. Source: `TermuxScreenGuard`.
 - **`termux_read_file`.**
   - It reads inside Termux home without asking, and asks anywhere else, including `~/storage`. A

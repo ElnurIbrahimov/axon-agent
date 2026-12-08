@@ -28,8 +28,9 @@ class CommitmentsWiringTest {
         val route = repoFile("app/src/main/java/me/rerere/rikkahub/RouteActivity.kt").readText().replace("\r\n", "\n")
         assertTrue(route.contains("data object Commitments : Screen"))
         assertTrue(route.contains("entry<Screen.Commitments>"))
-        assertTrue(route.contains("CommitmentsPage()"))
-        // The sidebar entry is SidebarTest's behaviour test (More -> Commitments).
+        // The old route opens the Me page on its Commitments tab; MePageTest covers the tabs.
+        assertTrue(route.contains("MePage(initialTab = MeTab.Commitments)"))
+        // The sidebar entry is SidebarTest's behaviour test (Me).
         val module = repoFile("app/src/main/java/me/rerere/rikkahub/di/ViewModelModule.kt").readText().replace("\r\n", "\n")
         assertTrue(module.contains("viewModelOf(::CommitmentsVM)"))
     }

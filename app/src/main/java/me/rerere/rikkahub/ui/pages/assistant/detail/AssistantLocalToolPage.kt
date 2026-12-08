@@ -7,6 +7,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import android.Manifest
 import android.os.Build
 import android.util.Log
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
@@ -28,6 +29,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -41,12 +43,16 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.dokar.sonner.ToastType
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.ai.tools.LocalToolOption
+import me.rerere.rikkahub.data.ai.tools.ToolPreset
+import me.rerere.rikkahub.data.ai.tools.applyToolPreset
+import me.rerere.rikkahub.data.ai.tools.matchToolPreset
 import me.rerere.rikkahub.data.ai.tools.local.PermissionHelper
 import me.rerere.rikkahub.data.ai.tools.local.TermuxIntegration
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.telegram.TelegramBotPreferences
 import me.rerere.rikkahub.shizuku.ShizukuManager
 import me.rerere.rikkahub.ui.components.ui.AppCardGroup
+import me.rerere.rikkahub.ui.components.ui.AppCheck
 import me.rerere.rikkahub.ui.components.ui.AppPage
 import me.rerere.rikkahub.ui.components.ui.AppPrimaryButton
 import me.rerere.rikkahub.ui.context.LocalToaster
@@ -69,19 +75,136 @@ fun AssistantLocalToolPage(id: String) {
         }
     )
     val assistant by vm.assistant.collectAsStateWithLifecycle()
+    // The presets come first; Advanced opens the full switch list and back returns from it.
+    var advanced by rememberSaveable { mutableStateOf(false) }
+    BackHandler(enabled = advanced) { advanced = false }
 
     AppPage(title = stringResource(R.string.assistant_page_tab_local_tools)) { padding ->
-        AssistantLocalToolContent(
-            contentPadding = padding,
-            assistant = assistant,
-            onUpdate = { vm.update(it) },
-            // Transform-based path used by the per-tool toggles. Each tap runs inside
-            // SettingsStore.update's mutex against the genuinely-current Assistant, so
-            // rapid taps no longer race + clobber each other (was: tap A then B then C
-            // could land with only C persisted because each tap snapshotted the same
-            // pre-A Assistant from `assistant.value`).
-            onUpdateAssistant = { transform -> vm.updateAssistant(transform) },
+        if (advanced) {
+            AssistantLocalToolContent(
+                contentPadding = padding,
+                assistant = assistant,
+                onUpdate = { vm.update(it) },
+                // Transform-based path used by the per-tool toggles. Each tap runs inside
+                // SettingsStore.update's mutex against the genuinely-current Assistant, so
+                // rapid taps no longer race + clobber each other (was: tap A then B then C
+                // could land with only C persisted because each tap snapshotted the same
+                // pre-A Assistant from `assistant.value`).
+                onUpdateAssistant = { transform -> vm.updateAssistant(transform) },
+            )
+        } else {
+            ToolPresetContent(
+                contentPadding = padding,
+                assistant = assistant,
+                onApply = { preset, hasNfc ->
+                    vm.updateAssistant { current -> applyToolPreset(current, preset, hasNfc) }
+                },
+                onOpenAdvanced = { advanced = true },
+            )
+        }
+    }
+}
+
+/** The presets, in the order the page lists them, with their title and description. */
+private val TOOL_PRESET_ROWS = listOf(
+    Triple(ToolPreset.Basic, R.string.assistant_page_local_tools_preset_basic_title, R.string.assistant_page_local_tools_preset_basic_desc),
+    Triple(ToolPreset.PhoneControl, R.string.assistant_page_local_tools_preset_phone_title, R.string.assistant_page_local_tools_preset_phone_desc),
+    Triple(ToolPreset.Everything, R.string.assistant_page_local_tools_preset_everything_title, R.string.assistant_page_local_tools_preset_everything_desc),
+)
+
+/**
+ * The page's first view: one row per preset with a check on the one the switches match, a
+ * Custom row when they match none, and Advanced for the full list. A preset never replaces his
+ * own mix of switches without asking first.
+ */
+@Composable
+private fun ToolPresetContent(
+    contentPadding: PaddingValues,
+    assistant: Assistant,
+    onApply: (ToolPreset, Boolean) -> Unit,
+    onOpenAdvanced: () -> Unit,
+) {
+    val ctx = LocalContext.current
+    val hasNfc = remember {
+        ctx.packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_NFC)
+    }
+    val current = matchToolPreset(assistant.localTools, hasNfc)
+    var pendingPreset by rememberSaveable { mutableStateOf<ToolPreset?>(null) }
+
+    pendingPreset?.let { preset ->
+        AlertDialog(
+            containerColor = MaterialTheme.appSurfaces.card,
+            tonalElevation = 0.dp,
+            onDismissRequest = { pendingPreset = null },
+            title = { Text(stringResource(R.string.assistant_page_local_tools_preset_replace_title)) },
+            text = { Text(stringResource(R.string.assistant_page_local_tools_preset_replace_message)) },
+            confirmButton = {
+                AppPrimaryButton(onClick = {
+                    pendingPreset = null
+                    onApply(preset, hasNfc)
+                }) {
+                    Text(stringResource(R.string.assistant_page_local_tools_preset_replace_confirm))
+                }
+            },
+            dismissButton = {
+                AppQuietButton(onClick = { pendingPreset = null }) {
+                    Text(stringResource(R.string.assistant_page_cancel))
+                }
+            },
         )
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(contentPadding)
+            .padding(vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        AppCardGroup {
+            TOOL_PRESET_ROWS.forEach { (preset, title, description) ->
+                item(
+                    onClick = {
+                        if (preset != current) {
+                            // A new assistant's starting switches are nothing he picked: no question.
+                            if (current == null && assistant.localTools != Assistant().localTools) {
+                                pendingPreset = preset
+                            } else {
+                                onApply(preset, hasNfc)
+                            }
+                        }
+                    },
+                    supportingContent = {
+                        Text(stringResource(description), style = MaterialTheme.typography.bodySmall)
+                    },
+                    trailingContent = { AppCheck(checked = preset == current, onCheckedChange = null) },
+                ) {
+                    Text(stringResource(title))
+                }
+            }
+            if (current == null) {
+                item(
+                    onClick = onOpenAdvanced,
+                    supportingContent = {
+                        Text(
+                            stringResource(R.string.assistant_page_local_tools_preset_custom_desc),
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    },
+                    trailingContent = { AppCheck(checked = true, onCheckedChange = null) },
+                ) {
+                    Text(stringResource(R.string.assistant_page_local_tools_preset_custom_title))
+                }
+            }
+        }
+        AppCardGroup {
+            row(
+                title = R.string.assistant_page_local_tools_advanced_title,
+                subtitle = R.string.assistant_page_local_tools_advanced_desc,
+                onClick = onOpenAdvanced,
+            )
+        }
     }
 }
 
@@ -142,12 +265,10 @@ private fun AssistantLocalToolContent(
     var showTermuxPostGrantDialog by remember { mutableStateOf(false) }
     var showTelegramNoTokenDialog by remember { mutableStateOf(false) }
     var showWorkflowsHintDialog by remember { mutableStateOf(false) }
-    var showKeyboardSetupDialog by remember { mutableStateOf(false) }
     var termuxDialogShownThisVisit by remember { mutableStateOf(false) }
     var telegramDialogShownThisVisit by remember { mutableStateOf(false) }
     var cronToastShownThisVisit by remember { mutableStateOf(false) }
     var workflowsDialogShownThisVisit by remember { mutableStateOf(false) }
-    var keyboardDialogShownThisVisit by remember { mutableStateOf(false) }
 
     val cronHintText = stringResource(R.string.assistant_page_local_tools_cron_jobs_toast_hint)
     val termuxCommand = stringResource(R.string.assistant_page_local_tools_termux_postgrant_command)
@@ -223,22 +344,7 @@ private fun AssistantLocalToolContent(
         )
     }
 
-    if (showKeyboardSetupDialog) {
-        AlertDialog(
-            containerColor = MaterialTheme.appSurfaces.card,
-            tonalElevation = 0.dp,
-            onDismissRequest = { showKeyboardSetupDialog = false },
-            title = { Text(stringResource(R.string.assistant_page_local_tools_keyboard_setup_title)) },
-            text = { Text(stringResource(R.string.assistant_page_local_tools_keyboard_setup_message)) },
-            confirmButton = {
-                AppPrimaryButton(onClick = { showKeyboardSetupDialog = false }) {
-                    Text(stringResource(R.string.assistant_page_local_tools_dialog_dismiss))
-                }
-            },
-        )
-    }
-
-    // U8g - thirteen sections: chips under the bar jump straight to one.
+    // U8g - twelve sections: chips under the bar jump straight to one.
     val scrollState = rememberScrollState()
     val sectionTops = remember { androidx.compose.runtime.mutableStateMapOf<String, Int>() }
     val jumpScope = rememberCoroutineScope()
@@ -978,37 +1084,6 @@ private fun AssistantLocalToolContent(
                 }
             )
         }
-
-        // Keyboard control section — drives the active text field through the co-signed
-        // agent-keyboard IME. Setup-dependent toggle: needs agent-keyboard installed AND
-        // set as the active keyboard, neither of which the toggle can perform itself.
-        AppCardGroup(
-            modifier = Modifier.onGloballyPositioned { sectionTops["keyboard"] = it.positionInParent().y.toInt() },
-            title = stringResource(R.string.assistant_page_local_tools_section_keyboard),
-        ) {
-            item(
-                headlineContent = {
-                    Text(stringResource(R.string.assistant_page_local_tools_keyboard_title))
-                },
-                supportingContent = {
-                    KeyboardStatusRowSubtitle()
-                },
-                trailingContent = {
-                    PermissionedSwitch(
-                        checked = assistant.localTools.contains(LocalToolOption.KeyboardControl),
-                        onCheckedChange = { newValue ->
-                            toggleLocalTool(LocalToolOption.KeyboardControl, newValue)
-                            // One-time enable-time hint: the toggle can't install the
-                            // companion app or switch the active IME for the user.
-                            if (newValue && !keyboardDialogShownThisVisit) {
-                                keyboardDialogShownThisVisit = true
-                                showKeyboardSetupDialog = true
-                            }
-                        },
-                    )
-                }
-            )
-        }
     }
     }
 }
@@ -1027,69 +1102,7 @@ private val LOCAL_TOOL_SECTIONS = listOf(
     "browser" to R.string.assistant_page_local_tools_section_browser,
     "privileged" to R.string.assistant_page_local_tools_section_privileged,
     "screen_automation" to R.string.assistant_page_local_tools_section_screen_automation,
-    "keyboard" to R.string.assistant_page_local_tools_section_keyboard,
 )
-
-/**
- * Status subtitle for the Keyboard control toggle. Shows a colored dot summarising whether
- * the co-signed agent-keyboard app is installed and whether it is the active keyboard —
- * both are required for the keyboard_* tools to do anything. Recomputed on every onResume
- * so it reflects an install / IME switch the user just made in system settings.
- */
-@Composable
-private fun KeyboardStatusRowSubtitle() {
-    val ctx = LocalContext.current
-
-    var resumeTick by remember { mutableStateOf(0) }
-    val lifecycleOwner = LocalLifecycleOwner.current
-    DisposableEffect(lifecycleOwner) {
-        val obs = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) resumeTick++
-        }
-        lifecycleOwner.lifecycle.addObserver(obs)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
-    }
-
-    val installed = remember(resumeTick) {
-        runCatching {
-            ctx.packageManager.getPackageInfo(KEYBOARD_PACKAGE, 0)
-            true
-        }.getOrDefault(false)
-    }
-    val isActiveIme = remember(resumeTick) {
-        installed && runCatching {
-            android.provider.Settings.Secure.getString(
-                ctx.contentResolver,
-                android.provider.Settings.Secure.DEFAULT_INPUT_METHOD,
-            )?.startsWith("$KEYBOARD_PACKAGE/") == true
-        }.getOrDefault(false)
-    }
-
-    val (dotColor, label) = when {
-        !installed -> MaterialTheme.colorScheme.error to
-            stringResource(R.string.assistant_page_local_tools_keyboard_status_not_installed)
-        !isActiveIme -> MaterialTheme.colorScheme.tertiary to
-            stringResource(R.string.assistant_page_local_tools_keyboard_status_installed)
-        else -> MaterialTheme.appSurfaces.success to
-            stringResource(R.string.assistant_page_local_tools_keyboard_desc)
-    }
-
-    androidx.compose.foundation.layout.Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        androidx.compose.foundation.Canvas(modifier = Modifier.size(10.dp)) {
-            drawCircle(color = dotColor)
-        }
-        Text(
-            text = label,
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-    }
-}
-
-private const val KEYBOARD_PACKAGE = "dev.patrickgold.florisboard"
 
 @Composable
 private fun PermissionedSwitch(

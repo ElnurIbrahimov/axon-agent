@@ -1411,7 +1411,7 @@ object ShellRisk {
     }
 
     /** The screen tools: what they return is what his phone's own screen shows. */
-    private val SCREEN_READS = setOf("read_window_tree", "find_node", "keyboard_read_field", "take_screenshot")
+    private val SCREEN_READS = setOf("read_window_tree", "find_node", "take_screenshot")
 
     private fun userText(message: UIMessage): String =
         message.parts.filterIsInstance<UIMessagePart.Text>().joinToString("\n") { it.text }
@@ -1569,6 +1569,8 @@ object ShellRisk {
         downloadMounted: () -> Boolean = workspaceDownloadMounted,
     ): Boolean = when (toolName) {
         in PERSONAL_READS -> true
+        // Its results in older chats are a message field's text, often someone else's.
+        ToolResultProvenance.RETIRED_FIELD_READER -> true
         // Wave 1, B1: Shizuku runs as the shell user and reads anything on the phone (content
         // query of his SMS, dumpsys notification, screencap): only he may run it.
         "shizuku_exec" -> true
@@ -1987,7 +1989,7 @@ object ShellRisk {
      * pause, YOLO's tripwire, a shell call's review, his own "remember" and "@Name".
      *
      * [skipOwnScreen] true leaves out his phone's own screen as a source: the screen tools' results
-     * ([SCREEN_READS]: read_window_tree, find_node, keyboard_read_field, take_screenshot) and a
+     * ([SCREEN_READS]: read_window_tree, find_node, take_screenshot) and a
      * message of his carrying "[Screen context" from the quick tile or the assist overlay, with the
      * screenshot sent in that same message. A caller deciding whether a tap on the screen (OK,
      * Confirm) should ask passes true: what the screen showed is what the tap acts on, so only

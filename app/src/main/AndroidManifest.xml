@@ -106,10 +106,6 @@
        (install-time; clock apps refuse the intent without it). -->
   <uses-permission android:name="com.android.alarm.permission.SET_ALARM" />
 
-  <!-- Signature-protected permission exposed by the co-signed agent-keyboard IME. Granted
-       at install time because both apps are signed with the same key; lets RikkaHub bind
-       agent-keyboard's KeyboardApiService and drive the active text field over AIDL. -->
-  <uses-permission android:name="dev.patrickgold.florisboard.permission.AGENT_KEYBOARD_API" />
 
   <!-- Shizuku's documented setup: gates the pre-v11 (API 23) provider handshake path some
        older Shizuku server builds still use. Also merged in automatically from the
@@ -149,9 +145,6 @@
       <action android:name="android.intent.action.MAIN" />
       <category android:name="android.intent.category.LAUNCHER" />
     </intent>
-    <!-- Android 11+ package visibility: required so KeyboardApiClient can bindService into
-         the agent-keyboard package. Without this the bind silently fails on API 30+. -->
-    <package android:name="dev.patrickgold.florisboard" />
     <!-- Android 11+ package visibility: required so ShizukuManager.isInstalled can see the
          Shizuku app (moe.shizuku.privileged.api) without QUERY_ALL_PACKAGES. -->
     <package android:name="moe.shizuku.privileged.api" />
@@ -260,10 +253,6 @@
         <data android:mimeType="text/plain" />
       </intent-filter>
 
-      <intent-filter>
-        <action android:name="me.rerere.rikkahub.action.TRANSLATE" />
-        <category android:name="android.intent.category.DEFAULT" />
-      </intent-filter>
 
       <meta-data
         android:name="android.app.shortcuts"

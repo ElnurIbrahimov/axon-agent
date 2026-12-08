@@ -22,6 +22,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -42,7 +43,6 @@ import me.rerere.rikkahub.ui.components.ui.AppCalibrationPlot
 import me.rerere.rikkahub.ui.components.ui.AppCard
 import me.rerere.rikkahub.ui.components.ui.AppCardDeck
 import me.rerere.rikkahub.ui.components.ui.AppCheck
-import me.rerere.rikkahub.ui.components.ui.AppPage
 import me.rerere.rikkahub.ui.components.ui.AppPrimaryButton
 import me.rerere.rikkahub.ui.components.ui.AppQuietButton
 import me.rerere.rikkahub.ui.components.ui.AppRing
@@ -64,98 +64,97 @@ import org.koin.androidx.compose.koinViewModel
  * days it could not see, the redo rate, and the habits as a swipe deck. Scores come only from
  * guesses already checked; a guess is never shown before its day is over. Batch 4 adds the
  * self-model he can read and the lessons he can delete, while his self-model switch is on.
+ * The Knows-you tab of the Me page.
  */
 @Composable
-fun KnowsYouPage(vm: KnowsYouVM = koinViewModel()) {
+fun KnowsYouBody(padding: PaddingValues, vm: KnowsYouVM = koinViewModel()) {
     val state by vm.state.collectAsStateWithLifecycle()
     val noted by vm.noted.collectAsStateWithLifecycle()
     // Habits pushed up (skipped) go to the back of the deck, in the order he skipped them.
-    var skipped by remember { mutableStateOf(emptyList<Int>()) }
+    var skipped by rememberSaveable { mutableStateOf(emptyList<Int>()) }
 
-    AppPage(title = stringResource(R.string.knows_title)) { padding ->
-        if (state.loading) {
-            SkeletonList(modifier = Modifier.fillMaxSize().padding(padding))
-        } else LazyColumn(
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = padding + PaddingValues(vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            item(key = "hero") { HeroCard(state.areas, modifier = appItemMotion()) }
-            item(key = "intro") {
-                Text(
-                    text = stringResource(R.string.knows_intro),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = appItemMotion().padding(horizontal = AppSpacing.l),
+    if (state.loading) {
+        SkeletonList(modifier = Modifier.fillMaxSize().padding(padding))
+    } else LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = padding + PaddingValues(vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        item(key = "hero") { HeroCard(state.areas, modifier = appItemMotion()) }
+        item(key = "intro") {
+            Text(
+                text = stringResource(R.string.knows_intro),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = appItemMotion().padding(horizontal = AppSpacing.l),
+            )
+        }
+
+        if (state.areas.isNotEmpty()) {
+            header("areas", R.string.knows_areas_title)
+            item(key = "areas") { AreaBars(state.areas, modifier = appItemMotion()) }
+        }
+
+        if (state.reliability.isNotEmpty()) {
+            header("reliability", R.string.knows_reliability_title)
+            item(key = "reliability") { CalibrationCard(state.reliability, modifier = appItemMotion()) }
+        }
+
+        header("misses", R.string.knows_misses_title)
+        if (state.misses.isEmpty()) {
+            quiet("misses-none", R.string.knows_misses_empty)
+        } else {
+            item(key = "misses") { MissesStrip(state.misses, modifier = appItemMotion()) }
+        }
+
+        state.gaps?.let { gaps ->
+            header("gaps", R.string.knows_gaps_title)
+            item(key = "gaps") { GapsCard(gaps, modifier = appItemMotion()) }
+        }
+
+        // Hidden until there is something to draw: an empty chart is worse than none.
+        if (state.redo.any { it.replies > 0 }) {
+            header("redo", R.string.knows_redo_title)
+            item(key = "redo") { RedoCard(state.redo, modifier = appItemMotion()) }
+        }
+
+        header("habits", R.string.knows_habits_title)
+        val deck = habitDeckOrder(state.habits, noted, skipped)
+        when {
+            state.habits.isEmpty() -> quiet("habits-none", R.string.knows_habits_empty)
+            deck.isEmpty() -> item(key = "habits-noted") { HabitsDone(modifier = appItemMotion()) }
+            else -> item(key = "habits") {
+                HabitDeck(
+                    habits = deck,
+                    onAnswer = { habit, answer -> vm.answerHabit(habit, answer) },
+                    onSkip = { habit -> skipped = skipped - habit.memoryId + habit.memoryId },
+                    onDontUse = { habit -> vm.dontUseHabit(habit) },
+                    modifier = appItemMotion(),
                 )
             }
+        }
 
-            if (state.areas.isNotEmpty()) {
-                header("areas", R.string.knows_areas_title)
-                item(key = "areas") { AreaBars(state.areas, modifier = appItemMotion()) }
-            }
+        // Memory plan 4.4 - only while his self-model switch is on; otherwise one line says where it is.
+        if (state.selfModelOn) {
+            header("self-model", R.string.knows_self_model_title)
+            item(key = "self-model") { SelfModelCard(state.selfModelText, modifier = appItemMotion()) }
 
-            if (state.reliability.isNotEmpty()) {
-                header("reliability", R.string.knows_reliability_title)
-                item(key = "reliability") { CalibrationCard(state.reliability, modifier = appItemMotion()) }
-            }
-
-            header("misses", R.string.knows_misses_title)
-            if (state.misses.isEmpty()) {
-                quiet("misses-none", R.string.knows_misses_empty)
+            header("lessons", R.string.knows_lessons_title)
+            if (state.lessons.isEmpty()) {
+                quiet("lessons-none", R.string.knows_lessons_empty)
             } else {
-                item(key = "misses") { MissesStrip(state.misses, modifier = appItemMotion()) }
-            }
-
-            state.gaps?.let { gaps ->
-                header("gaps", R.string.knows_gaps_title)
-                item(key = "gaps") { GapsCard(gaps, modifier = appItemMotion()) }
-            }
-
-            // Hidden until there is something to draw: an empty chart is worse than none.
-            if (state.redo.any { it.replies > 0 }) {
-                header("redo", R.string.knows_redo_title)
-                item(key = "redo") { RedoCard(state.redo, modifier = appItemMotion()) }
-            }
-
-            header("habits", R.string.knows_habits_title)
-            val deck = habitDeckOrder(state.habits, noted, skipped)
-            when {
-                state.habits.isEmpty() -> quiet("habits-none", R.string.knows_habits_empty)
-                deck.isEmpty() -> item(key = "habits-noted") { HabitsDone(modifier = appItemMotion()) }
-                else -> item(key = "habits") {
-                    HabitDeck(
-                        habits = deck,
-                        onAnswer = { habit, answer -> vm.answerHabit(habit, answer) },
-                        onSkip = { habit -> skipped = skipped - habit.memoryId + habit.memoryId },
-                        onDontUse = { habit -> vm.dontUseHabit(habit) },
-                        modifier = appItemMotion(),
-                    )
+                items(state.lessons, key = { "lesson-" + it.id }) { lesson ->
+                    LessonCard(lesson = lesson, onDelete = { vm.deleteLesson(lesson) }, modifier = appItemMotion())
                 }
             }
-
-            // Memory plan 4.4 - only while his self-model switch is on; otherwise one line says where it is.
-            if (state.selfModelOn) {
-                header("self-model", R.string.knows_self_model_title)
-                item(key = "self-model") { SelfModelCard(state.selfModelText, modifier = appItemMotion()) }
-
-                header("lessons", R.string.knows_lessons_title)
-                if (state.lessons.isEmpty()) {
-                    quiet("lessons-none", R.string.knows_lessons_empty)
-                } else {
-                    items(state.lessons, key = { "lesson-" + it.id }) { lesson ->
-                        LessonCard(lesson = lesson, onDelete = { vm.deleteLesson(lesson) }, modifier = appItemMotion())
-                    }
-                }
-            } else {
-                item(key = "self-model-off") {
-                    Text(
-                        text = stringResource(R.string.knows_self_model_off),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = appItemMotion().padding(start = AppSpacing.l, end = AppSpacing.l, top = AppSpacing.m),
-                    )
-                }
+        } else {
+            item(key = "self-model-off") {
+                Text(
+                    text = stringResource(R.string.knows_self_model_off),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = appItemMotion().padding(start = AppSpacing.l, end = AppSpacing.l, top = AppSpacing.m),
+                )
             }
         }
     }

@@ -196,7 +196,7 @@ Long agent runs fill the context window and eventually fail. Compaction summariz
 
 ### Doctor
 
-A built-in health checkup. Runs a full audit of permissions, background services, database integrity, network, Termux, and diagnostics, plus Shizuku, MCP servers, sub-agent profiles, skills, the image gallery, workspaces, the Telegram proxy, and context compaction. A tool-groups overview shows, per backend-dependent group (screen automation, app launcher, agent keyboard, notification listener, Termux, Shizuku, files, browser), whether it's in use and whether its backend is ready. Tap auto-fix to grant permissions, restart services, or rebuild search indexes. Also available remotely via `/doctor` on Telegram.
+A built-in health checkup. Runs a full audit of permissions, background services, database integrity, network, Termux, and diagnostics, plus Shizuku, MCP servers, sub-agent profiles, skills, the image gallery, workspaces, the Telegram proxy, and context compaction. A tool-groups overview shows, per backend-dependent group (screen automation, app launcher, notification listener, Termux, Shizuku, files, browser), whether it's in use and whether its backend is ready. Tap auto-fix to grant permissions, restart services, or rebuild search indexes. Also available remotely via `/doctor` on Telegram.
 
 ### MCP Servers
 
@@ -353,7 +353,6 @@ Stands on the shoulders of giants:
 | [whisper.cpp](https://github.com/ggerganov/whisper.cpp) | On-device speech-to-text via Termux |
 | [Termux](https://github.com/termux/termux-app) | Shell + package manager |
 | [JSch (mwiede fork)](https://github.com/mwiede/jsch) | Native SSH client |
-| [FlorisBoard](https://github.com/florisboard/florisboard) | Base for the companion [agent-keyboard](https://github.com/ExTV/agent-keyboard) |
 | [llama.cpp and ggml](https://github.com/ggml-org/llama.cpp) | On-device GGUF inference (MIT; git submodule) |
 | [nlohmann/json](https://github.com/nlohmann/json), [cpp-httplib](https://github.com/yhirose/cpp-httplib) | Vendored by llama.cpp's common library (MIT) |
 | [Material Color Utilities](https://github.com/material-foundation/material-color-utilities) | Dynamic color schemes for the Material 3 theme (Apache-2.0; git submodule) |
