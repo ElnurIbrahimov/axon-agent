@@ -1748,7 +1748,6 @@ mDNS 地址：使用 .local 主机名，同一网络中的其他设备可通过�
   <string name="attachment_open_failed">无法打开此文件</string>
   <string name="image_preview_close">关闭</string>
   <string name="image_preview_saving">正在保存…</string>
-  <string name="local_llm_accelerator_label">加速器：%1$s</string>
   <string name="local_llm_catalog_install">安装</string>
   <string name="local_llm_catalog_installed">已安装</string>
   <string name="local_llm_catalog_recommended">推荐</string>
@@ -1845,7 +1844,6 @@ mDNS 地址：使用 .local 主机名，同一网络中的其他设备可通过�
   <string name="local_llm_max_tokens_label">最大上下文（token）</string>
   <string name="local_llm_max_tokens_placeholder">精选默认值</string>
   <string name="local_llm_max_tokens_reset">重置</string>
-  <string name="local_llm_re_detect">重新检测加速器</string>
   <string name="local_llm_rename">重命名</string>
   <string name="local_llm_rename_label">显示名称</string>
   <string name="local_llm_rename_save">保存</string>
@@ -3628,15 +3626,8 @@ mDNS 地址：使用 .local 主机名，同一网络中的其他设备可通过�
   <string name="doctor_detail_accel_cpu">CPU（设置 -&gt; 本地 LiteRT 中的 Try-GPU 开关已关闭）。开启它可在下次加载时重试设备的 GPU。</string>
   <string name="doctor_detail_accel_cpu_2">开启它可在下次加载时重试设备的 GPU。</string>
   <string name="doctor_detail_accel_cpu_fallback">CPU（回退：GPU 委托在此设备上初始化失败，可能是 MLDrift 问题。点击设置 -&gt; 本地 LiteRT 中的“重新检测”，用新的探测重试。）</string>
-  <string name="doctor_detail_accel_cpu_fallback_full">CPU（回退：GPU 委托在此设备上初始化失败，可能是 MLDrift 问题。点击设置 -&gt; 本地 LiteRT 中的“重新检测”，用新的探测重试。）</string>
-  <string name="doctor_detail_accel_cpu_full">CPU（设置 -&gt; 本地 LiteRT 中的 Try-GPU 开关已关闭）。开启它可在下次加载时重试设备的 GPU。</string>
   <string name="doctor_detail_accel_gpu">GPU（OpenCL 或 OpenGL，由 LiteRT 内部探测选择）。</string>
-  <string name="doctor_detail_accel_gpu_full">GPU（OpenCL 或 OpenGL，由 LiteRT 内部探测选择）。</string>
-  <string name="doctor_detail_accel_nnapi">NNAPI。</string>
-  <string name="doctor_detail_accel_not_probed">尚未探测。加速器在首次加载模型时决定。</string>
   <string name="doctor_detail_accel_npu">NPU（Qualcomm QNN 委托）。</string>
-  <string name="doctor_detail_accel_npu_full">NPU（Qualcomm QNN 委托）。</string>
-  <string name="doctor_detail_accel_unknown">后端标签：%1$s</string>
   <string name="doctor_detail_android">API %1$d（%2$s），设备 %3$s %4$s</string>
   <string name="doctor_detail_app_build">Axon Agent %1$s（%2$s）— debug=%3$s</string>
   <string name="doctor_detail_assistant_count">已配置 %1$d 个助手。</string>

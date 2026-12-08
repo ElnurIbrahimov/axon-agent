@@ -429,7 +429,6 @@ class AxonApp : Application() {
             AppInitializer("run-chat-pending-tool-boot-repair") { runChatPendingToolBootRepair() },
             AppInitializer("sweep-local-llm-native-crashes") { sweepLocalLlmNativeCrashes() },
             AppInitializer("record-exit-reasons") { recordExitReasons() },
-            AppInitializer("invalidate-local-llm-decisions-on-sdk-upgrade") { invalidateLocalLlmDecisionsOnSdkUpgrade() },
             AppInitializer("increment-launch-count") { incrementLaunchCount() },
         )
         val totalMs = measureStartupInitializers(
@@ -483,89 +482,147 @@ class AxonApp : Application() {
     }
 
     /**
-     * Inspect the package's recent ApplicationExitInfo records for a native crash whose
-     * stack/description points at a local-runtime JNI library. When one is found, set the
-     * matching runtime's force-CPU flag so the next inference runs on CPU, and record the
-     * crashed accelerator label so the settings UI can surface a "switched to CPU" notice.
+     * The on-device runtimes' launch sequence, in this order:
+     *  1. the LiteRT runtime-version reset and the one-time GPU retry, in one store edit, so the
+     *     retry still finds the CPU pin the old crash sweep left even when the runtime version
+     *     changed in the same update (LocalRuntimePreferences.applyStartupResets);
+     *  2. the per-launch wipe of the vision-unavailable list;
+     *  3. the exit sweep (API 30+): durable markers that native work left in an earlier process
+     *     are judged by how that process ended, and LiteRT native crashes the system recorded
+     *     since this install are acted on once (see [sweepLocalRuntimeExits]). Below API 30
+     *     there is nothing to judge them by, so they are cleared.
      *
-     * Best-effort: errors are logged, never thrown — a stuck app start is worse than a
-     * skipped recovery sweep.
+     * Best-effort: each step logs its own failure and the next one still runs. A stuck app
+     * start is worse than a skipped sweep.
      */
     private fun sweepLocalLlmNativeCrashes() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return  // ApplicationExitInfo is API 30+
         get<AppScope>().launch(Dispatchers.IO) {
-            runCatching {
-                val am = getSystemService(android.app.ActivityManager::class.java) ?: return@runCatching
-                // Look at the last ~5 exits: more than enough to spot a recent crash even if
-                // the user opened the app a few times since (each open = one exit record).
-                val recentExits = am.getHistoricalProcessExitReasons(packageName, 0, 5)
-                val nativeCrash = recentExits.firstOrNull { exit ->
-                    exit.reason == android.app.ApplicationExitInfo.REASON_CRASH_NATIVE &&
-                        // ApplicationExitInfo.description includes the offending shared library
-                        // for native crashes. Match the JNI sidekick of each runtime.
-                        (exit.description?.contains("liblitertlm", ignoreCase = true) == true)
-                } ?: return@runCatching
-                val prefs = get<me.rerere.locallm.LocalRuntimePreferences>()
-                val runtime = me.rerere.locallm.LocalRuntime.LiteRT
-                // Don't double-stamp if the user has already seen and dismissed an earlier
-                // crash banner — the prior dismiss cleared the recovery key, but if a NEW
-                // crash happened after, we want a fresh notice.
-                val crashedAccel = prefs.acceleratorFlow(runtime).first() ?: "GPU/NPU"
-                if (!prefs.forceCpu(runtime)) {
-                    prefs.setForceCpu(runtime, true)
-                    prefs.clearAccelerator(runtime)
+            // The runtime store is one of the files a staged restore replaces.
+            bootRestoreGate.await()
+            val prefs = get<me.rerere.locallm.LocalRuntimePreferences>()
+            val liteRt = get<me.rerere.locallm.litert.LiteRtRuntime>()
+            val runtime = me.rerere.locallm.LocalRuntime.LiteRT
+            try {
+                val resets = prefs.runStartupResets(runtime)
+                // The retry also wipes the GPU crash markers: the old ones held a bare `true`
+                // with no time to judge them by, and each one pinned its model to the CPU.
+                if (resets.gpuRetryRan) liteRt.resetGpuFallback()
+                if (resets.sdkChanged || resets.gpuRetryRan) {
+                    Log.w(
+                        TAG,
+                        "local runtime reset: runtimeVersionChanged=${resets.sdkChanged} " +
+                            "gpuRetry=${resets.gpuRetryRan} oldCpuPinCleared=${resets.legacyCpuPinCleared}",
+                    )
                 }
-                prefs.setCrashRecovery(runtime, crashedAccel)
-                Log.w(
-                    TAG,
-                    "sweepLocalLlmNativeCrashes: detected native crash in liblitertlm at " +
-                        "${nativeCrash.timestamp} (accel=$crashedAccel) — forcing CPU + stamping recovery banner"
-                )
-            }.onFailure {
-                Log.w(TAG, "sweepLocalLlmNativeCrashes failed", it)
+            } catch (e: Exception) {
+                Log.w(TAG, "local runtime startup reset failed", e)
+            }
+            try {
+                // Unconditionally, on every launch: stale flags can be left behind by transient
+                // failures the runtime has since recovered from. If GPU vision really is broken
+                // on this device, LiteRtRuntime.ensureLoaded re-stamps the model the moment it
+                // sees a fresh failure, so the wipe never strands the app in a crash loop.
+                val wiped = prefs.clearAllVisionUnavailable(runtime)
+                if (wiped > 0) Log.i(TAG, "cleared $wiped vision-unavailable flag(s) for a fresh attempt")
+            } catch (e: Exception) {
+                Log.w(TAG, "clearing the vision-unavailable flags failed", e)
+            }
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+                // No exit records before API 30 (ApplicationExitInfo), so an earlier process's
+                // marker cannot be judged: it goes, and pins nothing.
+                try {
+                    liteRt.clearCrashMarkers(liteRt.crashMarkersFromEarlierProcesses())
+                    val loadGuard = me.rerere.llamacpp.LlamaCppLoadGuard(this@AxonApp)
+                    loadGuard.markerFromEarlierProcess()?.let { loadGuard.clearEarlierMarker(it) }
+                } catch (e: Exception) {
+                    Log.w(TAG, "clearing the local runtime markers failed", e)
+                }
+                return@launch
+            }
+            try {
+                sweepLocalRuntimeExits(prefs, liteRt)
+            } catch (e: Exception) {
+                Log.w(TAG, "local runtime exit sweep failed", e)
             }
         }
     }
 
     /**
-     * Fire-and-forget: clear stale SDK-coupled decisions (accelerator, vision-unavailable
-     * set, crash-recovery banner) whenever the compiled-in LiteRT-LM version differs from
-     * the last-persisted one. Best-effort — failure is logged and ignored so a slow or
-     * broken DataStore read can never block app start. Idempotent across multiple calls
-     * within the same process (the version write makes the second call a no-op).
+     * Step 3 of the launch sequence above. Only exits after this install count: a crash of an
+     * older build says nothing about this one.
+     *  - LiteRT GPU markers: only a native crash of the process that armed one counts as a GPU
+     *    crash and puts LiteRT on the CPU (until "Try GPU again"); every marker is cleared.
+     *  - The llama.cpp load guard: a load that a memory kill or a native crash ended caps that
+     *    model's context one size lower, so the next load is not killed the same way.
+     * The newest exit seen is remembered, so a crash without a marker is acted on once.
      */
-    private fun invalidateLocalLlmDecisionsOnSdkUpgrade() {
-        get<AppScope>().launch(Dispatchers.IO) {
-            runCatching {
-                val prefs = get<me.rerere.locallm.LocalRuntimePreferences>()
-                val invalidated = prefs.maybeInvalidateOnSdkUpgrade(me.rerere.locallm.LocalRuntime.LiteRT)
-                if (invalidated) {
-                    Log.i(
-                        TAG,
-                        "invalidateLocalLlmDecisionsOnSdkUpgrade: SDK version changed — cleared " +
-                            "accelerator + vision-unavailable + crash-recovery for LiteRT (new=${prefs.currentSdkVersion})",
-                    )
-                }
-                // Unconditionally wipe the visionUnavailable set on every app start. Stale
-                // flags can be left behind by transient failures the SDK has since
-                // recovered from (most notably the 0.12.0 -> 0.11.0 downgrade where the
-                // SDK-version key may already match because the device ran 0.11.0 first).
-                // If GPU vision really is broken on this device, [LiteRtRuntime.ensureLoaded]
-                // re-stamps the flag the moment it observes a fresh failure — so the wipe
-                // never strands the app in a crash loop, it just ensures we re-test on
-                // every launch.
-                val wipedVision = prefs.clearAllVisionUnavailable(me.rerere.locallm.LocalRuntime.LiteRT)
-                if (wipedVision > 0) {
-                    Log.i(
-                        TAG,
-                        "invalidateLocalLlmDecisionsOnSdkUpgrade: wiped $wipedVision stale " +
-                            "visionUnavailable entries (forcing fresh attempt next inference)",
-                    )
-                }
-            }.onFailure {
-                Log.w(TAG, "invalidateLocalLlmDecisionsOnSdkUpgrade failed", it)
+    @androidx.annotation.RequiresApi(Build.VERSION_CODES.R)
+    private suspend fun sweepLocalRuntimeExits(
+        prefs: me.rerere.locallm.LocalRuntimePreferences,
+        liteRt: me.rerere.locallm.litert.LiteRtRuntime,
+    ) {
+        val am = getSystemService(android.app.ActivityManager::class.java) ?: return
+        val installedAtMs = packageManager.getPackageInfo(packageName, 0).lastUpdateTime
+        // Pids start over after a reboot; markers from before it are matched only against exits
+        // from before it (NativeExitSweep.exitOf).
+        val bootAtMs = System.currentTimeMillis() - android.os.SystemClock.elapsedRealtime()
+        val exits = am.getHistoricalProcessExitReasons(packageName, 0, 16)
+            .filter { it.timestamp > installedAtMs }
+            .map { exit ->
+                me.rerere.locallm.ProcessExit(
+                    timestampMs = exit.timestamp,
+                    pid = exit.pid,
+                    kind = when {
+                        exit.reason == android.app.ApplicationExitInfo.REASON_CRASH_NATIVE ->
+                            me.rerere.locallm.ProcessExit.Kind.NATIVE_CRASH
+                        exit.reason == android.app.ApplicationExitInfo.REASON_LOW_MEMORY ->
+                            me.rerere.locallm.ProcessExit.Kind.LOW_MEMORY
+                        // Some builds report a memory kill as a plain signal 9.
+                        exit.reason == android.app.ApplicationExitInfo.REASON_SIGNALED &&
+                            exit.status == android.system.OsConstants.SIGKILL ->
+                            me.rerere.locallm.ProcessExit.Kind.SIGKILL
+                        else -> me.rerere.locallm.ProcessExit.Kind.OTHER
+                    },
+                    description = exit.description,
+                )
             }
+
+        val runtime = me.rerere.locallm.LocalRuntime.LiteRT
+        val markers = liteRt.crashMarkersFromEarlierProcesses()
+        val crash = me.rerere.locallm.NativeExitSweep.inferGpuCrash(
+            markers = markers,
+            exits = exits,
+            bootAtMs = bootAtMs,
+            sinceMs = maxOf(installedAtMs, prefs.exitSweepWatermark()),
+            lastUsedAccelerator = prefs.acceleratorFlow(runtime).first(),
+            sdkVersion = prefs.currentSdkVersion,
+            appVersion = "${BuildConfig.VERSION_NAME}@$installedAtMs",
+        )
+        // Every marker an earlier process left is settled now, crash or not.
+        liteRt.clearCrashMarkers(markers)
+        if (crash != null) {
+            prefs.recordGpuCrash(runtime, crash)
+            Log.w(
+                TAG,
+                "local runtime: native ${crash.accelerator} crash at ${crash.atMs}; LiteRT runs on " +
+                    "the CPU until \"Try GPU again\" in Settings",
+            )
         }
+
+        val loadGuard = me.rerere.llamacpp.LlamaCppLoadGuard(this)
+        loadGuard.markerFromEarlierProcess()?.let { marker ->
+            me.rerere.llamacpp.LlamaCppLoadGuard.capAfter(marker, exits, bootAtMs)?.let { cap ->
+                prefs.setContextCap(me.rerere.locallm.LocalRuntime.LlamaCpp, marker.fileName, cap)
+                Log.w(
+                    TAG,
+                    "local runtime: ${marker.fileName} was killed while loading ${cap.failedContext} " +
+                        "tokens of context; next load is capped at ${cap.maxContext}",
+                )
+            }
+            loadGuard.clearEarlierMarker(marker)
+        }
+
+        exits.maxOfOrNull { it.timestampMs }?.let { prefs.setExitSweepWatermark(it) }
     }
 
     /**

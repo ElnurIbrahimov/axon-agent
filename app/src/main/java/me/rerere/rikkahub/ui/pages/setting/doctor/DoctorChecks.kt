@@ -1140,32 +1140,41 @@ class DoctorChecks(
                 )
             )
         }
-        // LiteRT accelerator status. The runtime's GPU -> CPU fallback is silent today:
-        // if the device's OpenCL/OpenGL delegate fails to init (e.g. MLDrift's
-        // "CreateSharedMemoryManager is not implemented" on some Adreno drivers), the
-        // model loads on CPU and the user has no UI indication. LiteRtProvider now
-        // persists the actually-chosen accelerator after every load; surface that here
-        // so the user can confirm GPU is engaged.
+        // LiteRT accelerator: whether the GPU is in use and, when it is not, why - the user's
+        // switch, a native GPU crash detected at launch, the chip's default, or a GPU that could
+        // not start on the last load (with the engine's own reason). The same status the
+        // Settings tile shows; a GPU start that fails falls back to the CPU silently otherwise.
         runCatching {
             val prefs = localRuntimePreferences
             if (prefs != null) {
-                val accel = prefs.acceleratorFlow(me.rerere.locallm.LocalRuntime.LiteRT).first()
-                val forceCpu = prefs.forceCpu(me.rerere.locallm.LocalRuntime.LiteRT)
-                val detail = when {
-                    accel == null -> context.getString(R.string.doctor_detail_accel_not_probed)
-                    forceCpu && accel == "CPU" ->
-                        context.getString(R.string.doctor_detail_accel_cpu_full)
-                    accel == "CPU" ->
-                        context.getString(R.string.doctor_detail_accel_cpu_fallback_full)
-                    accel == "GPU" -> context.getString(R.string.doctor_detail_accel_gpu_full)
-                    accel == "QNN" || accel == "NPU" -> context.getString(R.string.doctor_detail_accel_npu_full)
-                    accel == "NNAPI" -> context.getString(R.string.doctor_detail_accel_nnapi)
-                    else -> context.getString(R.string.doctor_detail_accel_unknown, accel)
+                val status = prefs.acceleratorStatusFlow(me.rerere.locallm.LocalRuntime.LiteRT).first()
+                val detail = when (status.kind) {
+                    me.rerere.locallm.AcceleratorStatus.Kind.GPU_IN_USE ->
+                        context.getString(R.string.local_llm_runs_on_gpu)
+                    me.rerere.locallm.AcceleratorStatus.Kind.GPU_NEXT_LOAD ->
+                        context.getString(R.string.local_llm_runs_on_gpu_next_load)
+                    me.rerere.locallm.AcceleratorStatus.Kind.CPU_USER ->
+                        context.getString(R.string.local_llm_runs_on_cpu_user)
+                    me.rerere.locallm.AcceleratorStatus.Kind.CPU_DEFAULT ->
+                        context.getString(R.string.local_llm_runs_on_cpu_default)
+                    me.rerere.locallm.AcceleratorStatus.Kind.CPU_CRASH -> context.getString(
+                        R.string.local_llm_runs_on_cpu_crash,
+                        java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.MEDIUM, java.text.DateFormat.SHORT)
+                            .format(java.util.Date(status.decision.crash?.atMs ?: 0L)),
+                    )
+                    me.rerere.locallm.AcceleratorStatus.Kind.CPU_GPU_FAILED -> context.getString(
+                        R.string.local_llm_runs_on_cpu_gpu_failed,
+                        status.gpuInitFailure?.reason.orEmpty(),
+                    )
                 }
-                val severity = when {
-                    accel == null -> Severity.INFO
-                    accel == "CPU" && !forceCpu -> Severity.WARN  // unexpected fallback
-                    else -> Severity.OK
+                val severity = when (status.kind) {
+                    me.rerere.locallm.AcceleratorStatus.Kind.GPU_IN_USE,
+                    me.rerere.locallm.AcceleratorStatus.Kind.CPU_USER -> Severity.OK
+                    me.rerere.locallm.AcceleratorStatus.Kind.GPU_NEXT_LOAD,
+                    me.rerere.locallm.AcceleratorStatus.Kind.CPU_DEFAULT -> Severity.INFO
+                    // The GPU is wanted and not in use: a crash or a failed start.
+                    me.rerere.locallm.AcceleratorStatus.Kind.CPU_CRASH,
+                    me.rerere.locallm.AcceleratorStatus.Kind.CPU_GPU_FAILED -> Severity.WARN
                 }
                 add(
                     DoctorCheck(

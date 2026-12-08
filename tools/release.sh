@@ -239,6 +239,9 @@ else
     [ "${ALLOW_UNSIGNED_APK:-0}" = "1" ] || exit 1
     echo "release.sh: ALLOW_UNSIGNED_APK=1 - continuing unsigned (release notes must say so)"
 fi
+# The merged manifest must still declare the vendor GPU libraries LiteRT opens; without them
+# every on-device model quietly runs on the CPU (see the script).
+bash tools/check-apk-native-libs.sh "$APK"
 
 # --- tag ---
 # deep-10 D10 M4 - the table records the release commit, so the tag must point at it too.

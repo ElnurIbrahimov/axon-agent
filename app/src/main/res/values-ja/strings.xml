@@ -1181,7 +1181,6 @@ mDNSアドレス: .localホスト名を使用し、IPを知らなくても同じ
   <string name="image_preview_saved">画像を保存しました</string>
   <string name="attachment_open_failed">このファイルを開けません</string>
   <string name="image_preview_saving">保存中…</string>
-  <string name="local_llm_accelerator_label">アクセラレータ：%1$s</string>
   <string name="local_llm_catalog_install">インストール</string>
   <string name="local_llm_catalog_installed">インストール済み</string>
   <string name="local_llm_catalog_recommended">推奨</string>
@@ -1217,7 +1216,6 @@ mDNSアドレス: .localホスト名を使用し、IPを知らなくても同じ
   <string name="local_llm_max_tokens_label">最大コンテキスト（トークン）</string>
   <string name="local_llm_max_tokens_placeholder">厳選されたデフォルト</string>
   <string name="local_llm_max_tokens_reset">リセット</string>
-  <string name="local_llm_re_detect">アクセラレータを再検出</string>
   <string name="local_llm_rename">名前を変更</string>
   <string name="local_llm_rename_label">表示名</string>
   <string name="local_llm_rename_save">保存</string>

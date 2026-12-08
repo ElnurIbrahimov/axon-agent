@@ -107,6 +107,20 @@ class LlamaCppProvider(
      *  than racing the loaded model. */
     private val loadMutex = Mutex()
 
+    /** Durable record of a load in progress, read by the app's launch sweep (see [LlamaCppLoadGuard]). */
+    private val loadGuard by lazy { LlamaCppLoadGuard(context) }
+
+    /** True from a load's planned context until the first prompt reading after it returns.
+     *  Set under [loadMutex]; cleared there or from the generation thread's first piece. */
+    @Volatile
+    private var loadGuardArmed = false
+
+    private fun disarmLoadGuard() {
+        if (!loadGuardArmed) return
+        loadGuardArmed = false
+        loadGuard.disarm()
+    }
+
     override suspend fun listModels(providerSetting: ProviderSetting.LlamaCppLocal): List<Model> =
         providerSetting.models
 
@@ -116,7 +130,11 @@ class LlamaCppProvider(
         params: TextGenerationParams,
     ): TextGenerationResult = loadMutex.withLock {
         ensureModelReady(messages, params)
-        generateFromLoadedModel(runtime, messages, params)
+        try {
+            generateFromLoadedModel(runtime, messages, params, onFirstPiece = { disarmLoadGuard() })
+        } finally {
+            disarmLoadGuard()
+        }
     }
 
     override suspend fun streamText(
@@ -128,7 +146,13 @@ class LlamaCppProvider(
         // see the mutex's doc comment for why the generation itself must stay inside the lock.
         loadMutex.withLock {
             ensureModelReady(messages, params)
-            emitAll(streamFromLoadedModel(runtime, messages, params))
+            try {
+                emitAll(streamFromLoadedModel(runtime, messages, params, onFirstPiece = { disarmLoadGuard() }))
+            } finally {
+                // However the first generation after a load ended (done, error, Stop), the
+                // process survived reading its prompt.
+                disarmLoadGuard()
+            }
         }
     }
 
@@ -139,6 +163,9 @@ class LlamaCppProvider(
     private suspend fun ensureModelReady(messages: List<UIMessage>, params: TextGenerationParams) {
         val installed = prefs.installedModels(LocalRuntime.LlamaCpp)
         val modelPath = resolveModelPath(installed, params.model.modelId)
+        // A ceiling the launch sweep set after Android stopped this model for memory while it
+        // loaded: the planner skips every larger size.
+        val maxContext = prefs.contextCap(LocalRuntime.LlamaCpp, params.model.modelId)?.maxContext
         // The load blocks the calling thread on a multi-gigabyte mmap, metadata parse and
         // context allocation, so it runs on Dispatchers.IO rather than whatever dispatcher the
         // caller used - mirrors LiteRtRuntime's engine init (LiteRtRuntime.kt:758). Without this,
@@ -148,14 +175,26 @@ class LlamaCppProvider(
             // The CPU backend is a separate library ggml must be pointed at before any model
             // can load (see LlamaCppJni.nativeLoadBackends); a cheap no-op after the first call.
             runtime.loadBackends(context.applicationInfo.nativeLibraryDir)
-            ensureLoaded(
-                runtime = runtime,
-                loadedPath = loadedPath,
-                path = modelPath,
-                tools = ChatRequestMapper.toolDeclarations(params.tools),
-                systemPromptBytes = systemPromptBytesOf(messages),
-                availableRamBytes = readAvailableRamBytes(),
-            )
+            try {
+                ensureLoaded(
+                    runtime = runtime,
+                    loadedPath = loadedPath,
+                    path = modelPath,
+                    tools = ChatRequestMapper.toolDeclarations(params.tools),
+                    systemPromptBytes = systemPromptBytesOf(messages),
+                    availableRamBytes = readAvailableRamBytes(),
+                    maxContext = maxContext,
+                    onPlanned = { plan ->
+                        loadGuard.arm(params.model.modelId, plan.nCtx)
+                        loadGuardArmed = true
+                    },
+                )
+            } catch (t: Throwable) {
+                // The load was refused or failed with an error: the process lives, so there is
+                // nothing for the next launch to judge.
+                disarmLoadGuard()
+                throw t
+            }
         }
     }
 
@@ -227,6 +266,8 @@ class LlamaCppProvider(
          * config) even when the model itself does not. Skipping that would leave a stale
          * [ContextPlan.droppedToolNames]/[ContextPlan.reservedInputBytes] in effect for
          * every request after the first against a given model.
+         *
+         * [maxContext] and [onPlanned] reach [LlamaCppRuntime.load] only on a real load.
          */
         internal suspend fun ensureLoaded(
             runtime: LlamaCppRuntime,
@@ -235,13 +276,22 @@ class LlamaCppProvider(
             tools: List<ToolDeclaration>,
             systemPromptBytes: Int,
             availableRamBytes: Long,
+            maxContext: Int? = null,
+            onPlanned: (ContextPlan) -> Unit = {},
         ) {
             if (loadedPath.get() == path) {
                 runtime.replan(tools, systemPromptBytes)
                 return
             }
             loadedPath.set(null)
-            runtime.load(path, tools, systemPromptBytes, availableRamBytes)
+            runtime.load(
+                path = path,
+                tools = tools,
+                systemPromptBytes = systemPromptBytes,
+                availableRamBytes = availableRamBytes,
+                maxContext = maxContext,
+                onPlanned = onPlanned,
+            )
             loadedPath.set(path)
         }
 
@@ -257,10 +307,11 @@ class LlamaCppProvider(
             runtime: LlamaCppRuntime,
             messages: List<UIMessage>,
             params: TextGenerationParams,
+            onFirstPiece: () -> Unit = {},
         ): TextGenerationResult {
             var collected = listOf(UIMessage(role = MessageRole.ASSISTANT, parts = emptyList()))
             val handler = StreamChunkHandler(params.model)
-            streamFromLoadedModel(runtime, messages, params).collect { chunk ->
+            streamFromLoadedModel(runtime, messages, params, onFirstPiece).collect { chunk ->
                 collected = handler.handle(collected, chunk)
             }
             return TextGenerationResult(
@@ -276,11 +327,15 @@ class LlamaCppProvider(
          * rather than an instance method reading a provider's own field so it stays
          * unit-testable without a live [Context]/[LocalRuntimePreferences] - see
          * `LlamaCppProviderTest`.
+         *
+         * [onFirstPiece] runs once, on the generation thread, when the first token arrives: the
+         * prompt has been read by then, which ends the load guard's window.
          */
         internal fun streamFromLoadedModel(
             runtime: LlamaCppRuntime,
             messages: List<UIMessage>,
             params: TextGenerationParams,
+            onFirstPiece: () -> Unit = {},
         ): Flow<StreamChunk> = callbackFlow {
             val streamId = "llamacpp-${System.currentTimeMillis()}"
             // One stable id per channel for the whole turn, so StreamChunkHandler appends
@@ -352,9 +407,14 @@ class LlamaCppProvider(
 
             // Numbered before the worker starts, so a Stop that comes first still names it.
             val generation = runtime.newGeneration()
+            var firstPiece = true
             val worker = launch(Dispatchers.IO) {
                 try {
                     runtime.generate(appliedTemplateJson, params.maxTokens ?: DEFAULT_MAX_TOKENS, generation) { piece ->
+                        if (firstPiece) {
+                            firstPiece = false
+                            onFirstPiece()
+                        }
                         accumulated.append(piece)
                         val parsed = runtime.parse(accumulated.toString(), true, appliedTemplateJson)
                         sendDelta(tracker.consume(parsed, isPartial = true), false)

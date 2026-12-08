@@ -158,6 +158,10 @@ class LlamaCppRuntime(private val native: LlamaCppNative = RealLlamaCppNative) {
      * [ContextPlanner], and creates the engine with exactly that size. Any previously
      * loaded model is released first. [loadBackends] must have run: the native load refuses
      * otherwise.
+     *
+     * [maxContext] is this model's ceiling after an earlier kill while loading (null for
+     * none). [onPlanned] runs with the plan once it passed the memory check, right before the
+     * context is created: the provider arms its load guard there.
      */
     suspend fun load(
         path: String,
@@ -165,13 +169,15 @@ class LlamaCppRuntime(private val native: LlamaCppNative = RealLlamaCppNative) {
         systemPromptBytes: Int,
         availableRamBytes: Long,
         threads: Int = defaultThreads(),
+        maxContext: Int? = null,
+        onPlanned: (ContextPlan) -> Unit = {},
     ): ContextPlan = mutex.withLock {
         unloadLocked()
 
         val model = native.loadModel(path)
         val plan = try {
             val info = parseModelInfo(native.modelInfo(model))
-            val planned = ContextPlanner.plan(info, availableRamBytes, tools, systemPromptBytes)
+            val planned = ContextPlanner.plan(info, availableRamBytes, tools, systemPromptBytes, maxContext)
 
             // Refuse before creating the context. An over-budget load is killed by the OS
             // partway through, which looks like a crash rather than a decision.
@@ -206,6 +212,7 @@ class LlamaCppRuntime(private val native: LlamaCppNative = RealLlamaCppNative) {
         }
 
         val ctx = try {
+            onPlanned(plan)
             native.createContext(
                 model, plan.nCtx, plan.nBatch, plan.nUBatch,
                 plan.cacheTypeK.id, plan.cacheTypeV.id, threads,

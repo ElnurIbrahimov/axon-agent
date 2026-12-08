@@ -64,6 +64,26 @@ class LlamaCppRuntimeStateTest {
     }
 
     @Test
+    fun `a context cap reaches the engine and the plan is announced before the context exists`() = runBlocking {
+        val native = FakeNative()
+        val runtime = LlamaCppRuntime(native)
+        var announcedBeforeCreate: Int? = null
+        val plan = runtime.load(
+            "/tmp/m.gguf", emptyList(), 0, 12_000_000_000L,
+            maxContext = 8192,
+            onPlanned = { planned ->
+                // The load guard is armed here: before the context allocation that can get the
+                // app killed for memory.
+                announcedBeforeCreate = if (native.createdCtx == 0) planned.nCtx else -1
+            },
+        )
+        assertEquals(8192, plan.nCtx)
+        assertEquals(8192, native.createdCtx)
+        assertEquals(8192, announcedBeforeCreate)
+        runtime.unload()
+    }
+
+    @Test
     fun `unload releases both handles`() = runBlocking {
         val native = FakeNative()
         val runtime = LlamaCppRuntime(native)

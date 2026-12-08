@@ -69,7 +69,7 @@ object LiteRtModelDefaults {
 
     private val BUILT_IN: List<LiteRtModelConfig> = listOf(
         // ---- Gemma 4 (multimodal, thinking, multi-token prediction) --------------------
-        // Vision was confirmed working on Adreno 642L (Nothing Phone 1, Snapdragon 8 Gen 1)
+        // Vision was confirmed working on Adreno 642L (Nothing Phone 1, Snapdragon 778G+)
         // on 2026-05-19; the runtime's text-only fallback covers devices whose GPU vision
         // encoder cannot initialise. The model card states support for up to 32K context.
         LiteRtModelConfig(

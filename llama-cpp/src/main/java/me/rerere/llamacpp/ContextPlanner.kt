@@ -34,11 +34,24 @@ object ContextPlanner {
     /** Never plan to use more than this share of what the device has free. */
     private const val RAM_SAFETY_FRACTION = 0.8
 
+    /**
+     * The rung below [nCtx]: the ceiling a model gets after Android stopped the app for memory
+     * while that model was loading at [nCtx] (see [LlamaCppLoadGuard]). At the smallest rung it
+     * stays put: a model that cannot load at that size needs memory freed or a smaller file, not
+     * a smaller context.
+     */
+    fun stepDown(nCtx: Int): Int = LADDER.lastOrNull { it < nCtx } ?: minOf(nCtx, LADDER.first())
+
+    /**
+     * [maxContext] is a per-model ceiling from an earlier kill while loading (null for none):
+     * every rung above it is skipped, so the next load cannot walk into the same kill.
+     */
     fun plan(
         info: GgufModelInfo,
         availableRamBytes: Long,
         tools: List<ToolDeclaration>,
         systemPromptBytes: Int,
+        maxContext: Int? = null,
     ): ContextPlan {
         val budget = (availableRamBytes * RAM_SAFETY_FRACTION).roundToLong()
 
@@ -59,7 +72,12 @@ object ContextPlanner {
             )
         }
 
-        val rungs = LADDER.filter { it <= info.nCtxTrain }.ifEmpty { listOf(info.nCtxTrain) }
+        val trained = LADDER.filter { it <= info.nCtxTrain }.ifEmpty { listOf(info.nCtxTrain) }
+        val rungs = if (maxContext == null) {
+            trained
+        } else {
+            trained.filter { it <= maxContext }.ifEmpty { listOf(trained.first()) }
+        }
 
         // Prefer a bigger context over a higher-precision cache: quantising the cache
         // costs a little quality, while a context too small to hold the tools costs the

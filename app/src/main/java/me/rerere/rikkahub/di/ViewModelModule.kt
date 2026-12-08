@@ -163,6 +163,7 @@ val viewModelModule = module {
             runtime = params.get(),
             context = get(),
             prefs = get(),
+            liteRtRuntime = get(),
             httpClient = get(),
             settingsStore = get(),
             hfApi = get(),

@@ -1,8 +1,12 @@
 package me.rerere.locallm
 
 import android.content.Context
+import android.util.Log
+import androidx.datastore.preferences.core.MutablePreferences
+import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
@@ -17,33 +21,27 @@ private val Context.localRuntimeDataStore by preferencesDataStore(name = "local_
 
 /**
  * Persistent state for the on-device runtimes:
- *  - The cached accelerator decision per runtime (so we don't re-probe on every app start).
- *  - The installed-models index per runtime (filename -> absolute path on disk).
+ *  - what decides CPU versus GPU: the user's own switch, and a native GPU crash the launch sweep
+ *    inferred (see [CpuDecision]); plus what the last load actually ran on and why the GPU did
+ *    not start, both for display only;
+ *  - the installed-models index per runtime (filename -> absolute path on disk);
+ *  - per-model flags (vision unavailable, "load anyway", llama.cpp context ceilings).
  *
- * One DataStore instance, two key sets, both keyed on the [LocalRuntime] enum's
- * displayName so a future third runtime doesn't need a schema migration.
+ * One DataStore instance, keyed on the [LocalRuntime]'s displayName so a future third runtime
+ * doesn't need a schema migration.
  */
 class LocalRuntimePreferences(private val context: Context) {
 
     private val json = Json { ignoreUnknownKeys = true }
 
-    private fun acceleratorKey(runtime: LocalRuntime) =
-        stringPreferencesKey("accel_${runtime.displayName}")
-
     private fun installedModelsKey(runtime: LocalRuntime) =
         stringPreferencesKey("installed_${runtime.displayName}")
 
-    /** Per-runtime force-CPU override. The default is device-dependent (see
-     *  [defaultForceCpu]): CPU for the Google Tensor crash class, GPU everywhere else.
-     *  Users can flip it either way via the "Try GPU acceleration" toggle. */
-    private fun forceCpuKey(runtime: LocalRuntime) =
-        booleanPreferencesKey("force_cpu_${runtime.displayName}")
-
-    /** The default value for [forceCpuFlow] when the user has not set a preference.
-     *  Computed once from the SoC: GPU for capable devices, CPU for Google Tensor (where
-     *  LiteRT-LM 0.11.0's GPU path has a native SIGSEGV). [AcceleratorProbe.defaultForceCpu]
-     *  carries the rationale. The RikkaHubApp crash sweep + the runtime's GPU->CPU
-     *  fallback both still backstop a wrong guess. */
+    /** The default when the user has not chosen and no GPU crash was inferred. Computed once
+     *  from the SoC: GPU for capable devices, CPU for Google Tensor (where LiteRT-LM 0.11.0's
+     *  GPU path has a native SIGSEGV). [AcceleratorProbe.defaultForceCpu] carries the rationale.
+     *  The launch sweep's crash markers and the runtime's GPU->CPU fallback both still backstop
+     *  a wrong guess. */
     private val defaultForceCpu: Boolean by lazy {
         if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
             AcceleratorProbe.defaultForceCpu(
@@ -57,20 +55,12 @@ class LocalRuntimePreferences(private val context: Context) {
         }
     }
 
-    /** Stamped by [RikkaHubApp]'s ApplicationExitInfo sweep when the previous process
-     *  exited with REASON_CRASH_NATIVE inside liblitertlm_jni.so. The settings UI
-     *  reads this, shows a friendly recovery banner, and clears it on dismiss. Value
-     *  is the accelerator label that crashed (so the banner can name it). */
-    private fun crashRecoveryKey(runtime: LocalRuntime) =
-        stringPreferencesKey("crash_recovery_${runtime.displayName}")
-
     /** Per-runtime set of model filenames whose GPU vision encoder failed to initialise on
      *  this device. The provider seeds this from [LiteRtRuntime.LoadOutcome.visionFellBackToTextOnly]
      *  the first time a model loads. Stored as a JSON-encoded set so a future fourth field
      *  doesn't need a schema migration. The user can clear an entry via the settings row
      *  ("re-try vision") if they install a driver update or move the file to a capable device. */
-    private fun visionUnavailableKey(runtime: LocalRuntime) =
-        stringPreferencesKey("vision_unavailable_${runtime.displayName}")
+    private fun visionUnavailableKey(runtime: LocalRuntime) = Keys.visionUnavailable(runtime)
 
     /** Model filenames the user explicitly chose to load despite
      *  the memory guard's refusal ("load anyway"). The hard gate still runs on every load;
@@ -79,27 +69,12 @@ class LocalRuntimePreferences(private val context: Context) {
     private fun oversizedAllowedKey(runtime: LocalRuntime) =
         stringPreferencesKey("oversized_allowed_${runtime.displayName}")
 
-    /** The LiteRT-LM SDK version the persisted [accelerator], [visionUnavailable], and
-     *  [crashRecovery] decisions were made under. When the compiled-in SDK version differs
-     *  (an app update bumped the dependency), [maybeInvalidateOnSdkUpgrade] clears those
-     *  stale decisions so the new SDK gets a fresh probe — picks up upstream fixes that
-     *  would otherwise be masked by the previous fallback. */
-    private fun sdkVersionKey(runtime: LocalRuntime) =
-        stringPreferencesKey("sdk_version_${runtime.displayName}")
-
     /** Compiled-in SDK identifier. Bumped in lockstep with the dependency line in
-     *  `local-llm/build.gradle.kts`. Mismatch with the persisted [sdkVersionKey] triggers
-     *  the one-shot invalidation. */
+     *  `local-llm/build.gradle.kts`. A mismatch with the persisted version triggers the
+     *  one-shot invalidation in [runStartupResets]. */
     @Suppress("MemberVisibilityCanBePrivate")
     val currentSdkVersion: String = LITERTLM_SDK_VERSION
 
-    /**
-     * Compares the persisted SDK version for [runtime] against [currentSdkVersion]; on
-     * mismatch (including first-ever boot when no version was persisted), clears stale
-     * accelerator + vision-unavailable + crash-recovery flags so the new SDK is allowed
-     * a fresh probe. Then writes [currentSdkVersion] back. Idempotent — second call in
-     * the same app session is a no-op. Safe to call from app startup.
-     */
     /** Per-modelId last-known telemetry sample: prefill tok/s and decode tok/s. Stored as
      *  a JSON map: { modelId -> "prefillTps|decodeTps|specDecodingEngaged|sampledAtMs" }. */
     private fun perfTelemetryKey(runtime: LocalRuntime) =
@@ -158,23 +133,26 @@ class LocalRuntimePreferences(private val context: Context) {
         }
     }
 
-    suspend fun maybeInvalidateOnSdkUpgrade(runtime: LocalRuntime): Boolean {
-        var invalidated = false
+    /** What [runStartupResets] did, for the launch log and the crash-marker clean-up. */
+    data class StartupResets(
+        /** The runtime version differs from the one the stored decisions were made under. */
+        val sdkChanged: Boolean,
+        /** The one-time GPU retry ran on this launch. */
+        val gpuRetryRan: Boolean,
+        /** That retry found and removed the CPU pin the old crash sweep left. */
+        val legacyCpuPinCleared: Boolean,
+    )
+
+    /**
+     * The runtime-version reset and the one-time GPU retry, in one edit (see [applyStartupResets]).
+     * Idempotent: a second call in the same process changes nothing. Safe to call from app start.
+     */
+    suspend fun runStartupResets(runtime: LocalRuntime): StartupResets {
+        var result = StartupResets(sdkChanged = false, gpuRetryRan = false, legacyCpuPinCleared = false)
         context.localRuntimeDataStore.edit { prefs ->
-            val stored = prefs[sdkVersionKey(runtime)]
-            if (stored != currentSdkVersion) {
-                // Clear the three keys whose meaning is SDK-coupled. We DON'T clear
-                // forceCpuKey (it's an explicit user preference, not an inferred one),
-                // maxNumTokensOverrideKey (user-set override), or the installed-models
-                // map (the model files themselves don't care which SDK installed them).
-                prefs.remove(acceleratorKey(runtime))
-                prefs.remove(visionUnavailableKey(runtime))
-                prefs.remove(crashRecoveryKey(runtime))
-                prefs[sdkVersionKey(runtime)] = currentSdkVersion
-                invalidated = true
-            }
+            result = applyStartupResets(prefs, runtime, currentSdkVersion)
         }
-        return invalidated
+        return result
     }
 
     companion object {
@@ -183,6 +161,83 @@ class LocalRuntimePreferences(private val context: Context) {
          *  the dependency and this value cannot drift: bumping the catalog alone is enough
          *  to invalidate the persisted SDK-coupled decisions on the next launch. */
         val LITERTLM_SDK_VERSION: String = BuildConfig.LITERTLM_SDK_VERSION
+
+        /**
+         * The launch-time reset, as a pure edit of the stored preferences.
+         *
+         * 1. Runtime-version reset: when the compiled-in version differs from the stored one
+         *    (first launch included), the decisions made under the old version go: the last-used
+         *    accelerator, the vision-unavailable flags, the crash banner, the inferred GPU crash
+         *    and the last GPU start failure. The user's own switch stays.
+         * 2. One-time GPU retry (`gpu_retry_v1`): the old crash sweep wrote its CPU pin into the
+         *    user's own switch, re-forced it on every launch and made it look like a choice; a
+         *    dismissed banner left the pin behind with no trace, and the old switch's text
+         *    ("Off by default") misdescribed it. So a stored CPU pin cannot be told from a choice
+         *    and is removed once; the user's switch decides from then on. The banner (it
+         *    promises an automatic CPU switch that no longer exists) and the last-used
+         *    accelerator go too. The pin is read before step 1 runs, so an update that also
+         *    changes the runtime version still finds it.
+         */
+        internal fun applyStartupResets(
+            prefs: MutablePreferences,
+            runtime: LocalRuntime,
+            currentSdkVersion: String,
+        ): StartupResets {
+            val legacyPin = prefs[Keys.forceCpu(runtime)] == true
+            val sdkChanged = prefs[Keys.sdkVersion(runtime)] != currentSdkVersion
+            if (sdkChanged) {
+                prefs.remove(Keys.accelerator(runtime))
+                prefs.remove(Keys.visionUnavailable(runtime))
+                prefs.remove(Keys.crashRecovery(runtime))
+                prefs.remove(Keys.gpuCrash(runtime))
+                prefs.remove(Keys.gpuInitFailure(runtime))
+                prefs[Keys.sdkVersion(runtime)] = currentSdkVersion
+            }
+            val retryRan = prefs[Keys.gpuRetryV1(runtime)] != true
+            if (retryRan) {
+                if (legacyPin) prefs.remove(Keys.forceCpu(runtime))
+                prefs.remove(Keys.crashRecovery(runtime))
+                prefs.remove(Keys.accelerator(runtime))
+                prefs[Keys.gpuRetryV1(runtime)] = true
+            }
+            return StartupResets(
+                sdkChanged = sdkChanged,
+                gpuRetryRan = retryRan,
+                legacyCpuPinCleared = retryRan && legacyPin,
+            )
+        }
+    }
+
+    /** The stored key names. Persisted on users' devices: never rename one. */
+    internal object Keys {
+        /** What the last load ran on. Display only: never passed back in as a preference. */
+        fun accelerator(runtime: LocalRuntime) = stringPreferencesKey("accel_${runtime.displayName}")
+
+        /** The user's own switch. Only the settings switch writes it. */
+        fun forceCpu(runtime: LocalRuntime) = booleanPreferencesKey("force_cpu_${runtime.displayName}")
+
+        /** The crash banner: the accelerator a GPU crash was inferred on, until dismissed. */
+        fun crashRecovery(runtime: LocalRuntime) = stringPreferencesKey("crash_recovery_${runtime.displayName}")
+
+        fun visionUnavailable(runtime: LocalRuntime) = stringPreferencesKey("vision_unavailable_${runtime.displayName}")
+
+        /** The runtime version the stored decisions were made under. */
+        fun sdkVersion(runtime: LocalRuntime) = stringPreferencesKey("sdk_version_${runtime.displayName}")
+
+        /** [InferredGpuCrash.encode]: a native GPU crash the launch sweep inferred. */
+        fun gpuCrash(runtime: LocalRuntime) = stringPreferencesKey("gpu_crash_inferred_${runtime.displayName}")
+
+        /** [GpuInitFailure.encode]: why the GPU did not start on the last load. */
+        fun gpuInitFailure(runtime: LocalRuntime) = stringPreferencesKey("gpu_init_failure_${runtime.displayName}")
+
+        /** Set once the one-time GPU retry in [applyStartupResets] has run. */
+        fun gpuRetryV1(runtime: LocalRuntime) = booleanPreferencesKey("gpu_retry_v1_${runtime.displayName}")
+
+        /** Per-model llama.cpp context ceilings, a JSON map of file name -> "max|failed|atMs". */
+        fun contextCaps(runtime: LocalRuntime) = stringPreferencesKey("context_caps_${runtime.displayName}")
+
+        /** The newest process exit the launch sweep has handled. */
+        val exitSweepWatermark = longPreferencesKey("exit_sweep_watermark")
     }
 
     private fun decodeInstalledMap(raw: String?): Map<String, String> {
@@ -202,22 +257,91 @@ class LocalRuntimePreferences(private val context: Context) {
         }.getOrDefault(emptySet())
     }
 
+    /** What the last load ran on, for display. */
     fun acceleratorFlow(runtime: LocalRuntime): Flow<String?> =
-        context.localRuntimeDataStore.data.map { it[acceleratorKey(runtime)] }
+        context.localRuntimeDataStore.data.map { it[Keys.accelerator(runtime)] }
 
+    /** Record what a load ran on. A load on the GPU also clears the last GPU start failure. */
     suspend fun setAccelerator(runtime: LocalRuntime, accel: String) {
-        context.localRuntimeDataStore.edit { it[acceleratorKey(runtime)] = accel }
+        context.localRuntimeDataStore.edit { prefs ->
+            prefs[Keys.accelerator(runtime)] = accel
+            if (accel == "GPU") prefs.remove(Keys.gpuInitFailure(runtime))
+        }
     }
 
-    suspend fun clearAccelerator(runtime: LocalRuntime) {
-        context.localRuntimeDataStore.edit { it.remove(acceleratorKey(runtime)) }
+    private fun decisionFrom(prefs: Preferences, runtime: LocalRuntime): CpuDecision =
+        CpuDecision.decide(
+            userForceCpu = prefs[Keys.forceCpu(runtime)],
+            crash = InferredGpuCrash.decode(prefs[Keys.gpuCrash(runtime)]),
+            currentSdkVersion = currentSdkVersion,
+            defaultForceCpu = defaultForceCpu,
+        )
+
+    /** The decision before the store was read: the device default. A settings switch starts
+     *  here instead of at a hard-coded "CPU". */
+    val initialCpuDecision: CpuDecision
+        get() = CpuDecision(forceCpu = defaultForceCpu, source = CpuDecision.Source.DEVICE_DEFAULT)
+
+    /** CPU or GPU, and why: the user's switch, a GPU crash inferred under this runtime
+     *  version, or the device default (see [CpuDecision.decide]). */
+    fun cpuDecisionFlow(runtime: LocalRuntime): Flow<CpuDecision> =
+        context.localRuntimeDataStore.data.map { decisionFrom(it, runtime) }
+
+    suspend fun cpuDecision(runtime: LocalRuntime): CpuDecision = cpuDecisionFlow(runtime).first()
+
+    /** The effective "run on the CPU", not just the user's switch (see [cpuDecisionFlow]). */
+    suspend fun forceCpu(runtime: LocalRuntime): Boolean = cpuDecision(runtime).forceCpu
+
+    /** The user's own switch. Nothing automatic writes it. */
+    suspend fun setUserForceCpu(runtime: LocalRuntime, force: Boolean) {
+        context.localRuntimeDataStore.edit { it[Keys.forceCpu(runtime)] = force }
     }
 
-    /** True means the probe ALWAYS returns "CPU" regardless of device capabilities;
-     *  false lets the probe pick GPU/NNAPI/QNN. When the user has set no preference,
-     *  falls back to the device-dependent [defaultForceCpu]. */
-    fun forceCpuFlow(runtime: LocalRuntime): Flow<Boolean> =
-        context.localRuntimeDataStore.data.map { it[forceCpuKey(runtime)] ?: defaultForceCpu }
+    /** The status line of the settings tile and the Doctor, computed when read. */
+    fun acceleratorStatusFlow(runtime: LocalRuntime): Flow<AcceleratorStatus> =
+        context.localRuntimeDataStore.data.map { prefs ->
+            AcceleratorStatus(
+                decision = decisionFrom(prefs, runtime),
+                lastUsed = prefs[Keys.accelerator(runtime)],
+                gpuInitFailure = GpuInitFailure.decode(prefs[Keys.gpuInitFailure(runtime)]),
+            )
+        }
+
+    /** The launch sweep inferred a native GPU crash: record it, and raise the crash banner. */
+    suspend fun recordGpuCrash(runtime: LocalRuntime, crash: InferredGpuCrash) {
+        context.localRuntimeDataStore.edit { prefs ->
+            prefs[Keys.gpuCrash(runtime)] = crash.encode()
+            prefs[Keys.crashRecovery(runtime)] = crash.accelerator
+        }
+    }
+
+    /** "Try GPU again", or the user turning the GPU on: forget the inferred crash, its banner
+     *  and the last GPU start failure. The user's switch is not touched. */
+    suspend fun clearGpuFallback(runtime: LocalRuntime) {
+        context.localRuntimeDataStore.edit { prefs ->
+            prefs.remove(Keys.gpuCrash(runtime))
+            prefs.remove(Keys.crashRecovery(runtime))
+            prefs.remove(Keys.gpuInitFailure(runtime))
+        }
+    }
+
+    /** The GPU did not start on a load and the runtime fell back to the CPU in-process. */
+    suspend fun setGpuInitFailure(runtime: LocalRuntime, failure: GpuInitFailure) {
+        context.localRuntimeDataStore.edit { it[Keys.gpuInitFailure(runtime)] = failure.encode() }
+    }
+
+    /** The newest process exit an earlier launch sweep handled (0 when none). */
+    suspend fun exitSweepWatermark(): Long =
+        context.localRuntimeDataStore.data.first()[Keys.exitSweepWatermark] ?: 0L
+
+    /** Move the handled-exit watermark forward; it never moves back. */
+    suspend fun setExitSweepWatermark(timestampMs: Long) {
+        context.localRuntimeDataStore.edit { prefs ->
+            if ((prefs[Keys.exitSweepWatermark] ?: 0L) < timestampMs) {
+                prefs[Keys.exitSweepWatermark] = timestampMs
+            }
+        }
+    }
 
     /** Per-runtime override for `EngineConfig.maxNumTokens`. Null (default) means use
      *  the per-model curated value from `LiteRtModelDefaults`. Setting it lets users
@@ -240,24 +364,82 @@ class LocalRuntimePreferences(private val context: Context) {
     private fun maxNumTokensOverrideKey(runtime: LocalRuntime) =
         androidx.datastore.preferences.core.intPreferencesKey("max_tokens_${runtime.displayName}")
 
-    suspend fun forceCpu(runtime: LocalRuntime): Boolean = forceCpuFlow(runtime).first()
-
-    suspend fun setForceCpu(runtime: LocalRuntime, force: Boolean) {
-        context.localRuntimeDataStore.edit { it[forceCpuKey(runtime)] = force }
-    }
-
-    /** Non-null when the prior process exited with a native crash inside the runtime's
-     *  JNI lib. Holds the accelerator label that crashed so the recovery banner can
-     *  name it ("crashed on GPU last session — switched to CPU"). */
+    /** Non-null while a GPU crash the launch sweep inferred has not been dismissed. Holds the
+     *  accelerator that crashed so the banner can name it. Dismissing keeps the runtime on the
+     *  CPU; "Try GPU again" clears both ([clearGpuFallback]). */
     fun crashRecoveryFlow(runtime: LocalRuntime): Flow<String?> =
-        context.localRuntimeDataStore.data.map { it[crashRecoveryKey(runtime)] }
-
-    suspend fun setCrashRecovery(runtime: LocalRuntime, crashedAccelerator: String) {
-        context.localRuntimeDataStore.edit { it[crashRecoveryKey(runtime)] = crashedAccelerator }
-    }
+        context.localRuntimeDataStore.data.map { it[Keys.crashRecovery(runtime)] }
 
     suspend fun clearCrashRecovery(runtime: LocalRuntime) {
-        context.localRuntimeDataStore.edit { it.remove(crashRecoveryKey(runtime)) }
+        context.localRuntimeDataStore.edit { it.remove(Keys.crashRecovery(runtime)) }
+    }
+
+    /**
+     * A context ceiling the launch sweep set for one llama.cpp model after Android stopped the
+     * app for memory (or it crashed natively) while that model was loading at [failedContext]
+     * tokens. The planner skips every size above [maxContext]. It lapses a week after the kill:
+     * free memory changes, and one kill while the app sat in the background should not shrink
+     * the model for good.
+     */
+    data class ContextCap(val maxContext: Int, val failedContext: Int, val atMs: Long) {
+        fun isLive(nowMs: Long): Boolean = nowMs - atMs < TTL_MS
+
+        companion object {
+            const val TTL_MS: Long = 7L * 24 * 60 * 60 * 1000
+        }
+    }
+
+    /** The stored caps still live; a rewrite of the map drops the lapsed ones. */
+    private fun decodeContextCaps(raw: String?): Map<String, ContextCap> =
+        decodeAllContextCaps(raw).filterValues { it.isLive(System.currentTimeMillis()) }
+
+    private fun decodeAllContextCaps(raw: String?): Map<String, ContextCap> {
+        if (raw.isNullOrBlank()) return emptyMap()
+        val rawMap = try {
+            json.decodeFromString(MapSerializer(String.serializer(), String.serializer()), raw)
+        } catch (e: IllegalArgumentException) {
+            Log.w(TAG, "unreadable context caps; ignoring them", e)
+            return emptyMap()
+        }
+        return rawMap.mapNotNull { (fileName, packed) ->
+            val parts = packed.split('|')
+            if (parts.size != 3) return@mapNotNull null
+            val max = parts[0].toIntOrNull() ?: return@mapNotNull null
+            val failed = parts[1].toIntOrNull() ?: return@mapNotNull null
+            val at = parts[2].toLongOrNull() ?: return@mapNotNull null
+            fileName to ContextCap(max, failed, at)
+        }.toMap()
+    }
+
+    private fun encodeContextCaps(caps: Map<String, ContextCap>): String =
+        json.encodeToString(
+            MapSerializer(String.serializer(), String.serializer()),
+            caps.mapValues { (_, c) -> "${c.maxContext}|${c.failedContext}|${c.atMs}" },
+        )
+
+    fun contextCapsFlow(runtime: LocalRuntime): Flow<Map<String, ContextCap>> =
+        context.localRuntimeDataStore.data.map { decodeContextCaps(it[Keys.contextCaps(runtime)]) }
+
+    suspend fun contextCap(runtime: LocalRuntime, fileName: String): ContextCap? =
+        contextCapsFlow(runtime).first()[fileName]
+
+    suspend fun setContextCap(runtime: LocalRuntime, fileName: String, cap: ContextCap) {
+        context.localRuntimeDataStore.edit { prefs ->
+            val current = decodeContextCaps(prefs[Keys.contextCaps(runtime)]).toMutableMap()
+            current[fileName] = cap
+            prefs[Keys.contextCaps(runtime)] = encodeContextCaps(current)
+        }
+    }
+
+    suspend fun clearContextCap(runtime: LocalRuntime, fileName: String) {
+        context.localRuntimeDataStore.edit { prefs -> removeContextCap(prefs, runtime, fileName) }
+    }
+
+    private fun removeContextCap(prefs: MutablePreferences, runtime: LocalRuntime, fileName: String) {
+        val current = decodeContextCaps(prefs[Keys.contextCaps(runtime)]).toMutableMap()
+        if (current.remove(fileName) == null) return
+        if (current.isEmpty()) prefs.remove(Keys.contextCaps(runtime))
+        else prefs[Keys.contextCaps(runtime)] = encodeContextCaps(current)
     }
 
     fun installedModelsFlow(runtime: LocalRuntime): Flow<Map<String, String>> =
@@ -364,7 +546,7 @@ class LocalRuntimePreferences(private val context: Context) {
 
     /**
      * Wipe the entire vision-unavailable set for [runtime] and return the number of
-     * entries removed. Called once per app start from [RikkaHubApp]'s SDK-aware sweep so
+     * entries removed. Called once per app start by the app's local-runtime launch sweep so
      * the next inference can re-attempt GPU vision from scratch on every model the user
      * has installed. If the GPU vision encoder really is still broken on this device, the
      * runtime's text-only fallback in [LiteRtRuntime.ensureLoaded] re-stamps the relevant
@@ -413,6 +595,10 @@ class LocalRuntimePreferences(private val context: Context) {
                     )
                 }
             }
+            // And its context ceiling: a reinstalled file starts from the full ladder again.
+            removeContextCap(prefs, runtime, fileName)
         }
     }
 }
+
+private const val TAG = "LocalRuntimePrefs"

@@ -1187,7 +1187,6 @@
   <string name="image_preview_saved">Изображение сохранено</string>
   <string name="attachment_open_failed">Не удалось открыть этот файл</string>
   <string name="image_preview_saving">Сохранение…</string>
-  <string name="local_llm_accelerator_label">Ускоритель: %1$s</string>
   <string name="local_llm_catalog_install">Установить</string>
   <string name="local_llm_catalog_installed">Установлено</string>
   <string name="local_llm_catalog_recommended">Рекомендуется</string>
@@ -1223,7 +1222,6 @@
   <string name="local_llm_max_tokens_label">Макс. контекст (токены)</string>
   <string name="local_llm_max_tokens_placeholder">курируемое по умолчанию</string>
   <string name="local_llm_max_tokens_reset">Сбросить</string>
-  <string name="local_llm_re_detect">Заново определить ускоритель</string>
   <string name="local_llm_rename">Переименовать</string>
   <string name="local_llm_rename_label">Отображаемое имя</string>
   <string name="local_llm_rename_save">Сохранить</string>
