@@ -33,7 +33,7 @@ jobs:
     timeout-minutes: 90
     steps:
       - name: Checkout (with submodules)
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           # material-color-utilities + llama.cpp are real build inputs.
           submodules: recursive
@@ -132,7 +132,7 @@ jobs:
     timeout-minutes: 60
     steps:
       - name: Checkout (with submodules)
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           submodules: recursive
 
@@ -253,7 +253,7 @@ jobs:
     timeout-minutes: 20
     steps:
       - name: Checkout
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
 
       - name: Set up Node
         uses: actions/setup-node@v5

@@ -33,7 +33,7 @@ jobs:
       CI_RELEASE_KEYSTORE_PASSWORD: ci-throwaway-not-a-real-key
     steps:
       - name: Checkout (with submodules)
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           submodules: recursive
           fetch-depth: 0
@@ -198,7 +198,7 @@ jobs:
     timeout-minutes: 120
     steps:
       - name: Checkout (with submodules)
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           submodules: recursive
 
