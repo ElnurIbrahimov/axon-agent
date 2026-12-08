@@ -42,7 +42,7 @@ class NetworkConfigPinningTest {
             "api.deepseek.com", "api.x.ai", "auth.x.ai", "cli-chat-proxy.grok.com",
             "api.groq.com", "api.mistral.ai", "openrouter.ai", "opencode.ai",
             "api.telegram.org", "huggingface.co", "models.dev",
-            "api.open-meteo.com", "geocoding-api.open-meteo.com", "api.rikka-ai.com",
+            "api.open-meteo.com", "geocoding-api.open-meteo.com",
         )
         for (host in required) {
             assertTrue(

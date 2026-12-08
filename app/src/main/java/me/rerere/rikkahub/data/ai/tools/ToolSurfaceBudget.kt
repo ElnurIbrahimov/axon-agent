@@ -36,9 +36,12 @@ object ToolSurfaceBudget {
      * present for, never run unattended, and stay one tool_search away. 2026-12-07 raised it to 253
      * for `room_pass`, how a room member stays quiet (or reacts with one emoji) without writing a
      * message; it exists only in a room with company, reads and changes nothing, and is never
-     * deferred there. Removing the keyboard tools lowers the ceiling again.
+     * deferred there. 2026-12-08 lowered it to 246: the seven companion-keyboard tools
+     * (`keyboard_type`, `keyboard_read_field`, `keyboard_delete`, `keyboard_clear`,
+     * `keyboard_editor_info`, `keyboard_set_cursor`, `keyboard_select_range`) left with the
+     * agent-keyboard app; `keyboard_press_key` stays as Enter only under Screen automation.
      */
-    const val MAX_REGISTERED_TOOLS = 253
+    const val MAX_REGISTERED_TOOLS = 246
 
     /** Lower-case verb_noun, 3–41 chars (e.g. `read_file`, `browser_click_and_read`). */
     val TOOL_NAME_PATTERN = Regex("^[a-z][a-z0-9_]{2,40}$")

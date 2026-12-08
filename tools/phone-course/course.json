@@ -259,8 +259,7 @@
         "am force-stop com.google.android.apps.messaging"
       ],
       "approve": [
-        "set_text",
-        "keyboard_type"
+        "set_text"
       ],
       "emulator_only": true
     },
@@ -280,7 +279,7 @@
       ],
       "approve": [
         "set_text",
-        "keyboard_type",
+        "keyboard_press_key",
         "open_url"
       ],
       "emulator_only": true
@@ -300,8 +299,7 @@
       ],
       "approve": [
         "create_contact",
-        "set_text",
-        "keyboard_type"
+        "set_text"
       ],
       "emulator_only": true
     },

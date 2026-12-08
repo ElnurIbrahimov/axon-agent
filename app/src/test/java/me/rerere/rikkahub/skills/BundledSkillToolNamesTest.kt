@@ -3,6 +3,7 @@ package me.rerere.rikkahub.skills
 import android.app.Application
 import java.io.IOException
 import me.rerere.rikkahub.data.ai.tools.TOOL_POLICY_CLASSES
+import me.rerere.rikkahub.data.files.SkillManager
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -56,11 +57,19 @@ class BundledSkillToolNamesTest {
 
     @Test
     fun `every tool a bundled skill names exists or is listed as optional`() {
-        assertTrue("found only ${skills.keys}", skills.size >= 10)
+        assertTrue("found only ${skills.keys}", skills.size >= 9)
         val unknown = skills
             .mapValues { (_, text) -> namedTools(text) - known - optional }
             .filterValues { it.isNotEmpty() }
         assertTrue("bundled skills name tools that do not exist: $unknown", unknown.isEmpty())
+    }
+
+    @Test
+    fun `the retired demo skills are no longer bundled`() {
+        // The start-up pass removes seeded copies of these; shipping one again would fight it.
+        val shipped = skills.keys intersect SkillManager.RETIRED_BUNDLED_SKILLS
+        assertTrue("retired skills still bundled: $shipped", shipped.isEmpty())
+        assertTrue("the mood tracker stays: the document engine loads its chart library", "mood-tracker" in skills)
     }
 
     @Test

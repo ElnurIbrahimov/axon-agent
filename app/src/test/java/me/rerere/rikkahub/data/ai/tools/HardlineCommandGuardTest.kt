@@ -465,17 +465,69 @@ class HardlineCommandGuardTest {
     // them that it still refuses
     // -----------------------------------------------------------------------
 
-    @Test fun `a plain rm of named files under a system folder is left to the approval card`() {
+    @Test fun `a plain rm of one named file under a system folder is left to the approval card`() {
         assertAllowed("rm /var/log/a.log")
+        assertAllowed("rm /var/log/old.log")
         assertAllowed("rm -f /etc/nginx/sites-enabled/default")
+        assertAllowed("rm -f /etc/apt/sources.list.d/x.list")
         assertAllowed("sudo rm /etc/apt/sources.list.d/sam-old.list")
-        assertAllowed("rm -v /var/log/nginx/access.log.1 /var/log/nginx/error.log.1")
+        assertAllowed("rm -i /etc/nginx/conf.d/old.conf")
+        assertAllowed("rm -v /var/log/nginx/access.log.1")
+        assertAllowed("rm -fv /var/log/nginx/error.log.1")
         assertAllowed("rm /usr/local/bin/leftover")
         assertAllowed("rm \"/etc/nginx/conf.d/dana.conf\"")
         assertAllowed("rm -f -- /etc/old.conf")
         // A dash inside a file name or a long option is not a recursive flag.
         assertAllowed("rm /var/log/my-report.log")
         assertAllowed("rm --preserve-root -f /var/log/a.log")
+        // A redirection names no file to delete.
+        assertAllowed("rm -f /var/log/a.log 2>/dev/null")
+        assertAllowed("rm -f /var/log/a.log > /dev/null 2>&1")
+        // Inside a shell-eval an option may sit right before the closing quote.
+        assertAllowed("sh -c 'rm /etc/old.conf -f'")
+        assertAllowed("bash -c \"rm -f /etc/old.conf\"")
+    }
+
+    @Test fun `an rm of more than one file under a system folder is blocked`() {
+        listOf(
+            "rm /etc/passwd /etc/shadow /usr/bin/sudo",
+            "rm -f /etc/passwd /etc/shadow",
+            "rm -v /var/log/nginx/access.log.1 /var/log/nginx/error.log.1",
+            "sudo rm \"/etc/passwd\" '/etc/shadow'",
+            "rm -f -- /etc/a.conf /etc/b.conf",
+            "rm /etc/a.conf 2>/dev/null /etc/b.conf",
+            "sh -c 'rm /etc/a.conf /etc/b.conf'",
+            "rm /var/log/a.log; rm /etc/a.conf /etc/b.conf",
+            // One file in a system folder and one elsewhere is still two files.
+            "rm /var/log/a.log notes.txt",
+            "rm ./notes.txt /var/log/a.log",
+        ).forEach(::assertBlocked)
+    }
+
+    @Test fun `a backslash-newline continues the command on the next line`() {
+        listOf(
+            "rm /etc/nginx \\\n-rf",
+            "rm /etc/nginx \\\n    -rf",
+            "rm /etc/nginx \\\r\n-rf",
+            "rm /etc/passwd \\\n/etc/shadow",
+            "sudo rm -f \\\n  /etc/passwd \\\n  /etc/shadow",
+            "kill 1234 \\\n-1",
+        ).forEach(::assertBlocked)
+        // A continued one-file rm is still one file.
+        assertAllowed("rm -f \\\n  /var/log/a.log")
+        assertAllowed("apt-get install -y \\\n  curl")
+    }
+
+    @Test fun `an option written in quotes or escapes on an rm in a system folder is blocked`() {
+        listOf(
+            "rm \$'-r' /etc/nginx",
+            "rm '-r' /etc/nginx",
+            "rm \"-rf\" /etc/nginx",
+            "rm \$'\\x2dr' /etc/nginx",
+            "rm -\$'\\x72' /etc/nginx",
+            "rm \$opt /etc/nginx",
+            "rm -rf \$'/etc/nginx'",
+        ).forEach(::assertBlocked)
     }
 
     @Test fun `a recursive flag in a later command does not make the rm recursive`() {
@@ -522,9 +574,11 @@ class HardlineCommandGuardTest {
 
     @Test fun `kill -1 with a pid reloads that one process`() {
         assertAllowed("kill -1 1234")
+        assertAllowed("kill -1 1234 5678")
         assertAllowed("sudo kill -1 \$(cat /run/nginx.pid)")
         assertAllowed("kill -HUP 1234")
         assertAllowed("kill -10 1234")
+        assertAllowed("kill 1234 5678")
         // A negative pid other than -1 is one process group.
         assertAllowed("kill -9 -1234")
     }
@@ -542,8 +596,13 @@ class HardlineCommandGuardTest {
             "kill -KILL -1",
             "kill -- -1",
             "kill -1 -1",
-            // -1 later in the pid list still means every process.
+            // -1 later in the pid list still means every process, after a signal or after a pid.
             "kill -1 1234 -1",
+            "kill 1234 -1",
+            "kill 1234 -1 5678",
+            "kill 1234 5678 -1",
+            "sudo kill 1234 -1",
+            "sh -c 'kill 1234 -1'",
             "sudo kill -9 -1",
             "sh -c 'kill -9 -1'",
             "/bin/kill -s TERM -1",
@@ -552,12 +611,12 @@ class HardlineCommandGuardTest {
     }
 
     @Test fun `server wipes over ssh stay blocked while the chores pass`() {
-        for (cmd in listOf("rm -rf /var/lib/mysql", "rm -f /usr/bin/*", "rm -rf /etc", "kill -9 -1", "kill -s KILL -1")) {
+        for (cmd in listOf("rm -rf /var/lib/mysql", "rm -f /usr/bin/*", "rm -rf /etc", "rm /etc/passwd /etc/shadow", "kill -9 -1", "kill -s KILL -1", "kill 1234 -1")) {
             assertNotNull(cmd, HardlineCommandGuard.checkTool("ssh_exec", """{"command":"$cmd"}"""))
             assertNotNull(cmd, HardlineCommandGuard.checkTool("ssh_exec_saved", """{"name":"leonie-box","command":"$cmd"}"""))
             assertNotNull(cmd, HardlineCommandGuard.checkTool("ssh_exec", """{"command":"sh","stdin":"$cmd"}"""))
         }
-        for (cmd in listOf("rm /var/log/old.log", "docker run --rm img /bin/sh", "kill -1 1234")) {
+        for (cmd in listOf("rm /var/log/old.log", "rm -f /etc/apt/sources.list.d/x.list", "docker run --rm img /bin/sh", "kill -1 1234")) {
             assertNull(cmd, HardlineCommandGuard.checkTool("ssh_exec", """{"command":"$cmd"}"""))
             assertNull(cmd, HardlineCommandGuard.checkTool("ssh_exec_saved", """{"name":"leonie-box","command":"$cmd"}"""))
         }

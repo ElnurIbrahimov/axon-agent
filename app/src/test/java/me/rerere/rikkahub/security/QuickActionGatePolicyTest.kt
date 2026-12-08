@@ -34,7 +34,7 @@ class QuickActionGatePolicyTest {
 
     @Test
     fun `another app is refused every gated action`() {
-        assertTrue(QUICK_ACTION_GATED.size >= 10)
+        assertTrue(QUICK_ACTION_GATED.size >= 9)
         QUICK_ACTION_GATED.forEach { action ->
             assertTrue(action, quickActionRefused(action, ownSurfaceLaunch = false, trustedCaller = false))
         }

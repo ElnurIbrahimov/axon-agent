@@ -198,10 +198,11 @@ data class RoomConfig(
     /**
      * Chat or work: his pick. New rooms always store it, so they are what he made them ("Plan the
      * trip" with friends stays a chat). A room made before the kind was stored keeps the kind its
-     * purpose gave it then ([legacyRoomKind]), so an old work room never silently turns into a
-     * chat. A team task carries its work tools while it runs ([carriesWork]) whatever the room is.
+     * purpose gave it then ([legacyRoomKind]), or a team task it ran (the app read a room with one
+     * as work), so an old work room never silently turns into a chat. A team task carries its work
+     * tools while it runs ([carriesWork]) whatever the room is.
      */
-    fun kindOf(): RoomKind = kind ?: legacyRoomKind(purpose)
+    fun kindOf(): RoomKind = kind ?: if (teamTask != null) RoomKind.WORK else legacyRoomKind(purpose)
 
     /** The board, claims and team-task tools (and their rules) ride a work room, or a team task while it runs. */
     fun carriesWork(): Boolean = kindOf() == RoomKind.WORK || teamTask?.active == true

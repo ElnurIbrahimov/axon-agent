@@ -34,7 +34,7 @@ data class ArtifactEntity(
     /** sha256 of [content]; dedupe lives in ArtifactRepository.planSave (index is not unique). */
     @ColumnInfo("content_hash")
     val contentHash: String,
-    /** Provenance label, e.g. "run_js:virtual-piano" or "eval_javascript". */
+    /** Provenance label, e.g. "run_js:mood-tracker" or "eval_javascript". */
     @ColumnInfo("source")
     val source: String,
     @ColumnInfo("conversation_id")

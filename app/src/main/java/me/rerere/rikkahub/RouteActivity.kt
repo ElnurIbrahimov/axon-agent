@@ -98,8 +98,6 @@ import me.rerere.rikkahub.ui.hooks.readColorMode
 import me.rerere.rikkahub.ui.hooks.readStringPreference
 import me.rerere.rikkahub.ui.hooks.rememberCustomTtsState
 import me.rerere.rikkahub.ui.hooks.rememberCustomAsrState
-import me.rerere.rikkahub.ui.pages.commitments.CommitmentsPage
-import me.rerere.rikkahub.ui.pages.entities.EntitiesPage
 import me.rerere.rikkahub.ui.pages.assistant.AssistantPage
 import me.rerere.rikkahub.ui.pages.assistant.detail.AssistantBasicPage
 import me.rerere.rikkahub.ui.pages.assistant.detail.AssistantCompanionPage
@@ -125,6 +123,8 @@ import me.rerere.rikkahub.ui.pages.extensions.workspace.WorkspaceTerminalPage
 import me.rerere.workspace.WorkspaceStorageArea
 import me.rerere.rikkahub.ui.pages.library.LibraryPage
 import me.rerere.rikkahub.ui.pages.library.LibraryTab
+import me.rerere.rikkahub.ui.pages.personal.MePage
+import me.rerere.rikkahub.ui.pages.personal.MeTab
 import me.rerere.rikkahub.ui.pages.today.HubTab
 import me.rerere.rikkahub.ui.pages.today.TodayHubPage
 import me.rerere.rikkahub.ui.pages.imggen.ImageGenPage
@@ -158,7 +158,6 @@ import me.rerere.rikkahub.ui.pages.setting.SettingTelegramPage
 import me.rerere.rikkahub.ui.pages.setting.SettingWebPage
 import me.rerere.rikkahub.ui.pages.share.handler.ShareHandlerPage
 import me.rerere.rikkahub.ui.pages.stats.StatsPage
-import me.rerere.rikkahub.ui.pages.translator.TranslatorPage
 import me.rerere.rikkahub.ui.pages.webview.WebViewPage
 import me.rerere.rikkahub.ui.theme.LocalDarkMode
 import me.rerere.rikkahub.ui.theme.AxonTheme
@@ -175,7 +174,6 @@ import android.widget.Toast
 import kotlin.uuid.Uuid
 
 private const val TAG = "RouteActivity"
-internal const val ACTION_TRANSLATE = "me.rerere.rikkahub.action.TRANSLATE"
 
 // Wire-up round - quick entry points (shortcuts / widget / QS tile).
 const val ACTION_QUICK_ASK = "me.rerere.rikkahub.action.QUICK_ASK"
@@ -734,16 +732,22 @@ class RouteActivity : ComponentActivity() {
                                 me.rerere.rikkahub.ui.pages.setting.BackgroundHealthPage()
                             }
 
+                            entry<Screen.Me> { key ->
+                                MePage(initialTab = key.tab)
+                            }
+
+                            // The six personal pages are tabs of the Me page; their old routes
+                            // (Today's links, notifications, the widget, intents) open their tab.
                             entry<Screen.MemoryReview> {
-                                me.rerere.rikkahub.ui.pages.memoryreview.MemoryReviewPage()
+                                MePage(initialTab = MeTab.MemoryReview)
                             }
 
                             entry<Screen.KnowsYou> {
-                                me.rerere.rikkahub.ui.pages.knows.KnowsYouPage()
+                                MePage(initialTab = MeTab.KnowsYou)
                             }
 
                             entry<Screen.Ideas> {
-                                me.rerere.rikkahub.ui.pages.ideas.IdeasPage()
+                                MePage(initialTab = MeTab.Ideas)
                             }
 
                             entry<Screen.Today> {
@@ -755,15 +759,15 @@ class RouteActivity : ComponentActivity() {
                             }
 
                             entry<Screen.Commitments> {
-                                CommitmentsPage()
+                                MePage(initialTab = MeTab.Commitments)
                             }
 
                             entry<Screen.Journal> {
-                                me.rerere.rikkahub.ui.pages.journal.JournalPage()
+                                MePage(initialTab = MeTab.Journal)
                             }
 
                             entry<Screen.Entities> {
-                                EntitiesPage()
+                                MePage(initialTab = MeTab.People)
                             }
 
                             entry<Screen.Assistant> {
@@ -806,8 +810,9 @@ class RouteActivity : ComponentActivity() {
                                 AssistantExtensionsPage(key.id)
                             }
 
+                            // The Translator page was removed; a saved back stack that still holds it opens Today.
                             entry<Screen.Translator> {
-                                TranslatorPage()
+                                TodayHubPage(initialTab = HubTab.Today)
                             }
 
                             entry<Screen.Setting> {
@@ -1174,6 +1179,14 @@ sealed interface Screen : NavKey {
     @Serializable
     data object BackgroundHealth : Screen
 
+    /**
+     * Me: Commitments, Journal, Ideas, People, Knows you and Memory review as tabs of one page.
+     * MemoryReview, KnowsYou, Ideas, Commitments, Journal and Entities stay as keys (saved back
+     * stacks, Today's links, notifications, the widget) and open this page on their tab.
+     */
+    @Serializable
+    data class Me(val tab: MeTab = MeTab.Commitments) : Screen
+
     /** The weekly "What I know about you" memory check. */
     @Serializable
     data object MemoryReview : Screen
@@ -1244,6 +1257,7 @@ sealed interface Screen : NavKey {
     @Serializable
     data class AssistantInjections(val id: String) : Screen
 
+    /** The removed Translator page: kept only so a saved back stack still restores; it opens Today. */
     @Serializable
     data object Translator : Screen
 

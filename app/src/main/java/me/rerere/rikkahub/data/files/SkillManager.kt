@@ -26,6 +26,20 @@ class SkillManager(
          * and the `use_skill` read paths in SkillsTools) rather than silently loaded.
          */
         const val MAX_SKILL_FILE_BYTES: Long = 512L * 1024L
+
+        /**
+         * Demo skills earlier versions seeded from `assets/default-skills/`. A copy the app
+         * seeded and the owner never changed is removed at start; any other copy stays.
+         */
+        internal val RETIRED_BUNDLED_SKILLS = setOf(
+            "calculate-hash",
+            "interactive-map",
+            "kitchen-adventure",
+            "qr-code",
+            "query-wikipedia",
+            "text-spinner",
+            "virtual-piano",
+        )
     }
 
     /** Thrown by [readCached] when a skill file exceeds [MAX_SKILL_FILE_BYTES]. */
@@ -351,8 +365,11 @@ class SkillManager(
      * "Before" is tracked with a sentinel marker file inside each seeded skill so subsequent
      * launches skip the copy without checking individual file mtimes — and so the user can
      * delete a default skill and we will not silently re-install it.
+     *
+     * Runs [retireBundledSkills] first, so seeded copies of skills no longer bundled go too.
      */
     suspend fun seedDefaultSkillsIfNeeded() {
+        retireBundledSkills()
         val assetRoot = "default-skills"
         val assetMgr = context.assets
         val skillNames = try {
@@ -434,6 +451,43 @@ class SkillManager(
                 Log.i(TAG, "seedDefaultSkillsIfNeeded: seeded $skillName (hash=$bundledHash)")
             } catch (e: Exception) {
                 Log.w(TAG, "seedDefaultSkillsIfNeeded: failed to seed $skillName", e)
+            }
+        }
+    }
+
+    /**
+     * Removes the seeded copies of [RETIRED_BUNDLED_SKILLS] the owner never changed: still
+     * marked `.seeded`, with files that hash to the stored `.core-bundled-hash`. They go through
+     * [deleteSkill], which also unticks them in every assistant. An edited or self-made copy
+     * stays and only loses the two markers, so it counts as his own skill from then on.
+     */
+    private suspend fun retireBundledSkills() {
+        for (name in RETIRED_BUNDLED_SKILLS) {
+            val dir = SkillPaths.resolveSkillDir(getSkillsDir(), name) ?: continue
+            if (!dir.isDirectory) continue
+            try {
+                val action = retiredSkillAction(dir, name).let { found ->
+                    // Deleting a skill also deletes the secrets he stored for it: keep such a copy.
+                    val hasSecrets = found == RetireAction.DELETE &&
+                        me.rerere.rikkahub.skills.js.SkillSecretsStore(context).list().any { it.first == name }
+                    if (hasSecrets) RetireAction.UNMARK else found
+                }
+                when (action) {
+                    RetireAction.DELETE -> {
+                        val deleted = deleteSkill(name)
+                        Log.i(TAG, "retireBundledSkills: removed unchanged copy of $name (deleted=$deleted)")
+                    }
+                    RetireAction.UNMARK -> {
+                        dir.resolve(".seeded").delete()
+                        dir.resolve(".core-bundled-hash").delete()
+                        Log.i(TAG, "retireBundledSkills: kept changed copy of $name")
+                    }
+                    RetireAction.KEEP -> Unit
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "retireBundledSkills: could not check $name; left as it is", e)
             }
         }
     }
@@ -618,6 +672,59 @@ internal fun importedSkillSource(
 }
 
 internal enum class SeedDecision { SKIP, SEED }
+
+internal enum class RetireAction { KEEP, UNMARK, DELETE }
+
+/**
+ * What the retire pass does with [dir], a folder named after a skill no longer bundled:
+ * DELETE only when the app seeded it (`.seeded`) and its files still hash to the stored
+ * `.core-bundled-hash`; UNMARK when it carries a marker but was changed or never seeded;
+ * KEEP a folder with no markers. Pure apart from reading [dir].
+ */
+internal fun retiredSkillAction(dir: File, skillName: String): RetireAction {
+    val seeded = dir.resolve(".seeded")
+    val hashFile = dir.resolve(".core-bundled-hash")
+    if (!seeded.exists()) return if (hashFile.exists()) RetireAction.UNMARK else RetireAction.KEEP
+    val stored = if (hashFile.isFile) hashFile.readText().trim() else ""
+    val unchanged = stored.isNotEmpty() && seededSkillFolderHash(dir, skillName) == stored
+    return if (unchanged) RetireAction.DELETE else RetireAction.UNMARK
+}
+
+/** Piano samples the virtual-piano bundle shipped until it switched to synthesised audio. */
+private val OLD_PIANO_SAMPLE = Regex("assets/assets/\\d+\\.mp3")
+
+/**
+ * The hash [SkillManager.seedDefaultSkillsIfNeeded] stores for a bundled skill, taken over its
+ * seeded copy on disk with the same walk: children in sorted name order, folders walked in
+ * place, each file's name and then its bytes. The two seed markers are left out (the asset
+ * packer drops dot files, so the bundle never had them), and so are old piano samples a
+ * reseed left behind, which the owner never added.
+ */
+internal fun seededSkillFolderHash(dir: File, skillName: String): String {
+    val md = java.security.MessageDigest.getInstance("SHA-256")
+    fun walk(folder: File, prefix: String) {
+        for (child in folder.listFiles().orEmpty().sortedBy { it.name }) {
+            val rel = if (prefix.isEmpty()) child.name else "$prefix/${child.name}"
+            if (child.isDirectory) {
+                walk(child, rel)
+                continue
+            }
+            if (rel == ".seeded" || rel == ".core-bundled-hash") continue
+            if (skillName == "virtual-piano" && OLD_PIANO_SAMPLE.matches(rel)) continue
+            md.update(child.name.toByteArray())
+            child.inputStream().use { input ->
+                val buf = ByteArray(8 * 1024)
+                while (true) {
+                    val n = input.read(buf)
+                    if (n <= 0) break
+                    md.update(buf, 0, n)
+                }
+            }
+        }
+    }
+    walk(dir, "")
+    return md.digest().joinToString("") { "%02x".format(it) }
+}
 
 /**
  * Files a reseed may delete from an existing skill directory: only files the bundle

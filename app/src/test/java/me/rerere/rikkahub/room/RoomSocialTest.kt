@@ -35,7 +35,9 @@ class RoomSocialTest {
     @Test
     fun `his own pick is the kind, a running team task included`() {
         val running = RoomConfig(teamTask = TeamTaskState(id = "t1", goal = "compare hotels", lead = marianne.toString()))
-        assertEquals("a team task does not turn the room into a work room", RoomKind.SOCIAL, running.kindOf())
+        assertEquals("a chat room he picked stays a chat room while a team task runs", RoomKind.SOCIAL, running.copy(kind = RoomKind.SOCIAL).kindOf())
+        assertTrue("its task still carries the work tools", running.copy(kind = RoomKind.SOCIAL).carriesWork())
+        assertEquals("an old room with no stored kind that ran a team task was read as work", RoomKind.WORK, running.kindOf())
         assertEquals(RoomKind.SOCIAL, RoomConfig(purpose = "plan the trip", kind = RoomKind.SOCIAL).kindOf())
         assertEquals(RoomKind.WORK, RoomConfig(kind = RoomKind.WORK).kindOf())
         assertEquals(RoomKind.WORK, RoomConfig(purpose = "Late chat", kind = RoomKind.WORK).kindOf())

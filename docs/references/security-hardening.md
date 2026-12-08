@@ -192,7 +192,7 @@ lasting changes (jobs, resumed jobs, workflows, trusted apps, MCP servers, skill
 directory grants, saved SSH hosts, NFC writes, `subagent_dispatch`, `room_delegate`), a memory
 `create` or `edit`, any tool whose name sends, deletes, removes, forgets, posts or replies, camelCase
 included (`sendEmail`), and an MCP tool that pushes, merges, uploads, comments or creates-or-updates
-(except `delete_file`, `batch_delete`, `keyboard_delete` and `post_notification`,
+(except `delete_file`, `batch_delete` and `post_notification`,
 which keep an undo or leave nothing lasting, and the shell tools, which `ShellRisk` reads), and the
 link calls below.
 
@@ -213,7 +213,7 @@ clipboard, an SMS) vouch for nothing. Then:
   the same rule (above);
 - once a personal-data read ran in the turn (`ShellRisk.readsPersonalData`: SMS, notifications,
   contacts, call log, email, a clipboard read, `keystore_decrypt`, a file in his shared storage, his screen
-  through `read_window_tree`, `find_node`, `keyboard_read_field` or `take_screenshot`, `get_location`,
+  through `read_window_tree`, `find_node` or `take_screenshot`, `get_location`,
   `calendar_query`), a web read, curl or wget of any link nothing vouches for counts too, and so do
   the page actions `browser_type`, `browser_click`, `browser_click_and_read`, `browser_select` and
   `browser_press_key`.
@@ -249,9 +249,9 @@ Headless contexts = cron jobs, direct-mode fires, workflow runs, sub-agent/skill
 - research egress: `deep_research`
 
 2026-10-05 (deep-10 round) additions to `UNATTENDED_FORBIDDEN`:
-- agent-keyboard family: `keyboard_type/press_key/delete/clear/set_cursor/select_range`,
-  `keyboard_read_field`, `keyboard_editor_info` (IME-driven device control + field reads;
-  same class as `tap`/`set_text`/`clipboard_tool`)
+- `keyboard_press_key` (Enter in the focused field of another app, through accessibility;
+  same class as `tap`/`set_text`). The other agent-keyboard tools were removed on 2026-12-08
+  with the companion keyboard app.
 - accessibility screen text: `read_window_tree`, `find_node` (the text sibling of
   `take_screenshot`, which is already locked; interactive stays free, matching it)
 - precise location: `get_location`
@@ -676,8 +676,8 @@ turn the agent into a way into his LAN, and nothing unattended may reach it.
   Presence is also the one check for his personal data: in a turn he is not present for, every
   call `requiresPresence` names, decided on the name and the arguments, fails at once with
   `not_present`. It covers: the "personal data reads" family (email, SMS, notifications,
-  contacts, call log); his screen (`take_screenshot`, `read_window_tree`, `find_node`), a field's
-  text (`keyboard_read_field`), a decrypted secret (`keystore_decrypt`), his location and his
+  contacts, call log); his screen (`take_screenshot`, `read_window_tree`, `find_node`), a
+  decrypted secret (`keystore_decrypt`), his location and his
   calendar; a clipboard read (`clipboard_tool` with `action=read`); a search or list of his other
   chats (`conversation_search`, `recent_chats`: `PRESENCE_ONLY`); editing his calendar
   (`CALENDAR_EDITS`: `calendar_add_event`, `calendar_update_event`, `calendar_delete_event`); authoring his automation

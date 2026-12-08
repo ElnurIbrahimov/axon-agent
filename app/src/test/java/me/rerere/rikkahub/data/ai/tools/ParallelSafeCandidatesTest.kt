@@ -36,7 +36,6 @@ class ParallelSafeCandidatesTest {
     private val secondWaveSet = listOf(
         "list_installed_apps", "list_app_activities", "notification_status",
         "telegram_status", "telegram_get_commands", "video_generation_status",
-        "keyboard_editor_info",
     )
 
     private data class Declaration(val file: String, val name: String, val chunk: String)
@@ -132,12 +131,12 @@ class ParallelSafeCandidatesTest {
     fun `known keeps stay sequential`() {
         val declarations = scanDeclarations().associateBy { it.name }
         // deep_research (long-running pipeline), tool_search (catalog mutation for the
-        // turn), calendar_query/read_file/get_job_history/keyboard_read_field/nfc_read_tag/
+        // turn), calendar_query/read_file/get_job_history/nfc_read_tag/
         // ssh_forget_host_key (ALWAYS_ASK - approval flow excludes the batch by design),
         // list_granted_directories (reconcile() can write).
         listOf(
             "deep_research", "tool_search", "calendar_query", "read_file", "get_job_history",
-            "list_granted_directories", "keyboard_read_field", "nfc_read_tag", "ssh_forget_host_key",
+            "list_granted_directories", "nfc_read_tag", "ssh_forget_host_key",
         ).forEach { name ->
             val decl = declarations[name]
             assertTrue("expected a declaration for $name", decl != null)

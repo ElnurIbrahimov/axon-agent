@@ -223,7 +223,8 @@ class RoomNaturalTurnsTest {
             assertEquals(it, RoomKind.WORK, RoomConfig(purpose = it, kind = RoomKind.WORK).kindOf())
         }
         val done = TeamTaskState(id = "t1", goal = "plan the trip", lead = marianne.toString(), phase = TeamPhase.DONE)
-        assertEquals("a room that ran a team task stays what it was", RoomKind.SOCIAL, RoomConfig(purpose = "", teamTask = done).kindOf())
+        assertEquals("an old room that ran a team task was read as work, and stays work", RoomKind.WORK, RoomConfig(purpose = "", teamTask = done).kindOf())
+        assertEquals("his pick wins", RoomKind.SOCIAL, RoomConfig(purpose = "", teamTask = done, kind = RoomKind.SOCIAL).kindOf())
         assertEquals(RoomKind.WORK, RoomConfig(purpose = "", teamTask = done, kind = RoomKind.WORK).kindOf())
     }
 

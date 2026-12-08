@@ -52,11 +52,10 @@ fun runJsTool(
         Run a JavaScript skill installed in the user's skills directory. The skill's
         index.html (or the named script) defines a global async function
         `ai_edge_gallery_get_result(data, secret)` that returns a JSON object. Use this
-        for skills that need to compute something with rich logic (calculate-hash,
-        query-wikipedia), render rich UI (interactive-map, qr-code), or use a third-party
-        API (with secret_key). Skill results that are HTML documents render as an
-        interactive preview the user can save into their Artifacts gallery, where they
-        open full-screen and run offline.
+        for skills that need to compute something with rich logic, render a rich UI
+        (mood-tracker), or use a third-party API (with secret_key). Skill results that
+        are HTML documents render as an interactive preview the user can save into their
+        Artifacts gallery, where they open full-screen and run offline.
     """.trimIndent().replace("\n", " "),
     parameters = {
         InputSchema.Obj(

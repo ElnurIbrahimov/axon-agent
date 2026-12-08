@@ -51,8 +51,8 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
 /**
- * The Claude-style sidebar: the assistant on top, chat search with "Search everything" inside it, four
- * rows (Research, Agent activity, Library, More), More reaching every page that left the
+ * The Claude-style sidebar: the assistant on top, chat search with "Search everything" inside it, five
+ * rows (Today, Runs, Library, Me, More), More reaching every page that left the
  * sidebar, one Recents section (Pinned above it only while a chat is pinned), and the profile
  * with a big "New chat" pill at the bottom.
  */
@@ -84,16 +84,17 @@ class SidebarTest {
     }
 
     @Test
-    fun `the rows open runs, library and the more sheet`() {
+    fun `the rows open runs, library, me and the more sheet`() {
         val backStack = mutableListOf<NavKey>(chat)
         var moreOpened = false
         compose.setContent { MaterialTheme { SidebarNavRows(navController = Navigator(backStack), onMore = { moreOpened = true }) } }
 
         // Phase H: one Runs row (research is its Research chip) replaces Research and Agent activity.
-        listOf("Runs", "Library").forEach { compose.onNodeWithText(it).performClick() }
+        // Me opens the personal pages' tabs, on Commitments.
+        listOf("Runs", "Library", "Me").forEach { compose.onNodeWithText(it).performClick() }
         compose.onNodeWithText("More").performClick()
 
-        assertEquals(listOf(chat, Screen.SettingAgentActivity, Screen.Library()), backStack)
+        assertEquals(listOf(chat, Screen.SettingAgentActivity, Screen.Library(), Screen.Me()), backStack)
         assertTrue(moreOpened)
     }
 
@@ -103,16 +104,14 @@ class SidebarTest {
         var picked = 0
         compose.setContent { MaterialTheme { SidebarMoreList(navController = Navigator(backStack), onPicked = { picked++ }) } }
 
-        // Phase H: History, Timeline, Commitments and Journal live on the Activity page now.
-        // Memory plan Batch 3: Ideas sits next to People.
-        listOf("Stats", "People", "Ideas", "Translate", "Images", "Assistants")
+        // Phase H: History and Timeline live on the Activity page now.
+        listOf("Stats", "Images", "Assistants")
             .forEach { compose.onNodeWithText(it).performClick() }
 
-        assertEquals(
-            listOf(chat, Screen.Stats, Screen.Entities, Screen.Ideas, Screen.Translator, Screen.ImageGen, Screen.Assistant),
-            backStack,
-        )
-        assertEquals(6, picked)
+        assertEquals(listOf(chat, Screen.Stats, Screen.ImageGen, Screen.Assistant), backStack)
+        assertEquals(3, picked)
+        // The Translator page is gone, and People and Ideas are tabs of the Me page: More offers none.
+        listOf("Translate", "People", "Ideas").forEach { compose.onNodeWithText(it).assertDoesNotExist() }
     }
 
     // The phone's 384dp width; the sheet's first height would stop above the last entries.
@@ -121,14 +120,14 @@ class SidebarTest {
     fun `the more sheet opens fully expanded, so every entry shows at once`() {
         compose.setContent { MaterialTheme { SidebarMoreSheet(navController = Navigator(mutableListOf(chat)), onDismiss = {}) } }
 
-        listOf("Stats", "Translate", "Images", "Assistants").forEach { compose.onNodeWithText(it).assertIsDisplayed() }
+        listOf("Stats", "Images", "Assistants").forEach { compose.onNodeWithText(it).assertIsDisplayed() }
     }
 
     @Test
     fun `every row is a full-size tap target`() {
         compose.setContent { MaterialTheme { SidebarNavRows(navController = Navigator(mutableListOf(chat)), onMore = {}) } }
 
-        listOf("Today", "Runs", "Library", "More").forEach {
+        listOf("Today", "Runs", "Library", "Me", "More").forEach {
             compose.onNodeWithText(it).assertHeightIsAtLeast(48.dp)
         }
     }
@@ -168,8 +167,8 @@ class SidebarTest {
 
     @Test
     fun `people have their own icon, and more can start the first room`() {
-        // The brain glyph means Memory (and Models); People get faces.
-        assertTrue(sidebarMoreDestinations.none { it.icon == HugeIcons.Brain02 })
+        // The brain glyph means Memory (and Models); Me, home of the People tab, gets a face.
+        assertTrue((sidebarRows + sidebarMoreDestinations).none { it.icon == HugeIcons.Brain02 })
         var rooms = 0
         var picked = 0
         compose.setContent {

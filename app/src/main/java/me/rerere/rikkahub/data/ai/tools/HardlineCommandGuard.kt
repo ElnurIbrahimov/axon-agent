@@ -21,15 +21,16 @@ import kotlinx.serialization.json.jsonPrimitive
  * The list is deliberately tiny: only commands with no recovery path.
  *   - deleting /, $HOME, /home or /root, or a system folder (/etc, /usr, /var, /bin, /sbin,
  *     /boot, /lib) itself or everything in it
- *   - inside a system folder, a recursive delete or a target the shell expands (* ? [ { $ or a
- *     backtick); a plain rm of named files there goes to the approval card
+ *   - inside a system folder, a recursive delete, a target the shell expands (* ? [ { $ or a
+ *     backtick) or an rm that names more than one file; a plain rm of one named file there
+ *     goes to the approval card
  *   - the phone's shared storage (/sdcard, /storage/emulated/0 and their standard folders)
  *   - wiping an app's data: pm clear, pm uninstall without -k
  *   - raw block device overwrites (dd of=/dev/sd*, > /dev/sd*)
  *   - kernel shutdown / reboot / halt
  *   - fork bomb
- *   - kill with -1 as the target, which signals every process (`kill -9 -1`, bare `kill -1`);
- *     `kill -1 <pid>` only sends SIGHUP to that process and runs
+ *   - kill with -1 as the target, which signals every process (`kill -9 -1`, `kill 1234 -1`,
+ *     bare `kill -1`); `kill -1 <pid>` only sends SIGHUP to that process and runs
  *   - encoded-payload-piped-to-shell (base64 -d | sh, printf '\xNN' | sh, eval $(…))
  *
  * Threat model: this is the lazy-mistake floor, NOT an adversarial-payload floor.
@@ -111,12 +112,33 @@ object HardlineCommandGuard {
      * [RM_ARGS] for an rm that deletes recursively: -r or -R (the input is lowercased) in any
      * short-option cluster, or --recursive and its shortened forms, anywhere before the next
      * command separator or newline. Options may follow the target: `rm /etc/x -rf` is recursive.
+     * An option written in quotes (`'-r'`, `"-r"`, `$'-r'`) is still an option.
      */
     private const val RECURSIVE_RM_ARGS =
-        RM_WORD + "(?=[^\\n;&|]*[ \\t]-(?:[a-z]*r[a-z]*|-r[a-z]*)\\b)" + RM_TAIL
+        RM_WORD + "(?=[^\\n;&|]*[ \\t]\\\$?[\"']?-(?:[a-z]*r[a-z]*|-r[a-z]*)\\b)" + RM_TAIL
 
     /** System folders: a recursive or wildcard delete inside them takes the system with it. */
     private const val SYSTEM_DIRS = "(?:/etc|/usr|/var|/bin|/sbin|/boot|/lib)"
+
+    /** The start of a path in a system folder, bare or quoted: `/etc`, `"/etc`, `$'/etc`. */
+    private const val SYSTEM_TARGET = "\\\$?[\"']?" + SYSTEM_DIRS
+
+    /**
+     * A plain rm option: -f, -iv, --force, --interactive=never, or `--`. A quote may close it, as
+     * at the end of `sh -c 'rm /etc/x -f'`.
+     */
+    private const val PLAIN_RM_OPTION = "-[a-z=-]+[\"']*(?![^\\s;&|])"
+
+    /**
+     * One file an rm names: any word that is not a [PLAIN_RM_OPTION] or a redirection
+     * (`2>/dev/null`, or the target of `> log`). An option written in quotes, with escapes or
+     * through a variable (`'-r'`, `$'\x2dr'`, `$opt`) is not plain, so it counts as a file.
+     */
+    private const val RM_FILE_ARG =
+        "(?<![<>])[ \\t]+(?![0-9]*[<>])(?!" + PLAIN_RM_OPTION + ")[^\\s;&|]+"
+
+    /** Words of the same command skipped on the way to the next [RM_FILE_ARG]. */
+    private const val RM_SKIPPED_ARGS = "(?:[ \\t]+[^\\s;&|]+)*?"
 
     /** Interpreters a decoded payload must not be piped into, with or without a path. */
     private const val INTERPRETER =
@@ -149,17 +171,25 @@ object HardlineCommandGuard {
             "recursive delete of home root",
         // /etc, /usr, /var, /bin, /sbin, /boot, /lib: the folder itself or everything directly in
         // it, with or without -r. No chore deletes /etc or /usr/* through an agent.
-        Regex(RM_ARGS + "[\"']?" + SYSTEM_DIRS + "(?:/\\*?)?[\"']?" + PATH_END, IGNORE_CASE) to
+        Regex(RM_ARGS + SYSTEM_TARGET + "(?:/\\*?)?[\"']?" + PATH_END, IGNORE_CASE) to
             "delete of a system directory",
         // Inside a system folder, a recursive delete takes a whole tree: `rm -rf /var/lib/mysql`,
-        // `rm -rf /etc/nginx`. A plain rm of named files (`rm /var/log/old.log`, an apt list or a
-        // stale config) is an ordinary server chore and goes to the approval card instead.
-        Regex(RECURSIVE_RM_ARGS + "[\"']?" + SYSTEM_DIRS + "(?:/\\S*)?" + PATH_END, IGNORE_CASE) to
-            "recursive delete inside a system directory (a plain rm of named files there asks for approval instead)",
+        // `rm -rf /etc/nginx`. A plain rm of one named file (`rm /var/log/old.log`, an apt list or
+        // a stale config) is an ordinary server chore and goes to the approval card instead.
+        Regex(RECURSIVE_RM_ARGS + SYSTEM_TARGET + "(?:/\\S*)?" + PATH_END, IGNORE_CASE) to
+            "recursive delete inside a system directory (a plain rm of one named file there asks for approval instead)",
         // A target the shell expands (* ? [ { $ or a backtick) names no file the user can check
         // on the card: `rm -f /usr/bin/*` empties the folder without -r.
-        Regex(RM_ARGS + "[\"']?" + SYSTEM_DIRS + "/[^\\s;&|]*[*?\\[{\$`]", IGNORE_CASE) to
-            "wildcard or variable delete inside a system directory (a plain rm of named files there asks for approval instead)",
+        Regex(RM_ARGS + SYSTEM_TARGET + "/[^\\s;&|]*[*?\\[{\$`]", IGNORE_CASE) to
+            "wildcard or variable delete inside a system directory (a plain rm of one named file there asks for approval instead)",
+        // An rm that names a path in a system folder may name only that one file:
+        // `rm /etc/passwd /etc/shadow /usr/bin/sudo` is refused. Plain options and redirections do
+        // not count; a quoted or escaped option word does, so `rm $'\x2dr' /etc/nginx` is refused.
+        Regex(
+            RM_WORD + "(?=[^\\n;&|]*(?<![<>])[ \\t]" + SYSTEM_TARGET + "(?:[/\"'\\s;&|]|\$))" +
+                RM_SKIPPED_ARGS + RM_FILE_ARG + RM_SKIPPED_ARGS + RM_FILE_ARG,
+            IGNORE_CASE,
+        ) to "delete of more than one file inside a system directory (a plain rm of one named file there asks for approval instead)",
         // ~ OR \$HOME OR \${HOME} — IGNORE_CASE handles \$home etc.
         Regex(RM_ARGS + "(~|\\\$HOME|\\\$\\{HOME\\})(/?|/\\*)?" + PATH_END, IGNORE_CASE) to
             "recursive delete of home directory",
@@ -172,12 +202,13 @@ object HardlineCommandGuard {
             "redirect to raw block device",
         // Fork bomb
         Regex(":\\(\\)\\s*\\{\\s*:\\s*\\|\\s*:\\s*&\\s*\\}\\s*;\\s*:") to "fork bomb",
-        // Kill every process: -1 as a target. After the signal (`kill -9 -1`, `kill -s KILL -1`,
-        // `kill -- -1`, also later in the pid list) it means every process; bare `kill -1` stays
-        // refused too. `kill -1 <pid>` sends SIGHUP to that one process, the usual way to make a
-        // service reload, and runs.
+        // Kill every process: -1 as a target. Anywhere after the first argument (`kill -9 -1`,
+        // `kill -s KILL -1`, `kill -- -1`, `kill 1234 -1`) it means every process; bare `kill -1`
+        // stays refused too. Only as the first argument with pids after it (`kill -1 <pid>`) is
+        // -1 the signal: SIGHUP to that one process, the usual way to make a service reload, and
+        // it runs.
         Regex(
-            "\\bkill\\s+(?:-1(?=[ \\t]*(?:\$|[;&|\\n)`\"']))|-[^\\s;&|]+(?:[ \\t]+[^\\s;&|]+)*?[ \\t]+-1\\b)",
+            "\\bkill\\s+(?:-1(?=[ \\t]*(?:\$|[;&|\\n)`\"']))|[^\\s;&|]+(?:[ \\t]+[^\\s;&|]+)*?[ \\t]+-1\\b)",
             IGNORE_CASE,
         ) to "kill all processes",
         // System shutdown / reboot — at command position OR inside a shell-eval `-c "…"`
@@ -209,14 +240,22 @@ object HardlineCommandGuard {
     fun checkCommand(command: String?): String? {
         if (command.isNullOrEmpty()) return null
         val normalised = command.lowercase()
+        // A backslash at the end of a line continues the command on the next one: `rm /etc/nginx \`
+        // then `-rf` on the next line is one rm. The joined form is checked as well as the
+        // original, so a pattern that needs the newline still sees it.
+        val joined = normalised.replace(LINE_CONTINUATION, " ")
         // Quotes and backslashes change how a word is written, not what runs: `"rm"`, `r''m`,
         // `\rm` and `rm -rf "$HOME"` are the commands the patterns name. Check that reading too.
-        val unquoted = normalised.filterNot { it == '"' || it == '\'' || it == '\\' }
+        val readings = listOf(normalised, joined).distinct()
+            .flatMap { listOf(it, it.filterNot { c -> c == '"' || c == '\'' || c == '\\' }) }
         for ((pattern, reason) in PATTERNS) {
-            if (pattern.containsMatchIn(normalised) || pattern.containsMatchIn(unquoted)) return reason
+            if (readings.any { pattern.containsMatchIn(it) }) return reason
         }
         return null
     }
+
+    /** A backslash-newline line continuation (CRLF too). */
+    private val LINE_CONTINUATION = Regex("\\\\\r?\n")
 
     /**
      * Tool-aware entrypoint: pull whichever arg of [toolName] carries shell content and

@@ -62,6 +62,20 @@ class LenientLocalToolListSerializerTest {
     }
 
     @Test
+    fun `a saved keyboard_control switch is dropped, the rest survives in order`() {
+        // The companion-keyboard switch is gone; Enter now lives under screen automation.
+        val decoded = json.decodeFromString(
+            LenientLocalToolListSerializer,
+            """[{"type":"screen_automation"},{"type":"keyboard_control"},{"type":"clipboard"}]""",
+        )
+
+        assertEquals(
+            listOf(LocalToolOption.ScreenAutomation, LocalToolOption.Clipboard),
+            decoded,
+        )
+    }
+
+    @Test
     fun `settings containing only removed web_fetch and web_extract decode to an empty list`() {
         val decoded = json.decodeFromString(
             LenientLocalToolListSerializer,

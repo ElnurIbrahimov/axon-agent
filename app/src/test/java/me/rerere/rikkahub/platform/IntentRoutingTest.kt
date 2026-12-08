@@ -5,7 +5,6 @@ import java.util.UUID
 import me.rerere.rikkahub.ACTION_OPEN_BACKUP
 import me.rerere.rikkahub.ACTION_OPEN_RUNS
 import me.rerere.rikkahub.ACTION_OPEN_SCHEDULED_JOBS
-import me.rerere.rikkahub.ACTION_TRANSLATE
 import me.rerere.rikkahub.Screen
 import me.rerere.rikkahub.resolveDeepLinkScreen
 import me.rerere.rikkahub.resolveStaticActionScreen
@@ -23,12 +22,16 @@ class IntentRoutingTest {
 
     @Test
     fun `stateless actions map to their screens`() {
-        assertEquals(Screen.Translator, resolveStaticActionScreen(ACTION_TRANSLATE))
         assertEquals(Screen.SettingAgentActivity, resolveStaticActionScreen(ACTION_OPEN_RUNS))
         assertEquals(Screen.SettingScheduledJobs, resolveStaticActionScreen(ACTION_OPEN_SCHEDULED_JOBS))
         assertEquals(Screen.Backup, resolveStaticActionScreen(ACTION_OPEN_BACKUP))
         assertNull(resolveStaticActionScreen(null))
         assertNull(resolveStaticActionScreen("me.rerere.rikkahub.action.UNKNOWN"))
+    }
+
+    @Test
+    fun `the old translate action opens no page`() {
+        assertNull(resolveStaticActionScreen("me.rerere.rikkahub.action.TRANSLATE"))
     }
 
     @Test
@@ -69,7 +72,7 @@ class IntentRoutingTest {
         val activity = repoFile("app/src/main/java/me/rerere/rikkahub/RouteActivity.kt").readText().replace("\r\n", "\n")
         assertTrue(activity.contains("resolveStaticActionScreen(intent.action)"))
         assertTrue(activity.contains("resolveDeepLinkScreen("))
-        assertFalse("the stateless action table is no longer inlined", activity.contains("ACTION_TRANSLATE -> Screen.Translator"))
+        assertFalse("the stateless action table is no longer inlined", activity.contains("ACTION_OPEN_RUNS -> Screen.SettingAgentActivity"))
         assertFalse(
             "deep-link precedence is no longer inlined",
             activity.contains("EXTRA_OPEN_COMMITMENTS, false) -> Screen.Commitments"),

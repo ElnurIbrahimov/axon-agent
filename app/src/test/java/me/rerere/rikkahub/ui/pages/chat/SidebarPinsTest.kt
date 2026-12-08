@@ -18,9 +18,16 @@ class SidebarPinsTest {
 
     @Test
     fun `pinned keys become the More pages they name, unknown keys are skipped`() {
-        // Journal left More (Phase H): an old pin on it is skipped like any unknown key.
-        val pinned = pinnedDestinations(listOf(pinKey(Screen.Stats), "Gone", pinKey(Screen.Journal), pinKey(Screen.Entities)), sidebarMoreDestinations)
-        assertEquals(listOf(Screen.Stats, Screen.Entities), pinned.map { it.screen })
+        // Journal left More (Phase H), the Translator page was removed, and People and Ideas are tabs
+        // of the Me page (its own sidebar row): an old pin on any of them is skipped like any unknown key.
+        val pinned = pinnedDestinations(
+            listOf(
+                pinKey(Screen.Entities), pinKey(Screen.Stats), "Gone", pinKey(Screen.Journal),
+                pinKey(Screen.Translator), pinKey(Screen.Ideas), pinKey(Screen.ImageGen),
+            ),
+            sidebarMoreDestinations,
+        )
+        assertEquals(listOf(Screen.Stats, Screen.ImageGen), pinned.map { it.screen })
         assertTrue(sidebarMoreDestinations.all { pinKey(it.screen).isNotBlank() })
     }
 }

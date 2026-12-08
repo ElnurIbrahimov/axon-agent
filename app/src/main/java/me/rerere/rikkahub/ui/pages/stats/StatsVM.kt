@@ -3,6 +3,7 @@ package me.rerere.rikkahub.ui.pages.stats
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -14,13 +15,16 @@ import me.rerere.ai.provider.Model
 import me.rerere.rikkahub.data.ai.cost.CostEngine
 import me.rerere.rikkahub.data.ai.cost.CostEstimate
 import me.rerere.rikkahub.data.ai.cost.CostTokens
+import me.rerere.rikkahub.data.db.AppDatabase
 import me.rerere.rikkahub.data.db.dao.ConversationDAO
 import me.rerere.rikkahub.data.db.dao.MessageCostBucket
 import me.rerere.rikkahub.data.db.dao.MessageNodeDAO
-import me.rerere.rikkahub.data.db.dao.getMessageCountPerDay
-import me.rerere.rikkahub.data.db.dao.getCostAggregates
-import me.rerere.rikkahub.data.db.dao.getTokenStats
+import me.rerere.rikkahub.data.db.dao.getMessageStats
+import me.rerere.rikkahub.data.db.dao.messageCostBuckets
+import me.rerere.rikkahub.data.db.dao.messageCountPerDay
+import me.rerere.rikkahub.data.db.dao.messageTokenStats
 import me.rerere.rikkahub.data.datastore.SettingsStore
+import java.time.DateTimeException
 import java.time.DayOfWeek
 import java.time.LocalDate
 import java.time.temporal.TemporalAdjusters
@@ -151,11 +155,31 @@ data class AppStats(
     val backgroundBySource: List<BackgroundSpend> = emptyList(),
     /** Wire-up round - estimated cache savings (cached tokens priced at input minus cached). Null = unknown. */
     val cacheSavedUsd: Double? = null,
+    /** The numbers of the last visit, shown while the stored messages are read again. */
+    val refreshing: Boolean = false,
 )
 
 private const val TAG = "StatsVM"
 private const val ALL_TIME_START_DAY = "1970-01-01"
 private const val SEVEN_DAYS_MS = 7L * 24 * 60 * 60 * 1000
+
+// 热力图起始日期（52 周前的周日），格式 "yyyy-MM-dd" 直接与 JSON 中的 LocalDateTime 前缀比较
+private fun activityMapStart(today: LocalDate): String =
+    today.with(TemporalAdjusters.previousOrSame(DayOfWeek.SUNDAY)).minusWeeks(52).toString()
+
+private fun parseDay(day: String): LocalDate? = try {
+    LocalDate.parse(day)
+} catch (e: DateTimeException) {
+    Log.w(TAG, "stats: unreadable day $day", e)
+    null
+}
+
+private fun uuidOrNull(raw: String): Uuid? = try {
+    Uuid.parse(raw)
+} catch (e: IllegalArgumentException) {
+    Log.d(TAG, "stats: usage with a model id that is not a UUID: $raw")
+    null
+}
 
 class StatsVM(
     private val conversationDAO: ConversationDAO,
@@ -163,6 +187,7 @@ class StatsVM(
     private val settingsStore: SettingsStore,
     private val providerTelemetryDao: me.rerere.rikkahub.data.db.dao.ProviderTelemetryDao,
     private val backgroundUsageDao: me.rerere.rikkahub.data.db.dao.BackgroundUsageDao,
+    private val database: AppDatabase,
 ) : ViewModel() {
 
     private val _stats = MutableStateFlow(AppStats())
@@ -173,6 +198,11 @@ class StatsVM(
     val error = _error.asStateFlow()
 
     init {
+        // The last visit's numbers come up at once; the load below replaces them.
+        StatsMemory.lastShown?.let { last ->
+            val current = StatsMemory.messages.isCurrent(activityMapStart(LocalDate.now()))
+            _stats.value = last.copy(refreshing = !current)
+        }
         viewModelScope.launch { loadStats() }
     }
 
@@ -200,27 +230,25 @@ class StatsVM(
         delay(50)
 
         val today = LocalDate.now()
+        val startDate = activityMapStart(today)
 
-        // 热力图起始日期（52 周前的周日），格式 "yyyy-MM-dd" 直接与 JSON 中的 LocalDateTime 前缀比较
-        val startDate = today
-            .with(TemporalAdjusters.previousOrSame(DayOfWeek.SUNDAY))
-            .minusWeeks(52)
-            .toString()
-
-        // 基于用户消息的 createdAt 统计每日活跃消息数，SQLite 侧 GROUP BY，返回 ≤371 行
-        val conversationsPerDay = withContext(Dispatchers.IO) {
-            messageNodeDAO
-                .getMessageCountPerDay(startDate)
-                .mapNotNull { entry ->
-                    runCatching { LocalDate.parse(entry.day) to entry.count }.onFailure { me.rerere.rikkahub.data.ai.tools.logReadbackFailure(it) }.getOrNull()
-                }
-                .toMap()
+        // One pass over every stored message feeds the totals, the activity map and the cost
+        // buckets. It is the slow part of the page, so it runs again only after a chat changed.
+        val messageRows = withContext(Dispatchers.IO) {
+            StatsMemory.messages.watch(database)
+            StatsMemory.messages.rows(startDate) {
+                messageNodeDAO.getMessageStats(activitySince = startDate, costSince = ALL_TIME_START_DAY)
+            }
         }
+
+        // 基于用户消息的 createdAt 统计每日活跃消息数，≤371 天
+        val conversationsPerDay = messageCountPerDay(messageRows)
+            .mapNotNull { entry -> parseDay(entry.day)?.let { day -> day to entry.count } }
+            .toMap()
 
         val totalConversations = conversationDAO.countAll()
 
-        // json_each() + json_extract() 在 SQLite 侧聚合，不再加载完整 JSON 到 Kotlin
-        val tokenStats = messageNodeDAO.getTokenStats()
+        val tokenStats = messageTokenStats(messageRows)
 
         // settingsFlowRaw.first() instead of settingsFlow.value: the
         // latter is a MutableStateFlow seeded with Settings.dummy() until the disk load
@@ -233,18 +261,21 @@ class StatsVM(
         val modelsById = settings.providers.flatMap { provider -> provider.models }
             .associateBy { model -> model.id.toString() }
         fun modelFor(id: String?): Model? = id
-            ?.let { raw -> runCatching { Uuid.parse(raw) }.getOrNull() }
+            ?.let(::uuidOrNull)
             ?.let { uuid -> modelsById[uuid.toString()] }
 
         // Background calls (titles, research, the journal...) count like chat messages.
         val backgroundRows = withContext(Dispatchers.IO) {
-            runCatching { backgroundUsageDao.all() }
-                .onFailure { Log.w(TAG, "background usage unreadable", it) }
-                .getOrDefault(emptyList())
+            try {
+                backgroundUsageDao.all()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "background usage unreadable", e)
+                emptyList()
+            }
         }
-        val costBuckets = withContext(Dispatchers.IO) {
-            runCatching { messageNodeDAO.getCostAggregates(ALL_TIME_START_DAY) }.getOrDefault(emptyList())
-        } + backgroundBuckets(backgroundRows)
+        val costBuckets = messageCostBuckets(messageRows) + backgroundBuckets(backgroundRows)
         val estimates: List<Pair<MessageCostBucket, CostEstimate?>> = costBuckets.map { bucket ->
             bucket to CostEngine.estimate(
                 tokens = CostTokens(
@@ -339,14 +370,19 @@ class StatsVM(
 
         // SOTA round - provider health: TTFT / outcome samples recorded per chat attempt.
         val providerHealth = withContext(Dispatchers.IO) {
-            runCatching {
+            try {
                 me.rerere.rikkahub.data.ai.telemetry.computeProviderHealth(
                     providerTelemetryDao.since(System.currentTimeMillis() - SEVEN_DAYS_MS)
                 )
-            }.getOrDefault(emptyList())
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "provider health unreadable", e)
+                emptyList()
+            }
         }
 
-        _stats.value = AppStats(
+        val loaded = AppStats(
             isLoading = false,
             totalConversations = totalConversations,
             totalMessages = tokenStats.totalMessages,
@@ -367,5 +403,7 @@ class StatsVM(
             cacheSavedUsd = cacheSavedUsd,
             providerHealth = providerHealth,
         )
+        StatsMemory.lastShown = loaded
+        _stats.value = loaded
     }
 }

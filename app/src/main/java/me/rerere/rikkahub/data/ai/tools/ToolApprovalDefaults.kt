@@ -311,21 +311,9 @@ object ToolApprovalDefaults {
         "zip_files",                // writes an archive to disk / a granted tree
         "unzip_file",               // writes extracted files to disk / a granted tree
 
-        // agent-keyboard control — every tool that mutates the focused text field or cursor
-        // is side-effecting and approval-gated. keyboard_read_field is here too (it
-        // returns the focused field's full text + selection — the same content class as
-        // clipboard_tool); keyboard_editor_info stays free interactively (package / hint /
-        // input-type metadata) but is unattended-forbidden with the rest of the family. No
-        // HARDLINE arm is needed:
-        // typing a string into a focused field is not shell execution, and agent-keyboard
-        // itself refuses password / sensitive fields at the IME boundary.
-        "keyboard_type",
+        // Enter in another app's focused field (Search, Go, Send, Done) submits whatever is
+        // typed there, so it asks like a tap. Password fields are refused by the tool.
         "keyboard_press_key",
-        "keyboard_delete",
-        "keyboard_clear",
-        "keyboard_set_cursor",
-        "keyboard_select_range",
-        "keyboard_read_field",
 
         // Media generation (wire-up round) — each call spends money on a remote provider
         // and posts the user's prompt / source images to it.
@@ -679,9 +667,8 @@ object ToolApprovalDefaults {
         // user-supplied URLs and stay gated); unattended runs are refused above.
         "deep_research",
         // The un-closed halves of the classes above:
-        //  * agent-keyboard: every mutator + both readers drive/read ANY focused app's field
-        //    through the IME (same device-control class as tap/set_text, already forbidden);
-        //    the readers can surface 2FA codes / private messages.
+        //  * Enter in ANY focused app's field (same device-control class as tap/set_text,
+        //    already forbidden).
         //  * accessibility screen text: read_window_tree / find_node dump the live screen's
         //    node text (OTP banners, private apps) — the class take_screenshot was locked
         //    for; interactive stays free, matching take_screenshot's posture.
@@ -690,14 +677,7 @@ object ToolApprovalDefaults {
         //  * workspace file mutators mirror the file-mutation rule (headless reads stay free).
         //  * physical device-state mutators, a logcat-ZIP writer, and TOFU/NFC state are
         //    visible side effects no headless run needs a channel-less path to.
-        "keyboard_type",
         "keyboard_press_key",
-        "keyboard_delete",
-        "keyboard_clear",
-        "keyboard_set_cursor",
-        "keyboard_select_range",
-        "keyboard_read_field",
-        "keyboard_editor_info",
         "read_window_tree",
         "find_node",
         "get_location",
@@ -894,8 +874,7 @@ object ToolApprovalDefaults {
         get() = setOf(
             "tap", "long_press", "swipe", "scroll", "set_text", "click_node", "global_action",
             "launch_app", "launch_activity", "open_url", "open_file", "wake_screen",
-            "keyboard_type", "keyboard_press_key", "keyboard_delete", "keyboard_clear",
-            "keyboard_set_cursor", "keyboard_select_range", "keyboard_read_field",
+            "keyboard_press_key",
             "clipboard_tool",
             "list_call_log", "list_contacts", "search_contacts", "list_sms_inbox", "search_sms",
             "list_recent_notifications", "list_active_notifications", "dismiss_notification",
@@ -903,7 +882,7 @@ object ToolApprovalDefaults {
             "take_photo", "record_audio", "speech_to_text", "get_location",
             // Browser actions on a page the owner is signed in to: a permanent grant let any later
             // injected page click, type and submit as him on every such site, unasked
-            // (keyboard_type and tap were already chat-scoped; their browser twins were not).
+            // (set_text and tap were already chat-scoped; their browser twins were not).
             "browser_type", "browser_click", "browser_submit", "browser_select", "browser_press_key",
             "browser_click_and_read",
         )

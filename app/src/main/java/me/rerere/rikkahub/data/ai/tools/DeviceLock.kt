@@ -20,10 +20,8 @@ object DeviceLock {
     val SCREEN_TOOLS: Set<String> = setOf(
         "tap", "long_press", "swipe", "scroll", "global_action", "launch_app", "launch_activity",
         "open_url", "click_node", "set_text", "wake_screen",
-        // F8 - typing drives the screen as much as tapping does: two agents typing into one field
-        // garble it.
-        "keyboard_type", "keyboard_press_key", "keyboard_delete", "keyboard_clear",
-        "keyboard_set_cursor", "keyboard_select_range",
+        // Enter in a focused field drives the screen as much as a tap does.
+        "keyboard_press_key",
     )
 
     const val LEASE_MS = 120_000L

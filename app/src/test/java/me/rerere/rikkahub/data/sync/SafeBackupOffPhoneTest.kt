@@ -169,7 +169,7 @@ class SafeBackupOffPhoneTest {
         val dana = 4_102L
         val bot = TelegramBotConfig(token = "123:abc", enabled = true)
         assertEquals("the default chat", sam, safeBackupTelegramChat(bot.copy(defaultChatId = sam, whitelist = setOf(sam, dana))))
-        assertEquals("the one whitelisted person", dana, safeBackupTelegramChat(bot.copy(whitelist = setOf(dana))))
+        assertNull("the one whitelisted person may be a friend: no default chat, no backup", safeBackupTelegramChat(bot.copy(whitelist = setOf(dana))))
         assertNull("two people and no default chat: not his alone", safeBackupTelegramChat(bot.copy(whitelist = setOf(sam, dana))))
         assertNull("a group as the default chat", safeBackupTelegramChat(bot.copy(defaultChatId = -1_001_234L, whitelist = setOf(sam, dana))))
         assertNull("the bot switched off", safeBackupTelegramChat(bot.copy(enabled = false, defaultChatId = sam)))

@@ -470,7 +470,7 @@ class ShellRiskTest {
             "list_contacts", "search_contacts", "list_call_log", "keystore_decrypt",
         ).forEach { assertTrue(it, readAfter(call(it))) }
         // What is on his screen, where he is and what his calendar says are his too.
-        listOf("read_window_tree", "find_node", "keyboard_read_field", "take_screenshot", "get_location", "calendar_query")
+        listOf("read_window_tree", "find_node", "take_screenshot", "get_location", "calendar_query")
             .forEach { assertTrue(it, readAfter(call(it))) }
         assertTrue(readAfter(call("clipboard_tool", """{"action":"read"}""")))
         assertFalse(readAfter(call("clipboard_tool", """{"action":"write","text":"x"}""")))

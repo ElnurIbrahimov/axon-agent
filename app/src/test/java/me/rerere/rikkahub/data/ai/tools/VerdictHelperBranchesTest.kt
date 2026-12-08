@@ -113,15 +113,4 @@ class VerdictHelperBranchesTest {
         // No marker present: the payload is returned untouched, trailing whitespace included.
         assertEquals("out\n", stripTerminationMarker("out\n", "M"))
     }
-
-    // --- keyboard key resolution -------------------------------------------------------------
-
-    @Test
-    fun `resolveKeyCode accepts names, raw codes and nothing`() {
-        assertNull(resolveKeyCode(null))
-        assertNull(resolveKeyCode("  "))
-        assertEquals(66, resolveKeyCode("66"))
-        assertEquals(resolveKeyCode("enter"), resolveKeyCode("ENTER"))
-        assertNull(resolveKeyCode("not-a-key"))
-    }
 }

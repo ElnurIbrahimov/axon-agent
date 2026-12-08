@@ -1,15 +1,20 @@
 package me.rerere.rikkahub.data.datastore
 
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import me.rerere.ai.core.ReasoningLevel
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.utils.JsonInstant
+import me.rerere.search.SearchServiceOptions
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import kotlin.uuid.Uuid
 
 class PreferencesStoreTest {
     @Test
@@ -163,6 +168,59 @@ class PreferencesStoreTest {
         )
 
         assertFalse(decoded.cronNotifyOnSuccess)
+    }
+
+    /**
+     * The upstream "rikkahub" search kind is gone. A backup whose settings still list one must
+     * restore whole: that entry dropped, the other search entries kept in order, nothing else lost.
+     */
+    @Test
+    fun `settings holding a removed rikkahub search entry decode without it and keep the rest`() {
+        val bing = SearchServiceOptions.BingLocalOptions(id = Uuid.parse("00000000-0000-4000-8000-00000000000a"))
+        val tavily = SearchServiceOptions.TavilyOptions(
+            id = Uuid.parse("00000000-0000-4000-8000-00000000000b"),
+            apiKey = "sam-key",
+        )
+        val document = JsonInstant.parseToJsonElement(
+            JsonInstant.encodeToString(Settings(searchServices = listOf(bing, tavily), cronNotifyOnSuccess = false))
+        ).jsonObject
+        val stored = document.getValue("searchServices").jsonArray
+        val removedKind = JsonObject(
+            mapOf(
+                "type" to JsonPrimitive("rikkahub"),
+                "id" to JsonPrimitive("00000000-0000-4000-8000-00000000000c"),
+                "apiKey" to JsonPrimitive("dana-key"),
+                "depth" to JsonPrimitive("deep"),
+            )
+        )
+        val backup = JsonObject(document + ("searchServices" to JsonArray(listOf(stored[0], removedKind, stored[1]))))
+
+        val decoded = JsonInstant.decodeFromString<Settings>(backup.toString())
+
+        assertEquals(listOf(bing, tavily), decoded.searchServices)
+        assertFalse(decoded.cronNotifyOnSuccess)
+    }
+
+    @Test
+    fun `known search entries encode as a plain list and read back unchanged`() {
+        val services = listOf(
+            SearchServiceOptions.DuckDuckGoOptions(id = Uuid.parse("00000000-0000-4000-8000-00000000000d"), region = "az-en"),
+            SearchServiceOptions.SearXNGOptions(
+                id = Uuid.parse("00000000-0000-4000-8000-00000000000e"),
+                url = "https://search.leonie.example",
+                username = "leonie",
+            ),
+        )
+        val settings = Settings(searchServices = services)
+
+        val encoded = JsonInstant.parseToJsonElement(JsonInstant.encodeToString(settings)).jsonObject
+            .getValue("searchServices")
+        val plain = JsonInstant.parseToJsonElement(
+            JsonInstant.encodeToString(ListSerializer(SearchServiceOptions.serializer()), services)
+        )
+
+        assertEquals(plain, encoded)
+        assertEquals(services, JsonInstant.decodeFromString<Settings>(JsonInstant.encodeToString(settings)).searchServices)
     }
 
     /**

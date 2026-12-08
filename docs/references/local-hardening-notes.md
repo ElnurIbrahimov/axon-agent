@@ -223,13 +223,12 @@ than failures.
 
 ## `runBlocking` inventory (2026-10-21 refinement pass)
 
-Nine `runBlocking` sites remain in main code. They are sync bridges, not test leftovers;
+Eight `runBlocking` sites remain in main code. They are sync bridges, not test leftovers;
 none is on a hot UI path today, but each is a main-thread stall risk if a caller changes:
 
 | Site | Why it blocks | Caller risk |
 |---|---|---|
 | `browser/BrowserPreferences.kt:136` (`snapshotBlocking`) | DataStore snapshot for tool construction | called from `Dispatchers.IO` by the generation path; a new UI caller would stall |
-| `data/keyboard/KeyboardApiClient.kt:240` | AIDL round-trip to the keyboard | already wrapped in `runCatching`; must stay off the main thread |
 | `data/provider/WorkspaceDocumentsProvider.kt:41` | SAF `query()` is synchronous; DAO is suspend | provider methods are called by the OS binder thread |
 | `di/AppModule.kt:95,98` | Koin startup needs the Telegram token immediately | one-shot at startup; keep it short |
 | `shizuku/ShizukuManager.kt:283,299,304,314` | Shizuku binder callbacks are synchronous | lifecycle callbacks; do not add more work here |

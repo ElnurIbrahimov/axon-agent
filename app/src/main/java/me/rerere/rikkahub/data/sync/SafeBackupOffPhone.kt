@@ -35,10 +35,11 @@ internal fun safeBackupCoreName(name: String): String = "axon_core_" + (safeBack
 
 /**
  * His own Telegram chat with the bot, the only chat a backup is ever sent to: the bot must be
- * on with a token, and the chat is [TelegramBotConfig.ownerChatId] (the default chat, or the one
- * whitelisted person). A second whitelisted person or a group never gets it.
+ * on with a token, and the chat is the default chat he set. A whitelisted person who is not the
+ * default chat (even the only one: it may be a friend) or a group never gets it.
  */
-internal fun safeBackupTelegramChat(config: TelegramBotConfig): Long? = config.takeIf { it.isUsable }?.ownerChatId()
+internal fun safeBackupTelegramChat(config: TelegramBotConfig): Long? =
+    config.takeIf { it.isUsable }?.defaultChatId?.takeIf { it > 0 }
 
 /**
  * Whether Today says no copy has left the phone: the daily backup is on and none has for
