@@ -27,8 +27,14 @@ android {
         // code (e.g. LiteRtToolPrefix) calls android.util.Log which isn't available on JVM.
         unitTests.isReturnDefaultValues = true
     }
-    // How native libraries are stored in the APK (compressed, extracted at install) is set by
-    // :app's packaging.jniLibs; a packaging block here would only reach this module's test APK.
+    packaging {
+        // Extract native libraries at install time in this module's own test APK, as :app does
+        // for the shipped one (in a library, this block reaches only the test APK; :app's own
+        // packaging decides the app's). The LiteRT-LM runtime then sees the same layout as in
+        // the app, where Backend.NPU, for one, is handed applicationInfo.nativeLibraryDir to load
+        // its libraries from, and a library left inside the APK is not in that directory.
+        jniLibs.useLegacyPackaging = true
+    }
 }
 
 kotlin {
@@ -60,4 +66,6 @@ dependencies {
     implementation(libs.litertlm.android)
 
     testImplementation(libs.junit)
+    androidTestImplementation(libs.androidx.junit)
+    androidTestImplementation(libs.androidx.espresso.core)
 }

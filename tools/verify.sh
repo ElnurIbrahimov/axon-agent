@@ -468,7 +468,8 @@ stage_androidtest_compile() {
         :common:compileDebugAndroidTestKotlin :speech:compileDebugAndroidTestKotlin \
         :workspace:compileDebugAndroidTestKotlin :document:compileDebugAndroidTestKotlin \
         :videogen:compileDebugAndroidTestKotlin :material3:compileDebugAndroidTestKotlin \
-        :web:compileDebugAndroidTestKotlin :llama-cpp:compileDebugAndroidTestKotlin --console=plain
+        :web:compileDebugAndroidTestKotlin :llama-cpp:compileDebugAndroidTestKotlin \
+        :local-llm:compileDebugAndroidTestKotlin --console=plain
 }
 
 # Failure scan without external interpreters: any XML carrying failures/errors > 0.

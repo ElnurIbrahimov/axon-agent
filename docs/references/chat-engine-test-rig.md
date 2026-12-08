@@ -56,6 +56,8 @@ class MyScenarioTest {
   `rig.service.handleToolApproval(id, toolCallId, approved = true)`.
 - `GatedScriptedProvider.requests` records every request (model id, messages, streamed or not,
   the reasoning level, and the tools it carried by name in `toolNames`).
+- `rig.toolSourceOverride = rig.koin.get<LocalTools>()` gives the engine the app's real built-in
+  tools, picked by the assistant's own switches, instead of the rig's fixed list.
 
 ## Rooms: the router's answers
 A room asks its router (`RoomRouter`) whom an unaddressed message is for, as one background call
@@ -82,6 +84,9 @@ scenario scripts its members exactly as before and their reply numbers do not mo
   `RoomInTurnScenarioTest` (who answers in what order, room_pass, the host answering alone over the
   cap), `RoomPassScenarioTest`, `RoomHearOutScenarioTest`, `RoomMindChangeScenarioTest` and the other
   `Room*ScenarioTest` classes in `service/`.
+- `LocalRequestReportTest` (`data/ai/local/`): what the llama.cpp and LiteRT providers receive for
+  a realistic assistant over three turns, and what their own trimming keeps; it writes
+  `app/build/reports/local-request-report/report.md`.
 
 ## Telegram turns
 `TelegramTurnBridge` (service/) is the part of a Telegram turn after its message is queued:

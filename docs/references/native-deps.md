@@ -101,10 +101,17 @@ commit in the message.
    `LLAMA_BUILD_COMMON`, `GGML_OPENMP`, `GGML_LLAMAFILE` and `GGML_OPENCL` (CMakeLists.txt); and
    the `llama` and `llama-common` targets the JNI links.
 3. Build both ABIs: `./gradlew :llama-cpp:assembleDebug :app:assembleFullDebug`.
-4. On an emulator or device: `./gradlew :llama-cpp:connectedDebugAndroidTest`. With a small GGUF
-   pushed to `/data/local/tmp/llamacpp-test.gguf` the model-load, template and generate tests run
-   too (they skip without it); note that `LlamaCppModelLoadTest` asserts the Qwen3 0.6B Q4_0
-   fixture's exact metadata.
+4. On an emulator, with `ANDROID_SERIAL` set to it (Gradle otherwise runs connected tests on every
+   attached device): `tools/fetch-test-fixtures.sh` downloads the pinned test models, one small
+   GGUF per KV-cache type (about 1.7 GB), into `$TEST_FIXTURE_DIR` or
+   `~/.cache/axon-test-fixtures`, keeping any file whose size and SHA-256 already match its pin.
+   `tools/fetch-test-fixtures.sh --push` then checks them again and copies each to
+   `/data/local/tmp/axon-fixtures/<id>.gguf`, and the dense one, Qwen3 0.6B Q4_0, also to
+   `/data/local/tmp/llamacpp-test.gguf`, the path the `:llama-cpp` tests read. `--push` refuses
+   any serial that does not start with `emulator-` (default `emulator-5554`), so test files never
+   reach a phone. Then run `./gradlew :llama-cpp:connectedDebugAndroidTest`: the model-load,
+   template and generate tests run against that fixture (they skip without it), and
+   `LlamaCppModelLoadTest` asserts its exact metadata. The nightly emulator job does the same.
 5. App smoke for llama.cpp: install `:app:installFullDebug`, add a small model under Settings →
    Providers → Local · llama.cpp, and have one chat turn stream a reply.
 6. Licences: the copied `LICENSE` follows the pin automatically. If llama.cpp vendors a different

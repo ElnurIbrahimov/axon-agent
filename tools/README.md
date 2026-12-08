@@ -7,6 +7,7 @@ Gate lanes and CI mapping: [`docs/references/gates.md`](../docs/references/gates
 | `verify.sh` | gate | before a tag (`--from-scratch`), per fix (`--fast`), lint loop (`--lint`), policy work (`--security`) | fast + nightly |
 | `release.sh` | release | cutting a version (bump → gate → APK → tag) | — |
 | `verify-instrumented.sh` | device gate | reconciler/migration suite on an emulator (`--extended` for the full sweep) | nightly |
+| `fetch-test-fixtures.sh` | test data | before the model androidTests: downloads the pinned test models (one GGUF per KV-cache type, checked by size and SHA-256); `--push` copies them to an emulator and refuses any other serial | nightly (emulator job) |
 | `macrobench.sh` | device bench | macrobenchmark startup/scroll runs | — |
 | `startup_bench.sh` | device bench | ad-hoc startup timing | — |
 | `eval-smoke.sh` | gate | offline agent eval smoke (no keys) | nightly |

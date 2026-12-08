@@ -146,9 +146,17 @@ internal class ChatEngineRig(
     /** Every context the engine built the local tools with, in order. */
     val toolContexts = CopyOnWriteArrayList<ToolInvocationContext>()
 
+    /**
+     * When set, the built-in tools come from here instead of [tools] (the app's real LocalTools,
+     * say), with the assistant's own switches and the engine's own invocation context.
+     */
+    @Volatile var toolSourceOverride: LocalToolSource? = null
+
     private val toolSource = object : LocalToolSource {
-        override fun getTools(options: List<LocalToolOption>, invocationContext: ToolInvocationContext) =
-            tools.also { toolContexts += invocationContext }
+        override fun getTools(options: List<LocalToolOption>, invocationContext: ToolInvocationContext): List<Tool> {
+            toolContexts += invocationContext
+            return toolSourceOverride?.getTools(options, invocationContext) ?: tools
+        }
     }
 
     private val noForeground = foregroundGate ?: object : ChatForegroundGate {

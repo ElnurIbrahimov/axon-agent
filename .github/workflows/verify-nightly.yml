@@ -190,7 +190,8 @@ jobs:
   # Audit 2026-10-18 P0.7.6 - the instrumented reconciler/migration suite was compile-only
   # in the gate and its runner script could not even parse --allow-no-device. Run the real
   # on-device sweep nightly on an emulator; red here means a migration/reconciler regression,
-  # or a llama.cpp native library that no longer loads (the :llama-cpp androidTests).
+  # or a native runtime that no longer loads or runs the pinned test models (the :llama-cpp
+  # and :local-llm androidTests).
   instrumented:
     name: Instrumented reconciler + migration sweep (emulator)
     runs-on: ubuntu-latest
@@ -238,6 +239,25 @@ jobs:
         with:
           package_json_file: web-ui/package.json
 
+      # Small real models, one per KV-cache type, pinned (commit, size, SHA-256) in
+      # tools/fetch-test-fixtures.sh. The key follows that script, so a changed pin starts a new
+      # entry; the older one is still restored, and only files whose pin changed download again.
+      - name: Cache the test models
+        uses: actions/cache@v5
+        with:
+          path: ${{ runner.temp }}/axon-test-fixtures
+          key: test-fixtures-${{ runner.os }}-${{ hashFiles('tools/fetch-test-fixtures.sh') }}
+          restore-keys: test-fixtures-${{ runner.os }}-
+
+      # A failed download must not cost the night the suites that need no model, so this step
+      # may fail without stopping the job: --push in the emulator script checks every file
+      # against its pin again and fails that step for any that is missing or wrong.
+      - name: Download the test models
+        continue-on-error: true
+        env:
+          FIXTURE_DIR: ${{ runner.temp }}/axon-test-fixtures
+        run: bash tools/fetch-test-fixtures.sh "$FIXTURE_DIR"
+
       - name: Enable KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
@@ -245,26 +265,37 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
 
-      - name: Run instrumented suites (reconciler, migrations, backup, cron recovery, llama.cpp)
+      - name: Run instrumented suites (reconciler, migrations, backup, cron recovery, llama.cpp, LiteRT)
         uses: reactivecircus/android-emulator-runner@v2
+        env:
+          FIXTURE_DIR: ${{ runner.temp }}/axon-test-fixtures
         with:
           api-level: 35
           arch: x86_64
           profile: pixel_6
+          # Room for the test models: about 2.1 GB of /data once pushed, and a model test runs
+          # inside the instrumentation process, which the low-memory killer ends outright when
+          # RAM runs short.
+          ram-size: 4096M
+          disk-size: 8G
           disable-animations: true
           # -no-metrics: the emulator warns that its metrics question will become a blocking
           # prompt in a future release; answering it here keeps a headless boot unattended.
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot -no-metrics
           # The action runs every script line as its own `sh -c` and stops at the first one
-          # that fails, so both suites share one line: the :llama-cpp androidTests still run
-          # when the reconciler sweep is red, and the step fails if either one failed.
-          # LlamaCppNativeSmokeTest asserts the native library loads and reports its CPU
-          # features; the model tests skip without /data/local/tmp/llamacpp-test.gguf, so only
-          # their fixture-free error paths run here.
+          # that fails, so everything shares one line: each command still runs when an earlier
+          # one is red, and the step fails if any of them failed.
+          # fetch-test-fixtures.sh --push first puts the pinned models on the emulator (the
+          # dense one at /data/local/tmp/llamacpp-test.gguf), so the :llama-cpp model-load,
+          # template and generate tests run against a real model, next to
+          # LlamaCppNativeSmokeTest's library-load and CPU-feature checks. :local-llm's
+          # LiteRtEngineSmokeTest skips until the script pins a LiteRT model.
           script: >-
             st=0;
+            bash tools/fetch-test-fixtures.sh --push "$FIXTURE_DIR" || st=1;
             bash tools/verify-instrumented.sh --extended || st=1;
             ./gradlew :llama-cpp:connectedDebugAndroidTest --console=plain || st=1;
+            ./gradlew :local-llm:connectedDebugAndroidTest --console=plain || st=1;
             exit $st
 
       - name: Upload instrumented results
@@ -279,4 +310,6 @@ jobs:
             app/build/reports/androidTests/**
             llama-cpp/build/outputs/androidTest-results/**
             llama-cpp/build/reports/androidTests/**
+            local-llm/build/outputs/androidTest-results/**
+            local-llm/build/reports/androidTests/**
 
