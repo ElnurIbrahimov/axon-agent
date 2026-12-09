@@ -182,6 +182,28 @@
     <meta-data
       android:name="android.game_mode_config"
       android:resource="@xml/game_mode_config" />
+    <!--
+      Vendor libraries LiteRT's GPU backend opens to reach the OpenCL driver. From Android 12 an
+      app may load a vendor public library only when its manifest declares it, so without these
+      the GPU backend cannot start and every on-device model silently runs on the CPU.
+      required="false": a device without one of them still installs and runs the app.
+      tools/check-apk-native-libs.sh checks that the built APK still carries all five.
+    -->
+    <uses-native-library
+      android:name="libvndksupport.so"
+      android:required="false" />
+    <uses-native-library
+      android:name="libOpenCL.so"
+      android:required="false" />
+    <uses-native-library
+      android:name="libOpenCL-car.so"
+      android:required="false" />
+    <uses-native-library
+      android:name="libOpenCL-pixel.so"
+      android:required="false" />
+    <uses-native-library
+      android:name="libcdsprpc.so"
+      android:required="false" />
     <activity
       android:name=".ui.activity.SafeModeActivity"
       android:exported="false"

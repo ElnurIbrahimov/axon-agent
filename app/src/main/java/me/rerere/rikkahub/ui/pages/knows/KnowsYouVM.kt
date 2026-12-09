@@ -17,6 +17,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import me.rerere.rikkahub.data.ai.memory.isArchivedMemory
 import me.rerere.rikkahub.data.ai.memory.belief.BeliefLedger
 import me.rerere.rikkahub.data.ai.memory.belief.BeliefSource
@@ -229,12 +231,19 @@ class KnowsYouVM(
         }
     }
 
+    // An answer re-saves the whole belief row from a read made before it (the recomputed
+    // confidence), so a "Don't use" landing between that read and that write was lost: the row
+    // went back to not quiet. The page's belief writes run one at a time.
+    private val beliefWrites = Mutex()
+
     /** "True" / "Not true" on a habit: his word, as evidence. */
     fun answerHabit(row: HabitRow, answer: OwnerAnswer) {
         _noted.update { it + row.memoryId }
         viewModelScope.launch(io) {
-            section("habit answer (#${row.memoryId})") {
-                OwnerVerdict.record(ledger(), row.memoryId, answer, System.currentTimeMillis())
+            beliefWrites.withLock {
+                section("habit answer (#${row.memoryId})") {
+                    OwnerVerdict.record(ledger(), row.memoryId, answer, System.currentTimeMillis())
+                }
             }
         }
     }
@@ -247,7 +256,9 @@ class KnowsYouVM(
     fun dontUseHabit(row: HabitRow) {
         _state.update { state -> state.copy(habits = state.habits.filterNot { it.memoryId == row.memoryId }) }
         viewModelScope.launch(io) {
-            val quiet = section("habit quiet (#${row.memoryId})") { ledger().setQuiet(row.memoryId, true) } != null
+            val quiet = beliefWrites.withLock {
+                section("habit quiet (#${row.memoryId})") { ledger().setQuiet(row.memoryId, true) }
+            } != null
             if (quiet) section("self-model rebuild") { selfModel.rebuild() }
             // "" = no self-model yet; null = the read failed, and the shown text stays.
             val text = section("self-model") { selfModel.preview().orEmpty() }

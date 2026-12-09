@@ -2784,14 +2784,20 @@
   <string name="local_llm_status_ready_format">%1$s · %2$s</string>
   <string name="local_llm_status_error_format">Last error: %1$s</string>
   <string name="local_llm_retry">Retry</string>
-  <string name="local_llm_re_detect">Re-detect accelerator</string>
-  <string name="local_llm_try_gpu_label">Try GPU acceleration</string>
-  <string name="local_llm_try_gpu_desc">Off by default. Some devices crash during inference on the GPU/NPU backend with this runtime — leave off if you hit a crash. CPU-only is slower but reliable.</string>
+  <string name="local_llm_try_gpu_label">Use the GPU</string>
+  <string name="local_llm_try_gpu_desc">On by default, except on Google Tensor chips, where this runtime\'s GPU path is known to crash. Turn it off if the GPU misbehaves; the CPU is slower but reliable.</string>
+  <string name="local_llm_runs_on_gpu">Runs on: GPU</string>
+  <string name="local_llm_runs_on_gpu_next_load">Runs on: GPU (from the next model load)</string>
+  <string name="local_llm_runs_on_cpu_user">Runs on: CPU — you chose CPU</string>
+  <string name="local_llm_runs_on_cpu_crash">Runs on: CPU — a GPU crash was detected on %1$s</string>
+  <string name="local_llm_runs_on_cpu_default">Runs on: CPU — the default on this chip, where the GPU path is known to crash</string>
+  <string name="local_llm_runs_on_cpu_gpu_failed">Runs on: CPU — the GPU could not start: %1$s</string>
+  <string name="local_llm_try_gpu_again">Try GPU again</string>
   <string name="local_llm_max_tokens_label">Max context (tokens)</string>
   <string name="local_llm_max_tokens_desc">Override the curated default. The model file\'s KV cache is the hard ceiling — Qwen ekv4096 caps at 4096 regardless. Capable models (Gemma 4 E2B = 32000) benefit from a larger value. Leave blank to use the curated default.</string>
   <string name="local_llm_max_tokens_placeholder">curated default</string>
   <string name="local_llm_max_tokens_reset">Reset</string>
-  <string name="local_llm_crash_recovery_format">Recovered: the local model crashed last session on %1$s — switched to CPU automatically. Tap to dismiss; toggle “Try GPU acceleration” below to retry.</string>
+  <string name="local_llm_crash_recovery_format">The local model crashed on the %1$s, so it now runs on the CPU. Tap to dismiss; “Try GPU again” below retries the GPU.</string>
   <string name="local_llm_delete_model">Delete model</string>
   <string name="local_llm_insufficient_memory_format">Need about %1$d MB of free RAM (model is %2$d MB plus runtime headroom) but only %3$d MB is available. Close other apps or pick a smaller model.</string>
   <string name="local_llm_install_url_label">Or paste a HuggingFace URL (/blob/ or /resolve/ both work)</string>
@@ -2801,7 +2807,6 @@
   <string name="local_llm_install_url_hint">HuggingFace /blob/ or /resolve/ URLs both work.</string>
   <string name="local_llm_download_default">Download default model</string>
   <string name="local_llm_installed_models_count">%1$d model(s) installed. Manage them in the Models tab.</string>
-  <string name="local_llm_accelerator_label">Accelerator: %1$s</string>
   <string name="local_llm_test_model">Test</string>
   <string name="local_llm_manage_files_title">Installed model files</string>
   <string name="local_llm_rename">Rename</string>
@@ -2897,6 +2902,10 @@
   <string name="local_llm_llamacpp_catalog_title">Available models</string>
   <string name="local_llm_llamacpp_catalog_subtitle">Curated GGUF models with a tool-calling chat template. Pick one for one-tap install.</string>
   <string name="local_llm_llamacpp_import_action">Install a GGUF you already have</string>
+  <plurals name="local_llm_llamacpp_context_cap_note">
+    <item quantity="one">%1$s: Android stopped it for lack of memory while it loaded, so its context is capped at %2$d token for a week after that.</item>
+    <item quantity="other">%1$s: Android stopped it for lack of memory while it loaded, so its context is capped at %2$d tokens for a week after that.</item>
+  </plurals>
   <string name="local_llm_hf_search_title">Search HuggingFace</string>
   <string name="local_llm_hf_search_placeholder">Model name, e.g. Qwen3</string>
   <string name="local_llm_hf_search_action">Search</string>
@@ -3653,13 +3662,10 @@
   <string name="doctor_detail_storage_no_grants">No directories granted yet. Call grant_directory_access to add one.</string>
   <string name="doctor_detail_storage_grants">%1$d directory(ies) granted: %2$s.</string>
   <string name="doctor_detail_providers_count">%1$d provider(s) configured (API key set, AICore enabled, or local model loaded) out of %2$d total.</string>
-  <string name="doctor_detail_accel_not_probed">Not probed yet. The accelerator is decided on the first model load.</string>
   <string name="doctor_detail_accel_cpu">CPU (Try-GPU toggle off in Settings -&gt; Local LiteRT). Flip it on to retry the device\'s GPU on the next load.</string>
   <string name="doctor_detail_accel_cpu_fallback">CPU (fallback: the GPU delegate failed to initialise on this device, likely an MLDrift issue. Tap \'Re-detect\' in Settings -&gt; Local LiteRT to retry with a fresh probe.)</string>
   <string name="doctor_detail_accel_gpu">GPU (OpenCL or OpenGL, picked by LiteRT\'s internal probe).</string>
   <string name="doctor_detail_accel_npu">NPU (Qualcomm QNN delegate).</string>
-  <string name="doctor_detail_accel_nnapi">NNAPI.</string>
-  <string name="doctor_detail_accel_unknown">Backend label: %1$s</string>
   <string name="doctor_detail_model_rates">Last-known per-model rates (character-based estimate, ~10%% accurate for English text):
 %1$s</string>
   <string name="doctor_detail_vision_unavailable">Vision encoder unavailable on this device for: %1$s. These multimodal models run in text-only mode — chat works, image inputs don\'t. Often fixed by a future LiteRT-LM SDK update.</string>
@@ -3679,10 +3685,6 @@
   <string name="doctor_relies_on_browser_profile">a writable profile directory to persist cookies and localStorage</string>
   <string name="doctor_detail_tg_assistant_missing_2">Telegram assistant override is set (id: %1$s…) but no matching assistant was found. Messages will fall back to the global default.</string>
   <string name="doctor_detail_accel_cpu_2">Flip it on to retry the device\'s GPU on the next load.</string>
-  <string name="doctor_detail_accel_cpu_full">CPU (Try-GPU toggle off in Settings -&gt; Local LiteRT). Flip it on to retry the device\'s GPU on the next load.</string>
-  <string name="doctor_detail_accel_cpu_fallback_full">CPU (fallback: the GPU delegate failed to initialise on this device, likely an MLDrift issue. Tap \'Re-detect\' in Settings -&gt; Local LiteRT to retry with a fresh probe.)</string>
-  <string name="doctor_detail_accel_gpu_full">GPU (OpenCL or OpenGL, picked by LiteRT\'s internal probe).</string>
-  <string name="doctor_detail_accel_npu_full">NPU (Qualcomm QNN delegate).</string>
   <string name="doctor_detail_model_rates_full">Last-known per-model rates (character-based estimate, ~10%% accurate for English text):
 %1$s</string>
   <string name="doctor_detail_vision_unavailable_full">Vision encoder unavailable on this device for: %1$s. These multimodal models run in text-only mode — chat works, image inputs don\'t. Often fixed by a future LiteRT-LM SDK update.</string>

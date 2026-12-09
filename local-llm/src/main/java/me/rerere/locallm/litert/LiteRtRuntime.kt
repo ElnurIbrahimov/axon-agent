@@ -33,8 +33,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import me.rerere.locallm.AcceleratorProbe
 import me.rerere.locallm.BuildConfig
+import me.rerere.locallm.GpuCrashMarker
+import me.rerere.locallm.GpuInitFailure
 import me.rerere.locallm.LocalModelTooLargeException
 import me.rerere.locallm.MemoryGuard
 import java.io.ByteArrayOutputStream
@@ -186,52 +187,40 @@ class LiteRtRuntime(private val context: Context) {
     private val mutex = Mutex()
     private var loaded: LoadedModel? = null
 
-    /**
-     * In-session fallback accelerator. If the preferred/probed accelerator failed and we
-     * successfully fell back to CPU, remember that result for the rest of this session so
-     * subsequent loads skip the GPU-init attempt. Resets on app restart (acceptable for v1).
-     */
-    @Volatile private var sessionFallbackAccelerator: String? = null
-
-    // ---- Durable accelerator-crash guard ----
+    // ---- GPU fallback and the durable crash guard ----
     //
-    // A GPU delegate that faults takes the whole process down with it. No exception ever
-    // reaches Kotlin, so neither [sessionFallbackAccelerator] nor the CPU retry in
-    // [ensureLoaded] gets a chance to run, and the next launch walks straight back into
-    // the same crash. The only thing that outlives a SIGSEGV is a file: arm a marker
-    // before handing a non-CPU backend to the native engine, disarm it once the model has
-    // actually produced a token, and force CPU while a marker is still standing.
-    //
-    // Keyed on the SDK version so a runtime upgrade that fixes a device re-enables its GPU
-    // instead of leaving it blacklisted forever.
-
-    private val crashMarkers by lazy {
-        context.getSharedPreferences("litert_accel_crash", Context.MODE_PRIVATE)
-    }
-
-    /** Key of the marker currently on disk, so repeat turns skip a redundant write. */
-    @Volatile private var armedMarkerKey: String? = null
+    // A GPU delegate that faults takes the whole process down with it: no exception reaches
+    // Kotlin, so the CPU retry in [ensureLoaded] never runs. The only thing that outlives a
+    // SIGSEGV is a file, so a marker is armed before native work on the GPU (an engine load, a
+    // conversation rebuild, a turn) and disarmed when that work returns: the end of the load,
+    // or the end of the turn however it ended (done, error, Stop). A marker still on disk at the
+    // next launch is judged there by how the process ended; only a native crash counts against
+    // the GPU (see GpuFallbackState). The key carries the runtime version and the model file.
+    private val gpu = GpuFallbackState(
+        store = SharedPrefsCrashMarkerStore(context),
+        pid = { Process.myPid() },
+    )
 
     private fun crashMarkerKey(modelPath: String, accel: String): String =
         "${BuildConfig.LITERTLM_SDK_VERSION}|$accel|${File(modelPath).name}"
 
-    private fun armCrashMarker(modelPath: String, accel: String) {
-        if (accel == "CPU") return
-        val key = crashMarkerKey(modelPath, accel)
-        if (armedMarkerKey == key) return
-        // commit(), not apply(): a native fault can easily beat an async write to disk.
-        crashMarkers.edit().putBoolean(key, true).commit()
-        armedMarkerKey = key
+    /** Arm the crash marker before native work, unless that work runs on the CPU. */
+    private fun armFor(modelPath: String, accel: String) {
+        if (accel != "CPU") gpu.arm(crashMarkerKey(modelPath, accel))
     }
 
-    private fun disarmCrashMarker() {
-        val key = armedMarkerKey ?: return
-        armedMarkerKey = null
-        crashMarkers.edit().remove(key).commit()
-    }
+    /**
+     * "Try GPU again": forget this process's CPU fallback after a failed GPU start and every
+     * crash marker on disk. The next load asks for the GPU (unless the CPU is chosen or
+     * inferred) and rebuilds the engine for it.
+     */
+    fun resetGpuFallback() = gpu.reset()
 
-    private fun crashedPreviously(modelPath: String, accel: String): Boolean =
-        accel != "CPU" && crashMarkers.getBoolean(crashMarkerKey(modelPath, accel), false)
+    /** Crash markers earlier processes left on disk, for the app's launch sweep to judge. */
+    fun crashMarkersFromEarlierProcesses(): List<GpuCrashMarker> = gpu.markersFromEarlierProcesses()
+
+    /** Drop markers the launch sweep has judged. */
+    fun clearCrashMarkers(markers: Collection<GpuCrashMarker>) = gpu.clear(markers.map { it.key })
 
     /** Last-known telemetry from [streamTurns]. Read by [LiteRtProvider] after each stream
      *  completes so the rolling perf samples can be persisted. Cleared on engine teardown. */
@@ -427,15 +416,17 @@ class LiteRtRuntime(private val context: Context) {
      * When only the ConversationKey changed (system instruction / sampler), the Engine is
      * kept but the Conversation is recreated and [LoadedModel.processed] is cleared.
      *
-     * When the preferred/probed accelerator fails (e.g. GPU OpenCL/OpenGL stack absent),
-     * automatically retries with CPU. The fallback is remembered in-session.
+     * When the GPU fails to start (e.g. the OpenCL/OpenGL stack is absent), automatically
+     * retries with CPU. The fallback is remembered for this process only, and its reason is
+     * reported in [LoadOutcome.gpuFallbackReason].
      *
      * Returns the resolved accelerator label that was actually used.
      */
     @OptIn(ExperimentalApi::class) // ExperimentalFlags.* + Capabilities.hasSpeculativeDecodingSupport
     suspend fun ensureLoaded(
         modelPath: String,
-        preferredAccel: String? = null,
+        /** The effective "use the CPU": the user's switch, an inferred GPU crash or the device
+         *  default (LocalRuntimePreferences.cpuDecision), never a past run's fallback. */
         forceCpu: Boolean = false,
         maxNumTokens: Int = 4096,
         supportImage: Boolean = false,
@@ -469,21 +460,20 @@ class LiteRtRuntime(private val context: Context) {
                 MemoryGuard.Decision.Ok -> Unit
             }
         }
-        // Use in-session fallback if a prior GPU→CPU retry already succeeded this session.
-        // forceCpu wins over a non-null preferredAccel.
-        val requestedAccel = if (forceCpu) "CPU"
-        else sessionFallbackAccelerator
-            ?: preferredAccel
-            ?: AcceleratorProbe.probeLiteRt(context)
-        // A prior run on this accelerator took the process down mid-inference. There is no
-        // safe way to retry it, so stay on CPU until the SDK version changes.
-        val accel = if (crashedPreviously(modelPath, requestedAccel)) {
+        // The CPU when it was chosen or inferred, else this process's fallback after a failed
+        // GPU start, else the GPU.
+        val requestedAccel = gpu.requestedAccelerator(forceCpu)
+        // An earlier process died inside GPU work on this model and the launch sweep has not
+        // judged it yet (a process started in the background never runs the sweep). Stay on
+        // the CPU for this load only; the sweep clears or confirms the marker at the next launch.
+        val accel = if (requestedAccel != "CPU" &&
+            gpu.armedByEarlierProcess(crashMarkerKey(modelPath, requestedAccel))
+        ) {
             android.util.Log.w(
                 "LiteRtRuntime",
-                "ensureLoaded: $requestedAccel crashed the process on a previous run for " +
-                    "${File(modelPath).name} (SDK ${BuildConfig.LITERTLM_SDK_VERSION}); using CPU",
+                "ensureLoaded: an earlier process died during $requestedAccel work on " +
+                    "${File(modelPath).name} and has not been checked yet; this load uses the CPU",
             )
-            sessionFallbackAccelerator = "CPU"
             "CPU"
         } else {
             requestedAccel
@@ -538,13 +528,19 @@ class LiteRtRuntime(private val context: Context) {
                 )
             }
             // Engine kept, Conversation config changed — recreate just the Conversation.
-            // The KV cache is gone, so [processed] must be cleared.
-            try { current.conversation.close() } catch (_: Throwable) {}
-            current.conversation = createConversationWithFlags(
-                engine = current.engine,
-                backend = acceleratorToBackend(current.engineKey.accelerator),
-                spec = desiredConversationSpec,
-            )
+            // The KV cache is gone, so [processed] must be cleared. On the GPU, creating a
+            // conversation allocates on the delegate too, so it is guarded like a load.
+            armFor(modelPath, current.engineKey.accelerator)
+            try {
+                try { current.conversation.close() } catch (_: Throwable) {}
+                current.conversation = createConversationWithFlags(
+                    engine = current.engine,
+                    backend = acceleratorToBackend(current.engineKey.accelerator),
+                    spec = desiredConversationSpec,
+                )
+            } finally {
+                gpu.disarm()
+            }
             current.conversationKey = desiredConversationKey
             current.conversationSpec = desiredConversationSpec
             current.processed.clear()
@@ -562,118 +558,127 @@ class LiteRtRuntime(private val context: Context) {
         try { current?.engine?.close() } catch (_: Throwable) {}
         loaded = null
 
-        // Try the preferred accelerator first; fall back to CPU if it isn't already CPU.
-        // Arm the durable marker first: engine init is one of the two places a broken GPU
-        // delegate can fault, and a fault here leaves nothing for the runCatching to see.
-        armCrashMarker(modelPath, accel)
-        val firstAttempt = runCatching {
-            tryLoadWithBackend(desiredEngineKey, accel, desiredConversationSpec)
-        }
-        val loadResult = firstAttempt.getOrElse { firstError ->
-            val classified = classifyEngineError(modelPath, firstError)
-            // Vision executor failed (typically Adreno 7xx + OEM linker namespace blocking
-            // libvndksupport.so → OpenCL discovery fails → OpenGL fallback hits the 0.11
-            // `CreateSharedMemoryManager` UNIMPLEMENTED stub; upstream issue #2292). The
-            // text path is fine on this device, so retry once with the vision backend off.
-            // The provider catches the typed exception we surface after the retry and
-            // persists the "vision unavailable" flag so subsequent loads skip the doomed
-            // GPU vision attempt entirely.
-            if (classified is LiteRtVisionUnavailableException && desiredEngineKey.supportImage) {
-                android.util.Log.w(
-                    "LiteRtRuntime",
-                    "Vision executor failed on $accel (${firstError.message}); " +
-                        "retrying without vision backend (text-only)",
-                )
-                val textOnlyKey = desiredEngineKey.copy(supportImage = false)
-                try {
-                    tryLoadWithBackend(textOnlyKey, accel, desiredConversationSpec).also {
-                        // The retry succeeded text-only — record this on the LoadedModel
-                        // so the provider can see it via the resolved engine key and
-                        // persist the per-model decision. We still throw a typed signal
-                        // up after the LoadedModel is committed, see below.
-                    }
-                } catch (retryError: Throwable) {
-                    // Text-only retry ALSO failed → the model just won't load on this
-                    // device. Surface the original vision-unavailable error so the
-                    // user message names the right root cause.
-                    throw classifyEngineError(
-                        modelPath,
-                        RuntimeException(
-                            "LiteRT engine could not load this model even with vision " +
-                                "disabled. Underlying: ${retryError.message}",
-                            retryError,
-                        )
+        // Try the requested accelerator first; fall back to CPU if it isn't already CPU.
+        // Arm the durable marker first: engine init is one of the places a broken GPU delegate
+        // can fault, and such a fault leaves no exception to catch. Getting past this block at
+        // all, with an engine or with an error, means the process survived the load.
+        armFor(modelPath, accel)
+        // Why the GPU did not start, when the load fell back to the CPU.
+        var gpuFailure: Throwable? = null
+        val loadResult = try {
+            val firstAttempt = runCatching {
+                tryLoadWithBackend(desiredEngineKey, accel, desiredConversationSpec)
+            }
+            firstAttempt.getOrElse { firstError ->
+                val classified = classifyEngineError(modelPath, firstError)
+                // Vision executor failed (typically Adreno 7xx + OEM linker namespace blocking
+                // libvndksupport.so → OpenCL discovery fails → OpenGL fallback hits the 0.11
+                // `CreateSharedMemoryManager` UNIMPLEMENTED stub; upstream issue #2292). The
+                // text path is fine on this device, so retry once with the vision backend off.
+                // The provider catches the typed exception we surface after the retry and
+                // persists the "vision unavailable" flag so subsequent loads skip the doomed
+                // GPU vision attempt entirely.
+                if (classified is LiteRtVisionUnavailableException && desiredEngineKey.supportImage) {
+                    android.util.Log.w(
+                        "LiteRtRuntime",
+                        "Vision executor failed on $accel (${firstError.message}); " +
+                            "retrying without vision backend (text-only)",
                     )
-                }
-            } else if (accel == "CPU") {
-                throw classifyEngineError(
-                    modelPath,
-                    RuntimeException(
-                        "LiteRT engine could not load this model on this device's GPU OR CPU. " +
-                        "This usually means the model file is packaged for a different runtime version. " +
-                        "Try a different model from the Gallery allowlist (tap Install default, or " +
-                        "paste a litert-community/ HuggingFace URL). " +
-                        "Underlying: ${firstError.message}",
-                        firstError,
-                    )
-                )
-            } else {
-                if (classified is LiteRtModelCorruptException) throw classified
-
-                android.util.Log.w(
-                    "LiteRtRuntime",
-                    "Engine init failed on $accel (${firstError.message}); retrying on CPU",
-                )
-                try {
-                    tryLoadWithBackend(
-                        desiredEngineKey.copy(accelerator = "CPU"),
-                        "CPU",
-                        desiredConversationSpec,
-                    )
-                } catch (cpuError: Throwable) {
-                    val cpuClassified = classifyEngineError(modelPath, cpuError)
-                    // Vision-side error even on CPU main backend → text-only retry too.
-                    if (cpuClassified is LiteRtVisionUnavailableException &&
-                        desiredEngineKey.supportImage
-                    ) {
-                        android.util.Log.w(
-                            "LiteRtRuntime",
-                            "Vision executor failed on CPU too; retrying without vision backend",
-                        )
-                        val textOnlyCpuKey = desiredEngineKey
-                            .copy(accelerator = "CPU", supportImage = false)
-                        try {
-                            tryLoadWithBackend(textOnlyCpuKey, "CPU", desiredConversationSpec)
-                        } catch (lastError: Throwable) {
-                            throw classifyEngineError(
-                                modelPath,
-                                RuntimeException(
-                                    "LiteRT engine could not load this model on this device " +
-                                        "even with vision disabled. Underlying: ${lastError.message}",
-                                    lastError,
-                                )
-                            )
+                    val textOnlyKey = desiredEngineKey.copy(supportImage = false)
+                    try {
+                        tryLoadWithBackend(textOnlyKey, accel, desiredConversationSpec).also {
+                            // The retry succeeded text-only — record this on the LoadedModel
+                            // so the provider can see it via the resolved engine key and
+                            // persist the per-model decision. We still throw a typed signal
+                            // up after the LoadedModel is committed, see below.
                         }
-                    } else {
+                    } catch (retryError: Throwable) {
+                        // Text-only retry ALSO failed → the model just won't load on this
+                        // device. Surface the original vision-unavailable error so the
+                        // user message names the right root cause.
                         throw classifyEngineError(
                             modelPath,
                             RuntimeException(
-                                "LiteRT engine could not load this model on this device's GPU OR CPU. " +
-                                "This usually means the model file is packaged for a different runtime version. " +
-                                "Try a different model from the Gallery allowlist (tap Install default, or " +
-                                "paste a litert-community/ HuggingFace URL). " +
-                                "Underlying: ${cpuError.message}",
-                                cpuError,
+                                "LiteRT engine could not load this model even with vision " +
+                                    "disabled. Underlying: ${retryError.message}",
+                                retryError,
                             )
                         )
                     }
+                } else if (accel == "CPU") {
+                    throw classifyEngineError(
+                        modelPath,
+                        RuntimeException(
+                            "LiteRT engine could not load this model on this device's GPU OR CPU. " +
+                            "This usually means the model file is packaged for a different runtime version. " +
+                            "Try a different model from the Gallery allowlist (tap Install default, or " +
+                            "paste a litert-community/ HuggingFace URL). " +
+                            "Underlying: ${firstError.message}",
+                            firstError,
+                        )
+                    )
+                } else {
+                    if (classified is LiteRtModelCorruptException) throw classified
+
+                    gpuFailure = firstError
+                    android.util.Log.w(
+                        "LiteRtRuntime",
+                        "Engine init failed on $accel (${firstError.message}); retrying on CPU",
+                    )
+                    try {
+                        tryLoadWithBackend(
+                            desiredEngineKey.copy(accelerator = "CPU"),
+                            "CPU",
+                            desiredConversationSpec,
+                        )
+                    } catch (cpuError: Throwable) {
+                        val cpuClassified = classifyEngineError(modelPath, cpuError)
+                        // Vision-side error even on CPU main backend → text-only retry too.
+                        if (cpuClassified is LiteRtVisionUnavailableException &&
+                            desiredEngineKey.supportImage
+                        ) {
+                            android.util.Log.w(
+                                "LiteRtRuntime",
+                                "Vision executor failed on CPU too; retrying without vision backend",
+                            )
+                            val textOnlyCpuKey = desiredEngineKey
+                                .copy(accelerator = "CPU", supportImage = false)
+                            try {
+                                tryLoadWithBackend(textOnlyCpuKey, "CPU", desiredConversationSpec)
+                            } catch (lastError: Throwable) {
+                                throw classifyEngineError(
+                                    modelPath,
+                                    RuntimeException(
+                                        "LiteRT engine could not load this model on this device " +
+                                            "even with vision disabled. Underlying: ${lastError.message}",
+                                        lastError,
+                                    )
+                                )
+                            }
+                        } else {
+                            throw classifyEngineError(
+                                modelPath,
+                                RuntimeException(
+                                    "LiteRT engine could not load this model on this device's GPU OR CPU. " +
+                                    "This usually means the model file is packaged for a different runtime version. " +
+                                    "Try a different model from the Gallery allowlist (tap Install default, or " +
+                                    "paste a litert-community/ HuggingFace URL). " +
+                                    "Underlying: ${cpuError.message}",
+                                    cpuError,
+                                )
+                            )
+                        }
+                    }
                 }
             }
+        } finally {
+            gpu.disarm()
         }
 
-        // If we fell back to CPU from a non-CPU accelerator, cache that decision in-session.
+        // If we fell back to CPU from a non-CPU accelerator, remember it for this process only:
+        // the next process tries the GPU again.
         if (loadResult.accelerator != accel) {
-            sessionFallbackAccelerator = loadResult.accelerator
+            gpu.recordFallback(loadResult.accelerator)
         }
 
         loaded = LoadedModel(
@@ -700,6 +705,7 @@ class LiteRtRuntime(private val context: Context) {
             visionFellBackToTextOnly = desiredEngineKey.supportImage && !loadResult.supportImage,
             fileSupportsSpeculativeDecoding = supportsSpeculativeDecoding,
             speculativeDecodingEngaged = effectiveSpeculativeDecoding,
+            gpuFallbackReason = gpuFailure?.let { GpuInitFailure.summarize(it.message ?: it.javaClass.simpleName) },
         )
     }
 
@@ -731,6 +737,9 @@ class LiteRtRuntime(private val context: Context) {
         /** True iff the caller requested speculative decoding AND the file supports it
          *  AND the SDK's experimental flag was set during engine init. */
         val speculativeDecodingEngaged: Boolean,
+        /** Set when the GPU did not start on this load and the engine fell back to the CPU:
+         *  the engine's own first line about why, for the settings status and the Doctor. */
+        val gpuFallbackReason: String? = null,
     )
 
     /**
@@ -920,117 +929,126 @@ class LiteRtRuntime(private val context: Context) {
             val historySignatures = history.map { it.signature }
             val plan = planTurns(instance.processed, historySignatures, hasMedia)
 
-            val inputText: String = when (plan) {
-                is TurnPlan.Warm -> history[plan.sendFromIndex].rawText
-                TurnPlan.Cold -> {
-                    // ensureLoaded may have kept a warm Conversation that this turn cannot
-                    // reuse (a /new, an edit, a regeneration, a tool round-trip, or media).
-                    // Recreate it to clear the KV cache, then send the full history.
-                    recreateConversationLocked(instance)
-                    instance.processed.clear()
-                    coldBlob
-                }
-            }
-
-            val conv = instance.conversation
-            // The other place a broken GPU delegate faults: it can survive engine init and
-            // only die once real work is submitted. Re-arm for every turn; the first token
-            // below disarms.
-            armCrashMarker(instance.engineKey.modelPath, instance.engineKey.accelerator)
-            // Build Contents in Gallery's order: images and audio first, text last.
-            val contentList = mutableListOf<Content>()
-            for (image in images) contentList.add(Content.ImageBytes(image.toPngByteArray()))
-            for (clip in audioClips) contentList.add(Content.AudioBytes(clip))
-            if (inputText.trim().isNotEmpty()) contentList.add(Content.Text(inputText))
-
-            // Telemetry. We measure character counts as a proxy for token counts (the SDK
-            // does not surface a per-call tokenizer counter). The cold-path text input
-            // includes the full history + system prompt; the warm path is just the new
-            // turn's raw text. Either way `inputText.length` is the prefill character
-            // budget for this call.
-            val telemetryInputChars = inputText.length
-            val callStartedNs = System.nanoTime()
+            // The other place a broken GPU delegate faults: it can survive engine init and only
+            // die once real work reaches it, the cold path's conversation rebuild included, and
+            // a fault can come at any token. Armed for the whole turn; its end, however it ends
+            // (done, error, Stop), disarms it, so only a process death leaves it on disk.
+            armFor(instance.engineKey.modelPath, instance.engineKey.accelerator)
             // Tells a natural end from a cancellation, and keeps a callback that arrives after
             // Stop away from the Conversation state the next turn may already be using.
             val turn = TurnGuard()
-            var firstMessageNs: Long = 0L
-            var lastCumulative = ""
-            // How many of the message's tool calls have already been forwarded. The SDK
-            // re-delivers the full list on each callback, so forward only the new tail.
-            var emittedToolCalls = 0
-            conv.sendMessageAsync(
-                Contents.of(contentList),
-                object : MessageCallback {
-                    override fun onMessage(message: Message) {
-                        turn.ifLive { onLiveMessage(message) }
-                    }
-
-                    private fun onLiveMessage(message: Message) {
-                        if (firstMessageNs == 0L) {
-                            firstMessageNs = System.nanoTime()
-                            // The accelerator got through init and prefill and produced a
-                            // token, so it is not the one that kills the process.
-                            disarmCrashMarker()
-                        }
-                        message.channels["thought"]?.let { thinking ->
-                            if (thinking.isNotEmpty()) onThinking?.invoke(thinking)
-                        }
-                        val text = message.toString()
-                        if (text.isNotEmpty()) {
-                            lastCumulative = text
-                            trySend(StreamEvent.Delta(text))
-                        }
-                        val calls = message.toolCalls
-                        if (calls.size > emittedToolCalls) {
-                            val fresh = calls.drop(emittedToolCalls).map { call ->
-                                RuntimeToolCall(
-                                    name = call.name,
-                                    argumentsJson = argumentsToJson(call.arguments),
-                                )
-                            }
-                            emittedToolCalls = calls.size
-                            trySend(StreamEvent.ToolCalls(fresh))
-                        }
-                    }
-                    override fun onDone() {
-                        turn.finish { recordFinishedTurn() }
-                        close()
-                    }
-
-                    private fun recordFinishedTurn() {
-                        // The Conversation's KV cache now holds [history…] + the assistant
-                        // turn just generated. Record that so the NEXT call can warm-continue
-                        // if it is a clean single-turn append. Safe only for a live turn: after
-                        // Stop the mutex is gone, hence TurnGuard.
+            val conv = try {
+                val inputText: String = when (plan) {
+                    is TurnPlan.Warm -> history[plan.sendFromIndex].rawText
+                    TurnPlan.Cold -> {
+                        // ensureLoaded may have kept a warm Conversation that this turn cannot
+                        // reuse (a /new, an edit, a regeneration, a tool round-trip, or media).
+                        // Recreate it to clear the KV cache, then send the full history.
+                        recreateConversationLocked(instance)
                         instance.processed.clear()
-                        instance.processed.addAll(historySignatures)
-                        instance.processed.add(turnSignature(ROLE_ASSISTANT, lastCumulative))
-                        // Stamp telemetry for the provider to read + persist.
-                        val endNs = System.nanoTime()
-                        val prefillMs = if (firstMessageNs > 0L)
-                            (firstMessageNs - callStartedNs) / 1_000_000L else 0L
-                        val decodeMs = if (firstMessageNs > 0L)
-                            (endNs - firstMessageNs) / 1_000_000L else 0L
-                        lastTelemetry = StreamTelemetry(
-                            prefillMs = prefillMs,
-                            decodeMs = decodeMs,
-                            inputCharCount = telemetryInputChars,
-                            outputCharCount = lastCumulative.length,
-                            specDecodingEngaged = instance.speculativeDecodingEngaged,
-                        )
-                        instance.lastUseAtMs = android.os.SystemClock.elapsedRealtime()
+                        coldBlob
                     }
-                    override fun onError(throwable: Throwable) {
-                        turn.finish {
-                            // The KV-cache state is now unknown — force the next turn cold.
+                }
+
+                val started = instance.conversation
+                // Build Contents in Gallery's order: images and audio first, text last.
+                val contentList = mutableListOf<Content>()
+                for (image in images) contentList.add(Content.ImageBytes(image.toPngByteArray()))
+                for (clip in audioClips) contentList.add(Content.AudioBytes(clip))
+                if (inputText.trim().isNotEmpty()) contentList.add(Content.Text(inputText))
+
+                // Telemetry. We measure character counts as a proxy for token counts (the SDK
+                // does not surface a per-call tokenizer counter). The cold-path text input
+                // includes the full history + system prompt; the warm path is just the new
+                // turn's raw text. Either way `inputText.length` is the prefill character
+                // budget for this call.
+                val telemetryInputChars = inputText.length
+                val callStartedNs = System.nanoTime()
+                var firstMessageNs: Long = 0L
+                var lastCumulative = ""
+                // How many of the message's tool calls have already been forwarded. The SDK
+                // re-delivers the full list on each callback, so forward only the new tail.
+                var emittedToolCalls = 0
+                started.sendMessageAsync(
+                    Contents.of(contentList),
+                    object : MessageCallback {
+                        override fun onMessage(message: Message) {
+                            turn.ifLive { onLiveMessage(message) }
+                        }
+
+                        private fun onLiveMessage(message: Message) {
+                            if (firstMessageNs == 0L) firstMessageNs = System.nanoTime()
+                            message.channels["thought"]?.let { thinking ->
+                                if (thinking.isNotEmpty()) onThinking?.invoke(thinking)
+                            }
+                            val text = message.toString()
+                            if (text.isNotEmpty()) {
+                                lastCumulative = text
+                                trySend(StreamEvent.Delta(text))
+                            }
+                            val calls = message.toolCalls
+                            if (calls.size > emittedToolCalls) {
+                                val fresh = calls.drop(emittedToolCalls).map { call ->
+                                    RuntimeToolCall(
+                                        name = call.name,
+                                        argumentsJson = argumentsToJson(call.arguments),
+                                    )
+                                }
+                                emittedToolCalls = calls.size
+                                trySend(StreamEvent.ToolCalls(fresh))
+                            }
+                        }
+                        override fun onDone() {
+                            turn.finish {
+                                recordFinishedTurn()
+                                gpu.disarm()
+                            }
+                            close()
+                        }
+
+                        private fun recordFinishedTurn() {
+                            // The Conversation's KV cache now holds [history…] + the assistant
+                            // turn just generated. Record that so the NEXT call can warm-continue
+                            // if it is a clean single-turn append. Safe only for a live turn: after
+                            // Stop the mutex is gone, hence TurnGuard.
                             instance.processed.clear()
+                            instance.processed.addAll(historySignatures)
+                            instance.processed.add(turnSignature(ROLE_ASSISTANT, lastCumulative))
+                            // Stamp telemetry for the provider to read + persist.
+                            val endNs = System.nanoTime()
+                            val prefillMs = if (firstMessageNs > 0L)
+                                (firstMessageNs - callStartedNs) / 1_000_000L else 0L
+                            val decodeMs = if (firstMessageNs > 0L)
+                                (endNs - firstMessageNs) / 1_000_000L else 0L
+                            lastTelemetry = StreamTelemetry(
+                                prefillMs = prefillMs,
+                                decodeMs = decodeMs,
+                                inputCharCount = telemetryInputChars,
+                                outputCharCount = lastCumulative.length,
+                                specDecodingEngaged = instance.speculativeDecodingEngaged,
+                            )
                             instance.lastUseAtMs = android.os.SystemClock.elapsedRealtime()
                         }
-                        if (throwable is CancellationException) close() else close(throwable)
-                    }
-                },
-                emptyMap(),
-            )
+                        override fun onError(throwable: Throwable) {
+                            turn.finish {
+                                // The KV-cache state is now unknown — force the next turn cold.
+                                instance.processed.clear()
+                                instance.lastUseAtMs = android.os.SystemClock.elapsedRealtime()
+                                // An error the engine reported is not a crash: the process lives.
+                                gpu.disarm()
+                            }
+                            if (throwable is CancellationException) close() else close(throwable)
+                        }
+                    },
+                    emptyMap(),
+                )
+                started
+            } catch (t: Throwable) {
+                // The turn never reached the engine, or the engine refused it in-process:
+                // nothing for the next launch to judge.
+                gpu.disarm()
+                throw t
+            }
             awaitClose {
                 // Reached either because the SDK finished (the callbacks close the channel
                 // above) or because the collector went away first: the user hit stop, or
@@ -1052,6 +1070,9 @@ class LiteRtRuntime(private val context: Context) {
                         }
                     // The KV cache now holds a partial turn, so the next turn must go cold.
                     instance.processed.clear()
+                    // A Stop (the user's, a closed screen, the thermal guard) is not a crash,
+                    // even one that lands while the prompt is still being read.
+                    gpu.disarm()
                 }
             }
         } } finally {
@@ -1162,5 +1183,30 @@ class LiteRtRuntime(private val context: Context) {
             joinedMessage.contains("vision_litert", ignoreCase = true) ||
                 joinedMessage.contains("CreateSharedMemoryManager", ignoreCase = true) ||
                 joinedMessage.contains("gpu_backend_opengl", ignoreCase = true)
+    }
+}
+
+/** The crash markers in their own SharedPreferences file, written with commit(): a native fault
+ *  can easily beat an asynchronous write to disk. */
+private class SharedPrefsCrashMarkerStore(context: Context) : CrashMarkerStore {
+    private val prefs by lazy {
+        context.getSharedPreferences("litert_accel_crash", Context.MODE_PRIVATE)
+    }
+
+    override fun all(): Map<String, *> = prefs.all
+
+    override fun put(key: String, value: String) {
+        if (!prefs.edit().putString(key, value).commit()) {
+            android.util.Log.w("LiteRtRuntime", "could not write the GPU crash marker $key")
+        }
+    }
+
+    override fun remove(keys: Collection<String>) {
+        if (keys.isEmpty()) return
+        val editor = prefs.edit()
+        keys.forEach { editor.remove(it) }
+        if (!editor.commit()) {
+            android.util.Log.w("LiteRtRuntime", "could not clear ${keys.size} GPU crash marker(s)")
+        }
     }
 }

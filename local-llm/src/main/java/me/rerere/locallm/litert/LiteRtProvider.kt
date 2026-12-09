@@ -19,6 +19,7 @@ import me.rerere.ai.ui.UIMessagePart
 import android.content.Context
 import me.rerere.ai.util.audioBytes
 import me.rerere.ai.util.toBitmap
+import me.rerere.locallm.GpuInitFailure
 import me.rerere.locallm.LocalRuntime
 import me.rerere.locallm.LocalRuntimePreferences
 import com.google.ai.edge.litertlm.tool as litertTool
@@ -128,6 +129,17 @@ class LiteRtProvider(
         )
     }
 
+    /** A display-only preference write: a failure is logged, never allowed to fail the reply. */
+    private suspend fun recordQuietly(what: String, write: suspend () -> Unit) {
+        try {
+            write()
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "$what failed", e)
+        }
+    }
+
     override suspend fun listModels(providerSetting: ProviderSetting.LiteRtLocal): List<Model> {
         val installed = prefs.installedModels(LocalRuntime.LiteRT)
         return installed.map { (fileName, _) ->
@@ -178,13 +190,13 @@ class LiteRtProvider(
             )
         }
 
-        // Pass the cached accelerator so ensureLoaded does not re-probe on every turn.
-        // Probe runs once at install/re-detect time and is persisted; reading it here
-        // avoids the System.loadLibrary("qnn_delegate_jni") call on every generation.
-        val cachedAccel = prefs.acceleratorFlow(LocalRuntime.LiteRT).first()
-        // Honor the per-runtime force-CPU override. Default true after the LiteRT-LM
-        // 0.11.0 GPU/NNAPI native crashes; users opt back in via the settings toggle.
+        // CPU or GPU is decided when it is read: the user's switch, a native GPU crash inferred
+        // under this runtime version, or the device default (GPU everywhere except Google
+        // Tensor; see CpuDecision). The accelerator the last load ran on is read only to keep
+        // the display record current; it is never passed back in, so a CPU fallback recorded
+        // once cannot pin the CPU for good.
         val forceCpu = prefs.forceCpu(LocalRuntime.LiteRT)
+        val lastUsedAccel = prefs.acceleratorFlow(LocalRuntime.LiteRT).first()
 
         // Per-model defaults curated to mirror Gallery's `model_allowlists/1_0_13.json`
         // (topK / topP / temperature / maxTokens / multimodal flags / speculative decoding).
@@ -369,7 +381,6 @@ class LiteRtProvider(
         val outcome = try {
             runtime.ensureLoaded(
                 modelPath = modelPath,
-                preferredAccel = cachedAccel,
                 forceCpu = forceCpu,
                 maxNumTokens = effectiveMaxNumTokens,
                 supportImage = effectiveSupportImage,
@@ -409,14 +420,23 @@ class LiteRtProvider(
             throw translateSdkError(t, effectiveMaxNumTokens)
         }
         val resolvedAccel = outcome.accelerator
-        // Persist whatever the runtime actually used. Without this, the in-runtime
-        // GPU -> CPU fallback only sticks for the current process: every cold start
-        // re-probes the (known-broken-on-this-device) GPU and wastes ~1 s before
-        // landing on CPU again. By persisting we also surface the truth to the
-        // Doctor and Settings UI ("running on CPU because GPU failed at init").
-        if (resolvedAccel != cachedAccel) {
-            runCatching { prefs.setAccelerator(LocalRuntime.LiteRT, resolvedAccel) }
-                .onFailure { Log.w(TAG, "setAccelerator($resolvedAccel) failed", it) }
+        // Record what this load ran on, and why the GPU did not start when it fell back, for
+        // the Settings status line and the Doctor ("CPU: the GPU could not start: ..."). Display
+        // only: the next process asks for the GPU again, which costs about a second when the
+        // GPU really is broken and recovers by itself when it was not.
+        if (resolvedAccel != lastUsedAccel) {
+            recordQuietly("setAccelerator($resolvedAccel)") {
+                prefs.setAccelerator(LocalRuntime.LiteRT, resolvedAccel)
+            }
+        }
+        outcome.gpuFallbackReason?.let { reason ->
+            Log.w(TAG, "the GPU did not start for ${params.model.modelId}; running on $resolvedAccel: $reason")
+            recordQuietly("setGpuInitFailure") {
+                prefs.setGpuInitFailure(
+                    LocalRuntime.LiteRT,
+                    GpuInitFailure(atMs = System.currentTimeMillis(), reason = reason),
+                )
+            }
         }
         // If the runtime had to drop vision to text-only on this load, persist that so the
         // next load skips the doomed GPU vision attempt up front. Only stamp on a true

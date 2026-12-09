@@ -36,6 +36,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -56,6 +57,7 @@ import me.rerere.ai.provider.ClaudePromptCacheTtl
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.llamacpp.LlamaCppCatalog
 import me.rerere.llamacpp.LlamaCppCatalogEntry
+import me.rerere.locallm.AcceleratorStatus
 import me.rerere.locallm.LocalRuntime
 import me.rerere.locallm.litert.LiteRtCatalog
 import me.rerere.locallm.litert.LiteRtCatalogEntry
@@ -965,8 +967,8 @@ private fun ColumnScope.ProviderConfigureLiteRT(
     )
     val downloadProgress by vm.downloadProgress.collectAsStateWithLifecycle()
     val errorMessage by vm.errorMessage.collectAsStateWithLifecycle()
-    val accelerator by vm.accelerator.collectAsStateWithLifecycle()
-    val forceCpu by vm.forceCpu.collectAsStateWithLifecycle()
+    val cpuDecision by vm.cpuDecision.collectAsStateWithLifecycle()
+    val acceleratorStatus by vm.acceleratorStatus.collectAsStateWithLifecycle()
     val maxNumTokensOverride by vm.maxNumTokensOverride.collectAsStateWithLifecycle()
     val crashRecoveryAccel by vm.crashRecoveryAccelerator.collectAsStateWithLifecycle()
     val installedModelFiles by vm.installedModelFiles.collectAsStateWithLifecycle()
@@ -1092,26 +1094,30 @@ private fun ColumnScope.ProviderConfigureLiteRT(
         }
     }
 
-    // Accelerator row with re-detect button.
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Text(
-            stringResource(R.string.local_llm_accelerator_label, accelerator ?: "auto"),
-            modifier = Modifier.weight(1f),
-            style = MaterialTheme.typography.bodyMedium,
-        )
-        AppSecondaryButton(onClick = { vm.reDetectAccelerator() }) {
-            Text(stringResource(R.string.local_llm_re_detect))
+    // What the engine runs on, and why when it is the CPU: the user's switch, a GPU crash
+    // detected at launch, the chip's default, or a GPU that could not start on the last load.
+    // "Try GPU again" whenever the CPU is in use and the user did not choose it.
+    acceleratorStatus?.let { status ->
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                liteRtStatusText(status),
+                modifier = Modifier.weight(1f),
+                style = MaterialTheme.typography.bodyMedium,
+            )
+            if (status.canRetryGpu) {
+                AppSecondaryButton(onClick = { vm.tryGpuAgain() }) {
+                    Text(stringResource(R.string.local_llm_try_gpu_again))
+                }
+            }
         }
     }
 
-    // GPU acceleration toggle. The default is now device-dependent (see
-    // LocalRuntimePreferences.defaultForceCpu): ON for capable devices, OFF only for the
-    // Google Tensor crash class where LiteRT-LM 0.11.0's GPU/NNAPI backend SIGSEGVs during
-    // inference. The toggle still lets the user override either way; the crash sweep and
-    // the runtime's GPU->CPU fallback backstop a wrong default.
+    // The user's own GPU switch. Its default is device-dependent (GPU everywhere except the
+    // Google Tensor crash class, see AcceleratorProbe.defaultForceCpu), and a GPU crash
+    // detected at launch turns it off until the user turns it back on or taps "Try GPU again".
     Row(verticalAlignment = Alignment.CenterVertically) {
         Column(modifier = Modifier.weight(1f)) {
             Text(
@@ -1125,7 +1131,7 @@ private fun ColumnScope.ProviderConfigureLiteRT(
             )
         }
         Switch(
-            checked = !forceCpu,
+            checked = !cpuDecision.forceCpu,
             onCheckedChange = { wantGpu -> vm.setForceCpu(!wantGpu) },
         )
     }
@@ -1220,6 +1226,24 @@ private fun ColumnScope.ProviderConfigureLiteRT(
     }
 }
 
+/** The LiteRT status line ("Runs on: ..."). The Doctor's net.litert_accel row uses the same strings. */
+@Composable
+private fun liteRtStatusText(status: AcceleratorStatus): String = when (status.kind) {
+    AcceleratorStatus.Kind.GPU_IN_USE -> stringResource(R.string.local_llm_runs_on_gpu)
+    AcceleratorStatus.Kind.GPU_NEXT_LOAD -> stringResource(R.string.local_llm_runs_on_gpu_next_load)
+    AcceleratorStatus.Kind.CPU_USER -> stringResource(R.string.local_llm_runs_on_cpu_user)
+    AcceleratorStatus.Kind.CPU_DEFAULT -> stringResource(R.string.local_llm_runs_on_cpu_default)
+    AcceleratorStatus.Kind.CPU_CRASH -> stringResource(
+        R.string.local_llm_runs_on_cpu_crash,
+        java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.MEDIUM, java.text.DateFormat.SHORT)
+            .format(java.util.Date(status.decision.crash?.atMs ?: 0L)),
+    )
+    AcceleratorStatus.Kind.CPU_GPU_FAILED -> stringResource(
+        R.string.local_llm_runs_on_cpu_gpu_failed,
+        status.gpuInitFailure?.reason.orEmpty(),
+    )
+}
+
 @Composable
 private fun ColumnScope.ProviderConfigureLlamaCpp(
     provider: ProviderSetting.LlamaCppLocal,
@@ -1233,6 +1257,7 @@ private fun ColumnScope.ProviderConfigureLlamaCpp(
     val errorMessage by vm.errorMessage.collectAsStateWithLifecycle()
     val installedModelFiles by vm.installedModelFiles.collectAsStateWithLifecycle()
     val perfTelemetry by vm.perfTelemetry.collectAsStateWithLifecycle()
+    val contextCaps by vm.contextCaps.collectAsStateWithLifecycle()
 
     val context = LocalContext.current
     val filePicker = rememberLauncherForActivityResult(
@@ -1301,6 +1326,25 @@ private fun ColumnScope.ProviderConfigureLlamaCpp(
                 onDelete = { vm.deleteModel(model.modelId) },
                 onRetryVision = {},
             )
+        }
+    }
+
+    // A model Android stopped for lack of memory while it loaded now starts one context size
+    // smaller (set by the launch sweep). One line each, with a way back to the full size.
+    contextCaps.forEach { (fileName, cap) ->
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                pluralStringResource(R.plurals.local_llm_llamacpp_context_cap_note, cap.maxContext, fileName, cap.maxContext),
+                modifier = Modifier.weight(1f),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            AppQuietButton(onClick = { vm.clearContextCap(fileName) }) {
+                Text(stringResource(R.string.local_llm_max_tokens_reset))
+            }
         }
     }
 

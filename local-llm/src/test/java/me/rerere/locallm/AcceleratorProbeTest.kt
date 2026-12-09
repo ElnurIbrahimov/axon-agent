@@ -5,54 +5,14 @@ import org.junit.Test
 
 class AcceleratorProbeTest {
 
-    @Test fun `LiteRT picks QNN when Qualcomm and QNN library is loadable`() {
-        val caps = AcceleratorProbe.LiteRtCapabilities(
-            isQualcomm = true,
-            qnnLibrarySupported = true,
-            gpuDelegateSupported = true,
-            nnapiSupported = true,
-        )
-        assertEquals("QNN", AcceleratorProbe.pickLiteRt(caps))
+    // -- pickLiteRt: the GPU unless the CPU is chosen or inferred --
+
+    @Test fun `LiteRT asks for the GPU when the CPU is not forced`() {
+        assertEquals("GPU", AcceleratorProbe.pickLiteRt(forceCpu = false))
     }
 
-    @Test fun `LiteRT falls back to GPU on Qualcomm if QNN not loadable`() {
-        val caps = AcceleratorProbe.LiteRtCapabilities(
-            isQualcomm = true,
-            qnnLibrarySupported = false,
-            gpuDelegateSupported = true,
-            nnapiSupported = true,
-        )
-        assertEquals("GPU", AcceleratorProbe.pickLiteRt(caps))
-    }
-
-    @Test fun `LiteRT picks GPU on non-Qualcomm Mali or Adreno when delegate works`() {
-        val caps = AcceleratorProbe.LiteRtCapabilities(
-            isQualcomm = false,
-            qnnLibrarySupported = false,
-            gpuDelegateSupported = true,
-            nnapiSupported = true,
-        )
-        assertEquals("GPU", AcceleratorProbe.pickLiteRt(caps))
-    }
-
-    @Test fun `LiteRT falls back to NNAPI when GPU delegate is unavailable`() {
-        val caps = AcceleratorProbe.LiteRtCapabilities(
-            isQualcomm = false,
-            qnnLibrarySupported = false,
-            gpuDelegateSupported = false,
-            nnapiSupported = true,
-        )
-        assertEquals("NNAPI", AcceleratorProbe.pickLiteRt(caps))
-    }
-
-    @Test fun `LiteRT falls back to CPU when nothing else works`() {
-        val caps = AcceleratorProbe.LiteRtCapabilities(
-            isQualcomm = false,
-            qnnLibrarySupported = false,
-            gpuDelegateSupported = false,
-            nnapiSupported = false,
-        )
-        assertEquals("CPU", AcceleratorProbe.pickLiteRt(caps))
+    @Test fun `LiteRT asks for the CPU when the CPU is forced`() {
+        assertEquals("CPU", AcceleratorProbe.pickLiteRt(forceCpu = true))
     }
 
     // -- defaultForceCpu: GPU is the default everywhere except the Google Tensor crash class --
@@ -68,6 +28,8 @@ class AcceleratorProbeTest {
 
     @Test fun `defaultForceCpu is false for Qualcomm`() {
         assertEquals(false, AcceleratorProbe.defaultForceCpu("QTI", "SM7325"))
+        // Snapdragon 8 Gen 1 (Galaxy S22 Ultra).
+        assertEquals(false, AcceleratorProbe.defaultForceCpu("QTI", "SM8450"))
     }
 
     @Test fun `defaultForceCpu is false for non-Tensor vendors`() {

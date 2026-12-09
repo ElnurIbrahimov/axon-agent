@@ -229,6 +229,7 @@ androidComponents {
 dependencies {
     implementation(project(":ai"))
     implementation(project(":local-llm"))
+    implementation(libs.androidx.core.ktx)
     implementation(libs.kotlinx.coroutines.core)
     implementation(libs.kotlinx.serialization.json)
 

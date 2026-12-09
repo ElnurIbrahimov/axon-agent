@@ -48,6 +48,9 @@ if [ "$BUILD" -eq 1 ]; then
   ./gradlew --stop >/dev/null 2>&1 || true
 fi
 [ -f "$APK" ] || { echo "release-smoke: missing $APK" >&2; exit 2; }
+# The merged manifest must still declare the vendor GPU libraries LiteRT opens; without them
+# every on-device model quietly runs on the CPU (see the script).
+bash tools/check-apk-native-libs.sh "$APK"
 
 launch_and_check() {
   local label="$1"

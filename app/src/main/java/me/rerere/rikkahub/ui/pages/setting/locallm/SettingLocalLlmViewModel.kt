@@ -8,11 +8,12 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.Modality
 import me.rerere.ai.provider.ModelAbility
@@ -20,10 +21,12 @@ import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.LITERT_PROVIDER_ID
 import me.rerere.ai.provider.LLAMACPP_PROVIDER_ID
 import me.rerere.llamacpp.LlamaCppCatalog
-import me.rerere.locallm.AcceleratorProbe
+import me.rerere.locallm.AcceleratorStatus
+import me.rerere.locallm.CpuDecision
 import me.rerere.locallm.LocalRuntime
 import me.rerere.locallm.LocalRuntimePreferences
 import me.rerere.locallm.litert.LiteRtModelMetadata
+import me.rerere.locallm.litert.LiteRtRuntime
 import me.rerere.locallm.MemoryGuard
 import me.rerere.locallm.ModelInstall
 import me.rerere.rikkahub.R
@@ -41,7 +44,7 @@ import okhttp3.OkHttpClient
  * exactly what it needs:
  *  - [downloadProgress]: non-null while a download is running
  *  - [errorMessage]: non-null when the last action failed
- *  - [accelerator]: the cached accelerator string (null = never probed)
+ *  - [acceleratorStatus]: what LiteRT runs on and why
  *
  * The [runtime] parameter is what lets this single class drive both the LiteRT and
  * llama.cpp settings tiles: each call site supplies its own [LocalRuntime] and every flow
@@ -51,6 +54,8 @@ class SettingLocalLlmViewModel(
     val runtime: LocalRuntime,
     private val context: Context,
     private val prefs: LocalRuntimePreferences,
+    /** For "Try GPU again": the runtime's in-process CPU fallback and its crash markers. */
+    private val liteRtRuntime: LiteRtRuntime,
     private val httpClient: OkHttpClient,
     private val settingsStore: SettingsStore,
     private val hfApi: HuggingFaceAPI,
@@ -83,22 +88,30 @@ class SettingLocalLlmViewModel(
     private var hfSearchJob: Job? = null
     private var hfSelectRepoJob: Job? = null
 
-    private val _accelerator = MutableStateFlow<String?>(null)
-    val accelerator: StateFlow<String?> = _accelerator.asStateFlow()
+    /** CPU or GPU, and why: the user's switch, a GPU crash detected at launch, or the device
+     *  default. Starts at the device default rather than a hard-coded "CPU", so the switch
+     *  does not show the wrong state while the store loads. */
+    val cpuDecision: StateFlow<CpuDecision> = prefs.cpuDecisionFlow(runtime)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), prefs.initialCpuDecision)
 
-    /** True (default) when the runtime is locked to CPU. Off lets the probe pick GPU/NNAPI/QNN.
-     *  Auto-flipped to true by [me.rerere.rikkahub.AxonApp] when the prior process exited
-     *  with a native crash inside the runtime's JNI lib (see crashRecoveryAccelerator). */
-    val forceCpu: StateFlow<Boolean> = prefs.forceCpuFlow(runtime)
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), true)
+    /** The LiteRT status line: what the engine runs on and why (see [AcceleratorStatus]). */
+    val acceleratorStatus: StateFlow<AcceleratorStatus?> = prefs.acceleratorStatusFlow(runtime)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+
+    /** llama.cpp models whose context was capped after Android stopped the app for memory
+     *  while they loaded (the launch sweep sets these). One line each in the llama.cpp tile. */
+    val contextCaps: StateFlow<Map<String, LocalRuntimePreferences.ContextCap>> =
+        prefs.contextCapsFlow(runtime)
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyMap())
 
     /** Override for `EngineConfig.maxNumTokens`. null = use the per-model curated default
      *  from `LiteRtModelDefaults`. Persisted in `LocalRuntimePreferences`. */
     val maxNumTokensOverride: StateFlow<Int?> = prefs.maxNumTokensOverrideFlow(runtime)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
-    /** Non-null when the prior process crashed inside the runtime; carries the accelerator
-     *  label that crashed so the UI banner can name it. Cleared via [dismissCrashRecovery]. */
+    /** Non-null while a GPU crash detected at launch has not been dismissed; carries the
+     *  accelerator that crashed so the UI banner can name it. Cleared via [dismissCrashRecovery]
+     *  (the runtime stays on the CPU) or [tryGpuAgain]. */
     val crashRecoveryAccelerator: StateFlow<String?> = prefs.crashRecoveryFlow(runtime)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
@@ -292,34 +305,39 @@ class SettingLocalLlmViewModel(
                 updateMyProvider { provider -> provider.addModel(model) }
             }
         }
-
-        // Restore cached accelerator so the UI can display it without re-probing.
-        _accelerator.value = prefs.acceleratorFlow(runtime).first()
     }
 
-    private suspend fun probeAndCache(): String {
-        val forceCpuNow = prefs.forceCpu(runtime)
-        val accel = when (runtime) {
-            LocalRuntime.LiteRT -> AcceleratorProbe.probeLiteRt(context, forceCpu = forceCpuNow)
-            // llama.cpp is CPU-only in this build (no GPU backend compiled in), so there is
-            // nothing to probe and no force-CPU toggle to honour.
-            LocalRuntime.LlamaCpp -> "cpu"
-        }
-        prefs.setAccelerator(runtime, accel)
-        _accelerator.value = accel
-        return accel
-    }
-
-    /** Flip the runtime's force-CPU override AND re-probe so the cached accelerator
-     *  flips with it. Off → next probe picks GPU/NNAPI/QNN; on → CPU. Called from the
-     *  "Try GPU acceleration" toggle on the LiteRT settings page. */
+    /** The user's own GPU switch on the LiteRT tile. Turning the GPU on is also a retry: it
+     *  forgets an inferred crash, the last failed GPU start and this process's CPU fallback. */
     fun setForceCpu(force: Boolean) {
         viewModelScope.launch {
-            prefs.setForceCpu(runtime, force)
-            prefs.clearAccelerator(runtime)
-            _accelerator.value = null
-            probeAndCache()
+            prefs.setUserForceCpu(runtime, force)
+            if (!force) forgetGpuFallback()
         }
+    }
+
+    /** "Try GPU again", offered whenever LiteRT runs on the CPU and the user did not choose it. */
+    fun tryGpuAgain() {
+        viewModelScope.launch {
+            val decision = prefs.cpuDecision(runtime)
+            forgetGpuFallback()
+            // On a chip whose default is the CPU nothing was inferred: trying the GPU there
+            // means choosing it.
+            if (decision.forceCpu && decision.source == CpuDecision.Source.DEVICE_DEFAULT) {
+                prefs.setUserForceCpu(runtime, false)
+            }
+        }
+    }
+
+    private suspend fun forgetGpuFallback() {
+        prefs.clearGpuFallback(runtime)
+        // The runtime's markers are written with commit(); keep that off the main thread.
+        withContext(Dispatchers.IO) { liteRtRuntime.resetGpuFallback() }
+    }
+
+    /** Lift the context ceiling the launch sweep set for one llama.cpp model. */
+    fun clearContextCap(fileName: String) {
+        viewModelScope.launch { prefs.clearContextCap(runtime, fileName) }
     }
 
     /** Acknowledge the crash-recovery banner — clears the persisted notice so it
@@ -351,14 +369,6 @@ class SettingLocalLlmViewModel(
             old.copy(providers = old.providers.map { p ->
                 if (p.id == targetId) transform(p) else p
             })
-        }
-    }
-
-    fun reDetectAccelerator() {
-        viewModelScope.launch {
-            prefs.clearAccelerator(runtime)
-            _accelerator.value = null
-            probeAndCache()
         }
     }
 

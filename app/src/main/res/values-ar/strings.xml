@@ -1311,7 +1311,6 @@
   <string name="local_llm_status_ready_format">%1$s · %2$s</string>
   <string name="local_llm_status_error_format">آخر خطأ: %1$s</string>
   <string name="local_llm_retry">إعادة المحاولة</string>
-  <string name="local_llm_re_detect">إعادة اكتشاف المُسرِّع</string>
   <string name="local_llm_try_gpu_label">تجربة تسريع GPU</string>
   <string name="local_llm_try_gpu_desc">مُعطَّل افتراضيًا. بعض الأجهزة تتعطل أثناء الاستدلال على واجهة GPU/NPU مع وقت التشغيل هذا — اتركه مُعطَّلًا إذا واجهت تعطلًا. CPU فقط أبطأ لكنه موثوق.</string>
   <string name="local_llm_max_tokens_label">أقصى سياق (رموز)</string>
@@ -1328,7 +1327,6 @@
   <string name="local_llm_install_url_hint">روابط HuggingFace ‎/blob/‎ أو ‎/resolve/‎ كلاهما يعمل.</string>
   <string name="local_llm_download_default">تنزيل النموذج الافتراضي</string>
   <string name="local_llm_installed_models_count">%1$d نماذج مُثبَّتة. أدرها في علامة تبويب النماذج.</string>
-  <string name="local_llm_accelerator_label">المُسرِّع: %1$s</string>
   <string name="local_llm_test_model">اختبار</string>
   <string name="local_llm_manage_files_title">ملفات النماذج المُثبَّتة</string>
   <string name="local_llm_rename">إعادة تسمية</string>

@@ -137,6 +137,39 @@ class ContextPlannerTest {
         assertEquals(4096, plan.nCtx)
     }
 
+    // maxContext / stepDown ---------------------------------------------------------------
+
+    @Test
+    fun `a context cap skips every rung above it`() {
+        // Plenty of RAM would pick 32768; a model killed while loading at 16384 is capped at 8192.
+        val plan = ContextPlanner.plan(smallModel(), plentyOfRam, tools(40), 500, maxContext = 8192)
+        assertEquals(8192, plan.nCtx)
+    }
+
+    @Test
+    fun `a cap below every rung keeps the smallest one`() {
+        val plan = ContextPlanner.plan(smallModel(), plentyOfRam, tools(4), 500, maxContext = 2048)
+        assertEquals(4096, plan.nCtx)
+    }
+
+    @Test
+    fun `no cap plans exactly as before`() {
+        assertEquals(
+            ContextPlanner.plan(smallModel(), plentyOfRam, tools(40), 500),
+            ContextPlanner.plan(smallModel(), plentyOfRam, tools(40), 500, maxContext = null),
+        )
+    }
+
+    @Test
+    fun `stepDown goes one rung lower and stops at the smallest`() {
+        assertEquals(16384, ContextPlanner.stepDown(32768))
+        assertEquals(8192, ContextPlanner.stepDown(16384))
+        assertEquals(4096, ContextPlanner.stepDown(8192))
+        assertEquals(4096, ContextPlanner.stepDown(4096))
+        // A model trained for less than the smallest rung keeps its own size.
+        assertEquals(2048, ContextPlanner.stepDown(2048))
+    }
+
     // inputByteBudget / replanForRequest -------------------------------------------------
 
     @Test
