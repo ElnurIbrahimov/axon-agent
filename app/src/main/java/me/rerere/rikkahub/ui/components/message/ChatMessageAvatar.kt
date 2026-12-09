@@ -1,6 +1,7 @@
 package me.rerere.rikkahub.ui.components.message
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -68,12 +69,14 @@ fun ChatMessageUserAvatar(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             // No name above your own messages; the avatar (when shown) is enough.
-            UIAvatar(
-                name = nickname,
-                modifier = Modifier.size(22.dp),
-                value = avatar,
-                loading = false,
-            )
+            AvatarRing {
+                UIAvatar(
+                    name = nickname,
+                    modifier = Modifier.size(CHAT_AVATAR_SIZE),
+                    value = avatar,
+                    loading = false,
+                )
+            }
         }
     }
 }
@@ -105,12 +108,14 @@ fun ChatMessageAssistantAvatar(
         ) {
             if (useAssistantAvatar) {
                 if (showIcon) {
-                    UIAvatar(
-                        name = assistant.name,
-                        modifier = Modifier.size(22.dp),
-                        value = assistant.avatar,
-                        loading = loading,
-                    )
+                    AvatarRing {
+                        UIAvatar(
+                            name = assistant.name,
+                            modifier = Modifier.size(CHAT_AVATAR_SIZE),
+                            value = assistant.avatar,
+                            loading = loading,
+                        )
+                    }
                 }
                 Row(
                     modifier = Modifier.weight(1f),
@@ -126,21 +131,28 @@ fun ChatMessageAssistantAvatar(
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
+                    // The assistant's picture does not say which model wrote the reply.
+                    if (modelChanged && model != null) {
+                        ModelChangeLine(name = prettyModelName(model.displayName, model.modelId))
+                    }
                 }
             } else if (model != null) {
                 if (showIcon) {
-                    AutoAIIcon(
-                        name = model.modelId,
-                        modifier = Modifier.size(22.dp),
-                        loading = loading
-                    )
+                    AvatarRing {
+                        AutoAIIcon(
+                            name = model.modelId,
+                            modifier = Modifier.size(CHAT_AVATAR_SIZE),
+                            loading = loading
+                        )
+                    }
                 }
                 Row(
                     modifier = Modifier.weight(1f),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    if (showName) {
+                    // With the name off, a logo alone does not say a newly picked model wrote this.
+                    if (showName || modelChanged) {
                         Text(
                             text = prettyModelName(model.displayName, model.modelId),
                             style = MaterialTheme.typography.labelMedium,
@@ -152,6 +164,23 @@ fun ChatMessageAssistantAvatar(
                 }
             }
         }
+    }
+}
+
+private val CHAT_AVATAR_SIZE = 28.dp
+private val CHAT_AVATAR_RING_WIDTH = 1.5.dp
+private val CHAT_AVATAR_RING_GAP = 2.dp
+
+/** A face above a message: the picture inside a thin accent ring, with a sliver of paper between. */
+@Composable
+private fun AvatarRing(content: @Composable () -> Unit) {
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .size(CHAT_AVATAR_SIZE + (CHAT_AVATAR_RING_WIDTH + CHAT_AVATAR_RING_GAP) * 2)
+            .border(CHAT_AVATAR_RING_WIDTH, MaterialTheme.colorScheme.primary.copy(alpha = 0.6f), CircleShape),
+    ) {
+        content()
     }
 }
 

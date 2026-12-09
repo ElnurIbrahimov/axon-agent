@@ -4,6 +4,19 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import me.rerere.locallm.MemoryGuard
 import org.json.JSONObject
+import java.io.File
+import java.util.concurrent.Callable
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+
+/** Parses the replies to one applied template ([LlamaCppRuntime.replyParser]): resolved once for
+ *  a generation, then used for each of its parses. */
+fun interface ReplyParser {
+    /** Mirrors [LlamaCppJni.parseChat] for the template this parser was resolved for. */
+    fun parse(text: String, isPartial: Boolean): String
+}
 
 /**
  * Seam over [LlamaCppJni] so the runtime's state machine is testable on the JVM without
@@ -12,14 +25,19 @@ import org.json.JSONObject
  */
 interface LlamaCppNative {
     /** Mirrors [LlamaCppJni.loadBackends]: registers ggml's backends from the app's native
-     *  library directory, once per process. Must run before [loadModel]. */
+     *  library directory, once per process. Must run before [loadModel] and [measureMemory]. */
     fun loadBackends(nativeLibDir: String) {}
 
     /** Mirrors [LlamaCppJni.loadModel]: [onProgress] gets the share of the weights loaded so
      *  far, on the calling thread. */
     fun loadModel(path: String, onProgress: (Float) -> Unit): Long
     fun freeModel(handle: Long)
-    fun modelInfo(handle: Long): String
+
+    /** Mirrors [LlamaCppJni.measureMemory]: a dry run of loading the GGUF at [path] with a context
+     *  of [nCtx] tokens, allocating nothing. Null when the file does not load or such a context
+     *  cannot be made. */
+    fun measureMemory(path: String, nCtx: Int, nBatch: Int, nUBatch: Int, cacheTypeK: String, cacheTypeV: String): MemoryMeasure?
+
     fun createContext(
         modelHandle: Long,
         nCtx: Int,
@@ -31,6 +49,19 @@ interface LlamaCppNative {
     ): Long
 
     fun freeContext(handle: Long)
+
+    /** Mirrors [LlamaCppJni.nativeCreateThreadpool]: a paused pool of [nThreads] on [cores], or 0
+     *  when the CPU backend offers none. */
+    fun createThreadpool(nThreads: Int, cores: IntArray): Long = 0L
+
+    /** Mirrors [LlamaCppJni.nativeAttachThreadpool]. */
+    fun attachThreadpool(ctxHandle: Long, pool: Long) {}
+
+    /** Mirrors [LlamaCppJni.nativePauseThreadpool]. */
+    fun pauseThreadpool(pool: Long) {}
+
+    /** Mirrors [LlamaCppJni.nativeFreeThreadpool]. */
+    fun freeThreadpool(pool: Long) {}
 
     /** Mirrors [LlamaCppJni.nativeCancelGeneration]: safe from any thread, harmless when
      *  nothing is running. */
@@ -44,10 +75,6 @@ interface LlamaCppNative {
     /** Mirrors [LlamaCppJni.templateSupportsThinking]: reads the file's metadata, never its
      *  weights. Null when unknown. */
     fun templateSupportsThinking(modelPath: String): Boolean? = null
-
-    /** Mirrors [LlamaCppJni.nativeReadModelInfo]: [modelInfo] for a file that is not loaded,
-     *  read from its metadata. Null when the file cannot be read. */
-    fun readModelInfo(path: String): String? = null
 
     /** Mirrors [LlamaCppJni.nativeBuildCommit]: the llama.cpp commit this library was built
      *  from. Null when unknown. */
@@ -69,7 +96,19 @@ interface LlamaCppNative {
         onPiece: (String) -> Boolean,
     ): GenerationStop
 
-    fun parseChat(text: String, isPartial: Boolean, appliedTemplateJson: String): String
+    /**
+     * Mirrors [LlamaCppJni.parseReply]: parses generated text with [parser], which is what
+     * [parserOf] read out of the applied-template blob for this generation.
+     */
+    fun parseChat(text: String, isPartial: Boolean, parser: String): String
+
+    /**
+     * What [parseChat] needs of [appliedTemplateJson] to parse the replies to it, read once per
+     * generation rather than on every parse: the blob itself unless overridden.
+     * [RealLlamaCppNative] reads the id of the parser native code keeps, the blob carrying the
+     * whole prompt.
+     */
+    fun parserOf(appliedTemplateJson: String): String = appliedTemplateJson
 }
 
 /** Delegates straight to [LlamaCppJni]'s String-in/String-out wrappers. */
@@ -80,7 +119,9 @@ object RealLlamaCppNative : LlamaCppNative {
 
     override fun loadModel(path: String, onProgress: (Float) -> Unit) = LlamaCppJni.loadModel(path, onProgress)
     override fun freeModel(handle: Long) = LlamaCppJni.nativeFreeModel(handle)
-    override fun modelInfo(handle: Long): String = LlamaCppJni.nativeModelInfo(handle)
+    override fun measureMemory(path: String, nCtx: Int, nBatch: Int, nUBatch: Int, cacheTypeK: String, cacheTypeV: String) =
+        LlamaCppJni.measureMemory(path, nCtx, nBatch, nUBatch, cacheTypeK, cacheTypeV)
+
     override fun createContext(
         modelHandle: Long,
         nCtx: Int,
@@ -94,6 +135,10 @@ object RealLlamaCppNative : LlamaCppNative {
     )
 
     override fun freeContext(handle: Long) = LlamaCppJni.nativeFreeContext(handle)
+    override fun createThreadpool(nThreads: Int, cores: IntArray) = LlamaCppJni.nativeCreateThreadpool(nThreads, cores)
+    override fun attachThreadpool(ctxHandle: Long, pool: Long) = LlamaCppJni.nativeAttachThreadpool(ctxHandle, pool)
+    override fun pauseThreadpool(pool: Long) = LlamaCppJni.nativePauseThreadpool(pool)
+    override fun freeThreadpool(pool: Long) = LlamaCppJni.nativeFreeThreadpool(pool)
     override fun cancelGeneration(handle: Long) = LlamaCppJni.nativeCancelGeneration(handle)
     override fun resetCancel(handle: Long) = LlamaCppJni.nativeResetCancel(handle)
     override fun applyTemplate(modelHandle: Long, requestJson: String) =
@@ -101,8 +146,6 @@ object RealLlamaCppNative : LlamaCppNative {
 
     override fun templateSupportsThinking(modelPath: String) =
         LlamaCppJni.templateSupportsThinking(modelPath)
-
-    override fun readModelInfo(path: String): String? = LlamaCppJni.nativeReadModelInfo(path)
 
     override fun buildCommit(): String? = LlamaCppJni.nativeBuildCommit()
 
@@ -116,8 +159,10 @@ object RealLlamaCppNative : LlamaCppNative {
         onPiece: (String) -> Boolean,
     ) = LlamaCppJni.generate(ctxHandle, modelHandle, appliedTemplateJson, maxTokens, onProgress, onStats, onPiece)
 
-    override fun parseChat(text: String, isPartial: Boolean, appliedTemplateJson: String) =
-        LlamaCppJni.parseChat(text, isPartial, appliedTemplateJson)
+    override fun parseChat(text: String, isPartial: Boolean, parser: String) =
+        LlamaCppJni.parseReply(text, isPartial, parser)
+
+    override fun parserOf(appliedTemplateJson: String): String = LlamaCppJni.parserIdOf(appliedTemplateJson)
 }
 
 /** Thrown when the planned configuration cannot fit in the memory the device has free. */
@@ -145,11 +190,18 @@ internal const val CHAT_HOLD_IDLE_MS: Long = 15 * 60 * 1000L
  * [generate] holds the lock. It still cannot be allowed to race the context being freed -
  * that exact pairing is what nativeCancelGeneration's contract forbids - so it and the
  * context-free step share the narrower [cancelFreeLock] instead.
+ *
+ * Every generation computes on one thread this runtime keeps for it, with a ggml threadpool
+ * pinned to [fastCores] ([LlamaCppJni.nativeCreateThreadpool]). ggml pins the thread that
+ * computes as well, so a caller's thread, often one of a shared pool, would leave pinned to one
+ * core.
  */
 class LlamaCppRuntime(
     private val native: LlamaCppNative = RealLlamaCppNative,
     /** Monotonic milliseconds, for how long a chat's prompt has sat unused. */
     private val clockMs: () -> Long = { System.nanoTime() / 1_000_000 },
+    /** The cores the threadpool runs on ([FastCores]); empty leaves the placement to the system. */
+    private val fastCores: List<Int> = FastCores.onThisDevice,
 ) {
 
     @Volatile
@@ -157,6 +209,10 @@ class LlamaCppRuntime(
 
     @Volatile
     private var contextHandle: Long = 0
+
+    /** The loaded context's threadpool, 0 for none. Written under [mutex]. */
+    @Volatile
+    private var threadpool: Long = 0
 
     /** The plan [load] created the current context from. Written under [mutex] by [load]
      *  and [unloadLocked], read without it - see the class doc. */
@@ -179,10 +235,26 @@ class LlamaCppRuntime(
      *  nativeCancelGeneration on it is in flight. */
     private val cancelFreeLock = Any()
 
+    /** The thread every generation computes on (see the class doc). */
+    private val generationThread: ExecutorService by lazy {
+        Executors.newSingleThreadExecutor { task -> Thread(task, "llama-generate").apply { isDaemon = true } }
+    }
+
+    /** Dry runs of loads, by file identity: a file replaced in place is measured again. */
+    private val measured = ConcurrentHashMap<MeasureKey, MemoryMeasure>()
+
+    private data class MeasureKey(val path: String, val bytes: Long, val modifiedMs: Long, val nCtx: Int, val cache: KvCacheType)
+
     /** Whether the loaded model's chat template can think, as the first template applied after
      *  the load reported it; null until then, and after [unload]. */
     @Volatile
     var templateThinks: Boolean? = null
+        private set
+
+    /** The loaded model's GGUF `general.architecture` ("spark2_5", "nanbeige", "lfm3"...), which
+     *  its sampling defaults are keyed by ([SamplerDefaults]); null while nothing is loaded. */
+    @Volatile
+    var architecture: String? = null
         private set
 
     /** What the last generation cost, as native code reported it at its end however it ended;
@@ -249,71 +321,60 @@ class LlamaCppRuntime(
     /**
      * Registers ggml's compute backends from [nativeLibDir], the app's
      * `applicationInfo.nativeLibraryDir` (see [LlamaCppJni.nativeLoadBackends]). Must have
-     * succeeded before [load]. Process-wide and idempotent, so a caller may simply call it
-     * before every load; it does not touch the model or context, so it takes no lock here.
+     * succeeded before [load] and [plannedContextTokens]. Process-wide and idempotent, so a caller
+     * may simply call it before every load; it does not touch the model or context, so it takes
+     * no lock here.
      */
     fun loadBackends(nativeLibDir: String) = native.loadBackends(nativeLibDir)
 
     /**
-     * Loads [path], plans a context size for it against [availableRamBytes] via
-     * [ContextPlanner], and creates the engine with exactly that size. Any previously
-     * loaded model is released first. [loadBackends] must have run: the native load refuses
-     * otherwise.
+     * Loads [path] with a context [ContextPlanner] sizes from dry runs of the load against the
+     * free memory [availableRamBytes] reads, and creates the engine with exactly that size. Any
+     * previously loaded model is released first, and only then is free memory read: a switch
+     * from one model to another counts the memory the first one gave back. The plan is made, and
+     * judged by MemoryGuard, before a weight is read, so a model that cannot fit is refused
+     * before it takes any memory. [loadBackends] must have run: the native load refuses otherwise.
      *
      * [maxContext] is this model's ceiling after an earlier kill while loading (null for
-     * none). [onPlanned] runs with the plan once it passed the memory check, right before the
-     * context is created: the provider arms its load guard there. [onLoadProgress] gets the
-     * share of the weights loaded so far while the model file loads, on the calling thread.
+     * none). [replyTokens] is the request's reply cap, which the input budget leaves room for
+     * (null: [ContextPlanner.DEFAULT_REPLY_TOKENS]). [onPlanned] runs with the plan once it passed
+     * the memory check, right before the context is created: the provider arms its load guard
+     * there. [onLoadProgress] gets the share of the weights loaded so far while the model file
+     * loads, on the calling thread.
      */
     suspend fun load(
         path: String,
         tools: List<ToolDeclaration>,
         systemPromptBytes: Int,
-        availableRamBytes: Long,
+        availableRamBytes: () -> Long,
         threads: Int = defaultThreads(),
         maxContext: Int? = null,
+        replyTokens: Int? = null,
         onPlanned: (ContextPlan) -> Unit = {},
         onLoadProgress: (Float) -> Unit = {},
     ): ContextPlan = mutex.withLock {
         unloadLocked()
+        val freeBytes = availableRamBytes()
 
-        val model = native.loadModel(path, onLoadProgress)
-        val plan = try {
-            val info = parseModelInfo(native.modelInfo(model))
-            val planned = ContextPlanner.plan(info, availableRamBytes, tools, systemPromptBytes, maxContext)
+        // The same words a native load of an unreadable file fails with.
+        val plan = ContextPlanner.plan(measureOf(path), freeBytes, tools, systemPromptBytes, maxContext, replyTokens)
+            ?: throw IllegalStateException("failed to load model: $path")
 
-            // Refuse before creating the context. An over-budget load is killed by the OS
-            // partway through, which looks like a crash rather than a decision.
-            //
-            // MemoryGuard's 0.7 budget already reserves the other 30% for the KV cache and
-            // compute buffers, so it must see the model file alone (info.weightsBytes), not
-            // planned.estimatedBytes - that total already includes KV cache and compute
-            // buffer headroom of its own, and adding MemoryGuard's on top double-counts it.
-            //
-            // A weightsBytes of 0 is not a small model, it is unreadable metadata:
-            // MemoryGuard.decide(0, ...) always returns Ok, so it must be refused here
-            // rather than passed through, or an unmeasurable model would sail past the
-            // guard it was supposed to be judged by.
-            if (info.weightsBytes <= 0) {
-                throw ModelTooLargeException(
-                    "This model's file size could not be read, so it cannot be safely loaded."
-                )
-            }
-            when (val decision = MemoryGuard.decide(info.weightsBytes, availableRamBytes)) {
-                is MemoryGuard.Decision.TooLarge -> throw ModelTooLargeException(
-                    "This model needs about ${decision.requiredFreeBytes / 1_000_000}MB free " +
-                        "but only ${decision.availMemBytes / 1_000_000}MB is available. " +
-                        "Close other apps or pick a smaller model."
-                )
-                MemoryGuard.Decision.Ok -> Unit
-            }
-
-            planned
-        } catch (t: Throwable) {
-            native.freeModel(model)
-            throw t
+        // Refuse before loading anything. An over-budget load is killed by the OS partway through,
+        // which looks like a crash rather than a decision. The guard judges what the dry runs
+        // measured for this plan, the weights with the cache and the compute buffers, by the same
+        // budget the planner picked the size within: it refuses only when even the smallest size
+        // does not fit.
+        when (val decision = MemoryGuard.decideMeasured(plan.residentBytes, freeBytes)) {
+            is MemoryGuard.Decision.TooLarge -> throw ModelTooLargeException(
+                "This model needs about ${decision.requiredFreeBytes / 1_000_000}MB free " +
+                    "but only ${decision.availMemBytes / 1_000_000}MB is available. " +
+                    "Close other apps or pick a smaller model."
+            )
+            MemoryGuard.Decision.Ok -> Unit
         }
 
+        val model = native.loadModel(path, onLoadProgress)
         val ctx = try {
             onPlanned(plan)
             native.createContext(
@@ -324,12 +385,35 @@ class LlamaCppRuntime(
             native.freeModel(model)
             throw t
         }
+        val pool = try {
+            attachedThreadpool(ctx, threads)
+        } catch (t: Throwable) {
+            native.freeContext(ctx)
+            native.freeModel(model)
+            throw t
+        }
 
         modelHandle = model
         contextHandle = ctx
+        threadpool = pool
         this.plan = plan
         loadedThreads = threads
+        architecture = measureOf(path)(ContextPlanner.MEASURED_SIZES.first, KvCacheType.F16)?.architecture
         plan
+    }
+
+    /** A threadpool of [threads] on [fastCores], attached to [ctx]; 0 when the CPU backend offers
+     *  none, and the context then computes with threads ggml starts for every graph. */
+    private fun attachedThreadpool(ctx: Long, threads: Int): Long {
+        val pool = native.createThreadpool(threads, fastCores.toIntArray())
+        if (pool == 0L) return 0L
+        try {
+            native.attachThreadpool(ctx, pool)
+        } catch (t: Throwable) {
+            native.freeThreadpool(pool)
+            throw t
+        }
+        return pool
     }
 
     /** Releases the loaded model and context, if any. Waits for an in-flight [generate]
@@ -343,6 +427,11 @@ class LlamaCppRuntime(
                 contextHandle = 0
             }
         }
+        // After the context, which computes with it until it is freed.
+        if (threadpool != 0L) {
+            native.freeThreadpool(threadpool)
+            threadpool = 0
+        }
         if (modelHandle != 0L) {
             native.freeModel(modelHandle)
             modelHandle = 0
@@ -350,6 +439,7 @@ class LlamaCppRuntime(
         plan = null
         loadedThreads = null
         templateThinks = null
+        architecture = null
         chatResident = false
     }
 
@@ -358,18 +448,30 @@ class LlamaCppRuntime(
 
     /**
      * The context [ContextPlanner] would plan for the GGUF at [path] if it were loaded now: from
-     * the file's metadata, [availableRamBytes] free and [maxContext] (the model's ceiling after
-     * an earlier kill while loading, null for none). Reads the metadata only, never loads the
-     * model, and takes no lock, so it is safe while another model generates. Null when the file
-     * cannot be read. Blocking.
+     * dry runs of its load, [availableRamBytes] free and [maxContext] (the model's ceiling after
+     * an earlier kill while loading, null for none). Never loads the model and takes no lock, so
+     * it is safe while another model generates. Null when the file cannot be loaded. Blocking:
+     * the first call for a file runs its dry runs, later ones reuse them. [loadBackends] must have
+     * run.
      */
-    fun plannedContextTokens(path: String, availableRamBytes: Long, maxContext: Int? = null): Int? {
-        val info = native.readModelInfo(path)?.let { parseModelInfo(it) } ?: return null
-        return ContextPlanner.plan(info, availableRamBytes, emptyList(), 0, maxContext).nCtx
+    fun plannedContextTokens(path: String, availableRamBytes: Long, maxContext: Int? = null): Int? =
+        ContextPlanner.plan(measureOf(path), availableRamBytes, emptyList(), 0, maxContext)?.nCtx
+
+    /**
+     * [LlamaCppNative.measureMemory] for [path], kept by file identity (path, size and modification
+     * time): a dry run reads the whole metadata and builds the compute graphs, so each size is
+     * measured once per version of the file. A failed run is not kept.
+     */
+    private fun measureOf(path: String): (Int, KvCacheType) -> MemoryMeasure? = { nCtx, cache ->
+        val file = File(path)
+        val key = MeasureKey(path, file.length(), file.lastModified(), nCtx, cache)
+        measured[key]
+            ?: native.measureMemory(path, nCtx, ContextPlanner.N_BATCH, ContextPlanner.N_UBATCH, cache.id, cache.id)
+                ?.also { measured[key] = it }
     }
 
     /**
-     * Bytes of prompt the currently planned context can accept, excluding the response
+     * Bytes of prompt the currently planned context can accept, excluding the reply's
      * reserve, the system prompt and the tools this request already committed to
      * ([ContextPlan.reservedInputBytes]). Backs [ChatRequestMapper.trimToBudget] so a long
      * conversation is trimmed to what this model's context can actually hold rather than
@@ -383,15 +485,15 @@ class LlamaCppRuntime(
      */
     fun inputBudgetBytes(): Int {
         val current = plan ?: error("no model is loaded")
-        return (ContextPlanner.inputByteBudget(current.nCtx) - current.reservedInputBytes)
+        return (ContextPlanner.inputByteBudget(current.nCtx, current.replyTokens) - current.reservedInputBytes)
             .coerceAtLeast(0)
     }
 
-    /** Tokens the whole rendered prompt may take in the planned context
-     *  ([ContextPlanner.inputTokenBudget]). Throws if no model is loaded. */
+    /** Tokens the whole rendered prompt may take in the planned context next to the planned
+     *  reply ([ContextPlanner.inputTokenBudget]). Throws if no model is loaded. */
     fun inputBudgetTokens(): Int {
         val current = plan ?: error("no model is loaded")
-        return ContextPlanner.inputTokenBudget(current.nCtx)
+        return ContextPlanner.inputTokenBudget(current.nCtx, current.replyTokens)
     }
 
     /** Names of the tools the current plan left out to fit the context
@@ -399,20 +501,22 @@ class LlamaCppRuntime(
     fun droppedToolNames(): List<String> = plan?.droppedToolNames.orEmpty()
 
     /**
-     * Re-fits [tools] and [systemPromptBytes] against the model already loaded, without
-     * picking a new context size or touching the native context - see [ContextPlanner]'s
-     * class doc for why [ContextPlan.nCtx] must never drift from what the engine was
-     * created with. [LlamaCppProvider.ensureLoaded] calls this on every request, including
-     * one for a model that is already loaded, since the tools enabled and the system prompt
-     * in use are per-request and can change between turns even when the model does not.
+     * Re-fits [tools], [systemPromptBytes] and the request's reply cap ([replyTokens], null for
+     * [ContextPlanner.DEFAULT_REPLY_TOKENS]) against the model already loaded, without picking a
+     * new context size or touching the native context - see [ContextPlanner]'s class doc for why
+     * [ContextPlan.nCtx] must never drift from what the engine was created with.
+     * [LlamaCppProvider.ensureLoaded] calls this on every request, including one for a model that
+     * is already loaded, since the tools enabled, the system prompt in use and the reply cap are
+     * per-request and can change between turns even when the model does not.
      */
-    suspend fun replan(tools: List<ToolDeclaration>, systemPromptBytes: Int) = mutex.withLock {
+    suspend fun replan(tools: List<ToolDeclaration>, systemPromptBytes: Int, replyTokens: Int? = null) = mutex.withLock {
         check(modelHandle != 0L) { "no model is loaded" }
         val current = plan ?: error("no model is loaded")
-        val request = ContextPlanner.replanForRequest(current.nCtx, tools, systemPromptBytes)
+        val request = ContextPlanner.replanForRequest(current.nCtx, tools, systemPromptBytes, replyTokens)
         plan = current.copy(
             droppedToolNames = request.droppedToolNames,
             reservedInputBytes = request.reservedInputBytes,
+            replyTokens = request.replyTokens,
         )
     }
 
@@ -445,13 +549,16 @@ class LlamaCppRuntime(
 
     /**
      * Runs one generation, blocking the calling thread until it completes, and returns how it
-     * ended. Returning false from [onPiece] stops it; so does [cancelGeneration] called from
-     * another thread. [onProgress] runs after each slice of the prompt is read, and [onStats]
-     * once at the end with what this generation cost (also kept as [lastStats]); a generation
-     * a Stop kept from starting reports none. [chat] marks a chat's generation, whose prompt
-     * stays warm for its next turn (see [holdsChat]); a helper's generation passes false.
-     * Throws [IllegalStateException] if no model is loaded, or if another generation is
-     * already running.
+     * ended. The work runs on this runtime's own generation thread (see the class doc), and so
+     * do the callbacks. Returning false from [onPiece] stops it; so does [cancelGeneration] called
+     * from another thread. [onProgress] runs after each slice of the prompt is read, and [onStats]
+     * once at the end with what this generation cost (also kept as [lastStats]); a generation a
+     * Stop kept from starting reports none. [onEnd] runs once the generation has ended without a
+     * failure (a Stop that kept it from starting included), while the model is still held: an
+     * unload, or a load of another model, waits for it, so a reply's final parse belongs there
+     * ([replyParser]). [chat] marks a chat's generation, whose prompt stays warm for its next turn
+     * (see [holdsChat]); a helper's generation passes false. Throws [IllegalStateException] if no
+     * model is loaded, or if another generation is already running.
      */
     fun generate(
         appliedTemplateJson: String,
@@ -460,6 +567,7 @@ class LlamaCppRuntime(
         chat: Boolean = false,
         onProgress: (done: Int, total: Int) -> Unit = { _, _ -> },
         onStats: (GenerationStats) -> Unit = {},
+        onEnd: (GenerationStop) -> Unit = {},
         onPiece: (String) -> Boolean,
     ): GenerationStop {
         if (!mutex.tryLock()) {
@@ -469,31 +577,44 @@ class LlamaCppRuntime(
             val model = modelHandle
             val ctx = contextHandle
             check(model != 0L && ctx != 0L) { "no model is loaded" }
-            // A Stop could land before this thread reached native code, and the native side used
-            // to clear its flag as each generation began, so that Stop was lost: the generation
-            // ran to the end holding the lock and the next message was refused as busy. Order
-            // matters against cancelGeneration: clear the flag, publish the running number, then
-            // read the stop record. A Stop after the check sees this number running and sets the
-            // native flag, which nothing clears any more.
-            native.resetCancel(ctx)
-            runningGeneration = generation
-            try {
-                if (generation <= cancelledUpTo.get()) return GenerationStop.STOPPED
-                // From here this generation's prompt replaces whatever the cache held.
-                chatResident = chat
-                if (chat) chatUsedAtMs = clockMs()
-                val reportStats = onStats
-                return native.generate(
-                    ctx, model, appliedTemplateJson, maxTokens,
-                    onProgress = onProgress,
-                    onStats = { stats ->
-                        lastStats = stats
-                        reportStats(stats)
-                    },
-                    onPiece = onPiece,
-                )
-            } finally {
-                runningGeneration = 0L
+            val pool = threadpool
+            return onGenerationThread {
+                // A Stop could land before this thread reached native code, and the native side
+                // used to clear its flag as each generation began, so that Stop was lost: the
+                // generation ran to the end holding the lock and the next message was refused as
+                // busy. Order matters against cancelGeneration: clear the flag, publish the running
+                // number, then read the stop record. A Stop after the check sees this number
+                // running and sets the native flag, which nothing clears any more.
+                native.resetCancel(ctx)
+                runningGeneration = generation
+                try {
+                    val stop = if (generation <= cancelledUpTo.get()) {
+                        GenerationStop.STOPPED
+                    } else {
+                        // From here this generation's prompt replaces whatever the cache held.
+                        chatResident = chat
+                        if (chat) chatUsedAtMs = clockMs()
+                        val reportStats = onStats
+                        try {
+                            native.generate(
+                                ctx, model, appliedTemplateJson, maxTokens,
+                                onProgress = onProgress,
+                                onStats = { stats ->
+                                    lastStats = stats
+                                    reportStats(stats)
+                                },
+                                onPiece = onPiece,
+                            )
+                        } finally {
+                            // Its threads sleep until the next generation's first graph wakes them.
+                            if (pool != 0L) native.pauseThreadpool(pool)
+                        }
+                    }
+                    onEnd(stop)
+                    stop
+                } finally {
+                    runningGeneration = 0L
+                }
             }
         } finally {
             mutex.unlock()
@@ -501,12 +622,35 @@ class LlamaCppRuntime(
     }
 
     /**
-     * Asks the running generation to stop, if any. Safe to call with nothing loaded or
-     * nothing running - see the class doc for why this does not take [mutex].
+     * Runs [block] on [generationThread] and waits for it. The wait outlasts an interrupt of the
+     * calling thread (which is restored afterwards): [generate]'s lock must stay held while native
+     * code still runs on the context.
      */
+    private fun <T> onGenerationThread(block: () -> T): T {
+        val result = generationThread.submit(Callable { block() })
+        var interrupted = false
+        try {
+            while (true) {
+                try {
+                    return result.get()
+                } catch (e: InterruptedException) {
+                    interrupted = true
+                } catch (e: ExecutionException) {
+                    throw e.cause ?: e
+                }
+            }
+        } finally {
+            if (interrupted) Thread.currentThread().interrupt()
+        }
+    }
+
     /** A number for the next [generate]; take it before starting, so a Stop can name it. */
     fun newGeneration(): Long = generations.incrementAndGet()
 
+    /**
+     * Asks the running generation to stop, if any. Safe to call with nothing loaded or
+     * nothing running - see the class doc for why this does not take [mutex].
+     */
     fun cancelGeneration(generation: Long? = null) {
         // Recorded first, so a generation that has not reached native code yet sees it and
         // never starts; [generation] null stops whatever is running (the old behaviour).
@@ -519,10 +663,16 @@ class LlamaCppRuntime(
         }
     }
 
-    /** Parses generated text against the applied-template blob that produced it. Stateless
-     *  with respect to the loaded model, so it carries no loaded-model check. */
-    fun parse(text: String, isPartial: Boolean, appliedTemplateJson: String): String =
-        native.parseChat(text, isPartial, appliedTemplateJson)
+    /**
+     * The parser for replies to [appliedTemplateJson], resolved once for a generation
+     * ([LlamaCppNative.parserOf]). Parse with it inside [generate]'s hold, in its callbacks and its
+     * onEnd: native code refuses a parse once the template's model is unloaded, and the hold is
+     * what keeps that model loaded.
+     */
+    fun replyParser(appliedTemplateJson: String): ReplyParser {
+        val parser = native.parserOf(appliedTemplateJson)
+        return ReplyParser { text, isPartial -> native.parseChat(text, isPartial, parser) }
+    }
 
     /** The applied blob's "supports_thinking", or null when it carries none. */
     private fun supportsThinkingOf(applied: String): Boolean? {
@@ -530,29 +680,14 @@ class LlamaCppRuntime(
         return if (o.has("supports_thinking")) o.getBoolean("supports_thinking") else null
     }
 
-    private fun parseModelInfo(json: String): GgufModelInfo {
-        val o = JSONObject(json)
-        return GgufModelInfo(
-            nLayers = o.getInt("n_layers"),
-            nEmbd = o.getInt("n_embd"),
-            nHeadKv = o.getInt("n_head_kv"),
-            nEmbdHeadK = o.getInt("n_embd_head_k"),
-            nEmbdHeadV = o.getInt("n_embd_head_v"),
-            nVocab = o.getInt("n_vocab"),
-            nCtxTrain = o.getInt("n_ctx_train"),
-            slidingWindow = o.optInt("sliding_window", 0).takeIf { it > 0 },
-            weightsBytes = o.getLong("weights_bytes"),
-        )
-    }
-
     companion object {
         /** The processor llama.cpp runs on here (no GPU offload), the one its speed samples
          *  (LocalRuntimePreferences.speedSample) are kept for. */
         const val ACCELERATOR = "CPU"
 
-        /** The threads a load computes with unless told otherwise: every core but two, from two
-         *  to eight. */
+        /** The threads a load computes with unless told otherwise: one for each fast core, or for
+         *  each core when the fast ones are unknown, at most [FastCores.MAX_THREADS]. */
         fun defaultThreads(): Int =
-            (Runtime.getRuntime().availableProcessors() - 2).coerceIn(2, 8)
+            FastCores.threadsFor(FastCores.onThisDevice, Runtime.getRuntime().availableProcessors())
     }
 }

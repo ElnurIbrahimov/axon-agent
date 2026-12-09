@@ -30,11 +30,9 @@ import kotlin.math.ceil
 class PromptFitTest {
 
     /** Text one token a character: four times denser than the byte estimate assumes. */
-    private class DenseNative : LlamaCppNative by NoopNative() {
+    private class DenseNative : LlamaCppNative by NoopNative(nCtxTrain = 4096) {
         val requests = mutableListOf<JSONObject>()
         val generated = mutableListOf<JSONObject>()
-
-        override fun modelInfo(handle: Long): String = modelInfoJson(nCtxTrain = 4096)
 
         override fun applyTemplate(modelHandle: Long, requestJson: String): String {
             val request = JSONObject(requestJson)
@@ -52,32 +50,28 @@ class PromptFitTest {
             return GenerationStop.END
         }
 
-        override fun parseChat(text: String, isPartial: Boolean, appliedTemplateJson: String): String =
+        override fun parseChat(text: String, isPartial: Boolean, parser: String): String =
             """{"role":"assistant","content":"$text","reasoning_content":"","tool_calls":[]}"""
     }
 
     /** Records each request and counts nothing, like a native side without counts: the byte trim
      *  alone decides what is sent. */
-    private class EstimateOnlyNative(private val nCtxTrain: Int) : LlamaCppNative by NoopNative() {
+    private class EstimateOnlyNative(nCtxTrain: Int) : LlamaCppNative by NoopNative(nCtxTrain) {
         val requests = mutableListOf<JSONObject>()
-
-        override fun modelInfo(handle: Long): String = modelInfoJson(nCtxTrain)
 
         override fun applyTemplate(modelHandle: Long, requestJson: String): String {
             requests += JSONObject(requestJson)
             return "{}"
         }
 
-        override fun parseChat(text: String, isPartial: Boolean, appliedTemplateJson: String): String =
+        override fun parseChat(text: String, isPartial: Boolean, parser: String): String =
             """{"role":"assistant","content":"$text","reasoning_content":"","tool_calls":[]}"""
     }
 
     /** Fails the template the way Gemma's does unless the roles after the system prompt go user,
      *  assistant, user...; counts a token every four characters. */
-    private class AlternatingNative : LlamaCppNative by NoopNative() {
+    private class AlternatingNative : LlamaCppNative by NoopNative(nCtxTrain = 4096) {
         val requests = mutableListOf<JSONObject>()
-
-        override fun modelInfo(handle: Long): String = modelInfoJson(nCtxTrain = 4096)
 
         override fun applyTemplate(modelHandle: Long, requestJson: String): String {
             val request = JSONObject(requestJson)
@@ -93,7 +87,7 @@ class PromptFitTest {
             return JSONObject().put("prompt", prompt).put("prompt_tokens", prompt.length / 4).toString()
         }
 
-        override fun parseChat(text: String, isPartial: Boolean, appliedTemplateJson: String): String =
+        override fun parseChat(text: String, isPartial: Boolean, parser: String): String =
             """{"role":"assistant","content":"$text","reasoning_content":"","tool_calls":[]}"""
     }
 
@@ -124,7 +118,7 @@ class PromptFitTest {
     private val params = TextGenerationParams(model = Model(modelId = "test.gguf"), maxTokens = 64)
 
     private suspend fun loaded(native: DenseNative): LlamaCppRuntime =
-        LlamaCppRuntime(native).also { it.load("/tmp/m.gguf", emptyList(), 0, 12_000_000_000L) }
+        LlamaCppRuntime(native).also { it.load("/tmp/m.gguf", emptyList(), 0, { 12_000_000_000L }) }
 
     private fun gardenChat(pairs: Int, newest: String = "And what about the tomatoes, Mira asks?"): List<UIMessage> =
         listOf(UIMessage.system("You help Mira plan her garden.")) +
@@ -185,7 +179,7 @@ class PromptFitTest {
             "/tmp/m.gguf",
             ChatRequestMapper.toolDeclarations(tools),
             systemPromptBytes = system.toByteArray(Charsets.UTF_8).size,
-            availableRamBytes = 12_000_000_000L,
+            availableRamBytes = { 12_000_000_000L },
         )
         assertEquals("every tool fits the plan", emptyList<String>(), runtime.droppedToolNames())
         val chat = listOf(UIMessage.system(system)) +
@@ -210,7 +204,7 @@ class PromptFitTest {
     fun `a newest message over the budget on its own still goes when the context holds it`() = runBlocking {
         val native = DenseNative()
         val runtime = loaded(native)
-        // 2,000 tokens: over the 1,298 the prompt may take of a 4,096 context, but readable.
+        // 2,000 tokens: over the 1,913 the prompt may take of a 4,096 context, but readable.
         val chat = gardenChat(pairs = 3, newest = "Mira pastes her planting log: " + "z".repeat(2000))
 
         LlamaCppProvider.streamFromLoadedModel(runtime, chat, params).toList()
@@ -281,13 +275,13 @@ class PromptFitTest {
     @Test
     fun `a long newest message keeps its whole turn, so a template that wants the user first still takes it`() = runBlocking {
         val native = AlternatingNative()
-        val runtime = LlamaCppRuntime(native).also { it.load("/tmp/m.gguf", emptyList(), 0, 12_000_000_000L) }
+        val runtime = LlamaCppRuntime(native).also { it.load("/tmp/m.gguf", emptyList(), 0, { 12_000_000_000L }) }
         // Bo's notes and the reply being written exceed the byte budget together.
         val chat = listOf(
             UIMessage.system("You help Bo with his notes."),
             UIMessage.user("Bo asks about the shed " + "q".repeat(40)),
             UIMessage.assistant("Here is the plan " + "a".repeat(40)),
-            UIMessage.user("Bo pastes his notes: " + "n".repeat(5000)),
+            UIMessage.user("Bo pastes his notes: " + "n".repeat(7500)),
             UIMessage.assistant("Reading them now. " + "r".repeat(300)),
         )
 
@@ -302,8 +296,11 @@ class PromptFitTest {
 
     // fitPrompt on its own -------------------------------------------------------------------
 
-    private val budgetTokens = ContextPlanner.inputTokenBudget(4096)
-    private val budgetBytes = ContextPlanner.inputByteBudget(4096)
+    // fitPrompt is handed its budget, so any figure tests it. These cases were built around a 4K
+    // context's prompt budget of 1,298 tokens (when half the context went to the reply), and their
+    // chats are sized against it.
+    private val budgetTokens = 1_298
+    private val budgetBytes = budgetTokens * ContextPlanner.BYTES_PER_TOKEN
 
     /** Templates [kept] one token a character, counting each template. */
     private class DenseTemplates {
@@ -362,8 +359,8 @@ class PromptFitTest {
         assertFalse("nothing learnt", told)
     }
 
-    // At 16K the prompt may take 7,442 tokens. A long system prompt and tool set cost 4,800 of
-    // them whatever the history, and the history reads 0.3 tokens a character.
+    // At 16K the prompt may take 13,330 tokens. A long system prompt and tool set cost all but
+    // 2,642 of them whatever the history, and the history reads 0.3 tokens a character.
     private val bigBudgetTokens = ContextPlanner.inputTokenBudget(16384)
     private val bigBudgetBytes = 17_768
 
@@ -385,7 +382,7 @@ class PromptFitTest {
             chat, bigBudgetBytes, bigBudgetTokens, contextTokens = 16384, onFit = { remembered = it },
         ) { kept ->
             sizes += kept.size
-            counted(kept, fixedPlusHistory(4_800, kept))
+            counted(kept, fixedPlusHistory(bigBudgetTokens - 2_642, kept))
         }
 
         val sent = JSONObject(applied)
@@ -402,10 +399,12 @@ class PromptFitTest {
         val chat = longChat()
         val sizes = mutableListOf<Int>()
         var remembered: HistoryFit? = null
+        // The newest turn alone leaves 3,442 tokens of the budget; whatever older history goes
+        // with it, the count stays over.
+        val newestAlone = bigBudgetTokens - 3_442
         val template: (List<UIMessage>) -> String = { kept ->
             sizes += kept.size
-            // Whatever older history goes with it, the count stays over the budget.
-            counted(kept, if (kept.size == 1) 4_000 else 9_000)
+            counted(kept, if (kept.size == 1) newestAlone else newestAlone + 5_000)
         }
 
         val applied = LlamaCppProvider.fitPrompt(
@@ -456,7 +455,7 @@ class PromptFitTest {
 
         val applied = LlamaCppProvider.fitPrompt(chat, bigBudgetBytes, bigBudgetTokens, contextTokens = 16384) { kept ->
             sizes += kept.size
-            counted(kept, fixedPlusHistory(7_300, kept))
+            counted(kept, fixedPlusHistory(bigBudgetTokens - 142, kept))
         }
 
         assertEquals("the try and the newest turn alone", listOf(sizes.first(), 1), sizes)
@@ -722,12 +721,6 @@ class PromptFitTest {
     }
 
     companion object {
-        fun modelInfoJson(nCtxTrain: Int): String = """
-            {"n_layers":26,"n_embd":2048,"n_head_kv":4,"n_embd_head_k":256,
-             "n_embd_head_v":256,"n_vocab":262144,"n_ctx_train":$nCtxTrain,
-             "sliding_window":0,"weights_bytes":2600000000}
-        """.trimIndent()
-
         /** The applied blob for [messages] rendered one token a character: the contents in order. */
         fun renderDense(messages: JSONArray): String {
             val prompt = (0 until messages.length()).joinToString("") { messages.getJSONObject(it).optString("content") }

@@ -66,6 +66,35 @@ class ChatRequestMapperTest {
     }
 
     @Test
+    fun `top_k and the repeat penalty are sent when given, a top_k of zero included`() {
+        // Zero is how a model card turns top-k off, so it must reach the sampler.
+        val json = JSONObject(
+            ChatRequestMapper.toRequestJson(
+                messages = listOf(UIMessage.user("hi Aiko")),
+                tools = emptyList(),
+                topK = 0,
+                repeatPenalty = 1.1f,
+            )
+        )
+        assertEquals(0, json.getInt("top_k"))
+        assertEquals(1.1, json.getDouble("repeat_penalty"), 1e-6)
+        assertFalse(
+            "absent unless given",
+            JSONObject(ChatRequestMapper.toRequestJson(listOf(UIMessage.user("hi")), emptyList())).let { it.has("top_k") || it.has("repeat_penalty") },
+        )
+    }
+
+    @Test
+    fun `a repeat penalty llama_cpp would refuse is left out`() {
+        listOf(0f, -1f, Float.NaN, Float.POSITIVE_INFINITY).forEach { penalty ->
+            val json = JSONObject(
+                ChatRequestMapper.toRequestJson(listOf(UIMessage.user("hi Omar")), emptyList(), repeatPenalty = penalty)
+            )
+            assertFalse("$penalty", json.has("repeat_penalty"))
+        }
+    }
+
+    @Test
     fun `non-finite sampling settings are left out instead of breaking the request`() {
         val json = JSONObject(
             ChatRequestMapper.toRequestJson(

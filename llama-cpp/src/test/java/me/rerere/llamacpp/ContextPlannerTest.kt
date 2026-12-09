@@ -1,76 +1,201 @@
 package me.rerere.llamacpp
 
+import me.rerere.locallm.MemoryGuard
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ContextPlannerTest {
-
-    /** Roughly a 2B model: small enough that context, not weights, is the constraint. */
-    private fun smallModel(
-        slidingWindow: Int? = null,
-        nCtxTrain: Int = 32768,
-    ) = GgufModelInfo(
-        nLayers = 26,
-        nEmbd = 2048,
-        nHeadKv = 4,
-        nEmbdHeadK = 256,
-        nEmbdHeadV = 256,
-        nVocab = 262144,
-        nCtxTrain = nCtxTrain,
-        slidingWindow = slidingWindow,
-        weightsBytes = 2_600_000_000L,
-    )
 
     private fun tools(count: Int, bytesEach: Int = 700) =
         (1..count).map { ToolDeclaration("tool_$it", bytesEach) }
 
     private val plentyOfRam = 12_000_000_000L
 
+    /** Free memory whose MemoryGuard budget (70%) is [bytes], give or take a few bytes. */
+    private fun ramFor(bytes: Long): Long = (bytes / MemoryGuard.MEASURED_LOAD_FRACTION).toLong() + 10
+
+    private fun plan(
+        model: FakeModel,
+        availableRamBytes: Long = plentyOfRam,
+        tools: List<ToolDeclaration> = tools(40),
+        maxContext: Int? = null,
+        replyTokens: Int? = null,
+    ): ContextPlan = ContextPlanner.plan(model::measure, availableRamBytes, tools, 500, maxContext, replyTokens)!!
+
+    /** A dense model with a big cache: 36 layers of 8 KV heads of 128, 144 KiB a token at f16. */
+    private fun bigCacheModel() = FakeModel(
+        weightsBytes = 2_400_000_000L,
+        f16CacheBytesPerToken = 36L * 8 * 128 * 2 * 2,
+        computeBytes = 250_000_000L,
+    )
+
+    // the ladder ---------------------------------------------------------------------------
+
     @Test
-    fun `picks the largest ladder rung that fits memory`() {
-        val plan = ContextPlanner.plan(smallModel(), plentyOfRam, tools(40), 500)
-        assertEquals(32768, plan.nCtx)
+    fun `picks the largest rung that fits memory, up to 16K`() {
+        val plan = plan(FakeModel())
+        assertEquals(16384, plan.nCtx)
+        assertEquals(KvCacheType.F16, plan.cacheTypeK)
     }
 
     @Test
     fun `never exceeds the model's trained context`() {
-        val plan = ContextPlanner.plan(smallModel(nCtxTrain = 8192), plentyOfRam, tools(40), 500)
+        assertEquals(8192, plan(FakeModel(nCtxTrain = 8192)).nCtx)
+    }
+
+    @Test
+    fun `a model trained for less than the smallest rung gets its own size`() {
+        assertEquals(2048, plan(FakeModel(nCtxTrain = 2048)).nCtx)
+    }
+
+    @Test
+    fun `steps down a rung when the bigger one does not fit`() {
+        val model = FakeModel()
+        val available = ramFor(model.residentAt(8192, KvCacheType.F16))
+        val plan = plan(model, available)
         assertEquals(8192, plan.nCtx)
+        assertEquals("a small cache stays f16", KvCacheType.F16, plan.cacheTypeK)
+    }
+
+    // the measurement ----------------------------------------------------------------------
+
+    @Test
+    fun `the plan is sized from two dry runs of the load and carries what they measured`() {
+        val model = FakeModel()
+        val plan = plan(model)
+        assertEquals(
+            "f16 measured at the two sizes only",
+            listOf(4096 to KvCacheType.F16, 8192 to KvCacheType.F16),
+            model.measured,
+        )
+        assertEquals("16K read off the line through them", model.residentAt(16384, KvCacheType.F16), plan.residentBytes)
     }
 
     @Test
-    fun `sliding window models pay KV cache only for the window`() {
-        val windowed = ContextPlanner.plan(smallModel(slidingWindow = 1024), plentyOfRam, tools(40), 500)
-        val full = ContextPlanner.plan(smallModel(slidingWindow = null), plentyOfRam, tools(40), 500)
-        assertTrue(
-            "a windowed model must estimate less memory at the same context",
-            windowed.estimatedBytes < full.estimatedBytes,
-        )
+    fun `a looped model is sized by its measured cache, not by the layers its file lists`() {
+        // Nanbeige4.3-3B: 22 layers run twice. Its file declares 22 layers, the loaded model has 44,
+        // each with its own cache. Sized from the 22, it was offered twice the context it can hold.
+        val perLayer = 8L * 128 * 2 * 2
+        val looped = FakeModel(weightsBytes = 2_800_000_000L, f16CacheBytesPerToken = 44 * perLayer, architecture = "nanbeige")
+        val asTheFileCounts = FakeModel(weightsBytes = 2_800_000_000L, f16CacheBytesPerToken = 22 * perLayer, architecture = "nanbeige")
+        // Room for the 22-layer cache at 16K, not for the 44-layer one, even quantised.
+        val available = ramFor(asTheFileCounts.residentAt(16384, KvCacheType.F16))
+        assertTrue(looped.residentAt(16384, KvCacheType.Q8_0) > asTheFileCounts.residentAt(16384, KvCacheType.F16))
+
+        assertEquals(16384, plan(asTheFileCounts, available).nCtx)
+        val plan = plan(looped, available)
+        assertEquals(8192, plan.nCtx)
+        assertEquals(KvCacheType.F16, plan.cacheTypeK)
     }
 
     @Test
-    fun `steps the cache to q8_0 before giving up context`() {
-        // Budget that fits 8192 at Q8_0 but not at F16, and 16384 Q8_0 exceeds budget.
-        // Measured: 8192 F16=4414828493, 8192 Q8_0=3964989389, 16384 Q8_0=4474807040.
-        // Budget = 4_100_000_000 < F16, >= Q8_0. availableRam = 4_100_000_000 / 0.8.
-        val ramBudget = 5_125_000_000L
-        val plan = ContextPlanner.plan(smallModel(), ramBudget, tools(40), 500)
-        assertEquals(
-            "should pick 8192 context",
-            8192, plan.nCtx,
-        )
-        assertEquals(
-            "cache should quantise rather than shrink context",
-            KvCacheType.Q8_0, plan.cacheTypeK,
+    fun `a model that cannot be measured has no plan`() {
+        assertNull(ContextPlanner.plan({ _, _ -> null }, plentyOfRam, emptyList(), 0))
+        // The second size failing is as bad as the first.
+        val model = FakeModel()
+        assertNull(
+            ContextPlanner.plan({ nCtx, cache -> if (nCtx == 4096) model.measure(nCtx, cache) else null }, plentyOfRam, emptyList(), 0),
         )
     }
+
+    // the cache type -----------------------------------------------------------------------
+
+    @Test
+    fun `a dense model with a big cache quantises it before giving up context, K and V alike`() {
+        val model = bigCacheModel()
+        // 16K fits with a q8_0 cache, not with an f16 one.
+        val available = ramFor(model.residentAt(16384, KvCacheType.Q8_0))
+        assertTrue(model.residentAt(16384, KvCacheType.F16) > model.residentAt(16384, KvCacheType.Q8_0))
+
+        val plan = plan(model, available)
+
+        assertEquals(16384, plan.nCtx)
+        assertEquals(KvCacheType.Q8_0, plan.cacheTypeK)
+        assertEquals("a K and V of different types read prompts many times slower", plan.cacheTypeK, plan.cacheTypeV)
+        assertEquals(model.residentAt(16384, KvCacheType.Q8_0), plan.residentBytes)
+    }
+
+    @Test
+    fun `a big cache that fits in f16 stays f16 and q8_0 is never measured`() {
+        val model = bigCacheModel()
+        val plan = plan(model)
+        assertEquals(16384, plan.nCtx)
+        assertEquals(KvCacheType.F16, plan.cacheTypeK)
+        assertTrue(model.measured.none { it.second == KvCacheType.Q8_0 })
+    }
+
+    @Test
+    fun `a small cache or recurrent state is never quantised`() {
+        val big = bigCacheModel()
+        val models = listOf(
+            "small cache" to FakeModel(),
+            "recurrent" to FakeModel(f16CacheBytesPerToken = big.f16CacheBytesPerToken, recurrent = true),
+        )
+        models.forEach { (label, model) ->
+            // The smaller rung fits in f16; 16K would fit only quantised.
+            val available = ramFor(model.residentAt(8192, KvCacheType.F16))
+            val plan = plan(model, available)
+            assertEquals(label, 8192, plan.nCtx)
+            assertEquals(label, KvCacheType.F16, plan.cacheTypeK)
+            assertTrue(label, model.measured.none { it.second == KvCacheType.Q8_0 })
+        }
+    }
+
+    @Test
+    fun `a sliding window whose cache keeps growing is quantised like any big cache`() {
+        // A full-size window cache grows with the whole context on every layer, as Spark's does,
+        // so it is judged by what it measures, not by having a window.
+        val model = FakeModel(
+            weightsBytes = 2_400_000_000L,
+            f16CacheBytesPerToken = 36L * 4 * 256 * 2 * 2,
+            computeBytes = 300_000_000L,
+            slidingWindow = 512,
+        )
+        val available = ramFor(model.residentAt(16384, KvCacheType.Q8_0))
+
+        val plan = plan(model, available)
+
+        assertEquals(16384, plan.nCtx)
+        assertEquals(KvCacheType.Q8_0, plan.cacheTypeK)
+        assertEquals(plan.cacheTypeK, plan.cacheTypeV)
+    }
+
+    // when nothing fits --------------------------------------------------------------------
+
+    @Test
+    fun `when nothing fits, the smallest rung with the smallest cache is planned and the guard refuses it`() {
+        val model = bigCacheModel()
+        val available = 2_000_000_000L
+        val plan = plan(model, available)
+        assertEquals(4096, plan.nCtx)
+        assertEquals(KvCacheType.Q8_0, plan.cacheTypeK)
+        assertEquals(model.residentAt(4096, KvCacheType.Q8_0), plan.residentBytes)
+        assertTrue(MemoryGuard.decideMeasured(plan.residentBytes, available) is MemoryGuard.Decision.TooLarge)
+
+        assertEquals(KvCacheType.F16, plan(FakeModel(), available).cacheTypeK)
+    }
+
+    @Test
+    fun `the guard never refuses a plan the planner thought fits`() {
+        listOf(FakeModel(), bigCacheModel(), FakeModel(slidingWindow = 512)).forEach { model ->
+            (1..40).map { it * 250_000_000L }.forEach { available ->
+                val plan = plan(model, available)
+                val accepted = MemoryGuard.decideMeasured(plan.residentBytes, available) == MemoryGuard.Decision.Ok
+                val smallestPossible = plan.nCtx == 4096 &&
+                    plan.residentBytes == minOf(model.residentAt(4096, KvCacheType.F16), model.residentAt(4096, plan.cacheTypeK))
+                assertTrue("at $available: $plan", accepted || smallestPossible)
+            }
+        }
+    }
+
+    // tools ----------------------------------------------------------------------------------
 
     @Test
     fun `drops the most recently enabled tools first and names them`() {
         // A 4096 context cannot hold 40 tools at 700 bytes each.
-        val plan = ContextPlanner.plan(smallModel(nCtxTrain = 4096), plentyOfRam, tools(40), 500)
+        val plan = plan(FakeModel(nCtxTrain = 4096))
         assertTrue("some tools must be dropped", plan.droppedToolNames.isNotEmpty())
         assertTrue(
             "the last enabled tool goes first, the first enabled survives",
@@ -84,12 +209,12 @@ class ContextPlannerTest {
         // so all tools including later small ones are dropped, proving prefix-preserving
         // behaviour (not first-fit by size, which would keep the small ones).
         val largeFirst = listOf(
-            ToolDeclaration("large_tool", 5000),
+            ToolDeclaration("large_tool", 9000),
             ToolDeclaration("small_1", 100),
             ToolDeclaration("small_2", 100),
             ToolDeclaration("small_3", 100),
         )
-        val plan = ContextPlanner.plan(smallModel(nCtxTrain = 4096), plentyOfRam, largeFirst, 500)
+        val plan = plan(FakeModel(nCtxTrain = 4096), tools = largeFirst)
         assertTrue(
             "all tools must be dropped since first tool does not fit",
             plan.droppedToolNames.containsAll(listOf("large_tool", "small_1", "small_2", "small_3")),
@@ -99,65 +224,46 @@ class ContextPlannerTest {
     @Test
     fun `the prompt budget always fits the planned context`() {
         // The LiteRT regression in one assertion: what we budget must fit what the
-        // engine is given. Assert independently: the input half of context must hold
-        // both system prompt and all enabled tools, with headroom reserved for history.
-        listOf(4096, 8192, 16384, 32768).forEach { trained ->
-            val plan = ContextPlanner.plan(smallModel(nCtxTrain = trained), plentyOfRam, tools(40), 500)
+        // engine is given. Assert independently: the input part of the context must hold
+        // both system prompt and all kept tools, next to the reply's reserve and the history
+        // headroom.
+        listOf(4096, 8192, 16384).forEach { trained ->
+            val plan = plan(FakeModel(nCtxTrain = trained))
             assertEquals("planner must use the trained context at trained=$trained", trained, plan.nCtx)
             val keptToolBytes = tools(40)
                 .filterNot { plan.droppedToolNames.contains(it.name) }
                 .sumOf { it.jsonBytes }
-            val systemPromptBytes = 500
-            // Independent assertion: budget must fit in the input half minus history headroom.
-            val inputTokens = (plan.nCtx * 0.5).toInt() - 750
-            val availableBytes = inputTokens * ContextPlanner.BYTES_PER_TOKEN
+            val reply = minOf(2048 + 256, (plan.nCtx * 0.35).toInt())
+            val availableBytes = (plan.nCtx - reply - 750) * ContextPlanner.BYTES_PER_TOKEN
             assertTrue(
-                "budget ${keptToolBytes + systemPromptBytes}b must fit ${availableBytes}b in ${plan.nCtx}t at trained=$trained",
-                keptToolBytes + systemPromptBytes <= availableBytes,
+                "budget ${keptToolBytes + 500}b must fit ${availableBytes}b in ${plan.nCtx}t at trained=$trained",
+                keptToolBytes + 500 <= availableBytes,
             )
         }
-    }
-
-    @Test
-    fun `incomplete metadata falls back to the smallest rung`() {
-        val broken = smallModel().copy(nLayers = 0)
-        val plan = ContextPlanner.plan(broken, plentyOfRam, tools(4), 500)
-        assertEquals(4096, plan.nCtx)
-    }
-
-    @Test
-    fun `zero weights_bytes also counts as incomplete metadata`() {
-        // A model that reports every KV-cache field but a 0 file size is exactly as
-        // untrustworthy as one missing n_layers: estimateBytes would silently omit the
-        // weights term from its memory estimate, and MemoryGuard.decide (called with the
-        // same weightsBytes) would then find 0 <= any budget and never refuse.
-        val broken = smallModel().copy(weightsBytes = 0L)
-        assertFalse(broken.isComplete)
-        val plan = ContextPlanner.plan(broken, plentyOfRam, tools(4), 500)
-        assertEquals(4096, plan.nCtx)
     }
 
     // maxContext / stepDown ---------------------------------------------------------------
 
     @Test
     fun `a context cap skips every rung above it`() {
-        // Plenty of RAM would pick 32768; a model killed while loading at 16384 is capped at 8192.
-        val plan = ContextPlanner.plan(smallModel(), plentyOfRam, tools(40), 500, maxContext = 8192)
-        assertEquals(8192, plan.nCtx)
+        // Plenty of RAM would pick 16384; a model killed while loading at 16384 is capped at 8192.
+        assertEquals(8192, plan(FakeModel(), maxContext = 8192).nCtx)
     }
 
     @Test
     fun `a cap below every rung keeps the smallest one`() {
-        val plan = ContextPlanner.plan(smallModel(), plentyOfRam, tools(4), 500, maxContext = 2048)
-        assertEquals(4096, plan.nCtx)
+        assertEquals(4096, plan(FakeModel(), tools = tools(4), maxContext = 2048).nCtx)
+    }
+
+    @Test
+    fun `a cap from before the ladder shrank still applies`() {
+        // Caps were stored when 32K was a rung.
+        assertEquals(16384, plan(FakeModel(), maxContext = 32768).nCtx)
     }
 
     @Test
     fun `no cap plans exactly as before`() {
-        assertEquals(
-            ContextPlanner.plan(smallModel(), plentyOfRam, tools(40), 500),
-            ContextPlanner.plan(smallModel(), plentyOfRam, tools(40), 500, maxContext = null),
-        )
+        assertEquals(plan(FakeModel()), plan(FakeModel(), maxContext = null))
     }
 
     @Test
@@ -170,13 +276,38 @@ class ContextPlannerTest {
         assertEquals(2048, ContextPlanner.stepDown(2048))
     }
 
-    // inputByteBudget / replanForRequest -------------------------------------------------
+    // the reply's reserve -------------------------------------------------------------------
 
     @Test
-    fun `inputByteBudget is half the context minus the history headroom, in bytes`() {
-        // 4096 * 0.5 = 2048 input tokens; minus 750 headroom = 1298; * 4 bytes/token.
-        assertEquals(1298 * ContextPlanner.BYTES_PER_TOKEN, ContextPlanner.inputByteBudget(4096))
+    fun `the reply keeps its cap and 256 more, never more than 35 percent of the context`() {
+        assertEquals(2048 + 256, ContextPlanner.replyReserveTokens(16384, 2048))
+        assertEquals("the cap the provider asks for when the assistant sets none", 2048 + 256, ContextPlanner.replyReserveTokens(16384))
+        assertEquals(64 + 256, ContextPlanner.replyReserveTokens(16384, 64))
+        assertEquals((4096 * 0.35).toInt(), ContextPlanner.replyReserveTokens(4096, 2048))
+        assertEquals((16384 * 0.35).toInt(), ContextPlanner.replyReserveTokens(16384, Int.MAX_VALUE))
     }
+
+    @Test
+    fun `the input budget is the context less the reply's reserve and the history headroom`() {
+        // Half of 16K went to a 2,048-token reply: the prompt could take only 7,442 tokens.
+        assertEquals(16384 - 2304 - 750, ContextPlanner.inputTokenBudget(16384))
+        assertEquals(4096 - 1433 - 750, ContextPlanner.inputTokenBudget(4096))
+        assertEquals(4096 - 320 - 750, ContextPlanner.inputTokenBudget(4096, 64))
+        assertEquals(ContextPlanner.inputTokenBudget(4096) * ContextPlanner.BYTES_PER_TOKEN, ContextPlanner.inputByteBudget(4096))
+    }
+
+    @Test
+    fun `a prompt within the budget always leaves the reply its reserve`() {
+        listOf(2048, 4096, 8192, 16384).forEach { nCtx ->
+            listOf(null, 1, 64, 512, 2048, 8000, 1_000_000).forEach { reply ->
+                val room = nCtx - ContextPlanner.inputTokenBudget(nCtx, reply)
+                val wanted = minOf((reply ?: 2048).toLong() + 256, (nCtx * 0.35).toLong())
+                assertTrue("at $nCtx for a reply of $reply: $room", room >= wanted)
+            }
+        }
+    }
+
+    // replanForRequest ---------------------------------------------------------------------
 
     @Test
     fun `replanForRequest reserves the system prompt plus exactly the tools that survived`() {
@@ -188,6 +319,7 @@ class ContextPlannerTest {
             .filterNot { request.droppedToolNames.contains(it.name) }
             .sumOf { it.jsonBytes }
         assertEquals(500 + keptBytes, request.reservedInputBytes)
+        assertEquals(ContextPlanner.DEFAULT_REPLY_TOKENS, request.replyTokens)
     }
 
     @Test
@@ -195,5 +327,30 @@ class ContextPlannerTest {
         val request = ContextPlanner.replanForRequest(nCtx = 8192, tools = emptyList(), systemPromptBytes = 500)
         assertEquals(500, request.reservedInputBytes)
         assertTrue(request.droppedToolNames.isEmpty())
+    }
+
+    @Test
+    fun `a short reply leaves the tools more room`() {
+        val forDefault = ContextPlanner.replanForRequest(4096, tools(40), 500)
+        val forShort = ContextPlanner.replanForRequest(4096, tools(40), 500, replyTokens = 64)
+        assertTrue(forShort.droppedToolNames.size < forDefault.droppedToolNames.size)
+        assertEquals(64, forShort.replyTokens)
+        assertEquals("the plan keeps the reply it was made for", 64, plan(FakeModel(), replyTokens = 64).replyTokens)
+    }
+
+    // MemoryMeasure ------------------------------------------------------------------------
+
+    @Test
+    fun `a dry run's report reads into a measure`() {
+        val measure = MemoryMeasure.fromJson(
+            """{"n_ctx":4096,"weights_bytes":2412137088,"cache_bytes":603979776,"compute_bytes":301989888,
+               |"n_ctx_train":1048576,"sliding_window":512,"recurrent":false,"architecture":"spark2_5"}""".trimMargin(),
+        )
+        assertEquals(
+            MemoryMeasure(4096, 2_412_137_088L, 603_979_776L, 301_989_888L, 1_048_576, 512, false, "spark2_5"),
+            measure,
+        )
+        assertEquals(2_412_137_088L + 603_979_776L + 301_989_888L, measure.residentBytes)
+        assertTrue("a sliding window is not dense", !measure.dense)
     }
 }

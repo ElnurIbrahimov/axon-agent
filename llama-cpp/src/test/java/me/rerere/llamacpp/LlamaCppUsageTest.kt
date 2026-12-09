@@ -28,9 +28,7 @@ class LlamaCppUsageTest {
         private val parsed: (String) -> String = { text ->
             """{"role":"assistant","content":"$text","reasoning_content":"","tool_calls":[]}"""
         },
-    ) : LlamaCppNative by NoopNative() {
-        override fun modelInfo(handle: Long): String = PromptFitTest.modelInfoJson(nCtxTrain = 8192)
-
+    ) : LlamaCppNative by NoopNative(nCtxTrain = 8192) {
         override fun generate(
             ctxHandle: Long, modelHandle: Long, appliedTemplateJson: String, maxTokens: Int,
             onProgress: (done: Int, total: Int) -> Unit, onStats: (GenerationStats) -> Unit,
@@ -41,14 +39,14 @@ class LlamaCppUsageTest {
             return stop
         }
 
-        override fun parseChat(text: String, isPartial: Boolean, appliedTemplateJson: String): String = parsed(text)
+        override fun parseChat(text: String, isPartial: Boolean, parser: String): String = parsed(text)
     }
 
     private val params = TextGenerationParams(model = Model(modelId = "test.gguf"), maxTokens = 64)
 
     private suspend fun chunksFrom(native: CostingNative, onCost: (GenerationCost) -> Unit = {}): List<StreamChunk> {
         val runtime = LlamaCppRuntime(native)
-        runtime.load("/tmp/m.gguf", emptyList(), 0, 12_000_000_000L, threads = 4)
+        runtime.load("/tmp/m.gguf", emptyList(), 0, { 12_000_000_000L }, threads = 4)
         val chunks = LlamaCppProvider.streamFromLoadedModel(
             runtime, listOf(UIMessage.user("Hi, it is Noor again")), params, onCost = onCost,
         ).toList()
@@ -115,7 +113,7 @@ class LlamaCppUsageTest {
     fun `generateText's result carries the same usage`() = runBlocking {
         val stats = GenerationStats(promptTokens = 900, reusedTokens = 640, promptMs = 1_200, decodedTokens = 42, decodeMs = 3_000)
         val runtime = LlamaCppRuntime(CostingNative(stats))
-        runtime.load("/tmp/m.gguf", emptyList(), 0, 12_000_000_000L)
+        runtime.load("/tmp/m.gguf", emptyList(), 0, { 12_000_000_000L })
 
         val result = LlamaCppProvider.generateFromLoadedModel(runtime, listOf(UIMessage.user("a title for Noor's chat")), params)
 

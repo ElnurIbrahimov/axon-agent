@@ -2216,9 +2216,9 @@ class GenerationLoop(
                 contextTokens = window,
                 sample = speed.sample,
                 onGpu = speed.onGpu,
-                // What llama.cpp lets the whole prompt hold: the prefix may take only a share of it.
-                inputTokens = me.rerere.llamacpp.ContextPlanner.inputByteBudget(window) /
-                    me.rerere.llamacpp.ContextPlanner.BYTES_PER_TOKEN,
+                // What llama.cpp lets the whole prompt hold next to this assistant's reply cap, the
+                // one the provider budgets with: the prefix may take only a share of it.
+                inputTokens = me.rerere.llamacpp.ContextPlanner.inputTokenBudget(window, assistant.maxTokens),
             )
             // What the block's content depends on besides the memories themselves: built under other
             // settings (the memory switch, recent chats, someone else's turn, a style he wrote), it is

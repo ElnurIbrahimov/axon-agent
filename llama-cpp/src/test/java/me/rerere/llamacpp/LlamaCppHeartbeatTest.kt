@@ -76,12 +76,6 @@ class LlamaCppHeartbeatTest {
         /** Lets the generation end; nothing to wait for. */
         fun end() = steps.put("end")
 
-        override fun modelInfo(handle: Long): String = """
-            {"n_layers":26,"n_embd":2048,"n_head_kv":4,"n_embd_head_k":256,
-             "n_embd_head_v":256,"n_vocab":262144,"n_ctx_train":32768,
-             "sliding_window":0,"weights_bytes":2600000000}
-        """.trimIndent()
-
         override fun generate(
             ctxHandle: Long,
             modelHandle: Long,
@@ -104,7 +98,7 @@ class LlamaCppHeartbeatTest {
 
         // A tool call whose arguments never complete: the tracker holds all of it back, so its
         // tokens reach no chunk until the final parse flushes it.
-        override fun parseChat(text: String, isPartial: Boolean, appliedTemplateJson: String): String =
+        override fun parseChat(text: String, isPartial: Boolean, parser: String): String =
             """{"role":"assistant","content":"","reasoning_content":"","tool_calls":[""" +
                 """{"id":"call_1","type":"function","function":{"name":"get_weather","arguments":"{\"city\": \"Par"}}]}"""
     }
@@ -113,7 +107,7 @@ class LlamaCppHeartbeatTest {
     fun `a chat beats on prompt slices and on held-back tool call tokens, not while native is silent`() = runTest {
         val native = SteppedNative()
         val runtime = LlamaCppRuntime(native)
-        runtime.load("/tmp/m.gguf", emptyList(), 0, 12_000_000_000L)
+        runtime.load("/tmp/m.gguf", emptyList(), 0, { 12_000_000_000L })
         val chunks = mutableListOf<StreamChunk>()
         val collector = launch {
             LlamaCppProvider.withHeartbeats { onActivity ->

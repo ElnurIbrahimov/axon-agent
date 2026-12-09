@@ -28,8 +28,8 @@ import org.robolectric.annotation.Config
 import javax.crypto.KeyGenerator
 
 /**
- * Calm messages: an install that had the avatar, the model header and the floating jumper on is
- * moved to the calm defaults once; a switch turned back on afterwards stays on.
+ * Calm messages: an install that had the model name and the floating jumper on is moved to the
+ * calm defaults once, with its faces left as they were; a switch turned back on afterwards stays on.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], application = Application::class)
@@ -66,10 +66,10 @@ class CalmChromeMigrationTest {
     }
 
     @Test
-    fun `new installs start calm`() {
+    fun `new installs start calm, with the faces showing`() {
         val fresh = DisplaySetting()
-        assertFalse(fresh.showUserAvatar)
-        assertFalse(fresh.showModelIcon)
+        assertTrue(fresh.showUserAvatar)
+        assertTrue(fresh.showModelIcon)
         assertFalse(fresh.showModelName)
         assertFalse(fresh.showMessageJumper)
     }
@@ -83,10 +83,19 @@ class CalmChromeMigrationTest {
             showMessageJumper = true,
         ).withCalmChrome()
 
-        assertFalse(moved.showUserAvatar)
-        assertFalse(moved.showModelIcon)
+        assertTrue(moved.showUserAvatar)
+        assertTrue(moved.showModelIcon)
         assertFalse(moved.showModelName)
         assertFalse(moved.showMessageJumper)
+        assertTrue(moved.calmChromeApplied)
+    }
+
+    @Test
+    fun `the move leaves faces that were turned off as they are`() {
+        val moved = DisplaySetting(showUserAvatar = false, showModelIcon = false).withCalmChrome()
+
+        assertFalse(moved.showUserAvatar)
+        assertFalse(moved.showModelIcon)
         assertTrue(moved.calmChromeApplied)
     }
 
@@ -103,7 +112,8 @@ class CalmChromeMigrationTest {
     @Test
     fun `the stored settings are read through the move`() {
         val old = displayStored("""{"userNickname":"Sam","showUserAvatar":true,"showModelIcon":true,"showModelName":true,"showMessageJumper":true}""")
-        assertFalse(old.showUserAvatar)
+        assertTrue(old.showUserAvatar)
+        assertTrue(old.showModelIcon)
         assertFalse(old.showModelName)
         assertFalse(old.showMessageJumper)
         assertTrue(old.calmChromeApplied)

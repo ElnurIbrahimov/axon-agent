@@ -1,5 +1,7 @@
 package me.rerere.llamacpp
 
+import org.json.JSONObject
+
 /**
  * The entire JNI surface for llama.cpp. Nothing else in the codebase calls native code
  * directly, so every native contract change is visible in this one file.
@@ -89,15 +91,30 @@ object LlamaCppJni {
     /** Releases a handle from [nativeLoadModel]. Safe to call with 0; see its doc for the freed-handle caveat. */
     external fun nativeFreeModel(handle: Long)
 
-    /** Model metadata as a JSON object, shaped for [GgufModelInfo]. */
+    /** A loaded model's metadata as a JSON object (layers, heads, trained context, sliding
+     *  window, weights): what the loader reports, for diagnostics. */
     external fun nativeModelInfo(handle: Long): String
 
     /**
-     * [nativeModelInfo] for the GGUF at [path], read from its metadata without loading the model:
-     * no weights, no registered backend and no lock needed. Null when the file cannot be read.
-     * Blocking: the metadata includes the whole vocabulary.
+     * A dry run of a load: the GGUF at [path] and a context of [nCtx] tokens with the given cache
+     * types, made exactly as [nativeLoadModel] and [nativeCreateContext] make them but with
+     * nothing allocated and no weight read. Returns what the load would hold in memory as JSON,
+     * shaped for [MemoryMeasure], or null when the file does not load or such a context cannot
+     * be made. Needs [nativeLoadBackends] first and no lock: it touches no loaded model. Blocking:
+     * it reads the metadata (the whole vocabulary included) and builds the compute graphs.
      */
-    external fun nativeReadModelInfo(path: String): String?
+    external fun nativeMeasureMemory(
+        path: String,
+        nCtx: Int,
+        nBatch: Int,
+        nUBatch: Int,
+        cacheTypeK: String,
+        cacheTypeV: String,
+    ): String?
+
+    /** [nativeMeasureMemory], read. */
+    fun measureMemory(path: String, nCtx: Int, nBatch: Int, nUBatch: Int, cacheTypeK: String, cacheTypeV: String): MemoryMeasure? =
+        nativeMeasureMemory(path, nCtx, nBatch, nUBatch, cacheTypeK, cacheTypeV)?.let(MemoryMeasure::fromJson)
 
     /** The llama.cpp commit this library was built from (llama.cpp's own build info), or
      *  "unknown" when the build had no git to ask. */
@@ -105,9 +122,10 @@ object LlamaCppJni {
 
     /**
      * Renders an OpenAI-shaped request through the model's own chat template.
-     * Returns prompt, grammar and stop conditions as JSON. Optional numeric "temperature" and
-     * "top_p" in the request are copied into the result for [nativeGenerate]'s sampler; left
-     * out, the sampler keeps llama.cpp's defaults (0.8 and 0.95).
+     * Returns prompt, grammar and stop conditions as JSON. Optional numeric "temperature",
+     * "top_p", "top_k" (a whole number, 0 for off) and "repeat_penalty" in the request are copied
+     * into the result for [nativeGenerate]'s sampler; left out, the sampler keeps llama.cpp's
+     * defaults (0.8, 0.95, 40 and 1.0, which is off).
      *
      * Thinking: "enable_thinking" (the template's own default is on), "chat_template_kwargs"
      * (extra template variables such as "reasoning_effort") and "reasoning_budget_tokens" (how
@@ -149,10 +167,31 @@ object LlamaCppJni {
     external fun nativeFreeContext(handle: Long)
 
     /**
+     * Makes a ggml threadpool of [nThreads] for a context to compute with ([nativeAttachThreadpool]),
+     * or returns 0 when the CPU backend offers none. Without one, ggml starts and joins a set of
+     * threads for every graph, which is every token. With [cores], each thread is pinned to one of
+     * them in turn, the thread that computes on the pool included: the pool starts paused, and ggml
+     * pins that thread when the pool next resumes, which the next graph does by itself. So compute
+     * on a thread kept for that, never a caller's. Needs [nativeLoadBackends] first.
+     */
+    external fun nativeCreateThreadpool(nThreads: Int, cores: IntArray): Long
+
+    /** Hands a pool from [nativeCreateThreadpool] to a context from [nativeCreateContext] for all
+     *  its computing. Free the context before the pool. */
+    external fun nativeAttachThreadpool(ctxHandle: Long, pool: Long)
+
+    /** Puts a pool's threads to sleep until the next graph wakes them; between generations only,
+     *  never while one runs on it. Safe with 0. */
+    external fun nativePauseThreadpool(pool: Long)
+
+    /** Joins a pool's threads and frees it, after the context it computed for. Safe with 0. */
+    external fun nativeFreeThreadpool(pool: Long)
+
+    /**
      * Asks the generation running on this context to stop, from any thread.
      *
      * This is the only call on a model or context that may be made while [nativeGenerate] is
-     * running ([nativeTemplateSupportsThinking] and [nativeReadModelInfo] touch neither), and
+     * running ([nativeTemplateSupportsThinking] and [nativeMeasureMemory] touch neither), and
      * the only reason it exists: returning false from a [TokenSink] can only stop generation
      * between tokens, so it cannot interrupt a long prefill, during which no token is
      * produced at all. Setting the flag when nothing is running is harmless, since each
@@ -211,9 +250,9 @@ object LlamaCppJni {
      * or pass a subset of it. Turning it into a typed data class is the obvious-looking
      * improvement and it is precisely what this shape exists to prevent: every field in it is
      * load-bearing for either generation or parsing, several in ways that fail silently rather
-     * than loudly, and a hand-maintained mirror of it will drift. Reading one flag out of it is
-     * fine ([LlamaCppRuntime] reads "supports_thinking"); handing back anything but these exact
-     * bytes is not. Hold the bytes, hand them back.
+     * than loudly, and a hand-maintained mirror of it will drift. Reading a field out of it is
+     * fine ([LlamaCppRuntime] reads "supports_thinking", [parserIdOf] the parser's id); handing
+     * back anything but these exact bytes is not. Hold the bytes, hand them back.
      */
     external fun nativeGenerate(
         ctxHandle: Long,
@@ -231,12 +270,32 @@ object LlamaCppJni {
      * request, which no amount of format name alone can reconstruct. Passing a blob with no
      * parser is refused rather than quietly parsed as plain content, since that silently
      * discards every tool call.
+     *
+     * The blob names that parser; native code keeps it, and the text is tokenized with the
+     * vocabulary of the model that applied the template. So the parse is refused once that model
+     * is freed, or once 8 later templates have been applied without this parser being used.
      */
     external fun nativeParseChat(
         textUtf8: ByteArray,
         isPartial: Boolean,
         appliedTemplateJson: ByteArray,
     ): ByteArray
+
+    /**
+     * [nativeParseChat] for the parser the applied blob names in its "parser" field, given that id
+     * ([parserIdOf]) instead of the blob. A streaming reply is parsed many times and the blob
+     * carries the whole prompt, so the id is read out of it once per generation. An empty id is
+     * refused like a blob without a parser.
+     */
+    external fun nativeParseReply(textUtf8: ByteArray, isPartial: Boolean, parserId: String): ByteArray
+
+    /** [nativeParseReply] with String in and out. */
+    fun parseReply(text: String, isPartial: Boolean, parserId: String): String =
+        String(nativeParseReply(text.toByteArray(Charsets.UTF_8), isPartial, parserId), Charsets.UTF_8)
+
+    /** The id of the parser [appliedTemplateJson] names ("parser"), empty when it names none. */
+    fun parserIdOf(appliedTemplateJson: String): String =
+        JSONObject(appliedTemplateJson).optString("parser", "")
 
     /**
      * [nativeGenerate] with String in and out. Decoding each piece separately is safe because

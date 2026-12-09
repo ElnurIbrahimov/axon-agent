@@ -146,7 +146,7 @@ internal class OneTimeCheck(private val body: suspend () -> Unit) {
  * grammar that constrains tool-call syntax, and the rules for parsing the reply all come from
  * the applied-template blob [LlamaCppRuntime.applyTemplate] returns; this provider treats that
  * blob as opaque, only ever handing it back to [LlamaCppRuntime.generate] and
- * [LlamaCppRuntime.parse], never parsing or rebuilding it.
+ * [LlamaCppRuntime.replyParser], never parsing or rebuilding it.
  *
  * [streamText] resolves [TextGenerationParams.model]'s `modelId` - a bare file name, never a
  * path (see [LocalRuntimePreferences.installedModels]) - to the GGUF's absolute path, loads it
@@ -312,6 +312,9 @@ class LlamaCppProvider(
             // Asked before a turn's speeds are read: they must be this build's.
             forgetSpeedsOfOtherBuilds()
             try {
+                // A model that is not loaded is sized by dry runs of its load, which need the CPU
+                // backend registered like a load does.
+                runtime.loadBackends(context.applicationInfo.nativeLibraryDir)
                 contextTokensFor(runtime, loadedPath, path, { readAvailableRamBytes() }, maxContext)
             } catch (e: CancellationException) {
                 throw e
@@ -382,8 +385,9 @@ class LlamaCppProvider(
                     path = modelPath,
                     tools = ChatRequestMapper.toolDeclarations(params.tools),
                     systemPromptBytes = systemPromptBytesOf(messages),
-                    availableRamBytes = readAvailableRamBytes(),
+                    availableRamBytes = ::readAvailableRamBytes,
                     maxContext = maxContext,
+                    replyTokens = params.maxTokens,
                     onPlanned = { plan ->
                         loadGuard.arm(params.model.modelId, plan.nCtx)
                         loadGuardArmed = true
@@ -425,10 +429,16 @@ class LlamaCppProvider(
     ): Flow<ImageGenerationItem> = error("llama.cpp does not support image generation")
 
     companion object {
-        private const val DEFAULT_MAX_TOKENS = 2048
-
         /** How often a chat may send a heartbeat: one per tick, only after real progress. */
         internal const val HEARTBEAT_TICK_MS = 15_000L
+
+        /** A streaming reply is parsed at most this often: each parse tokenizes and parses the
+         *  whole reply so far, so a parse on every token costs the square of the reply's length. */
+        internal const val PARSE_INTERVAL_MS = 100L
+
+        /** The gap after a parse is at least this many times what the parse took, so a long reply's
+         *  parses, which grow with it, never take more than a fifth of the time it streams. */
+        internal const val PARSE_COST_SPACING = 4L
 
         /** The finish reason of a reply the token cap cut short, as OpenAI-style providers name it. */
         internal const val FINISH_LENGTH = "length"
@@ -495,12 +505,12 @@ class LlamaCppProvider(
          * see it as already loaded, skip the reload, and hit "no model is loaded" on the
          * very generation call this method exists to prevent.
          *
-         * A path match still calls [LlamaCppRuntime.replan]: [tools] and
-         * [systemPromptBytes] are this request's, not the ones the model happened to be
-         * loaded with, and they can change turn to turn (a different assistant/tool
-         * config) even when the model itself does not. Skipping that would leave a stale
-         * [ContextPlan.droppedToolNames]/[ContextPlan.reservedInputBytes] in effect for
-         * every request after the first against a given model.
+         * A path match still calls [LlamaCppRuntime.replan]: [tools], [systemPromptBytes] and
+         * [replyTokens] (the request's reply cap, null for the default) are this request's, not
+         * the ones the model happened to be loaded with, and they can change turn to turn (a
+         * different assistant/tool config) even when the model itself does not. Skipping that
+         * would leave a stale [ContextPlan.droppedToolNames]/[ContextPlan.reservedInputBytes] in
+         * effect for every request after the first against a given model.
          *
          * [maxContext], [onPlanned] and [onLoadProgress] reach [LlamaCppRuntime.load] only on a
          * real load.
@@ -511,13 +521,14 @@ class LlamaCppProvider(
             path: String,
             tools: List<ToolDeclaration>,
             systemPromptBytes: Int,
-            availableRamBytes: Long,
+            availableRamBytes: () -> Long,
             maxContext: Int? = null,
+            replyTokens: Int? = null,
             onPlanned: (ContextPlan) -> Unit = {},
             onLoadProgress: (Float) -> Unit = {},
         ) {
             if (loadedPath.get() == path) {
-                runtime.replan(tools, systemPromptBytes)
+                runtime.replan(tools, systemPromptBytes, replyTokens)
                 return
             }
             loadedPath.set(null)
@@ -527,6 +538,7 @@ class LlamaCppProvider(
                 systemPromptBytes = systemPromptBytes,
                 availableRamBytes = availableRamBytes,
                 maxContext = maxContext,
+                replyTokens = replyTokens,
                 onPlanned = onPlanned,
                 onLoadProgress = onLoadProgress,
             )
@@ -591,8 +603,13 @@ class LlamaCppProvider(
          *
          * The request carries [TextGenerationParams.reasoningLevel] as the template's thinking
          * settings (see [ChatRequestMapper.toRequestJson]), unless the loaded model's template is
-         * known not to think. A reply the token cap cut short ends with
+         * known not to think, and the loaded model's sampling defaults ([SamplerDefaults]) for
+         * what the assistant left unset. A reply the token cap cut short ends with
          * `Finish(finishReason = "length")`, so the generation loop runs none of its tool calls.
+         *
+         * While the reply streams it is parsed again no sooner than [PARSE_INTERVAL_MS] of
+         * [clockMs] after the last parse ended, or [PARSE_COST_SPACING] times what that parse took
+         * when that is longer, and once more at its end.
          *
          * Every reply that ends (its own end, the cap, tool calls, a Stop) sends a
          * [StreamChunk.Usage] right before its Finish: the whole prompt (the reused part
@@ -612,6 +629,7 @@ class LlamaCppProvider(
             onCost: (GenerationCost) -> Unit = {},
             lastFit: HistoryFit? = null,
             onFit: (HistoryFit?) -> Unit = {},
+            clockMs: () -> Long = { System.nanoTime() / 1_000_000 },
         ): Flow<StreamChunk> = callbackFlow {
             val startedNs = System.nanoTime()
             val streamId = "llamacpp-${System.currentTimeMillis()}"
@@ -627,11 +645,13 @@ class LlamaCppProvider(
             // alone, so a dropped tool sent anyway overflows the context.
             val droppedTools = runtime.droppedToolNames().toSet()
             val plannedTools = params.tools.filter { it.name !in droppedTools }
-            // The assistant's temperature and top-p ride along in the request; native code
-            // carries them into the applied blob for the sampler (unset keeps its defaults). So
-            // do the thinking settings, except to a model whose template cannot think.
-            val replyTokens = params.maxTokens ?: DEFAULT_MAX_TOKENS
+            // The sampling settings ride along in the request, the assistant's own and the model's
+            // defaults for the rest; native code carries them into the applied blob for the
+            // sampler (unset keeps llama.cpp's). So do the thinking settings, except to a model
+            // whose template cannot think.
+            val replyTokens = params.maxTokens ?: ContextPlanner.DEFAULT_REPLY_TOKENS
             val reasoningLevel = params.reasoningLevel.takeUnless { runtime.templateThinks == false }
+            val sampling = SamplerDefaults.forArchitecture(runtime.architecture)
             val appliedTemplateJson = fitPrompt(
                 messages = messages,
                 budgetBytes = budgetBytes,
@@ -644,13 +664,17 @@ class LlamaCppProvider(
                     ChatRequestMapper.toRequestJson(
                         messages = kept,
                         tools = plannedTools,
-                        temperature = params.temperature,
-                        topP = params.topP,
+                        temperature = params.temperature ?: sampling?.temperature,
+                        topP = params.topP ?: sampling?.topP,
                         reasoningLevel = reasoningLevel,
                         replyTokens = replyTokens,
+                        topK = sampling?.topK,
+                        repeatPenalty = sampling?.repeatPenalty,
                     )
                 )
             }
+            // Resolved once for the whole reply, not on each of its parses.
+            val parser = runtime.replyParser(appliedTemplateJson)
             val tracker = ChatDeltaTracker()
             val accumulated = StringBuilder()
             val finished = AtomicBoolean(false)
@@ -699,6 +723,8 @@ class LlamaCppProvider(
             // Numbered before the worker starts, so a Stop that comes first still names it.
             val generation = runtime.newGeneration()
             var firstPiece = true
+            // When the reply may next be parsed ([clockMs]); null before the first parse.
+            var nextParseAtMs: Long? = null
             val worker = launch(Dispatchers.IO) {
                 try {
                     var stats: GenerationStats? = null
@@ -709,6 +735,17 @@ class LlamaCppProvider(
                         chat = chat,
                         onProgress = { _, _ -> onActivity() },
                         onStats = { stats = it },
+                        // The final parse is authoritative: it flushes any tool call whose
+                        // arguments were still settling when generation stopped (see
+                        // ChatDeltaTracker.consume), and whatever came after the last partial
+                        // parse. It runs here, while the runtime still holds the model: a request
+                        // waiting on the runtime could otherwise load another model the moment the
+                        // generation ended, native code then refuses the parse, and the reply's
+                        // last tool call is lost.
+                        onEnd = {
+                            val finalParsed = parser.parse(accumulated.toString(), false)
+                            sendDelta(tracker.consume(finalParsed, isPartial = false), true)
+                        },
                     ) { piece ->
                         // Every token is a sign of life, a tool call's included: its tokens reach
                         // no chunk until its arguments are complete.
@@ -718,14 +755,19 @@ class LlamaCppProvider(
                             onFirstPiece()
                         }
                         accumulated.append(piece)
-                        val parsed = runtime.parse(accumulated.toString(), true, appliedTemplateJson)
-                        sendDelta(tracker.consume(parsed, isPartial = true), false)
+                        val now = clockMs()
+                        val due = nextParseAtMs
+                        if (due != null && now < due) {
+                            !isClosedForSend
+                        } else {
+                            val parsed = parser.parse(accumulated.toString(), true)
+                            // Counted from the parse's end, and longer after a slow parse.
+                            val parsedMs = clockMs()
+                            nextParseAtMs = parsedMs + maxOf(PARSE_INTERVAL_MS, (parsedMs - now) * PARSE_COST_SPACING)
+                            sendDelta(tracker.consume(parsed, isPartial = true), false)
+                        }
                     }
 
-                    // The final parse is authoritative: it flushes any tool call whose arguments
-                    // were still settling when generation stopped (see ChatDeltaTracker.consume).
-                    val finalParsed = runtime.parse(accumulated.toString(), false, appliedTemplateJson)
-                    sendDelta(tracker.consume(finalParsed, isPartial = false), true)
                     // What the reply cost, before its Finish: the context meter and the token
                     // limits read it. None when a Stop kept the generation from starting.
                     stats?.let { spent ->

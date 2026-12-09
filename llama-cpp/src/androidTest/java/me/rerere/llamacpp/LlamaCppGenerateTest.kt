@@ -244,6 +244,62 @@ class LlamaCppGenerateTest {
     }
 
     @Test
+    fun aStopWhileReadingThePromptKeepsWhatWasRead() {
+        assumeTrue("fixture GGUF not present", fixture.exists())
+        // Batch 8, so the prompt is read in many slices. A Stop after the third leaves those 24
+        // tokens in the cache, and the same prompt sent again carries on from there instead of
+        // reading it all again. This fixture's cache can be cut at any position and has no sliding
+        // window; a cache that cannot is still read again whole.
+        val model = LlamaCppJni.nativeLoadModel(fixture.absolutePath)
+        val ctx = LlamaCppJni.nativeCreateContext(model, 256, 8, 8, "f16", "f16", 4)
+        try {
+            val blob = applied(model, filler, enableThinking = false)
+            val stats = mutableListOf<GenerationStats>()
+            var slices = 0
+            val stop = LlamaCppJni.generate(
+                ctx, model, blob, 4,
+                onProgress = { _, _ -> if (++slices == 3) LlamaCppJni.nativeCancelGeneration(ctx) },
+                onStats = { stats += it },
+            ) { true }
+            assertEquals(GenerationStop.STOPPED, stop)
+            assertEquals("stopped while reading: nothing was written", 0, stats.single().decodedTokens)
+            assertTrue("the prompt is longer than three slices", stats.single().promptTokens > 24)
+
+            stats.clear()
+            LlamaCppJni.nativeResetCancel(ctx)
+            LlamaCppJni.generate(ctx, model, blob, 4, onStats = { stats += it }) { true }
+            assertEquals("the three slices read before the Stop are reused", 24, stats.single().reusedTokens)
+        } finally {
+            LlamaCppJni.nativeFreeContext(ctx)
+            LlamaCppJni.nativeFreeModel(model)
+        }
+    }
+
+    @Test
+    fun aContextComputesWithAThreadpoolItWasHanded() {
+        assumeTrue("fixture GGUF not present", fixture.exists())
+        // The pool's functions are reached through the CPU backend's registry entry (it is a
+        // library ggml opened at run time); a null there would leave every token making threads.
+        val model = LlamaCppJni.nativeLoadModel(fixture.absolutePath)
+        val ctx = LlamaCppJni.nativeCreateContext(model, 256, 256, 256, "f16", "f16", 2)
+        val pool = LlamaCppJni.nativeCreateThreadpool(2, intArrayOf())
+        try {
+            assertTrue("the CPU backend must offer a threadpool", pool != 0L)
+            LlamaCppJni.nativeAttachThreadpool(ctx, pool)
+            val blob = applied(model, "Say hi", enableThinking = false)
+            repeat(2) {
+                // A paused pool wakes for the next generation's first graph.
+                assertTrue(collect(ctx, model, blob, maxTokens = 2).isNotEmpty())
+                LlamaCppJni.nativePauseThreadpool(pool)
+            }
+        } finally {
+            LlamaCppJni.nativeFreeContext(ctx)
+            LlamaCppJni.nativeFreeThreadpool(pool)
+            LlamaCppJni.nativeFreeModel(model)
+        }
+    }
+
+    @Test
     fun aReplyTheTokenCapEndsReportsALengthStop() {
         assumeTrue("fixture GGUF not present", fixture.exists())
         withModelAndContext { model, ctx ->
@@ -621,6 +677,47 @@ class LlamaCppGenerateTest {
             val source = JSONObject(applied(model, "hi"))
             assertTrue("temperature must be absent when unset, got $source", !source.has("temperature"))
             assertTrue("top_p must be absent when unset, got $source", !source.has("top_p"))
+        } finally {
+            LlamaCppJni.nativeFreeModel(model)
+        }
+    }
+
+    @Test
+    fun topKAndTheRepeatPenaltyReachTheSampler() {
+        assumeTrue("fixture GGUF not present", fixture.exists())
+        // A model card's defaults: top-k off (0) and a repeat penalty, which only the applied blob
+        // carries to the sampler.
+        withModelAndContext { model, ctx ->
+            val request = JSONObject()
+                .put("messages", JSONArray().put(JSONObject().put("role", "user").put("content", "Say hi")))
+                .put("enable_thinking", false)
+                .put("top_k", 0)
+                .put("repeat_penalty", 1.1)
+            val blob = LlamaCppJni.applyTemplate(model, request.toString())
+            val source = JSONObject(blob)
+            assertEquals(0, source.getInt("top_k"))
+            assertEquals(1.1, source.getDouble("repeat_penalty"), 1e-6)
+            assertTrue("a sampler with them still generates", collect(ctx, model, blob, maxTokens = 4).isNotEmpty())
+        }
+    }
+
+    @Test
+    fun parsingByTheParsersIdReadsWhatParsingByTheBlobReads() {
+        assumeTrue("fixture GGUF not present", fixture.exists())
+        val model = LlamaCppJni.nativeLoadModel(fixture.absolutePath)
+        try {
+            val blob = applied(model, "Is 7 prime?")
+            val response = "<think>\n7 has no divisors but 1 and itself.\n</think>\n\nYes, 7 is prime."
+            val id = LlamaCppJni.parserIdOf(blob)
+            assertTrue("the blob names its parser, got '$id'", id.isNotEmpty())
+            assertEquals(
+                LlamaCppJni.parseChat(response, isPartial = false, appliedTemplateJson = blob),
+                LlamaCppJni.parseReply(response, isPartial = false, parserId = id),
+            )
+            val error = assertThrows(RuntimeException::class.java) {
+                LlamaCppJni.parseReply(response, isPartial = false, parserId = "")
+            }
+            assertTrue("expected the missing-parser error, got: ${error.message}", error.message?.contains("no parser") == true)
         } finally {
             LlamaCppJni.nativeFreeModel(model)
         }

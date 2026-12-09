@@ -17,6 +17,13 @@ object MemoryGuard {
      *  consistent comparison instead of silently subtracting the headroom. */
     private const val MODEL_BUDGET_FRACTION = 0.7
 
+    /** Fraction of free RAM a measured load may take: the weights, the cache and the compute
+     *  buffers together, as a dry run of the load counts them. Those are what the 30% above is
+     *  headroom for, so a measured figure keeps only a margin for the app's own allocations and
+     *  the measurement's error. Free RAM on Android reads low as well: it leaves out what the
+     *  system frees by stopping background apps. */
+    const val MEASURED_LOAD_FRACTION = 0.85
+
     sealed class Decision {
         data object Ok : Decision()
         data class TooLarge(
@@ -33,12 +40,22 @@ object MemoryGuard {
      * Pure decision function exposed for unit testing. The Android-aware overload
      * below reads availMem from ActivityManager and delegates here.
      */
-    fun decide(modelFileBytes: Long, availMemBytes: Long): Decision {
-        val budget = (availMemBytes * MODEL_BUDGET_FRACTION).toLong()
+    fun decide(modelFileBytes: Long, availMemBytes: Long): Decision =
+        decideWithin(modelFileBytes, availMemBytes, MODEL_BUDGET_FRACTION)
+
+    /**
+     * [decide] for a load measured whole ([MEASURED_LOAD_FRACTION]): the weights, the cache and
+     * the compute buffers, not a model file's size. TooLarge carries that load as modelFileBytes.
+     */
+    fun decideMeasured(loadBytes: Long, availMemBytes: Long): Decision =
+        decideWithin(loadBytes, availMemBytes, MEASURED_LOAD_FRACTION)
+
+    private fun decideWithin(modelFileBytes: Long, availMemBytes: Long, fraction: Double): Decision {
+        val budget = (availMemBytes * fraction).toLong()
         if (modelFileBytes <= budget) return Decision.Ok
-        // Inverse of the budget formula: ceil(modelBytes / 0.7). Using ceil so the
+        // Inverse of the budget formula: ceil(modelBytes / fraction). Using ceil so the
         // reported number is never lower than what would actually be required.
-        val required = ((modelFileBytes / MODEL_BUDGET_FRACTION) + 0.5).toLong()
+        val required = ((modelFileBytes / fraction) + 0.5).toLong()
         return Decision.TooLarge(
             modelFileBytes = modelFileBytes,
             availMemBytes = availMemBytes,

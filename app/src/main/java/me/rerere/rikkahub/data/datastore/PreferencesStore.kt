@@ -1554,12 +1554,12 @@ data class DisplaySetting(
     val userAvatar: Avatar = Avatar.Dummy,
     val userNickname: String = "",
     val useAppIconStyleLoadingIndicator: Boolean = true,
-    // Calm messages: no avatar or model header above each one; a reply names its model only
-    // when the model changes. Existing installs are moved over once (withCalmChrome).
-    val showUserAvatar: Boolean = false,
+    // Calm messages: the faces show, but no model name above each reply; a reply names its model
+    // only when the model changes. Existing installs are moved over once (withCalmChrome).
+    val showUserAvatar: Boolean = true,
     val showAssistantBubble: Boolean = false,
     val bubbleOpacity: Float = 1.0f,
-    val showModelIcon: Boolean = false,
+    val showModelIcon: Boolean = true,
     val showModelName: Boolean = false,
     val showDateTimeInMessage: Boolean = false,
     val showTokenUsage: Boolean = true,
@@ -1622,17 +1622,16 @@ data class DisplaySetting(
 )
 
 /**
- * Calm messages, once per install: the avatar, the per-message model header and the floating
- * jumper go off the first time these settings are read. The marker travels with the next save,
- * so a switch the owner turns back on afterwards stays on.
+ * Calm messages, once per install: the per-message model name and the floating jumper go off the
+ * first time these settings are read. The faces (your avatar, the assistant's picture) are left as
+ * they are. The marker travels with the next save, so a switch the owner turns back on afterwards
+ * stays on.
  */
 internal fun DisplaySetting.withCalmChrome(): DisplaySetting =
     if (calmChromeApplied) {
         this
     } else {
         copy(
-            showUserAvatar = false,
-            showModelIcon = false,
             showModelName = false,
             showMessageJumper = false,
             calmChromeApplied = true,

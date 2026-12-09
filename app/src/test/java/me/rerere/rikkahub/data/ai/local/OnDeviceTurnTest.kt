@@ -332,8 +332,9 @@ class OnDeviceTurnTest {
         OnDeviceFacts.contextTokens = { _, _, _ -> 8_192 }
         val engine = noted()
         val loop = loopOn(engine)
-        // 6,000 characters of instructions: with the tool guidance, more than the 6,692 the cold prefix has.
-        val strict = assistant.copy(systemPrompt = "Rule. ".repeat(1_000))
+        // 9,000 characters of instructions: with the tool guidance, more than the 9,360 the cold
+        // prefix has (a minute's reading at the default 40 tokens a second).
+        val strict = assistant.copy(systemPrompt = "Rule. ".repeat(1_500))
 
         loop.turn(
             emptyList(),

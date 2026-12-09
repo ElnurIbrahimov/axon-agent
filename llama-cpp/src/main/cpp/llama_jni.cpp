@@ -3,19 +3,23 @@
 #include <atomic>
 #include <cstdlib>
 #include <limits>
+#include <list>
 #include <memory>
 #include <mutex>
 #include <sstream>
 #include <string>
-#include <unordered_map>
 #include <vector>
 
 #include "llama.h"
+#include "llama-cpp.h"
 #include "ggml-backend.h"
+#include "ggml-cpu.h"
 #include "build-info.h"
 #include "jni_util.h"
 #include "json.h"
+#include "common.h"
 #include "chat.h"
+#include "fit.h"
 #include "sampling.h"
 #include "gguf.h"
 #include <nlohmann/json.hpp>
@@ -30,74 +34,78 @@ static double nowMs() {
     return duration<double, std::milli>(steady_clock::now().time_since_epoch()).count();
 }
 
-// Per-layer KV head counts cannot be read back once a model is loaded: llama.cpp keeps
-// array-typed keys out of the metadata map it exposes (llama_model_base::load_hparams
-// skips them) and llama_model_n_head_kv reports layer 0, which on hybrid models (LFM2.5
-// and relatives) is a convolution layer with 0 heads. A 0 there reads as unreadable
-// metadata, and ContextPlanner then falls back to its smallest rung - a context too small
-// for a real agent prompt, so every generation fails with "prompt does not fit the
-// context". Read the array out of the GGUF with the public gguf API while the path is
-// still at hand, and cache the result per loaded model.
-static std::mutex g_perLayerKvMutex;
-static std::unordered_map<llama_model *, int> g_perLayerKvHeads;
+// The parser the template layer built for one request, kept here from nativeApplyTemplate to
+// nativeParseChat. llama.cpp no longer serializes a parser (common_peg_arena lost save and load
+// after b11200), so the applied blob carries this entry's id in "parser" instead of the parser.
+// The model is kept for its vocabulary: a reply is tokenized before it is parsed, because the
+// parsers some templates get match special tokens such as <think> and <tool_call> by id and never
+// in plain text: the Qwen3-Coder one (which LFM3's and Qwen3.5's templates get), Gemma 4's and
+// gpt-oss's among them.
+struct KeptParser {
+    const llama_model        *model;
+    common_chat_parser_params params;
+};
 
-// Ceiling of the per-layer average (rounded up so KV-size estimates stay conservative),
-// or 0 when the metadata declares no usable per-layer array.
-static int perLayerKvHeads(const gguf_context *ctx, int nLayers) {
-    if (nLayers <= 0) {
-        return 0;
+// Most recently used last, and bounded, since nothing tells native code when Kotlin lets go of a
+// blob: a reply being streamed parses on every token and so stays at the back, while the templates
+// a prompt fit tried and dropped age out (a fit applies a few per request, and nothing applies one
+// while a generation holds the Kotlin runtime). nativeFreeModel drops its model's entries under
+// the same lock that a parse holds while it tokenizes, so the vocabulary is never freed under a
+// parse.
+static std::mutex g_parserMutex;
+static std::list<std::pair<std::string, std::shared_ptr<const KeptParser>>> g_parsers;
+static uint64_t g_parsersKept = 0;
+static constexpr size_t KEPT_PARSERS_MAX = 8;
+
+// Moves applied's parser into the registry and returns the id the blob carries for it.
+static std::string keepParser(const llama_model *model, common_chat_params &applied) {
+    auto kept = std::make_shared<KeptParser>();
+    kept->model         = model;
+    kept->params.format = applied.format;
+    kept->params.parser = std::move(applied.parser);
+    // Prepended to the reply before parsing, because most of the parsers the template layer builds
+    // open by matching the generation prompt. Tokenized as llama.cpp's own chat session does it.
+    kept->params.generation_prompt =
+            common_chat_input_tokenize(llama_model_get_vocab(model), applied.generation_prompt);
+
+    std::lock_guard<std::mutex> lock(g_parserMutex);
+    std::string id = std::to_string(++g_parsersKept);
+    g_parsers.emplace_back(id, std::move(kept));
+    while (g_parsers.size() > KEPT_PARSERS_MAX) {
+        g_parsers.pop_front();
     }
-    int result = 0;
-    const int64_t archId = gguf_find_key(ctx, "general.architecture");
-    if (archId >= 0 && gguf_get_kv_type(ctx, archId) == GGUF_TYPE_STRING) {
-        const std::string key = std::string(gguf_get_val_str(ctx, archId)) + ".attention.head_count_kv";
-        const int64_t id = gguf_find_key(ctx, key.c_str());
-        // gguf_get_arr_data asserts on an array of strings, and a failed assert aborts the
-        // process, so such a file is turned away before it is read.
-        if (id >= 0 && gguf_get_kv_type(ctx, id) == GGUF_TYPE_ARRAY &&
-            gguf_get_arr_type(ctx, id) != GGUF_TYPE_STRING) {
-            const enum gguf_type at = gguf_get_arr_type(ctx, id);
-            const int64_t n = static_cast<int64_t>(gguf_get_arr_n(ctx, id));
-            const void *data = gguf_get_arr_data(ctx, id);
-            if (data != nullptr && n > 0) {
-                long long sum = 0;
-                int counted = 0;
-                for (int64_t i = 0; i < n; ++i) {
-                    long long v = 0;
-                    if (at == GGUF_TYPE_INT32) {
-                        v = static_cast<const int32_t *>(data)[i];
-                    } else if (at == GGUF_TYPE_UINT32) {
-                        v = static_cast<long long>(static_cast<const uint32_t *>(data)[i]);
-                    } else if (at == GGUF_TYPE_INT64) {
-                        v = static_cast<const int64_t *>(data)[i];
-                    } else {
-                        break;
-                    }
-                    sum += v;
-                    counted += 1;
-                }
-                if (counted > 0 && sum > 0) {
-                    result = static_cast<int>((sum + nLayers - 1) / nLayers);
-                }
-            }
-        }
-    }
-    return result;
+    return id;
 }
 
-// perLayerKvHeads for the GGUF at path, or 0 when it cannot be read.
-static int readPerLayerKvHeads(const std::string &path, int nLayers) {
-    if (nLayers <= 0) {
-        return 0;
+static void dropParsersOf(const llama_model *model) {
+    std::lock_guard<std::mutex> lock(g_parserMutex);
+    g_parsers.remove_if([model](const auto &entry) { return entry.second->model == model; });
+}
+
+// Parses text with the parser kept under id, tokenized with that parser's model.
+static common_chat_msg parseWithKeptParser(const std::string &id, const std::string &text, bool isPartial) {
+    if (id.empty()) {
+        // common_chat_parse substitutes a content-only parser for an empty one instead of
+        // failing, so an applied-template blob that lost its parser would keep returning
+        // believable text with every tool call quietly gone. Refuse it here instead.
+        throw std::runtime_error("applied template carries no parser");
     }
-    gguf_init_params params = { /*.no_alloc =*/ true, /*.ctx =*/ nullptr };
-    gguf_context *ctx = gguf_init_from_file(path.c_str(), params);
-    if (ctx == nullptr) {
-        return 0;
+    std::shared_ptr<const KeptParser> kept;
+    common_chat_input input;
+    {
+        std::lock_guard<std::mutex> lock(g_parserMutex);
+        const auto it = std::find_if(g_parsers.begin(), g_parsers.end(),
+                                     [&id](const auto &entry) { return entry.first == id; });
+        if (it == g_parsers.end()) {
+            throw std::runtime_error(
+                    "the parser of this applied template is gone (its model was unloaded, or "
+                    "too many templates were applied since): apply the template again");
+        }
+        g_parsers.splice(g_parsers.end(), g_parsers, it);
+        kept  = it->second;
+        input = common_chat_input_tokenize(llama_model_get_vocab(kept->model), text);
     }
-    const int result = perLayerKvHeads(ctx, nLayers);
-    gguf_free(ctx);
-    return result;
+    return common_chat_parse(input, isPartial, kept->params);
 }
 
 // llama.cpp is built with GGML_BACKEND_DL (llama-cpp/build.gradle.kts), so no compute backend
@@ -171,6 +179,24 @@ Java_me_rerere_llamacpp_LlamaCppJni_nativeBuildCommit(JNIEnv *env, jobject) {
     })
 }
 
+// One of the CPU backend's own functions, by name. With GGML_BACKEND_DL the CPU backend is a
+// library ggml opened at run time and nothing here links against it, so its threadpool calls are
+// reached through its registry entry, as llama.cpp's common_threadpools does. Null when the CPU
+// backend is not registered yet or does not export name.
+template <typename Fn>
+static Fn *cpuBackendFunction(const char *name) {
+    std::lock_guard<std::mutex> lock(g_backendMutex);
+    ggml_backend_dev_t dev = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU);
+    if (dev == nullptr) {
+        return nullptr;
+    }
+    ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(dev);
+    if (reg == nullptr) {
+        return nullptr;
+    }
+    return reinterpret_cast<Fn *>(ggml_backend_reg_get_proc_address(reg, name));
+}
+
 extern "C" JNIEXPORT jstring JNICALL
 Java_me_rerere_llamacpp_LlamaCppJni_nativeSystemInfo(JNIEnv *env, jobject) {
     JNI_GUARD(env, nullptr, {
@@ -207,6 +233,34 @@ static bool forwardLoadProgress(float progress, void *data) {
     return !bridge->env->ExceptionCheck();
 }
 
+// The settings every model load uses. nativeMeasureMemory's dry run starts from the same ones, so
+// the figure it measures is the one a load then takes: the weights the CPU backend repacks into
+// its own layout (use_extra_bufts, on by default) count at their repacked size.
+static llama_model_params productionModelParams() {
+    llama_model_params params = llama_model_default_params();
+    // CPU only for now; the spec keeps GPU offload behind a CMake option.
+    params.n_gpu_layers = 0;
+    // Default params already select mmap; set it explicitly since the field this
+    // used to be (a plain use_mmap bool) was replaced by this enum in b10228.
+    params.load_mode = LLAMA_LOAD_MODE_MMAP;
+    return params;
+}
+
+// The settings every context is created with, shared with nativeMeasureMemory's dry run for the
+// same reason as productionModelParams.
+static llama_context_params productionContextParams(int nCtx, int nBatch, int nUBatch,
+                                                    ggml_type typeK, ggml_type typeV, int nThreads) {
+    llama_context_params params = llama_context_default_params();
+    params.n_ctx           = static_cast<uint32_t>(nCtx);
+    params.n_batch         = static_cast<uint32_t>(nBatch);
+    params.n_ubatch        = static_cast<uint32_t>(nUBatch);
+    params.n_threads       = nThreads;
+    params.n_threads_batch = nThreads;
+    params.type_k          = typeK;
+    params.type_v          = typeV;
+    return params;
+}
+
 // Shared by both load entry points; progressSink may be null.
 static jlong loadModel(JNIEnv *env, jstring pathIn, jobject progressSink) {
     // Otherwise llama.cpp fails the load with a null model, which reads as a bad file.
@@ -218,12 +272,7 @@ static jlong loadModel(JNIEnv *env, jstring pathIn, jobject progressSink) {
     llama_backend_init();
     const std::string path = jstringToUtf8(env, pathIn);
 
-    llama_model_params params = llama_model_default_params();
-    // CPU only for now; the spec keeps GPU offload behind a CMake option.
-    params.n_gpu_layers = 0;
-    // Default params already select mmap; set it explicitly since the field this
-    // used to be (a plain use_mmap bool) was replaced by this enum in b10228.
-    params.load_mode = LLAMA_LOAD_MODE_MMAP;
+    llama_model_params params = productionModelParams();
 
     LoadProgressBridge bridge;
     if (progressSink != nullptr) {
@@ -252,16 +301,6 @@ static jlong loadModel(JNIEnv *env, jstring pathIn, jobject progressSink) {
     if (model == nullptr) {
         throwJava(env, ("failed to load model: " + path).c_str());
         return 0L;
-    }
-
-    // Recover per-layer KV head counts for hybrid models while the path is at hand -
-    // see readPerLayerKvHeads for why they cannot be read back from the loaded model.
-    if (llama_model_n_head_kv(model) <= 0) {
-        const int recovered = readPerLayerKvHeads(path, llama_model_n_layer(model));
-        if (recovered > 0) {
-            std::lock_guard<std::mutex> lock(g_perLayerKvMutex);
-            g_perLayerKvHeads[model] = recovered;
-        }
     }
     return reinterpret_cast<jlong>(model);
 }
@@ -350,10 +389,7 @@ Java_me_rerere_llamacpp_LlamaCppJni_nativeFreeModel(JNIEnv *env, jobject, jlong 
             return;
         }
         auto *model = reinterpret_cast<llama_model *>(handle);
-        {
-            std::lock_guard<std::mutex> lock(g_perLayerKvMutex);
-            g_perLayerKvHeads.erase(model);
-        }
+        dropParsersOf(model);
         llama_model_free(model);
     })
 }
@@ -389,43 +425,28 @@ Java_me_rerere_llamacpp_LlamaCppJni_nativeModelInfo(JNIEnv *env, jobject, jlong 
         const int nEmbd     = llama_model_n_embd(model);
         const int nLayers   = llama_model_n_layer(model);
         const int nCtxTrain = llama_model_n_ctx_train(model);
-        int nHeadKv         = llama_model_n_head_kv(model);
+        const int nHeadKv   = llama_model_n_head_kv(model);
         const int nHeadCnt  = llama_model_n_head(model);
         const int slidingWindow = llama_model_n_swa(model);
-
-        // Hybrid models report 0 from the layer-0 accessor; recover the effective per-layer
-        // average recorded at load time (see readPerLayerKvHeads). Left at 0 the metadata
-        // reads as unreadable and ContextPlanner drops to its smallest rung, which cannot
-        // hold an agent prompt at all.
-        bool perLayerKv = false;
-        if (nHeadKv <= 0) {
-            std::lock_guard<std::mutex> lock(g_perLayerKvMutex);
-            const auto it = g_perLayerKvHeads.find(model);
-            if (it != g_perLayerKvHeads.end()) {
-                nHeadKv = it->second;
-                perLayerKv = true;
-            }
-        }
 
         // Head dims are declared on newer models and derivable on older ones. There is no
         // typed accessor for them, so read the metadata key directly. The nEmbd / nHeadCnt
         // fallback only holds without grouped-query attention (nHeadKv == nHeadCnt); with
         // GQA, such as Qwen3, Gemma 3, and several Llama derivatives, that ratio is simply
-        // wrong. Leave a missing value as 0 there so isComplete catches it, rather than
-        // handing the planner a plausible-looking but incorrect head dimension.
+        // wrong, so a missing value stays 0 there rather than a plausible-looking wrong one.
         int headK = metaInt(model, "attention.key_length", 0);
         int headV = metaInt(model, "attention.value_length", 0);
-        if (headK == 0 && nHeadCnt > 0 && (nHeadKv == nHeadCnt || perLayerKv)) {
+        if (headK == 0 && nHeadCnt > 0 && nHeadKv == nHeadCnt) {
             headK = nEmbd / nHeadCnt;
         }
-        if (headV == 0 && nHeadCnt > 0 && (nHeadKv == nHeadCnt || perLayerKv)) {
+        if (headV == 0 && nHeadCnt > 0 && nHeadKv == nHeadCnt) {
             headV = nEmbd / nHeadCnt;
         }
 
         const llama_vocab *vocab = llama_model_get_vocab(model);
 
-        JNI_LOG("MODELINFO: layers=%d embd=%d headCnt=%d headKv=%d(perLayer=%d) headK=%d headV=%d ctxTrain=%d weights=%lld",
-                nLayers, nEmbd, nHeadCnt, nHeadKv, perLayerKv ? 1 : 0, headK, headV, nCtxTrain,
+        JNI_LOG("MODELINFO: layers=%d embd=%d headCnt=%d headKv=%d headK=%d headV=%d ctxTrain=%d weights=%lld",
+                nLayers, nEmbd, nHeadCnt, nHeadKv, headK, headV, nCtxTrain,
                 (long long) llama_model_size(model));
 
         std::ostringstream out;
@@ -441,139 +462,6 @@ Java_me_rerere_llamacpp_LlamaCppJni_nativeModelInfo(JNIEnv *env, jobject, jlong 
             << "\"weights_bytes\":"  << llama_model_size(model)
             << "}";
         return env->NewStringUTF(out.str().c_str());
-    })
-}
-
-// One integer from a GGUF's metadata, whatever integer type the file stores it as, or fallback
-// when the key is absent or holds anything else. With firstOfArray an array gives its first
-// element: what llama.cpp reports for a per-layer key such as head_count (layer 0). Every typed
-// gguf getter asserts on a type it does not expect, and a failed assert aborts the process, so
-// the type is checked before any value is read.
-static int64_t ggufInt(const gguf_context *ctx, const std::string &key, int64_t fallback,
-                       bool firstOfArray) {
-    const int64_t id = gguf_find_key(ctx, key.c_str());
-    if (id < 0) {
-        return fallback;
-    }
-    enum gguf_type type = gguf_get_kv_type(ctx, id);
-    const void *data = nullptr;
-    if (type == GGUF_TYPE_ARRAY) {
-        if (!firstOfArray) {
-            return fallback;
-        }
-        type = gguf_get_arr_type(ctx, id);
-        if (type == GGUF_TYPE_STRING || type == GGUF_TYPE_ARRAY || gguf_get_arr_n(ctx, id) == 0) {
-            return fallback;
-        }
-        data = gguf_get_arr_data(ctx, id);
-    } else if (type != GGUF_TYPE_STRING) {
-        data = gguf_get_val_data(ctx, id);
-    }
-    if (data == nullptr) {
-        return fallback;
-    }
-    switch (type) {
-        case GGUF_TYPE_UINT8:  return *static_cast<const uint8_t *>(data);
-        case GGUF_TYPE_INT8:   return *static_cast<const int8_t *>(data);
-        case GGUF_TYPE_UINT16: return *static_cast<const uint16_t *>(data);
-        case GGUF_TYPE_INT16:  return *static_cast<const int16_t *>(data);
-        case GGUF_TYPE_UINT32: return *static_cast<const uint32_t *>(data);
-        case GGUF_TYPE_INT32:  return *static_cast<const int32_t *>(data);
-        case GGUF_TYPE_UINT64: return static_cast<int64_t>(*static_cast<const uint64_t *>(data));
-        case GGUF_TYPE_INT64:  return *static_cast<const int64_t *>(data);
-        default:               return fallback;
-    }
-}
-
-// What nativeModelInfo reports for a model, read from the GGUF at path without loading it: the
-// metadata and the tensor list only, never the weights, and no backend needed. The same keys,
-// the same per-layer recovery and the same head-dimension fallback, so a context planned from it
-// is the one a load would plan. Empty when the file cannot be read.
-static std::string fileModelInfo(const std::string &path) {
-    gguf_init_params params = { /*.no_alloc =*/ true, /*.ctx =*/ nullptr };
-    gguf_context *raw = gguf_init_from_file(path.c_str(), params);
-    if (raw == nullptr) {
-        return std::string();
-    }
-    const std::unique_ptr<gguf_context, void (*)(gguf_context *)> ctx(raw, &gguf_free);
-
-    std::string arch;
-    const int64_t archId = gguf_find_key(ctx.get(), "general.architecture");
-    if (archId >= 0 && gguf_get_kv_type(ctx.get(), archId) == GGUF_TYPE_STRING) {
-        arch = gguf_get_val_str(ctx.get(), archId);
-    }
-    const auto archInt = [&ctx, &arch](const char *suffix, int64_t fallback, bool firstOfArray) {
-        return ggufInt(ctx.get(), arch + "." + suffix, fallback, firstOfArray);
-    };
-
-    // llama.cpp leaves the multi-token-prediction layers out of its layer count.
-    const int64_t nLayers   = archInt("block_count", 0, false) - archInt("nextn_predict_layers", 0, false);
-    const int64_t nEmbd     = archInt("embedding_length", 0, false);
-    const int64_t nCtxTrain = archInt("context_length", 0, false);
-    const int64_t nHeadCnt  = archInt("attention.head_count", 0, true);
-    // Optional in llama.cpp, which then takes head_count.
-    int64_t nHeadKv = archInt("attention.head_count_kv", nHeadCnt, true);
-    // llama_model_n_swa reports no window for these two whatever the file says: the Phi-3 loader
-    // turns sliding-window attention off, and DeepSeek V4's cache cannot use it.
-    const int64_t slidingWindow = (arch == "phi3" || arch == "deepseek4")
-            ? 0 : archInt("attention.sliding_window", 0, false);
-
-    bool perLayerKv = false;
-    if (nHeadKv <= 0) {
-        const int recovered = perLayerKvHeads(ctx.get(), static_cast<int>(std::max<int64_t>(0, nLayers)));
-        if (recovered > 0) {
-            nHeadKv = recovered;
-            perLayerKv = true;
-        }
-    }
-    // nativeModelInfo reads these as plain numbers, so an array counts as absent here too.
-    int64_t headK = archInt("attention.key_length", 0, false);
-    int64_t headV = archInt("attention.value_length", 0, false);
-    if (headK == 0 && nHeadCnt > 0 && (nHeadKv == nHeadCnt || perLayerKv)) {
-        headK = nEmbd / nHeadCnt;
-    }
-    if (headV == 0 && nHeadCnt > 0 && (nHeadKv == nHeadCnt || perLayerKv)) {
-        headV = nEmbd / nHeadCnt;
-    }
-
-    int64_t nVocab = 0;
-    const int64_t tokensId = gguf_find_key(ctx.get(), "tokenizer.ggml.tokens");
-    if (tokensId >= 0 && gguf_get_kv_type(ctx.get(), tokensId) == GGUF_TYPE_ARRAY) {
-        nVocab = static_cast<int64_t>(gguf_get_arr_n(ctx.get(), tokensId));
-    }
-
-    // The bytes of every tensor, as the model loader adds them up for llama_model_size.
-    uint64_t weightsBytes = 0;
-    const int64_t nTensors = gguf_get_n_tensors(ctx.get());
-    for (int64_t i = 0; i < nTensors; ++i) {
-        weightsBytes += gguf_get_tensor_size(ctx.get(), i);
-    }
-
-    std::ostringstream out;
-    out << "{"
-        << "\"n_layers\":"       << nLayers       << ","
-        << "\"n_embd\":"         << nEmbd         << ","
-        << "\"n_head_kv\":"      << nHeadKv       << ","
-        << "\"n_embd_head_k\":"  << headK         << ","
-        << "\"n_embd_head_v\":"  << headV         << ","
-        << "\"n_vocab\":"        << nVocab        << ","
-        << "\"n_ctx_train\":"    << nCtxTrain     << ","
-        << "\"sliding_window\":" << slidingWindow << ","
-        << "\"weights_bytes\":"  << weightsBytes
-        << "}";
-    return out.str();
-}
-
-extern "C" JNIEXPORT jstring JNICALL
-Java_me_rerere_llamacpp_LlamaCppJni_nativeReadModelInfo(JNIEnv *env, jobject, jstring pathIn) {
-    JNI_GUARD(env, nullptr, {
-        const std::string path = jstringToUtf8(env, pathIn);
-        const std::string info = fileModelInfo(path);
-        if (info.empty()) {
-            JNI_LOG("READ_MODEL_INFO: cannot read the metadata of %s", path.c_str());
-            return nullptr;
-        }
-        return env->NewStringUTF(info.c_str());
     })
 }
 
@@ -659,8 +547,7 @@ Java_me_rerere_llamacpp_LlamaCppJni_nativeApplyTemplate(
         // the grammar is lazy from this. "required" is the only way to make a tool call
         // actually obligatory.
         if (request.contains("tool_choice") && !request.at("tool_choice").is_null()) {
-            inputs.tool_choice =
-                    common_chat_tool_choice_parse_oaicompat(request.at("tool_choice").get<std::string>());
+            inputs.tool_choice = common_chat_tool_choice_parse_oaicompat(request.at("tool_choice"), inputs.tools);
         }
         // Defaults to true, so a thinking model reasons unless the caller says otherwise. Set
         // false and the template writes an empty thinking block into the prompt itself, which
@@ -692,13 +579,17 @@ Java_me_rerere_llamacpp_LlamaCppJni_nativeApplyTemplate(
         // separately in streaming deltas rather than inlining it.
         inputs.reasoning_format = COMMON_REASONING_FORMAT_DEEPSEEK;
 
-        const common_chat_params params = common_chat_templates_apply(tmpls.get(), inputs);
+        common_chat_params params = common_chat_templates_apply(tmpls.get(), inputs);
+        // The rendered prompt comes in parts that mark which text came from the messages. Joined,
+        // it is the prompt runGeneration tokenizes, with special tokens parsed throughout, the
+        // messages' own text included.
+        const std::string prompt = params.prompt.str();
 
         nlohmann::ordered_json out;
-        out["prompt"]             = params.prompt;
+        out["prompt"]             = prompt;
         // The prompt's real size in tokens, so the provider can trim the history to the context
         // by count rather than by a bytes-per-token guess. Left out when it cannot be counted.
-        const int32_t promptTokens = countPromptTokens(llama_model_get_vocab(model), params.prompt);
+        const int32_t promptTokens = countPromptTokens(llama_model_get_vocab(model), prompt);
         if (promptTokens >= 0) {
             out["prompt_tokens"] = promptTokens;
         }
@@ -718,30 +609,34 @@ Java_me_rerere_llamacpp_LlamaCppJni_nativeApplyTemplate(
         out["format"]             = common_chat_format_name(params.format);
         out["generation_prompt"]  = params.generation_prompt;
 
-        // The assistant's own sampling settings, carried through for samplingFromApplied. Only
-        // a number is copied; an absent or non-numeric value leaves the key out, and the sampler
-        // then keeps llama.cpp's defaults (temperature 0.8, top_p 0.95).
+        // The sampling settings, the assistant's own or the model's defaults, carried through for
+        // samplingFromApplied. Only a number is copied (top_k only a whole one); an absent or
+        // non-numeric value leaves the key out, and the sampler then keeps llama.cpp's defaults
+        // (temperature 0.8, top_p 0.95, top_k 40, repeat_penalty 1.0, which is off).
         if (request.contains("temperature") && request.at("temperature").is_number()) {
             out["temperature"] = request.at("temperature").get<double>();
         }
         if (request.contains("top_p") && request.at("top_p").is_number()) {
             out["top_p"] = request.at("top_p").get<double>();
         }
+        if (request.contains("top_k") && request.at("top_k").is_number_integer()) {
+            out["top_k"] = request.at("top_k").get<int32_t>();
+        }
+        if (request.contains("repeat_penalty") && request.at("repeat_penalty").is_number()) {
+            out["repeat_penalty"] = request.at("repeat_penalty").get<double>();
+        }
 
-        // The parser the template layer built for this exact request, serialized. This is the
-        // whole of what reading the response back needs: common_chat_parse does NOT dispatch on
-        // "format" above, it parses with common_chat_parser_params::parser and quietly
-        // substitutes a content-only parser when that is empty, which returns plausible text
-        // with every tool call missing. "format" is still carried because the parse side uses
-        // it to pick a mapper for two of the formats, but it is not a substitute for this.
-        // The value is itself a JSON document (common_peg_arena::save dumps one), nested here
-        // as a string exactly as llama.cpp's server carries it between the two halves.
-        out["parser"]             = params.parser;
+        // The id of the parser the template layer built for this exact request, kept natively
+        // (see KeptParser). That parser is the whole of what reading the response back needs:
+        // common_chat_parse does NOT dispatch on "format" above, it parses with
+        // common_chat_parser_params::parser and quietly substitutes a content-only parser when
+        // that is empty, which returns plausible text with every tool call missing.
+        out["parser"]             = keepParser(model, params);
 
         // trigger.token (for a COMMON_GRAMMAR_TRIGGER_TYPE_TOKEN trigger) is not carried across:
-        // every construction site in common/chat.cpp builds a "word" or "pattern" trigger today,
-        // so nothing is lost, but a future "token" trigger would serialize with an empty value
-        // and never fire.
+        // every construction site (common/chat-auto-parser-generator.cpp, common/parsers/) builds
+        // a "word" or "pattern" trigger today, so nothing is lost, but a future "token" trigger
+        // would serialize with an empty value and never fire.
         nlohmann::ordered_json triggers = nlohmann::ordered_json::array();
         for (const auto &trigger : params.grammar_triggers) {
             triggers.push_back({
@@ -755,7 +650,7 @@ Java_me_rerere_llamacpp_LlamaCppJni_nativeApplyTemplate(
         // requires Modified UTF-8, which does not allow the four-byte sequences a
         // supplementary-plane character in the rendered prompt would produce.
         jbyteArray rendered = utf8ToByteArray(env, out.dump());
-        JNI_LOG("APPLY_TEMPLATE: %.1f ms (prompt=%zu bytes, %d tokens)", nowMs() - t0, params.prompt.size(), (int) promptTokens);
+        JNI_LOG("APPLY_TEMPLATE: %.1f ms (prompt=%zu bytes, %d tokens)", nowMs() - t0, prompt.size(), (int) promptTokens);
         return rendered;
     })
 }
@@ -771,6 +666,81 @@ static ggml_type cacheTypeFromId(const std::string &id) {
     // cache type it picked, so substituting a different one hands back a context that does
     // not fit the budget the planner just proved it would fit.
     throw std::invalid_argument("unknown kv cache type: " + id);
+}
+
+// A dry run of a load: the model at path and a context of nCtx tokens, made from the same
+// settings loadModel and nativeCreateContext use but with no_alloc, so nothing is allocated and
+// no weight is read. Returns, as JSON, what the load would hold in memory, summed over every
+// buffer common_memory_breakdown_rows reports (the weights as loaded, repacked copies included;
+// the cache; the compute buffers), and the facts the planner keys on. Null when the file does
+// not load or the context cannot be made; the log says which.
+//
+// common_fit_measure runs the same dry run, but it swaps llama.cpp's process-wide logger for its
+// duration, and a generation on another model may log meanwhile: this one leaves it alone.
+extern "C" JNIEXPORT jstring JNICALL
+Java_me_rerere_llamacpp_LlamaCppJni_nativeMeasureMemory(
+        JNIEnv *env, jobject, jstring pathIn, jint nCtx, jint nBatch, jint nUBatch,
+        jstring cacheKIn, jstring cacheVIn) {
+    JNI_GUARD(env, nullptr, {
+        if (!backendsRegistered()) {
+            throwJava(env, "no ggml backend is registered: call LlamaCppJni.loadBackends("
+                           "applicationInfo.nativeLibraryDir) before measuring a model");
+            return nullptr;
+        }
+        if (nCtx <= 0 || nBatch <= 0 || nUBatch <= 0) {
+            throwJava(env, "context and batch sizes must all be positive");
+            return nullptr;
+        }
+        llama_backend_init();
+        const std::string path = jstringToUtf8(env, pathIn);
+        const ggml_type typeK = cacheTypeFromId(jstringToUtf8(env, cacheKIn));
+        const ggml_type typeV = cacheTypeFromId(jstringToUtf8(env, cacheVIn));
+        const double t0 = nowMs();
+
+        llama_model_params mparams = productionModelParams();
+        mparams.no_alloc = true;
+        // The loader cannot map a file it does not read, so a dry run asks for no mapping, as
+        // common_fit_measure does. The buffer types, and so the sizes, are the ones a mapped load
+        // gets: the loader decides them before it looks at the load mode.
+        mparams.load_mode = LLAMA_LOAD_MODE_NONE;
+        const llama_model_ptr model(llama_model_load_from_file(path.c_str(), mparams));
+        if (!model) {
+            JNI_LOG("MEASURE: %s does not load", path.c_str());
+            return nullptr;
+        }
+        const llama_context_params cparams = productionContextParams(
+                nCtx, nBatch, nUBatch, typeK, typeV, GGML_DEFAULT_N_THREADS);
+        const llama_context_ptr ctx(llama_init_from_model(model.get(), cparams));
+        if (!ctx) {
+            JNI_LOG("MEASURE: %s takes no context of %d tokens with a %s cache", path.c_str(),
+                    (int) nCtx, ggml_type_name(typeK));
+            return nullptr;
+        }
+
+        size_t weights = 0;
+        size_t cache   = 0;
+        size_t compute = 0;
+        for (const common_memory_breakdown_row &row : common_memory_breakdown_rows(ctx.get())) {
+            weights += row.model;
+            cache   += row.context;
+            compute += row.compute;
+        }
+        char arch[128] = {0};
+        llama_model_meta_val_str(model.get(), "general.architecture", arch, sizeof(arch));
+
+        nlohmann::ordered_json out;
+        out["n_ctx"]          = llama_n_ctx(ctx.get());
+        out["weights_bytes"]  = weights;
+        out["cache_bytes"]    = cache;
+        out["compute_bytes"]  = compute;
+        out["n_ctx_train"]    = llama_model_n_ctx_train(model.get());
+        out["sliding_window"] = llama_model_n_swa(model.get());
+        out["recurrent"]      = llama_model_is_recurrent(model.get()) || llama_model_is_hybrid(model.get());
+        out["architecture"]   = std::string(arch);
+        JNI_LOG("MEASURE: %s n_ctx=%d %s weights=%zu cache=%zu compute=%zu in %.0f ms", arch,
+                (int) nCtx, ggml_type_name(typeK), weights, cache, compute, nowMs() - t0);
+        return env->NewStringUTF(out.dump().c_str());
+    })
 }
 
 // A llama_context together with the flag its abort callback reads.
@@ -799,6 +769,14 @@ struct GenerationContext {
     // for; appended to as tokens are decoded so it stays exact even through a cancel.
     std::vector<llama_token> cachedTokens;
 
+    // Whether a prompt read only in part may stay in the cache: true when the cache can be cut at
+    // any position (common_context_can_seq_rm says PART) and the model has no sliding window.
+    // Then the next generation's seq_rm trims whatever a stopped slice half wrote, and a Stop or a
+    // retry carries on from what was read. Other caches cannot be cut back to an arbitrary
+    // position (recurrent state) or may no longer hold what an earlier position needs (a sliding
+    // window), so a prompt read in part is dropped and read again whole.
+    bool keepsPartialRead = false;
+
     ~GenerationContext() {
         if (ctx != nullptr) {
             llama_free(ctx);
@@ -826,14 +804,11 @@ Java_me_rerere_llamacpp_LlamaCppJni_nativeCreateContext(
             return 0L;
         }
 
-        llama_context_params params = llama_context_default_params();
-        params.n_ctx           = static_cast<uint32_t>(nCtx);
-        params.n_batch         = static_cast<uint32_t>(nBatch);
-        params.n_ubatch        = static_cast<uint32_t>(nUBatch);
-        params.n_threads       = nThreads;
-        params.n_threads_batch = nThreads;
-        params.type_k          = cacheTypeFromId(jstringToUtf8(env, cacheKIn));
-        params.type_v          = cacheTypeFromId(jstringToUtf8(env, cacheVIn));
+        const llama_context_params params = productionContextParams(
+                nCtx, nBatch, nUBatch,
+                cacheTypeFromId(jstringToUtf8(env, cacheKIn)),
+                cacheTypeFromId(jstringToUtf8(env, cacheVIn)),
+                nThreads);
 
         auto gen = std::make_unique<GenerationContext>();
         gen->ctx = llama_init_from_model(model, params);
@@ -841,11 +816,18 @@ Java_me_rerere_llamacpp_LlamaCppJni_nativeCreateContext(
             throwJava(env, "failed to create context; the planned size may not fit memory");
             return 0L;
         }
+        // Asked once, here: the check decodes two tokens and clears the cache. It runs before a
+        // threadpool is attached, on ggml's own threads, which leave the calling thread's
+        // placement alone (see nativeCreateThreadpool).
+        gen->keepsPartialRead =
+                common_context_can_seq_rm(gen->ctx) == COMMON_CONTEXT_SEQ_RM_TYPE_PART &&
+                llama_model_n_swa(model) == 0;
         // Installed once for the context's whole life rather than around each generation:
         // there is then no window in which the callback holds a pointer to something already
         // gone, and no set/clear pair for a throwing path to leave half done.
         llama_set_abort_callback(gen->ctx, abortIfCancelled, gen.get());
-        JNI_LOG("CTX done: n_ctx=%d n_batch=%d n_ubatch=%d threads=%d", nCtx, nBatch, nUBatch, nThreads);
+        JNI_LOG("CTX done: n_ctx=%d n_batch=%d n_ubatch=%d threads=%d keepsPartialRead=%d",
+                nCtx, nBatch, nUBatch, nThreads, gen->keepsPartialRead ? 1 : 0);
         return reinterpret_cast<jlong>(gen.release());
     })
 }
@@ -881,6 +863,99 @@ Java_me_rerere_llamacpp_LlamaCppJni_nativeResetCancel(JNIEnv *env, jobject, jlon
         }
         reinterpret_cast<GenerationContext *>(handle)->cancelled.store(
                 false, std::memory_order_relaxed);
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Threadpool
+// ---------------------------------------------------------------------------
+
+// A ggml threadpool of nThreads, or 0 when the CPU backend offers none. Without one, ggml makes
+// and joins a set of threads for every graph it computes, which is every token. With cores, each
+// thread is pinned to one of them in turn (strict_cpu), the thread that computes after the pool's
+// own.
+//
+// Created paused. ggml applies the pool's placement to the thread that runs a graph when a paused
+// pool resumes, which the next graph compute does by itself; a pool created running pins the
+// thread that creates it instead. So the pool takes the generation thread the runtime keeps for
+// it, never a caller's. ggml_threadpool_resume is not among the CPU backend's exported functions
+// and is not needed for that reason.
+extern "C" JNIEXPORT jlong JNICALL
+Java_me_rerere_llamacpp_LlamaCppJni_nativeCreateThreadpool(
+        JNIEnv *env, jobject, jint nThreads, jintArray coresIn) {
+    JNI_GUARD(env, 0L, {
+        if (nThreads <= 0) {
+            throwJava(env, "a threadpool needs at least one thread");
+            return 0L;
+        }
+        auto *create = cpuBackendFunction<decltype(ggml_threadpool_new)>("ggml_threadpool_new");
+        if (create == nullptr) {
+            JNI_LOG("THREADPOOL: the CPU backend offers no threadpool");
+            return 0L;
+        }
+        const jsize count = coresIn == nullptr ? 0 : env->GetArrayLength(coresIn);
+        std::vector<jint> cores(static_cast<size_t>(count));
+        if (count > 0) {
+            env->GetIntArrayRegion(coresIn, 0, count, cores.data());
+        }
+
+        ggml_threadpool_params params = ggml_threadpool_params_default(nThreads);
+        int masked = 0;
+        for (const jint core : cores) {
+            if (core >= 0 && core < GGML_MAX_N_THREADS && !params.cpumask[core]) {
+                params.cpumask[core] = true;
+                masked += 1;
+            }
+        }
+        params.strict_cpu = masked > 0;
+        params.paused     = true;
+        ggml_threadpool *pool = create(&params);
+        JNI_LOG("THREADPOOL: %d threads on %d cores: %s", (int) nThreads, masked, pool != nullptr ? "made" : "failed");
+        return reinterpret_cast<jlong>(pool);
+    })
+}
+
+// Hands the pool from nativeCreateThreadpool to the context for every graph it computes, prompt
+// reading and replies alike. Free the context before the pool.
+extern "C" JNIEXPORT void JNICALL
+Java_me_rerere_llamacpp_LlamaCppJni_nativeAttachThreadpool(JNIEnv *env, jobject, jlong ctxHandle, jlong poolHandle) {
+    JNI_GUARD_VOID(env, {
+        auto *gen = reinterpret_cast<GenerationContext *>(ctxHandle);
+        if (gen == nullptr || gen->ctx == nullptr || poolHandle == 0L) {
+            throwJava(env, "context or threadpool handle is null");
+            return;
+        }
+        llama_attach_threadpool(gen->ctx, reinterpret_cast<ggml_threadpool *>(poolHandle), nullptr);
+    })
+}
+
+// Puts the pool's threads to sleep until the next graph wakes them. Between graphs they otherwise
+// poll for work for a while: during a reply that keeps its tokens coming fast, between replies it
+// only burns the battery. Only between generations: never while a graph runs on the pool.
+extern "C" JNIEXPORT void JNICALL
+Java_me_rerere_llamacpp_LlamaCppJni_nativePauseThreadpool(JNIEnv *env, jobject, jlong poolHandle) {
+    JNI_GUARD_VOID(env, {
+        if (poolHandle == 0L) {
+            return;
+        }
+        auto *pause = cpuBackendFunction<decltype(ggml_threadpool_pause)>("ggml_threadpool_pause");
+        if (pause != nullptr) {
+            pause(reinterpret_cast<ggml_threadpool *>(poolHandle));
+        }
+    })
+}
+
+// Joins the pool's threads and frees it. Safe with 0.
+extern "C" JNIEXPORT void JNICALL
+Java_me_rerere_llamacpp_LlamaCppJni_nativeFreeThreadpool(JNIEnv *env, jobject, jlong poolHandle) {
+    JNI_GUARD_VOID(env, {
+        if (poolHandle == 0L) {
+            return;
+        }
+        auto *release = cpuBackendFunction<decltype(ggml_threadpool_free)>("ggml_threadpool_free");
+        if (release != nullptr) {
+            release(reinterpret_cast<ggml_threadpool *>(poolHandle));
+        }
     })
 }
 
@@ -971,15 +1046,23 @@ static common_params_sampling samplingFromApplied(const nlohmann::ordered_json &
     sparams.grammar_lazy      = applied.value("grammar_lazy", false);
     sparams.generation_prompt = applied.value("generation_prompt", std::string());
 
-    // The assistant's temperature and top-p, when it set them (nativeApplyTemplate copies them
-    // in). Absent, the struct defaults stay: temp 0.8, top_p 0.95. The default sampler chain
-    // already has a top-p and a temperature stage, so nothing else changes; a temperature of 0
-    // or below makes the temperature stage keep only the likeliest token (greedy).
+    // The sampling settings the request carried (nativeApplyTemplate copies them in): the
+    // assistant's temperature and top-p, and the model's own defaults for what the assistant left
+    // unset. Absent, the struct defaults stay: temp 0.8, top_p 0.95, top_k 40, repeat penalty 1.0
+    // (off). The default sampler chain already has a stage for each, so nothing else changes; a
+    // temperature of 0 or below keeps only the likeliest token (greedy), a top_k of 0 or below
+    // turns that stage off.
     if (applied.contains("temperature") && applied.at("temperature").is_number()) {
         sparams.temp = applied.at("temperature").get<float>();
     }
     if (applied.contains("top_p") && applied.at("top_p").is_number()) {
         sparams.top_p = applied.at("top_p").get<float>();
+    }
+    if (applied.contains("top_k") && applied.at("top_k").is_number_integer()) {
+        sparams.top_k = applied.at("top_k").get<int32_t>();
+    }
+    if (applied.contains("repeat_penalty") && applied.at("repeat_penalty").is_number()) {
+        sparams.penalty_repeat = applied.at("repeat_penalty").get<float>();
     }
 
     // Preserved tokens are resolved first: the trigger conversion below refuses a single-token
@@ -1189,7 +1272,7 @@ static jint runGeneration(JNIEnv *env, jlong ctxHandle, jlong modelHandle, jbyte
         throwJava(env, "failed to initialise the sampler");
         return STOP_STOPPED;
     }
-    JNI_LOG("GEN opts: temp=%.2f top_k=%d top_p=%.2f grammar=%s triggers=%zu thinking_budget=%d", sparams.temp, (int) sparams.top_k, sparams.top_p, sparams.grammar.empty() ? "none" : "PRESENT", sparams.grammar_triggers.size(), (int) sparams.reasoning_budget_tokens);
+    JNI_LOG("GEN opts: temp=%.2f top_k=%d top_p=%.2f repeat=%.2f grammar=%s triggers=%zu thinking_budget=%d", sparams.temp, (int) sparams.top_k, sparams.top_p, sparams.penalty_repeat, sparams.grammar.empty() ? "none" : "PRESENT", sparams.grammar_triggers.size(), (int) sparams.reasoning_budget_tokens);
 
     // The prompt already carries the whole history, and llama_batch_get_one continues where
     // the previous decode left off, so the cache must be trimmed back to whatever prefix
@@ -1220,7 +1303,16 @@ static jint runGeneration(JNIEnv *env, jlong ctxHandle, jlong modelHandle, jbyte
         llama_memory_clear(mem, /*data*/ true);
         common = 0;
     }
-    gen->cachedTokens.clear();
+    // From here cachedTokens says what the cache holds while the prompt is read. Where a prompt
+    // read in part may stay (GenerationContext::keepsPartialRead) that is the reused prefix, and
+    // every slice read below is added to it, so a Stop or a failure leaves the next generation
+    // all that was read; whatever an interrupted slice half wrote past it, that generation's
+    // seq_rm above trims. Elsewhere nothing counts until the whole prompt is in.
+    if (gen->keepsPartialRead) {
+        gen->cachedTokens.resize(common);
+    } else {
+        gen->cachedTokens.clear();
+    }
     report.reusedTokens = static_cast<int32_t>(common);
 
     // Prefill in n_batch-sized slices. Handing llama_decode more tokens than n_batch is not
@@ -1257,6 +1349,9 @@ static jint runGeneration(JNIEnv *env, jlong ctxHandle, jlong modelHandle, jbyte
                 throwJava(env, "failed to evaluate the prompt");
             }
             return STOP_STOPPED;
+        }
+        if (gen->keepsPartialRead) {
+            gen->cachedTokens.insert(gen->cachedTokens.end(), tokens.begin() + start, tokens.begin() + start + count);
         }
         // A long prompt takes minutes to read and produces no token meanwhile; each slice is
         // the progress the caller's stall watchdog is fed from. done counts the prompt tokens
@@ -1368,20 +1463,6 @@ Java_me_rerere_llamacpp_LlamaCppJni_nativeGenerate(
     })
 }
 
-// The reverse of common_chat_format_name, derived from that function rather than hand-written,
-// so a llama.cpp bump that renames or reorders a format produces a visible miss here instead of
-// a switch that still compiles and now maps the wrong way. COMMON_CHAT_FORMAT_COUNT is the
-// enum's own sentinel (common/chat.h).
-static common_chat_format formatFromName(const std::string &name) {
-    for (int i = 0; i < COMMON_CHAT_FORMAT_COUNT; ++i) {
-        const auto format = static_cast<common_chat_format>(i);
-        if (name == common_chat_format_name(format)) {
-            return format;
-        }
-    }
-    throw std::invalid_argument("unknown chat format: " + name);
-}
-
 extern "C" JNIEXPORT jbyteArray JNICALL
 Java_me_rerere_llamacpp_LlamaCppJni_nativeParseChat(
         JNIEnv *env, jobject, jbyteArray textIn, jboolean isPartial, jbyteArray appliedIn) {
@@ -1393,22 +1474,21 @@ Java_me_rerere_llamacpp_LlamaCppJni_nativeParseChat(
         const nlohmann::ordered_json applied =
                 nlohmann::ordered_json::parse(byteArrayToUtf8(env, appliedIn));
 
-        common_chat_parser_params params;
-        params.format            = formatFromName(applied.at("format").get<std::string>());
-        // Prepended to the text before parsing, because most of the parsers the template layer
-        // builds open by matching the generation prompt as a literal.
-        params.generation_prompt = applied.value("generation_prompt", std::string());
+        const common_chat_msg msg =
+                parseWithKeptParser(applied.value("parser", std::string()), text, isPartial == JNI_TRUE);
+        return utf8ToByteArray(env, msg.to_json_oaicompat().dump());
+    })
+}
 
-        const std::string parser = applied.value("parser", std::string());
-        if (parser.empty()) {
-            // common_chat_parse substitutes a content-only parser for an empty one instead of
-            // failing, so an applied-template blob that lost this field would keep returning
-            // believable text with every tool call quietly gone. Refuse it here instead.
-            throw std::runtime_error("applied template carries no parser");
-        }
-        params.parser.load(parser);
-
-        const common_chat_msg msg = common_chat_parse(text, isPartial == JNI_TRUE, params);
+// nativeParseChat for the parser the applied blob names by its "parser" id. A reply is parsed
+// many times while it streams, and the blob carries the whole prompt: the caller reads the id out
+// of it once per generation and hands only that to each parse.
+extern "C" JNIEXPORT jbyteArray JNICALL
+Java_me_rerere_llamacpp_LlamaCppJni_nativeParseReply(
+        JNIEnv *env, jobject, jbyteArray textIn, jboolean isPartial, jstring parserIdIn) {
+    JNI_GUARD(env, nullptr, {
+        const common_chat_msg msg = parseWithKeptParser(
+                jstringToUtf8(env, parserIdIn), byteArrayToUtf8(env, textIn), isPartial == JNI_TRUE);
         return utf8ToByteArray(env, msg.to_json_oaicompat().dump());
     })
 }

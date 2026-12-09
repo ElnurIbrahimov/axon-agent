@@ -14,7 +14,7 @@ import java.io.File
 
 /**
  * The provider trims a chat by the applied prompt's real token count and sizes a request from a
- * model file it has not loaded. Both numbers come from native code here and must be the ones the
+ * dry run of a model file's load. Both numbers come from native code here and must be the ones the
  * engine then works with.
  */
 @RunWith(AndroidJUnit4::class)
@@ -61,29 +61,42 @@ class LlamaCppPromptCountTest {
     }
 
     @Test
-    fun aFileReadWithoutLoadingItReportsWhatTheLoadReports() {
+    fun aDryRunMeasuresTheLoadWithoutLoadingIt() {
         val files = (listOf(fixture) + otherFixtures).filter { it.exists() }
         assumeTrue("no fixture GGUF present", files.isNotEmpty())
         files.forEach { file ->
-            val read = JSONObject(LlamaCppJni.nativeReadModelInfo(file.absolutePath)!!)
+            val small = LlamaCppJni.measureMemory(file.absolutePath, 4096, 512, 512, "f16", "f16")!!
+            val large = LlamaCppJni.measureMemory(file.absolutePath, 8192, 512, 512, "f16", "f16")!!
             val model = LlamaCppJni.nativeLoadModel(file.absolutePath)
             val loaded = try {
                 JSONObject(LlamaCppJni.nativeModelInfo(model))
             } finally {
                 LlamaCppJni.nativeFreeModel(model)
             }
-            listOf(
-                "n_layers", "n_embd", "n_head_kv", "n_embd_head_k", "n_embd_head_v",
-                "n_vocab", "n_ctx_train", "sliding_window",
-            ).forEach { key ->
-                assertEquals("${file.name}: $key", loaded.getLong(key), read.getLong(key))
-            }
-            // The loader adds up the same tensors; allow for one it leaves out.
+            assertEquals("${file.name}: the context made", 4096, small.nCtx)
+            assertEquals("${file.name}: trained context", loaded.getInt("n_ctx_train"), small.nCtxTrain)
+            assertEquals("${file.name}: sliding window", loaded.getInt("sliding_window"), small.slidingWindow)
+            // The weights as loaded: about the tensors' own size, and more where the output shares
+            // the token embedding and the CPU keeps a repacked copy of it for the output (in these
+            // small models the embedding is up to two thirds of the weights).
             val weights = loaded.getLong("weights_bytes").toDouble()
             assertTrue(
-                "${file.name}: weights ${read.getLong("weights_bytes")} against $weights loaded",
-                read.getLong("weights_bytes") in (weights * 0.97).toLong()..(weights * 1.03).toLong(),
+                "${file.name}: weights ${small.weightsBytes} against $weights loaded",
+                small.weightsBytes in (weights * 0.8).toLong()..(weights * 2.0).toLong(),
             )
+            assertTrue("${file.name}: the cache grows with the context: $small, $large", large.cacheBytes > small.cacheBytes)
+            assertEquals("${file.name}: the weights do not", small.weightsBytes, large.weightsBytes)
+            assertTrue("${file.name}: compute buffers are measured", small.computeBytes > 0)
+            assertTrue("${file.name}: the architecture is named", small.architecture.isNotEmpty())
+        }
+        if (fixture.exists()) {
+            val dense = LlamaCppJni.measureMemory(fixture.absolutePath, 4096, 512, 512, "f16", "f16")!!
+            assertTrue("the dense fixture is dense: $dense", dense.dense)
+            val quantised = LlamaCppJni.measureMemory(fixture.absolutePath, 4096, 512, 512, "q8_0", "q8_0")!!
+            assertTrue("a q8_0 cache is smaller: $quantised against $dense", quantised.cacheBytes < dense.cacheBytes)
+        }
+        listOf("recurrent", "conv").map { File("/data/local/tmp/axon-fixtures/$it.gguf") }.filter { it.exists() }.forEach { file ->
+            assertTrue("${file.name} has recurrent state", LlamaCppJni.measureMemory(file.absolutePath, 4096, 512, 512, "f16", "f16")!!.recurrent)
         }
     }
 
@@ -95,12 +108,12 @@ class LlamaCppPromptCountTest {
     }
 
     @Test
-    fun aFileThatIsNoModelHasNoMetadata() {
+    fun aFileThatIsNoModelHasNoMeasurement() {
         val notAModel = File.createTempFile("not-a-model", ".gguf").apply {
             writeText("plain text, no GGUF header")
             deleteOnExit()
         }
-        assertNull(LlamaCppJni.nativeReadModelInfo(notAModel.absolutePath))
-        assertNull(LlamaCppJni.nativeReadModelInfo("/data/local/tmp/definitely-missing.gguf"))
+        assertNull(LlamaCppJni.measureMemory(notAModel.absolutePath, 4096, 512, 512, "f16", "f16"))
+        assertNull(LlamaCppJni.measureMemory("/data/local/tmp/definitely-missing.gguf", 4096, 512, 512, "f16", "f16"))
     }
 }

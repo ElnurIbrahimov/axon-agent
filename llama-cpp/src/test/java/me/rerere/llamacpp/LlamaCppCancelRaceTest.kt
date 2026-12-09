@@ -14,11 +14,6 @@ class LlamaCppCancelRaceTest {
 
     private class RecordingNative : LlamaCppNative by NoopNative() {
         val calls = mutableListOf<String>()
-        override fun modelInfo(handle: Long): String = """
-            {"n_layers":26,"n_embd":2048,"n_head_kv":4,"n_embd_head_k":256,
-             "n_embd_head_v":256,"n_vocab":262144,"n_ctx_train":32768,
-             "sliding_window":0,"weights_bytes":2600000000}
-        """.trimIndent()
         override fun cancelGeneration(handle: Long) { calls += "cancel" }
         override fun resetCancel(handle: Long) { calls += "reset" }
         override fun generate(
@@ -36,7 +31,7 @@ class LlamaCppCancelRaceTest {
     }
 
     private fun loaded(native: RecordingNative) = LlamaCppRuntime(native).also {
-        runBlocking { it.load("/tmp/m.gguf", emptyList(), 0, 12_000_000_000L) }
+        runBlocking { it.load("/tmp/m.gguf", emptyList(), 0, { 12_000_000_000L }) }
     }
 
     @Test

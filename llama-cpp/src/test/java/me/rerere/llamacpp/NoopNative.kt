@@ -3,12 +3,23 @@ package me.rerere.llamacpp
 /**
  * Reusable [LlamaCppNative] stub with a harmless default for every member, so a test can
  * do `object : LlamaCppNative by NoopNative() { override fun ... }` and override only the
- * calls it actually cares about.
+ * calls it actually cares about. Every file measures as [model].
  */
-class NoopNative : LlamaCppNative {
+class NoopNative(val model: FakeModel = FakeModel()) : LlamaCppNative {
+    /** Shorthand for a [FakeModel] trained to [nCtxTrain] and otherwise the default. */
+    constructor(nCtxTrain: Int) : this(FakeModel(nCtxTrain = nCtxTrain))
+
     override fun loadModel(path: String, onProgress: (Float) -> Unit): Long = 1L
     override fun freeModel(handle: Long) {}
-    override fun modelInfo(handle: Long): String = "{}"
+    override fun measureMemory(
+        path: String,
+        nCtx: Int,
+        nBatch: Int,
+        nUBatch: Int,
+        cacheTypeK: String,
+        cacheTypeV: String,
+    ): MemoryMeasure? = model.measure(nCtx, cacheTypeK)
+
     override fun createContext(
         modelHandle: Long,
         nCtx: Int,
@@ -33,5 +44,5 @@ class NoopNative : LlamaCppNative {
         onPiece: (String) -> Boolean,
     ): GenerationStop = GenerationStop.END
 
-    override fun parseChat(text: String, isPartial: Boolean, appliedTemplateJson: String): String = "{}"
+    override fun parseChat(text: String, isPartial: Boolean, parser: String): String = "{}"
 }

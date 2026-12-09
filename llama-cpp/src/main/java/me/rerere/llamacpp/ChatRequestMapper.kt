@@ -21,10 +21,12 @@ import kotlin.uuid.ExperimentalUuidApi
 object ChatRequestMapper {
 
     /**
-     * [temperature] and [topP] are the assistant's own sampling settings. The native side
-     * copies them into the applied-template blob and hands them to the sampler; a null or
-     * non-finite value leaves its key out, so the sampler keeps llama.cpp's defaults (0.8 and
-     * 0.95). A temperature of 0 samples greedily, which makes replies repeatable.
+     * [temperature], [topP], [topK] and [repeatPenalty] are the sampling settings: the
+     * assistant's own, or the model's defaults for what it left unset ([SamplerDefaults]). The
+     * native side copies them into the applied-template blob and hands them to the sampler; a
+     * null or non-finite value leaves its key out, so the sampler keeps llama.cpp's defaults
+     * (0.8, 0.95, 40 and no repeat penalty). A temperature of 0 samples greedily, which makes
+     * replies repeatable; a top-k of 0 turns top-k off.
      *
      * [reasoningLevel] becomes the template's thinking settings: "enable_thinking" always (the
      * template's own default is to think, so off has to be said), and for a level that thinks a
@@ -39,6 +41,8 @@ object ChatRequestMapper {
         topP: Float? = null,
         reasoningLevel: ReasoningLevel? = null,
         replyTokens: Int? = null,
+        topK: Int? = null,
+        repeatPenalty: Float? = null,
     ): String {
         val root = JSONObject()
         root.put("messages", messagesArray(messages))
@@ -53,6 +57,13 @@ object ChatRequestMapper {
         }
         if (topP != null && topP.isFinite()) {
             root.put("top_p", topP.toDouble())
+        }
+        if (topK != null) {
+            root.put("top_k", topK)
+        }
+        // llama.cpp refuses a penalty that is not above 0.
+        if (repeatPenalty != null && repeatPenalty.isFinite() && repeatPenalty > 0f) {
+            root.put("repeat_penalty", repeatPenalty.toDouble())
         }
         if (reasoningLevel != null) {
             val thinking = thinksAt(reasoningLevel)

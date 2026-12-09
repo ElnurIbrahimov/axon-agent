@@ -11,7 +11,7 @@ The gitlinks in the tree are the only record of each pin:
 
 ```text
 $ git ls-tree HEAD llama-cpp/native/llama.cpp material3/material-color-utilities
-160000 commit 81bc6b83f827df746eb129235488d325c49cae52	llama-cpp/native/llama.cpp
+160000 commit 9b2d8001a3c9a1451e5de7cc480833801b8f4b82	llama-cpp/native/llama.cpp
 160000 commit 6fd88eb3e95ba1d457842e2a2bf847d06b3a018a	material3/material-color-utilities
 ```
 
@@ -91,10 +91,19 @@ commit in the message.
 2. llama.cpp: check the JNI's API surface against the new headers before building.
    `llama_jni.cpp` calls the model, context, vocab, memory and batch API in `include/llama.h`; the
    chat, sampling and tokenize helpers in `common/` (`common_chat_*`, `common_sampler_*`,
-   `common_tokenize`, `common_grammar`); the `gguf_*` reader; and `ggml_backend_load_all_from_path`,
-   `ggml_backend_reg_count`, `ggml_backend_reg_get` and `ggml_backend_reg_name` from
-   `ggml/include/ggml-backend.h`. `git -C llama-cpp/native/llama.cpp diff <old> <new> --
-   include/llama.h ggml/include/ggml-backend.h common/chat.h common/sampling.h` shows what moved.
+   `common_tokenize`, `common_grammar`, the `common_params_sampling` reasoning-budget fields);
+   `llama_commit` from `common/build-info.h`; the `gguf_*` reader; and
+   `ggml_backend_load_all_from_path`, `ggml_backend_reg_count`, `ggml_backend_reg_get` and
+   `ggml_backend_reg_name` from `ggml/include/ggml-backend.h`. `git -C llama-cpp/native/llama.cpp
+   diff <old> <new> -- include/llama.h ggml/include/ggml-backend.h ggml/include/gguf.h
+   common/chat.h common/peg-parser.h common/sampling.h common/common.h common/build-info.h` shows
+   what moved. The response parser cannot be serialized (`common_peg_arena` lost its save and load
+   after b11200), so `nativeApplyTemplate` keeps it natively and the applied blob carries its id.
+   `nativeMeasureMemory` dry-runs a load with `no_alloc` and sums `common_memory_breakdown_rows`
+   (`common/fit.h`); `nativeCreateContext` asks `common_context_can_seq_rm` once; and the
+   threadpool calls reach the CPU backend through `ggml_backend_reg_get_proc_address`
+   (`ggml_threadpool_new`, `ggml_threadpool_pause`, `ggml_threadpool_free`), so check those
+   names in `ggml/src/ggml-cpu/ggml-cpu.cpp` too.
    Check that the CMake options and targets used here still exist: `GGML_BACKEND_DL`,
    `GGML_CPU_ALL_VARIANTS` and `GGML_NATIVE` (build.gradle.kts); `LLAMA_BUILD_TESTS`,
    `LLAMA_BUILD_EXAMPLES`, `LLAMA_BUILD_SERVER`, `LLAMA_BUILD_TOOLS`, `LLAMA_CURL`,

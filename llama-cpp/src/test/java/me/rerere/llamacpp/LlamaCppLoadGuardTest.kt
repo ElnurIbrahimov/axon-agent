@@ -63,13 +63,9 @@ class LlamaCppLoadGuardTest {
 
     @Test
     fun `the cap feeds the planner and the next load is one size smaller`() {
-        val cap = LlamaCppLoadGuard.capAfter(marker(nCtx = 32768), listOf(exit(ProcessExit.Kind.LOW_MEMORY)), bootAtMs = 0L)
-        val info = GgufModelInfo(
-            nLayers = 26, nEmbd = 2048, nHeadKv = 4, nEmbdHeadK = 256, nEmbdHeadV = 256,
-            nVocab = 262144, nCtxTrain = 32768, slidingWindow = null, weightsBytes = 2_600_000_000L,
-        )
-        val plan = ContextPlanner.plan(info, 12_000_000_000L, emptyList(), 500, maxContext = cap?.maxContext)
-        assertEquals(16384, plan.nCtx)
+        val cap = LlamaCppLoadGuard.capAfter(marker(nCtx = 16384), listOf(exit(ProcessExit.Kind.LOW_MEMORY)), bootAtMs = 0L)
+        val plan = ContextPlanner.plan(FakeModel()::measure, 12_000_000_000L, emptyList(), 500, maxContext = cap?.maxContext)
+        assertEquals(8192, plan?.nCtx)
     }
 
     @Test

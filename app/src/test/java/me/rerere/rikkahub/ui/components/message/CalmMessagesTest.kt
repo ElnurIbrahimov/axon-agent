@@ -2,12 +2,31 @@ package me.rerere.rikkahub.ui.components.message
 
 import android.app.Application
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
+import com.dokar.sonner.rememberToasterState
 import me.rerere.ai.core.MessageRole
+import me.rerere.ai.provider.Model
 import me.rerere.ai.ui.UIMessage
+import me.rerere.rikkahub.AppScope
+import me.rerere.rikkahub.data.datastore.Settings
+import me.rerere.rikkahub.data.db.dao.ManagedFileDAO
+import me.rerere.rikkahub.data.files.FilesManager
+import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.MessageNode
+import me.rerere.rikkahub.data.repository.FilesRepository
+import me.rerere.rikkahub.ui.components.message.tools.prettyModelName
+import me.rerere.rikkahub.ui.context.LocalSettings
+import me.rerere.rikkahub.ui.context.LocalToaster
+import org.junit.After
+import org.junit.Before
+import org.koin.core.context.startKoin
+import org.koin.core.context.stopKoin
+import org.koin.dsl.module
+import org.robolectric.RuntimeEnvironment
+import java.lang.reflect.Proxy
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -30,6 +49,23 @@ class CalmMessagesTest {
     private val deepSeek = Uuid.random()
     private val opus = Uuid.random()
 
+    @Before
+    fun startDependencies() {
+        // An assistant's picture draws through UIAvatar, which takes FilesManager for picking a new
+        // one; nothing here picks.
+        val noFiles = Proxy.newProxyInstance(ManagedFileDAO::class.java.classLoader, arrayOf(ManagedFileDAO::class.java)) { _, _, _ ->
+            null
+        } as ManagedFileDAO
+        startKoin {
+            modules(module { single { FilesManager(RuntimeEnvironment.getApplication(), FilesRepository(noFiles), AppScope()) } })
+        }
+    }
+
+    @After
+    fun stopDependencies() {
+        stopKoin()
+    }
+
     @Test
     fun `a reply names its model only when the model changes`() {
         assertFalse("the first reply: the header names the model", modelChangeVisible(null, deepSeek))
@@ -50,6 +86,44 @@ class CalmMessagesTest {
         assertFalse("even with the model name switched on", header(MessageRole.ASSISTANT, inRoom = true, name = true))
         assertTrue("the owner switched the model name on", header(MessageRole.ASSISTANT, name = true))
         assertTrue("the owner switched the avatar on", header(MessageRole.USER, avatar = true))
+    }
+
+    private val flash = Model(modelId = "deepseek-v4.1-flash", displayName = "DeepSeek V4.1 Flash")
+
+    /** A reply's header with the faces on and the model name off, as a new install has them. */
+    private fun showReplyHeader(modelChanged: Boolean, assistant: Assistant? = null) {
+        val settings = Settings.dummy().let { it.copy(displaySetting = it.displaySetting.copy(showModelIcon = true, showModelName = false)) }
+        compose.setContent {
+            CompositionLocalProvider(LocalSettings provides settings, LocalToaster provides rememberToasterState()) {
+                MaterialTheme {
+                    ChatMessageAssistantAvatar(
+                        message = UIMessage.assistant("Hello"),
+                        loading = false,
+                        model = flash,
+                        assistant = assistant,
+                        modelChanged = modelChanged,
+                    )
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `next to the model's logo, a newly picked model is named`() {
+        showReplyHeader(modelChanged = true)
+        compose.onNodeWithText(prettyModelName(flash.displayName, flash.modelId)).assertExists()
+    }
+
+    @Test
+    fun `next to the model's logo, the same model goes unnamed`() {
+        showReplyHeader(modelChanged = false)
+        compose.onNodeWithText(prettyModelName(flash.displayName, flash.modelId)).assertDoesNotExist()
+    }
+
+    @Test
+    fun `next to the assistant's picture, a newly picked model is named`() {
+        showReplyHeader(modelChanged = true, assistant = Assistant(name = "Ines", useAssistantAvatar = true))
+        compose.onNodeWithText(prettyModelName(flash.displayName, flash.modelId)).assertExists()
     }
 
     @Test
