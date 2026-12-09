@@ -95,6 +95,15 @@ class GenerationLoopStopReasonTest {
     }
 
     @Test
+    fun label_timeLimitOnAModelOnThePhone_saysWhatHelpsThere() {
+        assertEquals(R.string.chat_stop_reason_turn_budget_local, stopReasonLabelRes("turn_budget", onDevice = true))
+        assertEquals(R.string.chat_stop_reason_turn_budget, stopReasonLabelRes("turn_budget", onDevice = false))
+        // Only the time limit reads differently there.
+        assertEquals(R.string.chat_stop_reason_max_steps, stopReasonLabelRes("max_steps", onDevice = true))
+        assertEquals(R.string.chat_stop_reason_truncated, stopReasonLabelRes("truncated", onDevice = true))
+    }
+
+    @Test
     fun toolErrorsStopReason_requiresNoFinalAnswer() {
         // deep-10 C05 - a recovered turn ("tool failed, here is the answer") is finished.
         assertEquals("tool_errors", toolErrorsStopReason(true, 2, 2, null))

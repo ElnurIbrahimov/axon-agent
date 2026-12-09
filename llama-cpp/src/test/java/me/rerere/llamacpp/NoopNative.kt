@@ -6,7 +6,7 @@ package me.rerere.llamacpp
  * calls it actually cares about.
  */
 class NoopNative : LlamaCppNative {
-    override fun loadModel(path: String): Long = 1L
+    override fun loadModel(path: String, onProgress: (Float) -> Unit): Long = 1L
     override fun freeModel(handle: Long) {}
     override fun modelInfo(handle: Long): String = "{}"
     override fun createContext(
@@ -28,9 +28,10 @@ class NoopNative : LlamaCppNative {
         modelHandle: Long,
         appliedTemplateJson: String,
         maxTokens: Int,
+        onProgress: (done: Int, total: Int) -> Unit,
+        onStats: (GenerationStats) -> Unit,
         onPiece: (String) -> Boolean,
-    ) {
-    }
+    ): GenerationStop = GenerationStop.END
 
     override fun parseChat(text: String, isPartial: Boolean, appliedTemplateJson: String): String = "{}"
 }

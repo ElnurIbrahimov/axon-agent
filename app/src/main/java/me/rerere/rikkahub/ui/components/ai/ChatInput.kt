@@ -121,6 +121,7 @@ import me.rerere.hugeicons.stroke.Fullscreen
 import me.rerere.hugeicons.stroke.PencilEdit01
 import me.rerere.hugeicons.stroke.Zap
 import me.rerere.rikkahub.R
+import me.rerere.rikkahub.data.ai.isOnDevice
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.getCurrentAssistant
 import me.rerere.rikkahub.data.datastore.getCurrentChatModel
@@ -398,7 +399,10 @@ fun ChatInput(
                     // for a model that can reason).
                     val chipCanReason = settings.getCurrentChatModel()?.abilities
                         ?.contains(me.rerere.ai.provider.ModelAbility.REASONING) == true
-                    val chipLevel = assistant.reasoningLevel.label()
+                    val chipLevel = shownReasoningLevel(
+                        assistant.reasoningLevel,
+                        onDevice = settings.getCurrentChatModel()?.isOnDevice(settings) == true,
+                    ).label()
                     TextInputRow(
                         state = state,
                         completionProviders = allCompletionProviders,
@@ -521,7 +525,7 @@ fun ChatInput(
         )
 
         ComposerPicker.Reasoning -> ReasoningPicker(
-            reasoningLevel = assistant.reasoningLevel,
+            reasoningLevel = shownReasoningLevel(assistant.reasoningLevel, onDevice = chatModel?.isOnDevice(settings) == true),
             onDismissRequest = { pickers.dismiss() },
             onUpdateReasoningLevel = { updateReasoningLevel(it) },
             scopeNote = stringResource(R.string.reasoning_picker_scope_assistant),

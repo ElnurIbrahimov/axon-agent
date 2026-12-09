@@ -50,6 +50,42 @@ object LlamaCppJni {
      */
     external fun nativeLoadModel(path: String): Long
 
+    /**
+     * [nativeLoadModel] that reports the load's progress to [sink] as it goes, on the calling
+     * thread. A sink that throws stops the load, and its exception is what this throws.
+     */
+    external fun nativeLoadModelWithProgress(path: String, sink: LoadProgressSink): Long
+
+    /** Receives a model load's progress. Called from native code, so it is kept from R8. */
+    interface LoadProgressSink {
+        /** The share of the model's weights loaded so far, 0 to 1, at each whole-percent step. */
+        fun onLoadProgress(fraction: Float)
+    }
+
+    /** [nativeLoadModelWithProgress] with a plain callback. */
+    fun loadModel(path: String, onProgress: (Float) -> Unit): Long =
+        nativeLoadModelWithProgress(
+            path,
+            object : LoadProgressSink {
+                override fun onLoadProgress(fraction: Float) = onProgress(fraction)
+            },
+        )
+
+    /**
+     * Whether the GGUF at [path] has a chat template that can think: 1 yes, 0 no, -1 when the
+     * file or its template cannot be read. Reads the file's metadata only, never its weights,
+     * and needs no registered backend and no loaded model. Blocking.
+     */
+    external fun nativeTemplateSupportsThinking(path: String): Int
+
+    /** [nativeTemplateSupportsThinking] as true, false, or null for unreadable. */
+    fun templateSupportsThinking(path: String): Boolean? =
+        when (nativeTemplateSupportsThinking(path)) {
+            1 -> true
+            0 -> false
+            else -> null
+        }
+
     /** Releases a handle from [nativeLoadModel]. Safe to call with 0; see its doc for the freed-handle caveat. */
     external fun nativeFreeModel(handle: Long)
 
@@ -61,6 +97,12 @@ object LlamaCppJni {
      * Returns prompt, grammar and stop conditions as JSON. Optional numeric "temperature" and
      * "top_p" in the request are copied into the result for [nativeGenerate]'s sampler; left
      * out, the sampler keeps llama.cpp's defaults (0.8 and 0.95).
+     *
+     * Thinking: "enable_thinking" (the template's own default is on), "chat_template_kwargs"
+     * (extra template variables such as "reasoning_effort") and "reasoning_budget_tokens" (how
+     * long the thinking may run before the sampler closes it; kept only for a request that
+     * thinks on a template that can). The result's "supports_thinking" says whether the
+     * template can think at all.
      *
      * Bytes, not a String: request or rendered prompt text containing a supplementary-plane
      * character (an emoji, for example) is not valid Modified UTF-8, which is what a jstring
@@ -95,8 +137,9 @@ object LlamaCppJni {
     /**
      * Asks the generation running on this context to stop, from any thread.
      *
-     * This is the only call here that may be made while [nativeGenerate] is running, and the
-     * only reason it exists: returning false from a [TokenSink] can only stop generation
+     * This is the only call on a model or context that may be made while [nativeGenerate] is
+     * running ([nativeTemplateSupportsThinking] touches neither), and the only reason it exists:
+     * returning false from a [TokenSink] can only stop generation
      * between tokens, so it cannot interrupt a long prefill, during which no token is
      * produced at all. Setting the flag when nothing is running is harmless, since each
      * generation clears it before starting.
@@ -108,7 +151,10 @@ object LlamaCppJni {
     /** Clears the cancel flag of the context at [handle]; called under the runtime lock before a generation. */
     external fun nativeResetCancel(handle: Long)
 
-    /** Receives generated text. Return false to stop generation. */
+    /**
+     * Receives generated text, and how the generation is going. Return false from [onToken] to
+     * stop generation. Called from native code by name, so it is kept from R8.
+     */
     interface TokenSink {
         /**
          * One slice of generated text as UTF-8 bytes, guaranteed to end on a character
@@ -118,22 +164,42 @@ object LlamaCppJni {
          * replacement character.
          */
         fun onToken(pieceUtf8: ByteArray): Boolean
+
+        /**
+         * After each slice of the prompt is read: [done] of the prompt's [total] tokens are in
+         * the cache, the ones reused from the previous generation included. No token comes out
+         * while a long prompt is read, so this is the only sign of life then.
+         */
+        fun onProgress(done: Int, total: Int) {}
+
+        /**
+         * Once, as the last call of every generation however it ended (finished, stopped, or
+         * failed once under way; a call refused for bad handles gets none): the prompt's size and
+         * how much of it the cache already held, the time spent reading the rest, and the tokens
+         * generated and the time that took. A failure's exception still reaches the caller.
+         */
+        fun onStats(promptTokens: Int, reusedTokens: Int, promptMs: Long, decodedTokens: Int, decodeMs: Long) {}
     }
 
     /**
-     * Streams a completion for a prompt already rendered by [nativeApplyTemplate].
+     * Streams a completion for a prompt already rendered by [nativeApplyTemplate], and returns
+     * how it ended as a [GenerationStop] number (see [GenerationStop.fromNative]).
+     *
+     * [maxTokens] is capped at the room the prompt leaves in the context; a reply that ends on
+     * either cap is a length stop.
      *
      * [appliedTemplateJson] is the bytes that call returned, passed through unchanged. It
      * carries the prompt, the grammar and the grammar's triggers and preserved tokens
      * together, so a caller cannot forward the grammar while dropping the triggers it needs
      * in order to ever activate.
      *
-     * CONTRACT: the blob is strictly opaque to Kotlin. Do not parse it, rebuild it, filter it,
-     * re-serialise it, or pass a subset of it. Turning it into a typed data class is the
-     * obvious-looking improvement and it is precisely what this shape exists to prevent: every
-     * field in it is load-bearing for either generation or parsing, several in ways that fail
-     * silently rather than loudly, and a hand-maintained mirror of it will drift. Hold the
-     * bytes, hand them back.
+     * CONTRACT: the blob is opaque to Kotlin. Do not rebuild it, filter it, re-serialise it,
+     * or pass a subset of it. Turning it into a typed data class is the obvious-looking
+     * improvement and it is precisely what this shape exists to prevent: every field in it is
+     * load-bearing for either generation or parsing, several in ways that fail silently rather
+     * than loudly, and a hand-maintained mirror of it will drift. Reading one flag out of it is
+     * fine ([LlamaCppRuntime] reads "supports_thinking"); handing back anything but these exact
+     * bytes is not. Hold the bytes, hand them back.
      */
     external fun nativeGenerate(
         ctxHandle: Long,
@@ -141,7 +207,7 @@ object LlamaCppJni {
         appliedTemplateJson: ByteArray,
         maxTokens: Int,
         sink: TokenSink,
-    )
+    ): Int
 
     /**
      * Parses generated text into an OpenAI-shaped message. Safe on partial text.
@@ -167,17 +233,36 @@ object LlamaCppJni {
         modelHandle: Long,
         appliedTemplateJson: String,
         maxTokens: Int,
+        onProgress: (done: Int, total: Int) -> Unit = { _, _ -> },
+        onStats: (GenerationStats) -> Unit = {},
         onPiece: (String) -> Boolean,
-    ) = nativeGenerate(
-        ctxHandle,
-        modelHandle,
-        appliedTemplateJson.toByteArray(Charsets.UTF_8),
-        maxTokens,
-        object : TokenSink {
-            override fun onToken(pieceUtf8: ByteArray): Boolean =
-                onPiece(String(pieceUtf8, Charsets.UTF_8))
-        },
-    )
+    ): GenerationStop {
+        // Renamed for the sink below: inside it, onProgress and onStats would name the sink's
+        // own methods and call themselves.
+        val reportProgress = onProgress
+        val reportStats = onStats
+        val stop = nativeGenerate(
+            ctxHandle,
+            modelHandle,
+            appliedTemplateJson.toByteArray(Charsets.UTF_8),
+            maxTokens,
+            object : TokenSink {
+                override fun onToken(pieceUtf8: ByteArray): Boolean =
+                    onPiece(String(pieceUtf8, Charsets.UTF_8))
+
+                override fun onProgress(done: Int, total: Int) = reportProgress(done, total)
+
+                override fun onStats(
+                    promptTokens: Int,
+                    reusedTokens: Int,
+                    promptMs: Long,
+                    decodedTokens: Int,
+                    decodeMs: Long,
+                ) = reportStats(GenerationStats(promptTokens, reusedTokens, promptMs, decodedTokens, decodeMs))
+            },
+        )
+        return GenerationStop.fromNative(stop)
+    }
 
     /** [nativeParseChat] with String in and out. */
     fun parseChat(text: String, isPartial: Boolean, appliedTemplateJson: String): String =
@@ -190,3 +275,39 @@ object LlamaCppJni {
             Charsets.UTF_8,
         )
 }
+
+/** How a generation ended. */
+enum class GenerationStop {
+    /** The model ended its reply. */
+    END,
+
+    /** The token cap ended it: the request's own cap, or the room the prompt left in the context. */
+    LENGTH,
+
+    /** It was stopped: the sink refused a token or a cancel arrived, or it never started. */
+    STOPPED;
+
+    companion object {
+        /** The number [LlamaCppJni.nativeGenerate] returns (llama_jni.cpp's STOP_ values). */
+        internal fun fromNative(code: Int): GenerationStop = when (code) {
+            0 -> END
+            1 -> LENGTH
+            2 -> STOPPED
+            else -> error("unknown stop reason from native code: $code")
+        }
+    }
+}
+
+/**
+ * What one generation cost, as native code reported it at its end
+ * ([LlamaCppJni.TokenSink.onStats]): [promptTokens] is the whole rendered prompt and
+ * [reusedTokens] the part of it the cache already held, so only the rest was read, in
+ * [promptMs]; [decodedTokens] were generated in [decodeMs].
+ */
+data class GenerationStats(
+    val promptTokens: Int,
+    val reusedTokens: Int,
+    val promptMs: Long,
+    val decodedTokens: Int,
+    val decodeMs: Long,
+)

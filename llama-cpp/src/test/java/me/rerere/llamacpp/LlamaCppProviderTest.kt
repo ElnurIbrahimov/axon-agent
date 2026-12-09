@@ -2,6 +2,7 @@ package me.rerere.llamacpp
 
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
+import me.rerere.ai.core.ReasoningLevel
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.TextGenerationParams
 import me.rerere.ai.ui.StreamChunk
@@ -9,6 +10,7 @@ import me.rerere.ai.ui.UIMessage
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
@@ -18,7 +20,7 @@ class LlamaCppProviderTest {
 
     /** Streams a fixed reply so the provider's chunking is testable without native code. */
     private class ScriptedNative(private val pieces: List<String>) : LlamaCppNative {
-        override fun loadModel(path: String) = 1L
+        override fun loadModel(path: String, onProgress: (Float) -> Unit) = 1L
         override fun freeModel(handle: Long) {}
         override fun modelInfo(handle: Long): String = """
             {"n_layers":26,"n_embd":2048,"n_head_kv":4,"n_embd_head_k":256,
@@ -33,12 +35,14 @@ class LlamaCppProviderTest {
         override fun cancelGeneration(handle: Long) {}
         override fun applyTemplate(modelHandle: Long, requestJson: String): String = "{}"
         override fun generate(
-            ctxHandle: Long, modelHandle: Long, appliedTemplateJson: String,
-            maxTokens: Int, onPiece: (String) -> Boolean,
-        ) {
+            ctxHandle: Long, modelHandle: Long, appliedTemplateJson: String, maxTokens: Int,
+            onProgress: (done: Int, total: Int) -> Unit, onStats: (GenerationStats) -> Unit,
+            onPiece: (String) -> Boolean,
+        ): GenerationStop {
             for (piece in pieces) {
-                if (!onPiece(piece)) return
+                if (!onPiece(piece)) return GenerationStop.STOPPED
             }
+            return GenerationStop.END
         }
         // Mirrors llama.cpp: each parse restates the whole message so far.
         override fun parseChat(text: String, isPartial: Boolean, appliedTemplateJson: String): String =
@@ -51,7 +55,7 @@ class LlamaCppProviderTest {
         var loadModelCallCount = 0
             private set
 
-        override fun loadModel(path: String): Long {
+        override fun loadModel(path: String, onProgress: (Float) -> Unit): Long {
             loadModelCallCount++
             return 1L
         }
@@ -69,10 +73,12 @@ class LlamaCppProviderTest {
         override fun cancelGeneration(handle: Long) {}
         override fun applyTemplate(modelHandle: Long, requestJson: String): String = "{}"
         override fun generate(
-            ctxHandle: Long, modelHandle: Long, appliedTemplateJson: String,
-            maxTokens: Int, onPiece: (String) -> Boolean,
-        ) {
+            ctxHandle: Long, modelHandle: Long, appliedTemplateJson: String, maxTokens: Int,
+            onProgress: (done: Int, total: Int) -> Unit, onStats: (GenerationStats) -> Unit,
+            onPiece: (String) -> Boolean,
+        ): GenerationStop {
             onPiece("ok")
+            return GenerationStop.END
         }
         override fun parseChat(text: String, isPartial: Boolean, appliedTemplateJson: String): String =
             """{"role":"assistant","content":"$text","reasoning_content":"","tool_calls":[]}"""
@@ -130,13 +136,18 @@ class LlamaCppProviderTest {
     /** Like [ScriptedNative], but records the request JSON handed to [applyTemplate], and
      *  how many times [loadModel] actually ran, so a test can check what the provider sent
      *  and whether it reloaded, without depending on native code. */
-    private class CapturingNative(private val nCtxTrain: Int) : LlamaCppNative {
+    private class CapturingNative(
+        private val nCtxTrain: Int,
+        private val applied: String = "{}",
+        private val stop: GenerationStop = GenerationStop.END,
+    ) : LlamaCppNative {
         var capturedRequestJson: String? = null
             private set
+        val capturedRequests = mutableListOf<String>()
         var loadModelCallCount = 0
             private set
 
-        override fun loadModel(path: String): Long {
+        override fun loadModel(path: String, onProgress: (Float) -> Unit): Long {
             loadModelCallCount++
             return 1L
         }
@@ -154,13 +165,16 @@ class LlamaCppProviderTest {
         override fun cancelGeneration(handle: Long) {}
         override fun applyTemplate(modelHandle: Long, requestJson: String): String {
             capturedRequestJson = requestJson
-            return "{}"
+            capturedRequests += requestJson
+            return applied
         }
         override fun generate(
-            ctxHandle: Long, modelHandle: Long, appliedTemplateJson: String,
-            maxTokens: Int, onPiece: (String) -> Boolean,
-        ) {
+            ctxHandle: Long, modelHandle: Long, appliedTemplateJson: String, maxTokens: Int,
+            onProgress: (done: Int, total: Int) -> Unit, onStats: (GenerationStats) -> Unit,
+            onPiece: (String) -> Boolean,
+        ): GenerationStop {
             onPiece("ok")
+            return stop
         }
         override fun parseChat(text: String, isPartial: Boolean, appliedTemplateJson: String): String =
             """{"role":"assistant","content":"$text","reasoning_content":"","tool_calls":[]}"""
@@ -275,6 +289,150 @@ class LlamaCppProviderTest {
         runtime.unload()
     }
 
+    // thinking settings ------------------------------------------------------------------
+
+    @Test
+    fun `the assistant's reasoning level reaches the template request`() = runBlocking {
+        val native = CapturingNative(nCtxTrain = 4096)
+        val runtime = LlamaCppRuntime(native)
+        runtime.load("/tmp/m.gguf", emptyList(), 0, 12_000_000_000L)
+
+        suspend fun sentAt(level: ReasoningLevel): JSONObject {
+            LlamaCppProvider.streamFromLoadedModel(
+                runtime = runtime,
+                messages = listOf(UIMessage.user("hi Ravi")),
+                params = TextGenerationParams(model = Model(modelId = "test.gguf"), maxTokens = 64, reasoningLevel = level),
+            ).toList()
+            return JSONObject(native.capturedRequestJson!!)
+        }
+
+        val high = sentAt(ReasoningLevel.HIGH)
+        assertTrue("HIGH thinks", high.getBoolean("enable_thinking"))
+        assertEquals("high", high.getJSONObject("chat_template_kwargs").getString("reasoning_effort"))
+        // The budget leaves the answer its room: this 64-token reply keeps half of itself for it.
+        assertEquals(32, high.getInt("reasoning_budget_tokens"))
+
+        // Before, no thinking setting was sent at all, so the template's default made every
+        // thinking model think whatever the assistant said.
+        val auto = sentAt(ReasoningLevel.AUTO)
+        assertFalse("AUTO does not think on a local model", auto.getBoolean("enable_thinking"))
+        assertFalse("no budget without thinking", auto.has("reasoning_budget_tokens"))
+
+        runtime.unload()
+    }
+
+    @Test
+    fun `a model whose template cannot think is sent no thinking settings once that is known`() = runBlocking {
+        val native = CapturingNative(nCtxTrain = 4096, applied = """{"supports_thinking":false}""")
+        val runtime = LlamaCppRuntime(native)
+        runtime.load("/tmp/m.gguf", emptyList(), 0, 12_000_000_000L)
+        val params = TextGenerationParams(model = Model(modelId = "test.gguf"), maxTokens = 64, reasoningLevel = ReasoningLevel.HIGH)
+
+        // The first request after a load cannot know yet: its applied template tells.
+        LlamaCppProvider.streamFromLoadedModel(runtime, listOf(UIMessage.user("hi Ines")), params).toList()
+        assertEquals(false, runtime.templateThinks)
+        LlamaCppProvider.streamFromLoadedModel(runtime, listOf(UIMessage.user("hi again, Ines")), params).toList()
+
+        val second = JSONObject(native.capturedRequests.last())
+        assertFalse(second.has("enable_thinking"))
+        assertFalse(second.has("chat_template_kwargs"))
+        assertFalse(second.has("reasoning_budget_tokens"))
+
+        runtime.unload()
+        assertNull("the next model's template is unknown again", runtime.templateThinks)
+    }
+
+    // finish reason --------------------------------------------------------------------------
+
+    private suspend fun lastChunkFor(stop: GenerationStop): StreamChunk {
+        val runtime = LlamaCppRuntime(CapturingNative(nCtxTrain = 4096, stop = stop))
+        runtime.load("/tmp/m.gguf", emptyList(), 0, 12_000_000_000L)
+        val chunks = LlamaCppProvider.streamFromLoadedModel(
+            runtime = runtime,
+            messages = listOf(UIMessage.user("hi Tomas")),
+            params = TextGenerationParams(model = Model(modelId = "test.gguf"), maxTokens = 64),
+        ).toList()
+        runtime.unload()
+        return chunks.last()
+    }
+
+    @Test
+    fun `a reply the token cap cut short finishes with length`() = runBlocking {
+        // A plain Finish here made a reply cut off inside a tool call look complete, and the
+        // generation loop ran the half-written call.
+        assertEquals(StreamChunk.Finish(finishReason = "length"), lastChunkFor(GenerationStop.LENGTH))
+    }
+
+    @Test
+    fun `a reply the model ended itself, or a stop, finishes with no reason`() = runBlocking {
+        assertEquals(StreamChunk.Finish(), lastChunkFor(GenerationStop.END))
+        assertEquals(StreamChunk.Finish(), lastChunkFor(GenerationStop.STOPPED))
+    }
+
+    // chats and helpers ----------------------------------------------------------------------
+
+    @Test
+    fun `a chat's generation holds the runtime for its next turn and a helper's releases it`() = runBlocking {
+        val runtime = LlamaCppRuntime(CapturingNative(nCtxTrain = 4096))
+        runtime.load("/tmp/m.gguf", emptyList(), 0, 12_000_000_000L)
+        val params = TextGenerationParams(model = Model(modelId = "test.gguf"), maxTokens = 64)
+        assertFalse("nothing has run yet", runtime.holdsChat())
+
+        LlamaCppProvider.streamFromLoadedModel(runtime, listOf(UIMessage.user("hi Kofi")), params, chat = true).toList()
+        assertTrue("the chat's prompt stays warm for its next turn", runtime.holdsChat())
+
+        LlamaCppProvider.generateFromLoadedModel(runtime, listOf(UIMessage.user("a title for Kofi's chat")), params)
+        assertFalse("a helper's prompt replaced the chat's", runtime.holdsChat())
+
+        LlamaCppProvider.generateFromLoadedModel(runtime, listOf(UIMessage.user("hi again, Kofi")), params, chat = true)
+        assertTrue("a chat turn through generateText holds it as well", runtime.holdsChat())
+
+        runtime.unload()
+        assertFalse("an unload drops the chat's prompt", runtime.holdsChat())
+    }
+
+    @Test
+    fun `a generateText call is a chat turn exactly when it carries a session id`() {
+        val model = Model(modelId = "test.gguf")
+        assertTrue(LlamaCppProvider.isChatTurn(TextGenerationParams(model = model, sessionId = "conversation-41")))
+        assertFalse("helper calls never set one", LlamaCppProvider.isChatTurn(TextGenerationParams(model = model)))
+    }
+
+    // load progress --------------------------------------------------------------------------
+
+    @Test
+    fun `the native load's progress reaches the caller, on a real load only`() = runBlocking {
+        val native = object : LlamaCppNative by NoopNative() {
+            override fun modelInfo(handle: Long): String = """
+                {"n_layers":26,"n_embd":2048,"n_head_kv":4,"n_embd_head_k":256,
+                 "n_embd_head_v":256,"n_vocab":262144,"n_ctx_train":32768,
+                 "sliding_window":0,"weights_bytes":2600000000}
+            """.trimIndent()
+            override fun loadModel(path: String, onProgress: (Float) -> Unit): Long {
+                onProgress(0.25f)
+                onProgress(1f)
+                return 1L
+            }
+        }
+        val runtime = LlamaCppRuntime(native)
+        val loadedPath = AtomicReference<String?>(null)
+        val seen = mutableListOf<Float>()
+
+        LlamaCppProvider.ensureLoaded(
+            runtime, loadedPath, "/tmp/m.gguf", emptyList(), 0, 12_000_000_000L,
+            onLoadProgress = { seen += it },
+        )
+        assertEquals(listOf(0.25f, 1f), seen)
+
+        LlamaCppProvider.ensureLoaded(
+            runtime, loadedPath, "/tmp/m.gguf", emptyList(), 0, 12_000_000_000L,
+            onLoadProgress = { seen += it },
+        )
+        assertEquals("an already-loaded model loads nothing, so reports nothing", listOf(0.25f, 1f), seen)
+
+        runtime.unload()
+    }
+
     // resolveModelPath -----------------------------------------------------------------
 
     @Test
@@ -358,7 +516,7 @@ class LlamaCppProviderTest {
             private set
         private var lastLoadedPath: String? = null
 
-        override fun loadModel(path: String): Long {
+        override fun loadModel(path: String, onProgress: (Float) -> Unit): Long {
             loadModelCallCount++
             lastLoadedPath = path
             return 1L
@@ -380,10 +538,12 @@ class LlamaCppProviderTest {
         override fun cancelGeneration(handle: Long) {}
         override fun applyTemplate(modelHandle: Long, requestJson: String): String = "{}"
         override fun generate(
-            ctxHandle: Long, modelHandle: Long, appliedTemplateJson: String,
-            maxTokens: Int, onPiece: (String) -> Boolean,
-        ) {
+            ctxHandle: Long, modelHandle: Long, appliedTemplateJson: String, maxTokens: Int,
+            onProgress: (done: Int, total: Int) -> Unit, onStats: (GenerationStats) -> Unit,
+            onPiece: (String) -> Boolean,
+        ): GenerationStop {
             onPiece("ok")
+            return GenerationStop.END
         }
         override fun parseChat(text: String, isPartial: Boolean, appliedTemplateJson: String): String =
             """{"role":"assistant","content":"$text","reasoning_content":"","tool_calls":[]}"""
@@ -477,7 +637,7 @@ class LlamaCppProviderTest {
      *  provider's own final (isPartial = false) parse. */
     private class ScriptedParseNative(private val parses: List<Pair<String, String>>) : LlamaCppNative {
         private var call = 0
-        override fun loadModel(path: String) = 1L
+        override fun loadModel(path: String, onProgress: (Float) -> Unit) = 1L
         override fun freeModel(handle: Long) {}
         override fun modelInfo(handle: Long): String = """
             {"n_layers":26,"n_embd":2048,"n_head_kv":4,"n_embd_head_k":256,
@@ -492,10 +652,12 @@ class LlamaCppProviderTest {
         override fun cancelGeneration(handle: Long) {}
         override fun applyTemplate(modelHandle: Long, requestJson: String): String = "{}"
         override fun generate(
-            ctxHandle: Long, modelHandle: Long, appliedTemplateJson: String,
-            maxTokens: Int, onPiece: (String) -> Boolean,
-        ) {
-            for (i in 0 until parses.size - 1) if (!onPiece("piece")) return
+            ctxHandle: Long, modelHandle: Long, appliedTemplateJson: String, maxTokens: Int,
+            onProgress: (done: Int, total: Int) -> Unit, onStats: (GenerationStats) -> Unit,
+            onPiece: (String) -> Boolean,
+        ): GenerationStop {
+            for (i in 0 until parses.size - 1) if (!onPiece("piece")) return GenerationStop.STOPPED
+            return GenerationStop.END
         }
         override fun parseChat(text: String, isPartial: Boolean, appliedTemplateJson: String): String {
             val (content, reasoning) = parses[call.coerceAtMost(parses.size - 1)]

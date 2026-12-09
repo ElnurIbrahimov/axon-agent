@@ -238,6 +238,8 @@ dependencies {
     // every JSONObject call, and ChatRequestMapper builds its request with org.json to
     // keep one JSON object model in that file.
     testImplementation(libs.json)
+    // Virtual time for the heartbeat tests: a 15-second tick runs in no real time.
+    testImplementation(libs.kotlinx.coroutines.test)
     androidTestImplementation(libs.androidx.junit)
     androidTestImplementation(libs.androidx.espresso.core)
 }

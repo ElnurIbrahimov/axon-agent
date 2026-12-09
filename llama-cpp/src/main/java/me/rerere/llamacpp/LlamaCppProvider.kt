@@ -3,11 +3,11 @@ package me.rerere.llamacpp
 import android.app.ActivityManager
 import android.content.Context
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.ProducerScope
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
-import kotlinx.coroutines.flow.emitAll
-import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -19,6 +19,8 @@ import me.rerere.ai.provider.Provider
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.TextGenerationParams
 import me.rerere.ai.provider.TextGenerationResult
+import me.rerere.ai.provider.stream.StreamLiveness
+import me.rerere.ai.provider.stream.launchByteHeartbeats
 import me.rerere.ai.ui.ImageGenerationItem
 import me.rerere.ai.ui.StreamChunk
 import me.rerere.ai.ui.StreamChunkHandler
@@ -84,6 +86,10 @@ private class ChannelWatermark {
  * cancelled collector could not otherwise interrupt it. [awaitClose] runs concurrently with
  * that child and calls [LlamaCppRuntime.cancelGeneration] - the only way to interrupt a prefill,
  * per its doc - when the flow is cancelled before the generation finished on its own.
+ *
+ * A chat ([streamText]) can go minutes without a chunk while a model loads or a long prompt is
+ * read, so it sends [StreamChunk.Heartbeat]s while the native side reports real progress (see
+ * [withHeartbeats]), and the generation loop's stall watchdog sees a live stream.
  */
 class LlamaCppProvider(
     private val context: Context,
@@ -128,12 +134,26 @@ class LlamaCppProvider(
         providerSetting: ProviderSetting.LlamaCppLocal,
         messages: List<UIMessage>,
         params: TextGenerationParams,
-    ): TextGenerationResult = loadMutex.withLock {
-        ensureModelReady(messages, params)
+    ): TextGenerationResult {
+        val chat = isChatTurn(params)
+        if (chat) runtime.chatStarted()
         try {
-            generateFromLoadedModel(runtime, messages, params, onFirstPiece = { disarmLoadGuard() })
+            return loadMutex.withLock {
+                ensureModelReady(messages, params)
+                try {
+                    generateFromLoadedModel(
+                        runtime,
+                        messages,
+                        params,
+                        onFirstPiece = { disarmLoadGuard() },
+                        chat = chat,
+                    )
+                } finally {
+                    disarmLoadGuard()
+                }
+            }
         } finally {
-            disarmLoadGuard()
+            if (chat) runtime.chatEnded()
         }
     }
 
@@ -141,26 +161,44 @@ class LlamaCppProvider(
         providerSetting: ProviderSetting.LlamaCppLocal,
         messages: List<UIMessage>,
         params: TextGenerationParams,
-    ): Flow<StreamChunk> = flow {
-        // loadMutex is held across the whole load-then-generate sequence, not just the load -
-        // see the mutex's doc comment for why the generation itself must stay inside the lock.
-        loadMutex.withLock {
-            ensureModelReady(messages, params)
-            try {
-                emitAll(streamFromLoadedModel(runtime, messages, params, onFirstPiece = { disarmLoadGuard() }))
-            } finally {
-                // However the first generation after a load ended (done, error, Stop), the
-                // process survived reading its prompt.
-                disarmLoadGuard()
+    ): Flow<StreamChunk> = withHeartbeats { onActivity ->
+        // A chat from here on, its load included: a helper that arrives meanwhile must not take
+        // the model or the warm prompt this chat is about to use (LlamaCppRuntime.holdsChat).
+        runtime.chatStarted()
+        try {
+            // loadMutex is held across the whole load-then-generate sequence, not just the load -
+            // see the mutex's doc comment for why the generation itself must stay inside the lock.
+            loadMutex.withLock {
+                ensureModelReady(messages, params, onLoadProgress = { onActivity() })
+                try {
+                    streamFromLoadedModel(
+                        runtime,
+                        messages,
+                        params,
+                        onFirstPiece = { disarmLoadGuard() },
+                        onActivity = onActivity,
+                        chat = true,
+                    ).collect { send(it) }
+                } finally {
+                    // However the first generation after a load ended (done, error, Stop), the
+                    // process survived reading its prompt.
+                    disarmLoadGuard()
+                }
             }
+        } finally {
+            runtime.chatEnded()
         }
     }
 
     /** Resolves [TextGenerationParams.model]'s modelId to a path and loads it into [runtime]
      *  (a no-op when it is already loaded - see [ensureLoaded]). Shared by [generateText] and
      *  [streamText] so the two agree on exactly one load path; both already hold [loadMutex]
-     *  before calling this. */
-    private suspend fun ensureModelReady(messages: List<UIMessage>, params: TextGenerationParams) {
+     *  before calling this. [onLoadProgress] hears the model file's load progress. */
+    private suspend fun ensureModelReady(
+        messages: List<UIMessage>,
+        params: TextGenerationParams,
+        onLoadProgress: (Float) -> Unit = {},
+    ) {
         val installed = prefs.installedModels(LocalRuntime.LlamaCpp)
         val modelPath = resolveModelPath(installed, params.model.modelId)
         // A ceiling the launch sweep set after Android stopped this model for memory while it
@@ -188,6 +226,7 @@ class LlamaCppProvider(
                         loadGuard.arm(params.model.modelId, plan.nCtx)
                         loadGuardArmed = true
                     },
+                    onLoadProgress = onLoadProgress,
                 )
             } catch (t: Throwable) {
                 // The load was refused or failed with an error: the process lives, so there is
@@ -225,6 +264,40 @@ class LlamaCppProvider(
 
     companion object {
         private const val DEFAULT_MAX_TOKENS = 2048
+
+        /** How often a chat may send a heartbeat: one per tick, only after real progress. */
+        internal const val HEARTBEAT_TICK_MS = 15_000L
+
+        /** The finish reason of a reply the token cap cut short, as OpenAI-style providers name it. */
+        internal const val FINISH_LENGTH = "length"
+
+        /**
+         * Whether a [generateText] call is a chat turn rather than a helper's (a title, a
+         * summary). The generation loop calls generateText for an assistant that does not stream
+         * and gives every chat turn a session id; helper calls never set one. A [streamText]
+         * call is always a chat turn.
+         */
+        internal fun isChatTurn(params: TextGenerationParams): Boolean = params.sessionId != null
+
+        /**
+         * A stream that sends one [StreamChunk.Heartbeat] per [tickMs] in which [block] called
+         * its onActivity (from any thread), and none while it stays silent. A chat calls it on
+         * model load progress, on each prompt slice and on each token, so the generation loop's
+         * stall watchdog keeps a slow but working local model alive and still ends a hung one.
+         * The heartbeats start before [block] and stop when it returns.
+         */
+        internal fun withHeartbeats(
+            tickMs: Long = HEARTBEAT_TICK_MS,
+            block: suspend ProducerScope<StreamChunk>.(onActivity: () -> Unit) -> Unit,
+        ): Flow<StreamChunk> = channelFlow {
+            val liveness = StreamLiveness()
+            val beats = launchByteHeartbeats(liveness, tickMs)
+            try {
+                block { liveness.touch() }
+            } finally {
+                beats.cancel()
+            }
+        }
 
         /**
          * Resolves [modelId] - a bare file name, never a path - against [installed], the
@@ -267,7 +340,8 @@ class LlamaCppProvider(
          * [ContextPlan.droppedToolNames]/[ContextPlan.reservedInputBytes] in effect for
          * every request after the first against a given model.
          *
-         * [maxContext] and [onPlanned] reach [LlamaCppRuntime.load] only on a real load.
+         * [maxContext], [onPlanned] and [onLoadProgress] reach [LlamaCppRuntime.load] only on a
+         * real load.
          */
         internal suspend fun ensureLoaded(
             runtime: LlamaCppRuntime,
@@ -278,6 +352,7 @@ class LlamaCppProvider(
             availableRamBytes: Long,
             maxContext: Int? = null,
             onPlanned: (ContextPlan) -> Unit = {},
+            onLoadProgress: (Float) -> Unit = {},
         ) {
             if (loadedPath.get() == path) {
                 runtime.replan(tools, systemPromptBytes)
@@ -291,6 +366,7 @@ class LlamaCppProvider(
                 availableRamBytes = availableRamBytes,
                 maxContext = maxContext,
                 onPlanned = onPlanned,
+                onLoadProgress = onLoadProgress,
             )
             loadedPath.set(path)
         }
@@ -301,23 +377,27 @@ class LlamaCppProvider(
          * incremental delta, not the full message, so the pieces are summed here rather than
          * just keeping the last one - mirrors LiteRtProvider.generateText. Kept as a function
          * of an explicit [runtime] parameter for the same testability reason as
-         * [streamFromLoadedModel].
+         * [streamFromLoadedModel]. [chat] is false for a helper's call (see [isChatTurn]).
          */
         internal suspend fun generateFromLoadedModel(
             runtime: LlamaCppRuntime,
             messages: List<UIMessage>,
             params: TextGenerationParams,
             onFirstPiece: () -> Unit = {},
+            chat: Boolean = false,
         ): TextGenerationResult {
             var collected = listOf(UIMessage(role = MessageRole.ASSISTANT, parts = emptyList()))
             val handler = StreamChunkHandler(params.model)
-            streamFromLoadedModel(runtime, messages, params, onFirstPiece).collect { chunk ->
+            streamFromLoadedModel(runtime, messages, params, onFirstPiece, chat = chat).collect { chunk ->
                 collected = handler.handle(collected, chunk)
             }
             return TextGenerationResult(
                 id = "llamacpp-${System.currentTimeMillis()}",
                 model = params.model.modelId,
                 message = collected.last(),
+                // Callers that read the result rather than the message ("cut off, ask again with
+                // more room") need the length stop here too.
+                finishReason = collected.last().finishReason,
             )
         }
 
@@ -329,13 +409,22 @@ class LlamaCppProvider(
          * `LlamaCppProviderTest`.
          *
          * [onFirstPiece] runs once, on the generation thread, when the first token arrives: the
-         * prompt has been read by then, which ends the load guard's window.
+         * prompt has been read by then, which ends the load guard's window. [onActivity] runs on
+         * the generation thread after each prompt slice and on every token, a tool call's held
+         * back tokens included. [chat] marks a chat's generation (see [LlamaCppRuntime.holdsChat]).
+         *
+         * The request carries [TextGenerationParams.reasoningLevel] as the template's thinking
+         * settings (see [ChatRequestMapper.toRequestJson]), unless the loaded model's template is
+         * known not to think. A reply the token cap cut short ends with
+         * `Finish(finishReason = "length")`, so the generation loop runs none of its tool calls.
          */
         internal fun streamFromLoadedModel(
             runtime: LlamaCppRuntime,
             messages: List<UIMessage>,
             params: TextGenerationParams,
             onFirstPiece: () -> Unit = {},
+            onActivity: () -> Unit = {},
+            chat: Boolean = false,
         ): Flow<StreamChunk> = callbackFlow {
             val streamId = "llamacpp-${System.currentTimeMillis()}"
             // One stable id per channel for the whole turn, so StreamChunkHandler appends
@@ -351,13 +440,17 @@ class LlamaCppProvider(
             val droppedTools = runtime.droppedToolNames().toSet()
             val plannedTools = params.tools.filter { it.name !in droppedTools }
             // The assistant's temperature and top-p ride along in the request; native code
-            // carries them into the applied blob for the sampler (unset keeps its defaults).
+            // carries them into the applied blob for the sampler (unset keeps its defaults). So
+            // do the thinking settings, except to a model whose template cannot think.
+            val replyTokens = params.maxTokens ?: DEFAULT_MAX_TOKENS
             val appliedTemplateJson = runtime.applyTemplate(
                 ChatRequestMapper.toRequestJson(
                     messages = trimmedMessages,
                     tools = plannedTools,
                     temperature = params.temperature,
                     topP = params.topP,
+                    reasoningLevel = params.reasoningLevel.takeUnless { runtime.templateThinks == false },
+                    replyTokens = replyTokens,
                 )
             )
             val tracker = ChatDeltaTracker()
@@ -410,7 +503,16 @@ class LlamaCppProvider(
             var firstPiece = true
             val worker = launch(Dispatchers.IO) {
                 try {
-                    runtime.generate(appliedTemplateJson, params.maxTokens ?: DEFAULT_MAX_TOKENS, generation) { piece ->
+                    val stop = runtime.generate(
+                        appliedTemplateJson,
+                        replyTokens,
+                        generation,
+                        chat = chat,
+                        onProgress = { _, _ -> onActivity() },
+                    ) { piece ->
+                        // Every token is a sign of life, a tool call's included: its tokens reach
+                        // no chunk until its arguments are complete.
+                        onActivity()
                         if (firstPiece) {
                             firstPiece = false
                             onFirstPiece()
@@ -424,7 +526,15 @@ class LlamaCppProvider(
                     // were still settling when generation stopped (see ChatDeltaTracker.consume).
                     val finalParsed = runtime.parse(accumulated.toString(), false, appliedTemplateJson)
                     sendDelta(tracker.consume(finalParsed, isPartial = false), true)
-                    trySend(StreamChunk.Finish())
+                    // A reply the cap cut short may end inside a tool call; "length" tells the
+                    // generation loop not to run its tools.
+                    trySend(
+                        if (stop == GenerationStop.LENGTH) {
+                            StreamChunk.Finish(finishReason = FINISH_LENGTH)
+                        } else {
+                            StreamChunk.Finish()
+                        }
+                    )
                 } finally {
                     finished.set(true)
                     close()

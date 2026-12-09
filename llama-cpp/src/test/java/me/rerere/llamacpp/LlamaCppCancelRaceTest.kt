@@ -26,8 +26,13 @@ class LlamaCppCancelRaceTest {
             modelHandle: Long,
             appliedTemplateJson: String,
             maxTokens: Int,
+            onProgress: (done: Int, total: Int) -> Unit,
+            onStats: (GenerationStats) -> Unit,
             onPiece: (String) -> Boolean,
-        ) { calls += "generate" }
+        ): GenerationStop {
+            calls += "generate"
+            return GenerationStop.END
+        }
     }
 
     private fun loaded(native: RecordingNative) = LlamaCppRuntime(native).also {
@@ -41,9 +46,10 @@ class LlamaCppCancelRaceTest {
         val generation = runtime.newGeneration()
 
         runtime.cancelGeneration(generation)
-        runtime.generate("{}", 8, generation = generation) { true }
+        val stop = runtime.generate("{}", 8, generation = generation) { true }
 
         assertEquals("the cancelled generation never reaches native code", false, "generate" in native.calls)
+        assertEquals("and reports a stop", GenerationStop.STOPPED, stop)
     }
 
     @Test

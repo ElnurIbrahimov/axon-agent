@@ -85,7 +85,6 @@ import me.rerere.rikkahub.data.ai.tools.ToolResultProvenance
 import me.rerere.rikkahub.data.ai.tools.withApprovalPolicy
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.ai.metadata.resolveContextLength
-import me.rerere.rikkahub.data.datastore.findModelById
 import me.rerere.rikkahub.data.datastore.findProvider
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.ai.agent.ports.MemorySnapshot
@@ -298,6 +297,17 @@ internal const val GENERATION_STREAM_FIRST_CHUNK_TIMEOUT_THINKING_MS = 180_000L
 internal const val MAX_STALL_RETRIES = 1
 
 /**
+ * Retries for a model on the phone: one. Each retry reads the whole prompt again, which takes
+ * minutes on a phone, and an on-device failure (memory, a template the engine cannot take) mostly
+ * repeats the same way.
+ */
+internal const val MAX_ON_DEVICE_STREAM_RETRIES = 1
+
+/** The stream retries a request to [provider] gets: [configured], capped for a model on the phone. */
+internal fun streamRetriesFor(provider: ProviderSetting, configured: Int): Int =
+    if (provider.isOnDevice()) configured.coerceAtMost(MAX_ON_DEVICE_STREAM_RETRIES) else configured
+
+/**
  * The thinking level for one step of a turn. The first step answers the owner and keeps the
  * assistant's level; later steps mostly read tool results and pick the next action, so they
  * think lightly. Only where the effort is a per-request field that leaves the cached prompt
@@ -351,6 +361,24 @@ internal fun chunkGapTimeoutFor(level: me.rerere.ai.core.ReasoningLevel): Long =
  */
 internal const val HEARTBEAT_FIRST_CHUNK_STRETCH = 4L
 
+/**
+ * The longest quiet gap for a model on the phone. Its heartbeats are real progress (a prompt
+ * slice read, a token), and on a slow phone one prompt slice of a long chat can take most of a
+ * minute; the cloud gap would end a turn that is working.
+ */
+internal const val ON_DEVICE_CHUNK_GAP_MS = 180_000L
+
+internal fun chunkGapTimeoutFor(level: me.rerere.ai.core.ReasoningLevel, onDevice: Boolean): Long =
+    if (onDevice) maxOf(chunkGapTimeoutFor(level), ON_DEVICE_CHUNK_GAP_MS) else chunkGapTimeoutFor(level)
+
+/**
+ * How long heartbeats alone may hold the wait for the first real chunk. None for a model on the
+ * phone: its heartbeats come from prompt progress, so a cold read of a long chat on a slow phone
+ * is work, not a host pinging forever, and the turn's deadline still ends it.
+ */
+internal fun heartbeatCeilingFor(level: me.rerere.ai.core.ReasoningLevel, onDevice: Boolean): Long? =
+    if (onDevice) null else firstChunkTimeoutFor(level) * HEARTBEAT_FIRST_CHUNK_STRETCH
+
 private fun isStallFailure(failure: Throwable): Boolean =
     generateSequence(failure) { it.cause }.take(8).any { it.message?.contains(STREAM_INACTIVITY_TIMEOUT_MESSAGE) == true }
 
@@ -378,21 +406,20 @@ private fun isCancellationFailure(failure: Throwable): Boolean =
         }
 
 /**
- * SOTA round C - one fast-model call that drafts the execution plan for [userText].
- * Returns null on any failure (unresolved/disabled provider, timeout, unparseable
- * output); the turn then runs plan-less. Never swallows cancellation.
+ * SOTA round C - one fast-model call that drafts the execution plan for [userText], on
+ * [plannerModel] (see [optionalHelperModel]: never a model on the phone).
+ * Returns null on any failure (timeout, unparseable output); the turn then runs plan-less.
+ * Never swallows cancellation.
  */
 private suspend fun planTurn(
     userText: String,
     tools: List<Tool>,
     settings: Settings,
-    fallbackModel: Model,
+    plannerModel: Pair<Model, ProviderSetting>,
     providerManager: ProviderManager,
 ): List<String>? = withTimeoutOrNull(20_000) {
     try {
-        val planner = settings.findModelById(settings.fastModelId) ?: fallbackModel
-        val provider = planner.findProvider(settings.providers)
-        if (provider == null || !provider.enabled) return@withTimeoutOrNull null
+        val (planner, provider) = plannerModel
         val handler = providerManager.getProviderByType(provider)
         val result = handler.generateBackgroundText(
             source = "planning",
@@ -621,11 +648,13 @@ internal fun <T> kotlinx.coroutines.flow.Flow<T>.inactivityTimeout(
     onDeadline: () -> Unit = {},
     /**
      * A keep-alive item (a lifecycle event that proves the model is working): it is not passed
-     * on. Before the first real chunk it keeps the wait alive for up to
-     * [HEARTBEAT_FIRST_CHUNK_STRETCH] times the first-chunk allowance; after it, it resets the
-     * gap between chunks.
+     * on. Before the first real chunk it keeps the wait alive up to [heartbeatCeilingMs]; after
+     * it, it resets the gap between chunks.
      */
     isHeartbeat: (T) -> Boolean = { false },
+    /** How long heartbeats alone may keep a stream waiting for its first real chunk, counted
+     *  from the start; null for no ceiling (the turn's own deadline still applies). */
+    heartbeatCeilingMs: Long? = firstChunkTimeoutMs * HEARTBEAT_FIRST_CHUNK_STRETCH,
 ): kotlinx.coroutines.flow.Flow<T> = kotlinx.coroutines.flow.flow {
     kotlinx.coroutines.coroutineScope {
         val channel = this@inactivityTimeout.produceIn(this)
@@ -638,10 +667,11 @@ internal fun <T> kotlinx.coroutines.flow.Flow<T>.inactivityTimeout(
                     received > 0 -> chunkTimeoutMs
                     // Only heartbeats so far: the model says it is working (silent reasoning), so
                     // each one buys another gap, up to a ceiling counted from the start.
-                    lastItemAt != null -> minOf(
-                        maxOf(chunkTimeoutMs, firstChunkTimeoutMs - (now() - startedAt)),
-                        firstChunkTimeoutMs * HEARTBEAT_FIRST_CHUNK_STRETCH - (now() - startedAt),
-                    ).coerceAtLeast(1L)
+                    lastItemAt != null -> {
+                        val gap = maxOf(chunkTimeoutMs, firstChunkTimeoutMs - (now() - startedAt))
+                        if (heartbeatCeilingMs == null) gap
+                        else minOf(gap, heartbeatCeilingMs - (now() - startedAt)).coerceAtLeast(1L)
+                    }
                     else -> firstChunkTimeoutMs
                 }
                 val leftMs = deadlineElapsedMs?.let { remainingTurnMs(it, now()) }
@@ -1764,6 +1794,8 @@ class GenerationLoop(
     private val turnTelemetry: me.rerere.ai.agent.ports.TurnTelemetry,
     /** Durable tool-execution trace; null keeps test constructions intact. */
     private val toolTrace: me.rerere.ai.agent.ports.ToolTracer? = null,
+    /** Where a turn runs. A test passes its own scheduler's, so the stream's timeouts run on virtual time. */
+    private val dispatcher: kotlinx.coroutines.CoroutineDispatcher = Dispatchers.IO,
 ) {
 
     fun generateText(
@@ -1934,7 +1966,7 @@ class GenerationLoop(
             AgentTurnTracker.endTurn(conversationId)
             AgentOverlay.hide(context)
         }
-        .flowOn(Dispatchers.IO)
+        .flowOn(dispatcher)
 
     /**
      * One turn of [generateText]. What the turn carries from step to step is kept in properties
@@ -2409,8 +2441,12 @@ class GenerationLoop(
                 lastUserText = messages.lastOrNull { m -> !m.isSynthetic && m.role == MessageRole.USER }?.toText(),
                 replanNote = replanNote,
             )
+            // Decided by where the planner runs, not by the model's REASONING mark: a chat on the
+            // phone has no planner unless a fast model off the phone is set.
+            val plannerModel = optionalHelperModel(settings, fallback = model)
             if (
                 planningText != null &&
+                plannerModel != null &&
                 PlanningPass.shouldPlan(
                     text = planningText,
                     isReasoning = model.abilities.contains(ModelAbility.REASONING),
@@ -2424,7 +2460,7 @@ class GenerationLoop(
                         PlanningPass.replanUserText(planningText, replanNote),
                         tools,
                         settings,
-                        model,
+                        plannerModel,
                         providerManager,
                     )
                 } finally {
@@ -3815,7 +3851,10 @@ class GenerationLoop(
             temperature = assistant.temperature,
             topP = assistant.topP,
             maxTokens = assistant.maxTokens,
-            maxStreamRetries = if (settings.networkSetting.enableAutoRetry) settings.responseStreamMaxRetries else 0,
+            maxStreamRetries = streamRetriesFor(
+                provider,
+                if (settings.networkSetting.enableAutoRetry) settings.responseStreamMaxRetries else 0,
+            ),
             tools = tools,
             reasoningLevel = reasoningLevel,
             customHeaders = buildList {
@@ -3855,10 +3894,11 @@ class GenerationLoop(
                 ).let { upstream -> room?.speakerCut?.let { upstream.roomSpeakerCut(it) } ?: upstream }
                     .inactivityTimeout(
                     firstChunkTimeoutMs = firstChunkTimeoutFor(reasoningLevel),
-                    chunkTimeoutMs = chunkGapTimeoutFor(reasoningLevel),
+                    chunkTimeoutMs = chunkGapTimeoutFor(reasoningLevel, onDevice = provider.isOnDevice()),
                     deadlineElapsedMs = turnDeadlineElapsedMs,
                     onDeadline = { stoppedAtDeadline = true },
                     isHeartbeat = { it is StreamChunk.Heartbeat },
+                    heartbeatCeilingMs = heartbeatCeilingFor(reasoningLevel, onDevice = provider.isOnDevice()),
                     // What arrived together is handled together (see batchedAsArrived): a burst
                     // is one rebuild and one emission. It sits before onCompletion, so the
                     // empty-stream check there runs only after every batch reached the collector.

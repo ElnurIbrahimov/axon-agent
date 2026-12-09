@@ -8,8 +8,11 @@ import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.TextGenerationParams
 import me.rerere.ai.provider.TextGenerationResult
 import me.rerere.ai.ui.UIMessage
+import me.rerere.rikkahub.data.ai.OnDeviceChats
+import me.rerere.rikkahub.data.ai.OnDeviceModelBusyException
 import me.rerere.rikkahub.data.ai.cost.CostEngine
 import me.rerere.rikkahub.data.ai.cost.CostTokens
+import me.rerere.rikkahub.data.ai.isOnDevice
 
 /**
  * A model call made outside a chat turn ([source]: "title", "research", "journal"...), booked in
@@ -19,6 +22,12 @@ import me.rerere.rikkahub.data.ai.cost.CostTokens
  * A call tagged with a [conversationId] also goes to [helperSpend], which adds it to that chat's
  * own budget (a room's daily cap counts its pick, relevance checks, standing, minutes, title and
  * extraction, not only the replies).
+ *
+ * An automatic call to an on-device model whose engine holds a chat is refused with
+ * [OnDeviceModelBusyException]: it would push the chat's prompt out of memory (or load another
+ * model over it), and the next chat turn would read the whole chat again. A call the owner
+ * started himself ([userStarted]: an artifact edit, a panel answer) runs anyway; it costs the
+ * chat only that re-read.
  */
 internal suspend fun <T : ProviderSetting> Provider<T>.generateBackgroundText(
     source: String,
@@ -28,7 +37,11 @@ internal suspend fun <T : ProviderSetting> Provider<T>.generateBackgroundText(
     params: TextGenerationParams,
     ledger: BackgroundUsageLedger? = BackgroundUsageLedger.current(),
     helperSpend: HelperSpendSink? = HelperSpend.sink,
+    userStarted: Boolean = false,
 ): TextGenerationResult {
+    if (!userStarted && providerSetting.isOnDevice() && OnDeviceChats.held(providerSetting)) {
+        throw OnDeviceModelBusyException(source)
+    }
     val result = try {
         generateText(providerSetting, messages, params)
     } catch (e: kotlinx.coroutines.CancellationException) {

@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cstdlib>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <sstream>
@@ -159,41 +160,166 @@ Java_me_rerere_llamacpp_LlamaCppJni_nativeSystemInfo(JNIEnv *env, jobject) {
     })
 }
 
+// Forwards llama.cpp's model-load progress to a LlamaCppJni.LoadProgressSink. llama.cpp calls
+// this on the thread that called llama_model_load_from_file, once per tensor, so env is that
+// thread's own and stays valid for the whole load. Only whole-percent steps cross into Kotlin,
+// since a model has hundreds of tensors. A sink that throws stops the load, and its exception is
+// the one the caller sees.
+struct LoadProgressBridge {
+    JNIEnv   *env            = nullptr;
+    jobject   sink           = nullptr;
+    jmethodID onLoadProgress = nullptr;
+    int       lastPercent    = -1;
+};
+
+static bool forwardLoadProgress(float progress, void *data) {
+    auto *bridge = static_cast<LoadProgressBridge *>(data);
+    if (bridge->env->ExceptionCheck()) {
+        return false;
+    }
+    const float fraction = std::min(1.0f, std::max(0.0f, progress));
+    const int   percent  = static_cast<int>(fraction * 100.0f);
+    if (percent == bridge->lastPercent) {
+        return true;
+    }
+    bridge->lastPercent = percent;
+    bridge->env->CallVoidMethod(bridge->sink, bridge->onLoadProgress, static_cast<jfloat>(fraction));
+    return !bridge->env->ExceptionCheck();
+}
+
+// Shared by both load entry points; progressSink may be null.
+static jlong loadModel(JNIEnv *env, jstring pathIn, jobject progressSink) {
+    // Otherwise llama.cpp fails the load with a null model, which reads as a bad file.
+    if (!backendsRegistered()) {
+        throwJava(env, "no ggml backend is registered: call LlamaCppJni.loadBackends("
+                       "applicationInfo.nativeLibraryDir) before loading a model");
+        return 0L;
+    }
+    llama_backend_init();
+    const std::string path = jstringToUtf8(env, pathIn);
+
+    llama_model_params params = llama_model_default_params();
+    // CPU only for now; the spec keeps GPU offload behind a CMake option.
+    params.n_gpu_layers = 0;
+    // Default params already select mmap; set it explicitly since the field this
+    // used to be (a plain use_mmap bool) was replaced by this enum in b10228.
+    params.load_mode = LLAMA_LOAD_MODE_MMAP;
+
+    LoadProgressBridge bridge;
+    if (progressSink != nullptr) {
+        // Resolved by name at runtime, like TokenSink's methods; the keep rules keep it.
+        jclass sinkCls = env->GetObjectClass(progressSink);
+        bridge.onLoadProgress = env->GetMethodID(sinkCls, "onLoadProgress", "(F)V");
+        env->DeleteLocalRef(sinkCls);
+        if (bridge.onLoadProgress == nullptr) {
+            // NoSuchMethodError is already pending.
+            return 0L;
+        }
+        bridge.env  = env;
+        bridge.sink = progressSink;
+        params.progress_callback           = forwardLoadProgress;
+        params.progress_callback_user_data = &bridge;
+    }
+
+    llama_model *model = llama_model_load_from_file(path.c_str(), params);
+    if (env->ExceptionCheck()) {
+        // The progress sink threw, which stopped the load: its exception is the one to surface.
+        if (model != nullptr) {
+            llama_model_free(model);
+        }
+        return 0L;
+    }
+    if (model == nullptr) {
+        throwJava(env, ("failed to load model: " + path).c_str());
+        return 0L;
+    }
+
+    // Recover per-layer KV head counts for hybrid models while the path is at hand -
+    // see readPerLayerKvHeads for why they cannot be read back from the loaded model.
+    if (llama_model_n_head_kv(model) <= 0) {
+        const int recovered = readPerLayerKvHeads(path, llama_model_n_layer(model));
+        if (recovered > 0) {
+            std::lock_guard<std::mutex> lock(g_perLayerKvMutex);
+            g_perLayerKvHeads[model] = recovered;
+        }
+    }
+    return reinterpret_cast<jlong>(model);
+}
+
 extern "C" JNIEXPORT jlong JNICALL
 Java_me_rerere_llamacpp_LlamaCppJni_nativeLoadModel(JNIEnv *env, jobject, jstring pathIn) {
     JNI_GUARD(env, 0L, {
-        // Otherwise llama.cpp fails the load with a null model, which reads as a bad file.
-        if (!backendsRegistered()) {
-            throwJava(env, "no ggml backend is registered: call LlamaCppJni.loadBackends("
-                           "applicationInfo.nativeLibraryDir) before loading a model");
+        return loadModel(env, pathIn, nullptr);
+    })
+}
+
+extern "C" JNIEXPORT jlong JNICALL
+Java_me_rerere_llamacpp_LlamaCppJni_nativeLoadModelWithProgress(
+        JNIEnv *env, jobject, jstring pathIn, jobject progressSink) {
+    JNI_GUARD(env, 0L, {
+        if (progressSink == nullptr) {
+            throwJava(env, "load progress sink is null");
             return 0L;
         }
-        llama_backend_init();
-        const std::string path = jstringToUtf8(env, pathIn);
+        return loadModel(env, pathIn, progressSink);
+    })
+}
 
-        llama_model_params params = llama_model_default_params();
-        // CPU only for now; the spec keeps GPU offload behind a CMake option.
-        params.n_gpu_layers = 0;
-        // Default params already select mmap; set it explicitly since the field this
-        // used to be (a plain use_mmap bool) was replaced by this enum in b10228.
-        params.load_mode = LLAMA_LOAD_MODE_MMAP;
-
-        llama_model *model = llama_model_load_from_file(path.c_str(), params);
-        if (model == nullptr) {
-            throwJava(env, ("failed to load model: " + path).c_str());
-            return 0L;
+// The chat template a model loaded from path would render with, picked the way
+// common_chat_templates_init picks it for a loaded model: the default template, else the
+// tool-use one, else "chatml" (which that function swaps for its built-in ChatML template).
+// Reads the metadata only, never the weights. False when the metadata cannot be read at all.
+static bool chatTemplateOf(const std::string &path, std::string &source) {
+    gguf_init_params params = { /*.no_alloc =*/ true, /*.ctx =*/ nullptr };
+    gguf_context *raw = gguf_init_from_file(path.c_str(), params);
+    if (raw == nullptr) {
+        return false;
+    }
+    const std::unique_ptr<gguf_context, void (*)(gguf_context *)> ctx(raw, &gguf_free);
+    // A key that is absent, or not a plain string, counts as no template.
+    const auto readString = [&ctx](const char *key) {
+        const int64_t id = gguf_find_key(ctx.get(), key);
+        if (id < 0 || gguf_get_kv_type(ctx.get(), id) != GGUF_TYPE_STRING) {
+            return std::string();
         }
+        return std::string(gguf_get_val_str(ctx.get(), id));
+    };
+    source = readString("tokenizer.chat_template");
+    if (source.empty() || source == "chatml") {
+        source = readString("tokenizer.chat_template.tool_use");
+    }
+    if (source.empty()) {
+        source = "chatml";
+    }
+    return true;
+}
 
-        // Recover per-layer KV head counts for hybrid models while the path is at hand -
-        // see readPerLayerKvHeads for why they cannot be read back from the loaded model.
-        if (llama_model_n_head_kv(model) <= 0) {
-            const int recovered = readPerLayerKvHeads(path, llama_model_n_layer(model));
-            if (recovered > 0) {
-                std::lock_guard<std::mutex> lock(g_perLayerKvMutex);
-                g_perLayerKvHeads[model] = recovered;
-            }
-        }
-        return reinterpret_cast<jlong>(model);
+// 1 when the GGUF at path has a chat template that can think, 0 when its template cannot, -1
+// when the file or the template cannot be read. The template goes through the same
+// common_chat_templates_apply call a chat request does, so it answers for the template this
+// runtime will actually use.
+static jint templateThinking(const std::string &path) {
+    std::string source;
+    if (!chatTemplateOf(path, source)) {
+        JNI_LOG("TEMPLATE_THINKING: cannot read the metadata of %s", path.c_str());
+        return -1;
+    }
+    try {
+        const common_chat_templates_ptr tmpls = common_chat_templates_init(nullptr, source);
+        return common_chat_templates_support_enable_thinking(tmpls.get()) ? 1 : 0;
+    } catch (const std::exception &e) {
+        JNI_LOG("TEMPLATE_THINKING: the chat template of %s cannot be used: %s", path.c_str(), e.what());
+        return -1;
+    } catch (...) {
+        JNI_LOG("TEMPLATE_THINKING: the chat template of %s cannot be used", path.c_str());
+        return -1;
+    }
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_me_rerere_llamacpp_LlamaCppJni_nativeTemplateSupportsThinking(JNIEnv *env, jobject, jstring pathIn) {
+    JNI_GUARD(env, -1, {
+        return templateThinking(jstringToUtf8(env, pathIn));
     })
 }
 
@@ -312,6 +438,23 @@ static const char *grammarTriggerTypeName(common_grammar_trigger_type type) {
     return "unknown";
 }
 
+// The request's "reasoning_budget_tokens": how many tokens the thinking may run before the
+// sampler closes it. -1 (no budget) when absent, not a whole number, or negative.
+static int32_t requestedReasoningBudget(const common_json &request) {
+    if (!request.contains("reasoning_budget_tokens")) {
+        return -1;
+    }
+    const common_json &value = request.at("reasoning_budget_tokens");
+    if (!value.is_number_integer()) {
+        return -1;
+    }
+    const long long budget = value.get<long long>();
+    if (budget < 0) {
+        return -1;
+    }
+    return static_cast<int32_t>(std::min<long long>(budget, std::numeric_limits<int32_t>::max()));
+}
+
 extern "C" JNIEXPORT jbyteArray JNICALL
 Java_me_rerere_llamacpp_LlamaCppJni_nativeApplyTemplate(
         JNIEnv *env, jobject, jlong handle, jbyteArray requestIn) {
@@ -356,11 +499,19 @@ Java_me_rerere_llamacpp_LlamaCppJni_nativeApplyTemplate(
         if (request.contains("enable_thinking") && !request.at("enable_thinking").is_null()) {
             inputs.enable_thinking = request.at("enable_thinking").get<bool>();
         }
+        // Extra template variables, such as the "reasoning_effort" a Spark-X2.6 template reads.
+        // Each value is carried as JSON text, the way llama.cpp's own server fills this map
+        // (tools/server/server-common.cpp); a template ignores a variable it never reads.
+        if (request.contains("chat_template_kwargs") && request.at("chat_template_kwargs").is_object()) {
+            for (const auto &item : request.at("chat_template_kwargs").items()) {
+                inputs.chat_template_kwargs[item.key()] = item.value().dump();
+            }
+        }
         inputs.add_generation_prompt = true;
-        // use_jinja and enable_thinking keep their struct defaults (both true): use_jinja
-        // is what makes tool declarations and thinking reach the template at all, and
-        // enable_thinking matches what ChatDeltaTracker expects downstream, that the model
-        // emits its own thinking block for reasoning_content to be split out of.
+        // use_jinja keeps its struct default (true), and so does enable_thinking unless the
+        // request sets it: use_jinja is what makes tool declarations and thinking reach the
+        // template at all, and a thinking model emits its own thinking block for
+        // ChatDeltaTracker's reasoning_content to be split out of.
         //
         // Whether that thinking block is ever actually split out is decided here rather than
         // at parse time. common_chat_templates_apply evaluates
@@ -382,6 +533,13 @@ Java_me_rerere_llamacpp_LlamaCppJni_nativeApplyTemplate(
         out["preserved_tokens"]   = params.preserved_tokens;
         out["thinking_start_tag"] = params.thinking_start_tag;
         out["thinking_end_tags"]  = params.thinking_end_tags;
+        // Whether this model's template can think at all. The runtime reads it so a model that
+        // cannot is not sent thinking settings on later requests.
+        out["supports_thinking"]  = params.supports_thinking;
+        // The thinking budget samplingFromApplied hands the sampler: only for a request that
+        // thinks, on a template that can. -1 is no budget.
+        out["reasoning_budget_tokens"] =
+                (inputs.enable_thinking && params.supports_thinking) ? requestedReasoningBudget(request) : -1;
         out["format"]             = common_chat_format_name(params.format);
         out["generation_prompt"]  = params.generation_prompt;
 
@@ -689,238 +847,349 @@ static common_params_sampling samplingFromApplied(const nlohmann::ordered_json &
         // unconstrained while every visible sign said a grammar was in force. Fail loudly.
         throw std::runtime_error("lazy grammar has no triggers, so it would never activate");
     }
+
+    // The thinking tags go to the sampler whenever the template reports an end tag, as the
+    // server passes them (tools/server/server-common.cpp, server-schema.cpp). With a budget the
+    // sampler forces the first end tag once the thinking has run that many tokens; without one
+    // it still keeps a lazy tool grammar from firing on a trigger word inside the thinking. No
+    // end tag, no budget: common_sampler_init only builds the budget sampler when it has both
+    // a start and an end sequence.
+    if (applied.contains("thinking_end_tags")) {
+        for (const auto &entry : applied.at("thinking_end_tags")) {
+            const std::string tag = entry.get<std::string>();
+            if (!tag.empty()) {
+                sparams.reasoning_budget_end.push_back(common_tokenize(vocab, tag, false, true));
+            }
+        }
+    }
+    const std::string startTag = applied.value("thinking_start_tag", std::string());
+    if (!sparams.reasoning_budget_end.empty() && !startTag.empty()) {
+        sparams.reasoning_budget_start  = common_tokenize(vocab, startTag, false, true);
+        sparams.reasoning_budget_forced = sparams.reasoning_budget_end.front();
+        sparams.reasoning_budget_tokens = applied.value("reasoning_budget_tokens", -1);
+    } else {
+        sparams.reasoning_budget_end.clear();
+    }
     return sparams;
 }
 
-// Declared out here rather than inline in the body below: the comma in the template argument
-// list is not inside parentheses, and JNI_GUARD_VOID is a macro, so it would be read as an
-// extra macro argument.
+// The sampler's owner: every exit from runGeneration, including the throwing ones and a Kotlin
+// sink that throws, runs the deleter.
 using SamplerPtr = std::unique_ptr<common_sampler, void (*)(common_sampler *)>;
 
-extern "C" JNIEXPORT void JNICALL
+// How a generation ended, as nativeGenerate returns it. Kotlin's GenerationStop.fromNative reads
+// these numbers, so the two lists change together.
+static constexpr jint STOP_END_OF_REPLY = 0;  // the model ended its reply
+static constexpr jint STOP_LENGTH       = 1;  // the token cap: the caller's, or the room left in the context
+static constexpr jint STOP_STOPPED      = 2;  // the sink refused a token, a cancel arrived, or a failure
+
+// What one generation cost, reported through TokenSink.onStats exactly once however
+// runGeneration ends: a finished reply, a stop, a sink that threw, or a native failure. A Java
+// exception already pending at that point (the sink's own, or the one a failure raised) is set
+// aside for the call and raised again after it, since no other JNI call is legal while one is
+// pending. Prompt time runs from the start of the prefill to its end, or to now if it never
+// finished; decode time runs from the end of the prefill to now.
+struct GenerationReport {
+    JNIEnv   *env;
+    jobject   sink;
+    jmethodID onStats;
+    int32_t   promptTokens   = 0;
+    int32_t   reusedTokens   = 0;
+    int32_t   decodedTokens  = 0;
+    double    prefillStartMs = -1.0;
+    double    decodeStartMs  = -1.0;
+
+    GenerationReport(JNIEnv *env, jobject sink, jmethodID onStats)
+        : env(env), sink(sink), onStats(onStats) {}
+    GenerationReport(const GenerationReport &) = delete;
+    GenerationReport &operator=(const GenerationReport &) = delete;
+
+    ~GenerationReport() {
+        const double endMs    = nowMs();
+        const double promptMs = prefillStartMs < 0
+                ? 0.0
+                : (decodeStartMs < 0 ? endMs : decodeStartMs) - prefillStartMs;
+        const double decodeMs = decodeStartMs < 0 ? 0.0 : endMs - decodeStartMs;
+
+        jthrowable pending = env->ExceptionOccurred();
+        if (pending != nullptr) {
+            env->ExceptionClear();
+        }
+        env->CallVoidMethod(sink, onStats,
+                            static_cast<jint>(promptTokens), static_cast<jint>(reusedTokens),
+                            static_cast<jlong>(promptMs), static_cast<jint>(decodedTokens),
+                            static_cast<jlong>(decodeMs));
+        if (pending != nullptr) {
+            if (env->ExceptionCheck()) {
+                // The earlier exception is the one that says what went wrong; keep it.
+                JNI_LOG("GEN stats: the sink threw while a failed generation was reported");
+                env->ExceptionClear();
+            }
+            env->Throw(pending);
+            env->DeleteLocalRef(pending);
+        }
+    }
+};
+
+// nativeGenerate's body, kept out of the JNI_GUARD macro so it can use any C++ syntax. Returns
+// one of the STOP_ values; a failure raises a Java exception, and then the return value is never
+// read.
+static jint runGeneration(JNIEnv *env, jlong ctxHandle, jlong modelHandle, jbyteArray appliedIn,
+                          jint maxTokens, jobject sink) {
+    auto *gen   = reinterpret_cast<GenerationContext *>(ctxHandle);
+    auto *model = reinterpret_cast<llama_model *>(modelHandle);
+    if (gen == nullptr || gen->ctx == nullptr || model == nullptr) {
+        throwJava(env, "context or model handle is null");
+        return STOP_STOPPED;
+    }
+    if (sink == nullptr) {
+        throwJava(env, "token sink is null");
+        return STOP_STOPPED;
+    }
+    if (maxTokens <= 0) {
+        throwJava(env, "maxTokens must be positive");
+        return STOP_STOPPED;
+    }
+
+    llama_context     *ctx   = gen->ctx;
+    const llama_vocab *vocab = llama_model_get_vocab(model);
+    const double genT0 = nowMs();
+
+    // Resolved by name at runtime (see the keep rules for TokenSink). Each lookup runs only if
+    // the one before it succeeded: a failed GetMethodID has already raised NoSuchMethodError, and
+    // no further lookup, nor a second exception, is allowed on top of a pending one.
+    jclass    sinkCls    = env->GetObjectClass(sink);
+    jmethodID onToken    = env->GetMethodID(sinkCls, "onToken", "([B)Z");
+    jmethodID onProgress = onToken == nullptr ? nullptr : env->GetMethodID(sinkCls, "onProgress", "(II)V");
+    jmethodID onStats    = onProgress == nullptr ? nullptr : env->GetMethodID(sinkCls, "onStats", "(IIJIJ)V");
+    env->DeleteLocalRef(sinkCls);
+    if (onStats == nullptr) {
+        return STOP_STOPPED;
+    }
+    GenerationReport report(env, sink, onStats);
+
+    const nlohmann::ordered_json applied =
+            nlohmann::ordered_json::parse(byteArrayToUtf8(env, appliedIn));
+    const std::string prompt = applied.at("prompt").get<std::string>();
+
+    // The flag is NOT cleared here: a Stop that arrived after the Kotlin runtime took its
+    // lock but before this point would be lost. The runtime clears a stale flag through
+    // nativeResetCancel before it decides to start, under the same lock.
+
+    std::vector<llama_token> tokens(prompt.size() + 64);
+    int32_t nPrompt = llama_tokenize(
+            vocab, prompt.c_str(), static_cast<int32_t>(prompt.size()),
+            tokens.data(), static_cast<int32_t>(tokens.size()),
+            /*add_special*/ true, /*parse_special*/ true);
+    if (nPrompt < 0) {
+        tokens.resize(static_cast<size_t>(-nPrompt));
+        nPrompt = llama_tokenize(
+                vocab, prompt.c_str(), static_cast<int32_t>(prompt.size()),
+                tokens.data(), static_cast<int32_t>(tokens.size()), true, true);
+    }
+    if (nPrompt <= 0) {
+        throwJava(env, "prompt tokenization failed");
+        return STOP_STOPPED;
+    }
+    tokens.resize(static_cast<size_t>(nPrompt));
+    report.promptTokens = nPrompt;
+
+    // The reply can only use the room the prompt leaves in the context. Allowed to run past it,
+    // a long reply failed mid-sentence with "ran out of context while generating" and the whole
+    // turn was lost; capped here, it ends as a length stop like one that reached the caller's own
+    // cap. At least one token, so a prompt that leaves no room still goes to the prefill below,
+    // which either fits it or reports that it does not fit.
+    const int64_t room = static_cast<int64_t>(llama_n_ctx(ctx)) - nPrompt - 1;
+    const jint    cap  = static_cast<jint>(std::max<int64_t>(1, std::min<int64_t>(maxTokens, room)));
+    JNI_LOG("GEN start: nPrompt=%d n_ctx=%u n_batch=%d maxTokens=%d cap=%d", nPrompt, llama_n_ctx(ctx), (int) llama_n_batch(ctx), (int) maxTokens, (int) cap);
+
+    // Built before the prefill, not after, so an unusable grammar costs nothing: the check
+    // that a lazy grammar has triggers is cheap and the prefill it would otherwise follow
+    // is the single most expensive thing here.
+    common_params_sampling sparams = samplingFromApplied(applied, vocab);
+    // common_sampler_init takes its params by non-const reference and may adjust them, so
+    // sparams above is a mutable local rather than a temporary.
+    SamplerPtr smpl(common_sampler_init(model, sparams), &common_sampler_free);
+    if (!smpl) {
+        throwJava(env, "failed to initialise the sampler");
+        return STOP_STOPPED;
+    }
+    JNI_LOG("GEN opts: temp=%.2f top_k=%d top_p=%.2f grammar=%s triggers=%zu thinking_budget=%d", sparams.temp, (int) sparams.top_k, sparams.top_p, sparams.grammar.empty() ? "none" : "PRESENT", sparams.grammar_triggers.size(), (int) sparams.reasoning_budget_tokens);
+
+    // The prompt already carries the whole history, and llama_batch_get_one continues where
+    // the previous decode left off, so the cache must be trimmed back to whatever prefix
+    // this prompt shares with the previous one before prefilling the rest. Dropping only
+    // the unshared tail keeps the rest of the KV cache valid because those entries carry
+    // the same tokens at the same positions the new prompt gives them.
+    llama_memory_t mem = llama_get_memory(ctx);
+    size_t common = 0;
+    {
+        const size_t n = std::min(gen->cachedTokens.size(), tokens.size());
+        while (common < n && gen->cachedTokens[common] == tokens[common]) {
+            ++common;
+        }
+    }
+    // A fully shared prompt still needs one decode: the sampler reads logits produced by
+    // this call, so re-evaluate the final shared token rather than reuse logits the
+    // previous generation left behind.
+    if (common > 0 && common == tokens.size()) {
+        --common;
+    }
+    // Hybrid (attention + recurrent) memories cannot remove an arbitrary partial range:
+    // seq_rm returns false WITHOUT mutating when the recurrent half cannot be trimmed,
+    // and this call site previously ignored that result. The stale tail would then stay
+    // in the cache while the new prompt is appended after it - silently wrong output
+    // from the second turn on. Fall back to a full clear + re-prefill whenever partial
+    // removal is unsupported.
+    if (common == 0 || !llama_memory_seq_rm(mem, 0, static_cast<llama_pos>(common), -1)) {
+        llama_memory_clear(mem, /*data*/ true);
+        common = 0;
+    }
+    gen->cachedTokens.clear();
+    report.reusedTokens = static_cast<int32_t>(common);
+
+    // Prefill in n_batch-sized slices. Handing llama_decode more tokens than n_batch is not
+    // an error return, it is GGML_ASSERT(n_tokens_all <= cparams.n_batch) in
+    // llama_context::decode, which aborts the process; and any real chat prompt carrying a
+    // system prompt and tool schemas is longer than the planner's batch. llama_batch_get_one
+    // tracks positions itself, so consecutive calls continue the same sequence, and with a
+    // null logits array only the final token of each slice is an output.
+    const int32_t batchSize = static_cast<int32_t>(llama_n_batch(ctx));
+    const double prefillT0 = nowMs();
+    report.prefillStartMs = prefillT0;
+    for (int32_t start = static_cast<int32_t>(common); start < nPrompt; start += batchSize) {
+        // Checked before the first decode as well as between slices, so a cancel that
+        // lands in the window between tokenizing and decoding is honoured instead of
+        // being read only after a full prefill has already run.
+        if (gen->cancelled.load(std::memory_order_relaxed)) {
+            return STOP_STOPPED;
+        }
+        const int32_t count = std::min(batchSize, nPrompt - start);
+        const int32_t rc = llama_decode(ctx, llama_batch_get_one(tokens.data() + start, count));
+        if (rc != 0) {
+            // A cancel that lands mid-decode comes back as rc 2 from the abort callback.
+            // That is the caller getting what it asked for, not a failure.
+            if (gen->cancelled.load(std::memory_order_relaxed)) {
+                return STOP_STOPPED;
+            }
+            if (rc == 1) {
+                // The token count is worth saying: the caller planned the context from the
+                // model's metadata and a byte estimate of the prompt, so the useful
+                // question when this fires is by how much that estimate was off.
+                throwJava(env, ("prompt does not fit the context: " +
+                                std::to_string(nPrompt) + " tokens").c_str());
+            } else {
+                throwJava(env, "failed to evaluate the prompt");
+            }
+            return STOP_STOPPED;
+        }
+        // A long prompt takes minutes to read and produces no token meanwhile; each slice is
+        // the progress the caller's stall watchdog is fed from. done counts the prompt tokens
+        // now in the cache, reused ones included.
+        env->CallVoidMethod(sink, onProgress, static_cast<jint>(start + count), static_cast<jint>(nPrompt));
+        if (env->ExceptionCheck()) {
+            return STOP_STOPPED;
+        }
+    }
+    report.decodeStartMs = nowMs();
+
+    gen->cachedTokens.assign(tokens.begin(), tokens.end());
+    JNI_LOG("PREFILL done: %d/%d eval in %.1f ms (%.1f t/s), reused %d", nPrompt - (int) common, nPrompt, nowMs() - prefillT0, (nowMs() - prefillT0) > 0 ? (nPrompt - (int) common) * 1000.0 / (nowMs() - prefillT0) : 0.0, (int) common);
+
+    std::string pending;  // bytes held back because they are mid-character
+    bool        stopped    = false;
+    // Running out of the loop below means the cap ended the reply; every other way out says so.
+    jint        stopReason = STOP_LENGTH;
+
+    for (jint i = 0; i < cap; i++) {
+        const llama_token id = common_sampler_sample(smpl.get(), ctx, -1);
+        if (llama_vocab_is_eog(vocab, id)) {
+            stopReason = STOP_END_OF_REPLY;
+            break;
+        }
+        common_sampler_accept(smpl.get(), id, /*is_generated*/ true);
+        report.decodedTokens = i + 1;
+
+        appendPiece(vocab, id, pending);
+        const size_t hold = incompleteUtf8Tail(pending);
+        if (pending.size() > hold) {
+            jbyteArray piece = utf8ToByteArray(env, pending.substr(0, pending.size() - hold));
+            pending.erase(0, pending.size() - hold);
+            if (piece == nullptr) {
+                throwJava(env, "failed to allocate a token buffer");
+                return STOP_STOPPED;
+            }
+            const jboolean keepGoing = env->CallBooleanMethod(sink, onToken, piece);
+            env->DeleteLocalRef(piece);
+            if (env->ExceptionCheck()) {
+                // The sink threw. Its exception is the one the caller should see and no
+                // further JNI call is legal while one is pending, so leave it there and
+                // unwind; the sampler is still freed on the way out.
+                return STOP_STOPPED;
+            }
+            if (keepGoing == JNI_FALSE) {
+                stopped    = true;
+                stopReason = STOP_STOPPED;
+                break;
+            }
+        }
+
+        if (gen->cancelled.load(std::memory_order_relaxed)) {
+            stopped    = true;
+            stopReason = STOP_STOPPED;
+            break;
+        }
+        if (i + 1 >= cap) {
+            // Nothing would ever be sampled from this decode, and it is the one most likely
+            // to be the token that exhausts the KV cache. Skip it.
+            break;
+        }
+
+        llama_token next = id;
+        const double d0 = nowMs();
+        const int32_t rc = llama_decode(ctx, llama_batch_get_one(&next, 1));
+        if (i < 3 || (i % 8) == 7) {
+            JNI_LOG("DEC i=%d decode=%.1fms elapsed=%.0fms", (int) i, nowMs() - d0, nowMs() - genT0);
+        }
+        if (rc != 0) {
+            if (gen->cancelled.load(std::memory_order_relaxed)) {
+                stopped    = true;
+                stopReason = STOP_STOPPED;
+                break;
+            }
+            throwJava(env, rc == 1
+                    ? "ran out of context while generating"
+                    : "failed to evaluate a generated token");
+            return STOP_STOPPED;
+        }
+        // The KV entry this decode just wrote is the token itself; recording it keeps
+        // cachedTokens a position-exact description of the cache even across a cancel.
+        gen->cachedTokens.push_back(id);
+    }
+
+    JNI_LOG("GEN finished: tokens=%d stop=%d total=%.0fms", (int) report.decodedTokens, (int) stopReason, nowMs() - genT0);
+
+    // Bytes can only be left here if generation ended mid-character, which hitting
+    // the cap can do. They are handed over rather than dropped: an incomplete character
+    // surfaces as a visible replacement character, whereas dropping it loses text with no
+    // sign that anything went missing. Not flushed after a stop, since the caller has
+    // already said it wants nothing more.
+    if (!stopped && !pending.empty()) {
+        jbyteArray tail = utf8ToByteArray(env, pending);
+        if (tail != nullptr) {
+            env->CallBooleanMethod(sink, onToken, tail);
+            env->DeleteLocalRef(tail);
+        }
+    }
+    return stopReason;
+}
+
+extern "C" JNIEXPORT jint JNICALL
 Java_me_rerere_llamacpp_LlamaCppJni_nativeGenerate(
         JNIEnv *env, jobject, jlong ctxHandle, jlong modelHandle, jbyteArray appliedIn,
         jint maxTokens, jobject sink) {
-    JNI_GUARD_VOID(env, {
-        auto *gen   = reinterpret_cast<GenerationContext *>(ctxHandle);
-        auto *model = reinterpret_cast<llama_model *>(modelHandle);
-        if (gen == nullptr || gen->ctx == nullptr || model == nullptr) {
-            throwJava(env, "context or model handle is null");
-            return;
-        }
-        if (sink == nullptr) {
-            throwJava(env, "token sink is null");
-            return;
-        }
-        if (maxTokens <= 0) {
-            throwJava(env, "maxTokens must be positive");
-            return;
-        }
-
-        llama_context     *ctx   = gen->ctx;
-        const llama_vocab *vocab = llama_model_get_vocab(model);
-        const double genT0 = nowMs();
-
-        jclass    sinkCls = env->GetObjectClass(sink);
-        jmethodID onToken = env->GetMethodID(sinkCls, "onToken", "([B)Z");
-        env->DeleteLocalRef(sinkCls);
-        if (onToken == nullptr) {
-            // GetMethodID has already raised NoSuchMethodError. Throwing a second exception on
-            // top of a pending one is not allowed, so just unwind.
-            return;
-        }
-
-        const nlohmann::ordered_json applied =
-                nlohmann::ordered_json::parse(byteArrayToUtf8(env, appliedIn));
-        const std::string prompt = applied.at("prompt").get<std::string>();
-
-        // The flag is NOT cleared here: a Stop that arrived after the Kotlin runtime took its
-        // lock but before this point would be lost. The runtime clears a stale flag through
-        // nativeResetCancel before it decides to start, under the same lock.
-
-        std::vector<llama_token> tokens(prompt.size() + 64);
-        int32_t nPrompt = llama_tokenize(
-                vocab, prompt.c_str(), static_cast<int32_t>(prompt.size()),
-                tokens.data(), static_cast<int32_t>(tokens.size()),
-                /*add_special*/ true, /*parse_special*/ true);
-        if (nPrompt < 0) {
-            tokens.resize(static_cast<size_t>(-nPrompt));
-            nPrompt = llama_tokenize(
-                    vocab, prompt.c_str(), static_cast<int32_t>(prompt.size()),
-                    tokens.data(), static_cast<int32_t>(tokens.size()), true, true);
-        }
-        if (nPrompt <= 0) {
-            throwJava(env, "prompt tokenization failed");
-            return;
-        }
-        tokens.resize(static_cast<size_t>(nPrompt));
-        JNI_LOG("GEN start: nPrompt=%d n_ctx=%u n_batch=%d maxTokens=%d", nPrompt, llama_n_ctx(ctx), (int) llama_n_batch(ctx), (int) maxTokens);
-
-        // Built before the prefill, not after, so an unusable grammar costs nothing: the check
-        // that a lazy grammar has triggers is cheap and the prefill it would otherwise follow
-        // is the single most expensive thing here.
-        common_params_sampling sparams = samplingFromApplied(applied, vocab);
-        // common_sampler_init takes its params by non-const reference and may adjust them, so
-        // sparams above is a mutable local rather than a temporary. unique_ptr owns the result
-        // from here on: every exit below, including the throwing ones and a Kotlin sink that
-        // throws, runs the deleter.
-        SamplerPtr smpl(common_sampler_init(model, sparams), &common_sampler_free);
-        if (!smpl) {
-            throwJava(env, "failed to initialise the sampler");
-            return;
-        }
-        JNI_LOG("GEN opts: temp=%.2f top_k=%d top_p=%.2f grammar=%s triggers=%zu", sparams.temp, (int) sparams.top_k, sparams.top_p, sparams.grammar.empty() ? "none" : "PRESENT", sparams.grammar_triggers.size());
-
-        // The prompt already carries the whole history, and llama_batch_get_one continues where
-        // the previous decode left off, so the cache must be trimmed back to whatever prefix
-        // this prompt shares with the previous one before prefilling the rest. Dropping only
-        // the unshared tail keeps the rest of the KV cache valid because those entries carry
-        // the same tokens at the same positions the new prompt gives them.
-        llama_memory_t mem = llama_get_memory(ctx);
-        size_t common = 0;
-        {
-            const size_t n = std::min(gen->cachedTokens.size(), tokens.size());
-            while (common < n && gen->cachedTokens[common] == tokens[common]) {
-                ++common;
-            }
-        }
-        // A fully shared prompt still needs one decode: the sampler reads logits produced by
-        // this call, so re-evaluate the final shared token rather than reuse logits the
-        // previous generation left behind.
-        if (common > 0 && common == tokens.size()) {
-            --common;
-        }
-        // Hybrid (attention + recurrent) memories cannot remove an arbitrary partial range:
-        // seq_rm returns false WITHOUT mutating when the recurrent half cannot be trimmed,
-        // and this call site previously ignored that result. The stale tail would then stay
-        // in the cache while the new prompt is appended after it - silently wrong output
-        // from the second turn on. Fall back to a full clear + re-prefill whenever partial
-        // removal is unsupported.
-        if (common == 0 || !llama_memory_seq_rm(mem, 0, static_cast<llama_pos>(common), -1)) {
-            llama_memory_clear(mem, /*data*/ true);
-            common = 0;
-        }
-        gen->cachedTokens.clear();
-
-        // Prefill in n_batch-sized slices. Handing llama_decode more tokens than n_batch is not
-        // an error return, it is GGML_ASSERT(n_tokens_all <= cparams.n_batch) in
-        // llama_context::decode, which aborts the process; and any real chat prompt carrying a
-        // system prompt and tool schemas is longer than the planner's batch. llama_batch_get_one
-        // tracks positions itself, so consecutive calls continue the same sequence, and with a
-        // null logits array only the final token of each slice is an output.
-        const int32_t batchSize = static_cast<int32_t>(llama_n_batch(ctx));
-        const double prefillT0 = nowMs();
-        for (int32_t start = static_cast<int32_t>(common); start < nPrompt; start += batchSize) {
-            // Checked before the first decode as well as between slices, so a cancel that
-            // lands in the window between tokenizing and decoding is honoured instead of
-            // being read only after a full prefill has already run.
-            if (gen->cancelled.load(std::memory_order_relaxed)) {
-                return;
-            }
-            const int32_t count = std::min(batchSize, nPrompt - start);
-            const int32_t rc = llama_decode(ctx, llama_batch_get_one(tokens.data() + start, count));
-            if (rc != 0) {
-                // A cancel that lands mid-decode comes back as rc 2 from the abort callback.
-                // That is the caller getting what it asked for, not a failure.
-                if (gen->cancelled.load(std::memory_order_relaxed)) {
-                    return;
-                }
-                if (rc == 1) {
-                    // The token count is worth saying: the caller planned the context from the
-                    // model's metadata and a byte estimate of the prompt, so the useful
-                    // question when this fires is by how much that estimate was off.
-                    throwJava(env, ("prompt does not fit the context: " +
-                                    std::to_string(nPrompt) + " tokens").c_str());
-                } else {
-                    throwJava(env, "failed to evaluate the prompt");
-                }
-                return;
-            }
-        }
-
-        gen->cachedTokens.assign(tokens.begin(), tokens.end());
-        JNI_LOG("PREFILL done: %d/%d eval in %.1f ms (%.1f t/s), reused %d", nPrompt - (int) common, nPrompt, nowMs() - prefillT0, (nowMs() - prefillT0) > 0 ? (nPrompt - (int) common) * 1000.0 / (nowMs() - prefillT0) : 0.0, (int) common);
-
-        std::string pending;  // bytes held back because they are mid-character
-        bool        stopped = false;
-        jint        decodeCount = 0;
-
-        for (jint i = 0; i < maxTokens; i++) {
-            const llama_token id = common_sampler_sample(smpl.get(), ctx, -1);
-            decodeCount = i + 1;
-            if (llama_vocab_is_eog(vocab, id)) {
-                break;
-            }
-            common_sampler_accept(smpl.get(), id, /*is_generated*/ true);
-
-            appendPiece(vocab, id, pending);
-            const size_t hold = incompleteUtf8Tail(pending);
-            if (pending.size() > hold) {
-                jbyteArray piece = utf8ToByteArray(env, pending.substr(0, pending.size() - hold));
-                pending.erase(0, pending.size() - hold);
-                if (piece == nullptr) {
-                    throwJava(env, "failed to allocate a token buffer");
-                    return;
-                }
-                const jboolean keepGoing = env->CallBooleanMethod(sink, onToken, piece);
-                env->DeleteLocalRef(piece);
-                if (env->ExceptionCheck()) {
-                    // The sink threw. Its exception is the one the caller should see and no
-                    // further JNI call is legal while one is pending, so leave it there and
-                    // unwind; the sampler is still freed on the way out.
-                    return;
-                }
-                if (keepGoing == JNI_FALSE) {
-                    stopped = true;
-                    break;
-                }
-            }
-
-            if (gen->cancelled.load(std::memory_order_relaxed)) {
-                stopped = true;
-                break;
-            }
-            if (i + 1 >= maxTokens) {
-                // Nothing would ever be sampled from this decode, and it is the one most likely
-                // to be the token that exhausts the KV cache. Skip it.
-                break;
-            }
-
-            llama_token next = id;
-            const double d0 = nowMs();
-            const int32_t rc = llama_decode(ctx, llama_batch_get_one(&next, 1));
-            if (i < 3 || (i % 8) == 7) {
-                JNI_LOG("DEC i=%d decode=%.1fms elapsed=%.0fms", (int) i, nowMs() - d0, nowMs() - genT0);
-            }
-            if (rc != 0) {
-                if (gen->cancelled.load(std::memory_order_relaxed)) {
-                    stopped = true;
-                    break;
-                }
-                throwJava(env, rc == 1
-                        ? "ran out of context while generating"
-                        : "failed to evaluate a generated token");
-                return;
-            }
-            // The KV entry this decode just wrote is the token itself; recording it keeps
-            // cachedTokens a position-exact description of the cache even across a cancel.
-            gen->cachedTokens.push_back(id);
-        }
-
-        JNI_LOG("GEN finished: tokens=%d total=%.0fms", (int) decodeCount, nowMs() - genT0);
-
-        // Bytes can only be left here if generation ended mid-character, which hitting
-        // maxTokens can do. They are handed over rather than dropped: an incomplete character
-        // surfaces as a visible replacement character, whereas dropping it loses text with no
-        // sign that anything went missing. Not flushed after a stop, since the caller has
-        // already said it wants nothing more.
-        if (!stopped && !pending.empty()) {
-            jbyteArray tail = utf8ToByteArray(env, pending);
-            if (tail != nullptr) {
-                env->CallBooleanMethod(sink, onToken, tail);
-                env->DeleteLocalRef(tail);
-            }
-        }
+    JNI_GUARD(env, STOP_STOPPED, {
+        return runGeneration(env, ctxHandle, modelHandle, appliedIn, maxTokens, sink);
     })
 }
 

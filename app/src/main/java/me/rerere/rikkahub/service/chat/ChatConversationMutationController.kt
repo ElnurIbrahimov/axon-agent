@@ -501,6 +501,7 @@ internal class ChatConversationMutationController(private val service: ChatServi
                             providerSetting = provider,
                             messages = messages,
                             params = backgroundTextGenerationParams(model, me.rerere.ai.core.ReasoningLevel.OFF),
+                            userStarted = true,
                         )
                     } ?: error("timed out")
                     ChatService.PanelAnswer(

@@ -290,6 +290,13 @@ private fun SliderStopLabels(labels: List<String>, selected: Int, inset: Dp, onP
     }
 }
 
+/**
+ * The level the chat input shows. On a model on the phone the assistant's Auto means no thinking,
+ * so it shows Off there; the stored level stays the assistant's, shared with its cloud models.
+ */
+internal fun shownReasoningLevel(stored: ReasoningLevel, onDevice: Boolean): ReasoningLevel =
+    if (onDevice && stored == ReasoningLevel.AUTO) ReasoningLevel.OFF else stored
+
 /** How many of the five bars a level fills: none for off and the model's default, all five at Max. */
 internal fun thinkingBarsFilled(level: ReasoningLevel): Int = when (level) {
     ReasoningLevel.OFF, ReasoningLevel.AUTO -> 0

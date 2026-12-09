@@ -13,6 +13,7 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.doubleOrNull
 import me.rerere.ai.provider.ProviderManager
 import me.rerere.ai.ui.UIMessage
+import me.rerere.rikkahub.data.ai.isOnDevice
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.datastore.findModelById
 import me.rerere.rikkahub.data.datastore.findProvider
@@ -160,7 +161,9 @@ class SkillEvaluator(
                     // placeholder, so read the store itself and give up only if it is unreadable.
                     val settings = settingsStore.settingsFlowRaw.first().takeUnless { it.init }
                         ?: return@withTimeoutOrNull null
-                    val model = settings.findModelById(settings.fastModelId) ?: settings.getCurrentChatModel()
+                    // The chat model stands in only off the phone: an on-device engine holds the chat.
+                    val model = settings.findModelById(settings.fastModelId)
+                        ?: settings.getCurrentChatModel()?.takeUnless { it.isOnDevice(settings) }
                     val provider = model?.findProvider(settings.providers)
                     if (model == null || provider == null || !provider.enabled) {
                         null

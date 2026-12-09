@@ -1,6 +1,7 @@
 package me.rerere.rikkahub.ui.pages.setting.locallm
 
 import android.content.Context
+import androidx.core.content.edit
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Job
@@ -59,6 +60,10 @@ class SettingLocalLlmViewModel(
     private val httpClient: OkHttpClient,
     private val settingsStore: SettingsStore,
     private val hfApi: HuggingFaceAPI,
+    /** Whether a GGUF's chat template can think, read without loading the model (null: unreadable). Blocking. */
+    private val llamaCppTemplateThinks: (String) -> Boolean? = { path ->
+        org.koin.core.context.GlobalContext.get().get<me.rerere.llamacpp.LlamaCppRuntime>().templateSupportsThinking(path)
+    },
 ) : ViewModel() {
 
     data class Progress(val percent: Int, val bytesRead: Long, val totalBytes: Long?)
@@ -189,8 +194,51 @@ class SettingLocalLlmViewModel(
     init {
         viewModelScope.launch {
             refreshFromDisk()
+            dropUnrealReasoningOnce()
             migrateExistingModelMetadata()
         }
+    }
+
+    /** What a llama.cpp file's chat template says about thinking; null for LiteRT or a file it cannot read. */
+    private suspend fun templateThinks(path: String): Boolean? {
+        if (runtime != LocalRuntime.LlamaCpp) return null
+        return try {
+            withContext(Dispatchers.IO) { llamaCppTemplateThinks(path) }
+        } catch (cancel: kotlinx.coroutines.CancellationException) {
+            throw cancel
+        } catch (e: Exception) {
+            android.util.Log.w("SettingLocalLlmVM", "could not read the chat template of $path", e)
+            null
+        }
+    }
+
+    /**
+     * Once per install of this version: REASONING comes off every installed llama.cpp model whose
+     * chat template cannot think (an imported file, or a catalog tag that was wrong). It only
+     * removes; a template that could not be read keeps the mark (see [withoutUnrealReasoning]).
+     */
+    private suspend fun dropUnrealReasoningOnce() {
+        if (runtime != LocalRuntime.LlamaCpp) return
+        val marks = context.getSharedPreferences(LOCAL_MODEL_MARKS_PREFS, Context.MODE_PRIVATE)
+        if (withContext(Dispatchers.IO) { marks.getBoolean(LLAMA_CPP_REASONING_CHECKED, false) }) return
+        val targetId = providerIdForRuntime()
+        val provider = me.rerere.rikkahub.data.datastore.loadedSettings(settingsStore.settingsFlow)
+            .providers.firstOrNull { it.id == targetId }
+        val installed = prefs.installedModels(runtime)
+        val changed = provider?.models.orEmpty()
+            .filter { ModelAbility.REASONING in it.abilities }
+            .mapNotNull { model ->
+                val path = installed[model.modelId] ?: return@mapNotNull null
+                withoutUnrealReasoning(model, templateThinks(path)).takeIf { it != model }
+            }
+        if (changed.isNotEmpty()) {
+            updateMyProvider { p -> changed.fold(p) { next, model -> next.editModel(model) } }
+            android.util.Log.i(
+                "SettingLocalLlmVM",
+                "dropUnrealReasoningOnce: ${changed.size} model(s) cannot think by their chat template",
+            )
+        }
+        withContext(Dispatchers.IO) { marks.edit { putBoolean(LLAMA_CPP_REASONING_CHECKED, true) } }
     }
 
     /**
@@ -207,13 +255,21 @@ class SettingLocalLlmViewModel(
             .firstOrNull { it.id == targetId } ?: return
         if (provider.models.isEmpty()) return
         val originals = provider.models.toList()
+        val installed = if (runtime == LocalRuntime.LlamaCpp) prefs.installedModels(runtime) else emptyMap()
         var anyChange = false
         val patched = originals.map { model ->
             val current = LiteRtModelMetadata.Capabilities(
                 inputModalities = model.inputModalities,
                 abilities = model.abilities,
             )
-            val target = deriveLocalModelCapabilities(runtime, model.modelId)
+            var target = deriveLocalModelCapabilities(runtime, model.modelId)
+            // A catalog tag adds REASONING to a llama.cpp model only when its chat template does
+            // not say it cannot think: the tag alone would undo the install's check.
+            if (ModelAbility.REASONING in target.abilities && ModelAbility.REASONING !in model.abilities &&
+                installed[model.modelId]?.let { templateThinks(it) } == false
+            ) {
+                target = target.copy(abilities = target.abilities - ModelAbility.REASONING)
+            }
             val merged = LiteRtModelMetadata.mergeAdditive(current, target)
             if (merged.inputModalities == model.inputModalities &&
                 merged.abilities == model.abilities
@@ -295,7 +351,11 @@ class SettingLocalLlmViewModel(
             val knownModelIds = currentProvider.models.map { it.modelId }.toSet()
             val missing = finalInstalled.keys.filter { it !in knownModelIds }
             for (fileName in missing) {
-                val caps = deriveLocalModelCapabilities(runtime, fileName)
+                val caps = deriveLocalModelCapabilities(
+                    runtime,
+                    fileName,
+                    templateThinks = finalInstalled[fileName]?.let { templateThinks(it) },
+                )
                 val model = Model(
                     modelId = fileName,
                     displayName = fileName,
@@ -524,7 +584,11 @@ class SettingLocalLlmViewModel(
                 is ModelInstall.Progress.Done -> {
                     _downloadProgress.value = null
                     prefs.addInstalledModel(runtime, fileName, p.file.absolutePath)
-                    val caps = deriveLocalModelCapabilities(runtime, fileName)
+                    val caps = deriveLocalModelCapabilities(
+                        runtime,
+                        fileName,
+                        templateThinks = templateThinks(p.file.absolutePath),
+                    )
                     val model = Model(
                         modelId = fileName,
                         displayName = fileName,
@@ -687,11 +751,14 @@ internal fun registerInstalledModel(provider: ProviderSetting, model: Model): Pr
  * input; TOOL and REASONING come from a matching [LlamaCppCatalog] entry's tags when the
  * file is a catalog pick. A file that isn't in the catalog (e.g. a manually installed GGUF)
  * still gets TOOL — the same "assume tool-tuned" fallback LiteRT applies to files outside
- * its own catalog.
+ * its own catalog. [templateThinks] is what the GGUF's own chat template says about thinking:
+ * when it could be read, it decides REASONING over the catalog tag (an imported file that thinks
+ * gets it, a tag the template contradicts does not).
  */
 internal fun deriveLocalModelCapabilities(
     runtime: LocalRuntime,
     fileName: String,
+    templateThinks: Boolean? = null,
 ): LiteRtModelMetadata.Capabilities = when (runtime) {
     LocalRuntime.LiteRT -> LiteRtModelMetadata.deriveCapabilities(fileName)
     LocalRuntime.LlamaCpp -> {
@@ -700,8 +767,25 @@ internal fun deriveLocalModelCapabilities(
             inputModalities = listOf(Modality.TEXT),
             abilities = buildList {
                 add(ModelAbility.TOOL)
-                if ("thinking" in tags) add(ModelAbility.REASONING)
+                if (templateThinks ?: ("thinking" in tags)) add(ModelAbility.REASONING)
             },
         )
     }
 }
+
+/**
+ * The one-time check of an installed llama.cpp model: REASONING comes off when its chat template
+ * cannot think ([templateThinks] false). Unknown (null) keeps the mark, and nothing is ever added.
+ */
+internal fun withoutUnrealReasoning(model: Model, templateThinks: Boolean?): Model =
+    if (templateThinks == false && ModelAbility.REASONING in model.abilities) {
+        model.copy(abilities = model.abilities - ModelAbility.REASONING)
+    } else {
+        model
+    }
+
+/** App preferences for one-time passes over the installed local models. */
+private const val LOCAL_MODEL_MARKS_PREFS = "local_model_marks"
+
+/** Set once the installed llama.cpp models' REASONING marks were checked against their templates. */
+private const val LLAMA_CPP_REASONING_CHECKED = "llamacpp_reasoning_checked_v1"

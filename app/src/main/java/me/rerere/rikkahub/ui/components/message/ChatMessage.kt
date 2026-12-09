@@ -100,6 +100,8 @@ import me.rerere.hugeicons.stroke.MusicNote03
 import me.rerere.hugeicons.stroke.Video01
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.Screen
+import me.rerere.rikkahub.data.ai.isOnDevice
+import me.rerere.rikkahub.data.datastore.findModelById
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.AssistantAffectScope
 import me.rerere.rikkahub.room.RoomPass
@@ -422,8 +424,12 @@ fun ChatMessage(
         // Full-protocol follow-up (L2-F3): a capped turn used to render as an ordinary
         // finished reply. Say so, in the reader's language.
         message.stopReason?.let { reason ->
+            // A turn on a model on the phone that ran out of time says what helps there.
+            val appSettings = LocalSettings.current
+            val onDevice = reason == "turn_budget" &&
+                appSettings.findModelById(message.modelId)?.isOnDevice(appSettings) == true
             Text(
-                text = stringResource(stopReasonLabelRes(reason)),
+                text = stringResource(stopReasonLabelRes(reason, onDevice)),
                 color = colorScheme.onSurfaceVariant,
                 style = MaterialTheme.typography.labelSmall,
                 modifier = Modifier.padding(start = 4.dp, top = 2.dp)
@@ -1313,10 +1319,11 @@ private fun MessagePartsBlock(
 
 
 /**
- * Full-protocol follow-up (L2-F3): label for the loop stop marker on a capped turn.
+ * Full-protocol follow-up (L2-F3): label for the loop stop marker on a capped turn. [onDevice]:
+ * the reply ran on a model on the phone, whose time limit has its own advice.
  */
-internal fun stopReasonLabelRes(reason: String): Int = when (reason) {
-    "turn_budget" -> R.string.chat_stop_reason_turn_budget
+internal fun stopReasonLabelRes(reason: String, onDevice: Boolean = false): Int = when (reason) {
+    "turn_budget" -> if (onDevice) R.string.chat_stop_reason_turn_budget_local else R.string.chat_stop_reason_turn_budget
     "token_budget" -> R.string.chat_stop_reason_token_budget
     "loop_guard" -> R.string.chat_stop_reason_loop_guard
     "max_steps" -> R.string.chat_stop_reason_max_steps

@@ -42,6 +42,46 @@ class ContextLimitClassifierTest {
         assertTrue(RuntimeException("{\"type\":\"exceed_context_size_error\"}").isContextLimitError())
     }
 
+    // The texts as LiteRT-LM's native library (0.13 and 0.20) writes them, with the status the
+    // SDK puts in front ("Status Code: 3. Message: ...", or the absl name).
+    @Test
+    fun `LiteRT's own context overflows match`() {
+        assertTrue(
+            RuntimeException(
+                "Status Code: 3. Message: Input token ids are too long. Exceeding the maximum number of tokens allowed: 4610 >= 4096",
+            ).isContextLimitError(),
+        )
+        assertTrue(RuntimeException("RESOURCE_EXHAUSTED: Max number of tokens reached, the context window is full.").isContextLimitError())
+        assertTrue(RuntimeException("RESOURCE_EXHAUSTED: Max number of tokens reached.").isContextLimitError())
+        assertTrue(RuntimeException("Failed to run decode: RESOURCE_EXHAUSTED: Reached maximum number of tokens.").isContextLimitError())
+        assertTrue(RuntimeException("Task finished with state MaxNumTokensReached").isContextLimitError())
+        assertTrue(RuntimeException("INVALID_ARGUMENT: Input length (5120) exceeds max_num_tokens (4096)").isContextLimitError())
+        assertTrue(RuntimeException("Not enough space left in the context window for the input: 812").isContextLimitError())
+        assertTrue(RuntimeException("Its width 5000 exceeds the KV cache size 4096").isContextLimitError())
+    }
+
+    @Test
+    fun `LiteRT's translated overflow is still known by its cause`() {
+        // LiteRtProvider rewrites the text for the chat and keeps the SDK's error as the cause.
+        val translated = RuntimeException(
+            "This model can only hold 4096 tokens of context, but the conversation needs 4610.",
+            RuntimeException("Input token ids are too long. Exceeding the maximum number of tokens allowed: 4610 >= 4096"),
+        )
+        assertTrue(translated.isContextLimitError())
+    }
+
+    @Test
+    fun `RESOURCE_EXHAUSTED alone is no overflow`() {
+        // LiteRT out of GPU memory: a smaller context would load, the chat is not too long.
+        assertFalse(
+            RuntimeException(
+                "RESOURCE_EXHAUSTED: Not enough GPU memory: need 812 MB (512 MB available). Try reducing the context size.",
+            ).isContextLimitError(),
+        )
+        // Google's spent quota.
+        assertFalse(RuntimeException("RESOURCE_EXHAUSTED: Quota exceeded for this project, try again later").isContextLimitError())
+    }
+
     @Test
     fun `a message that only names the context size is not an overflow`() {
         assertFalse(RuntimeException("invalid context size: must be a multiple of 256").isContextLimitError())

@@ -42,6 +42,7 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.concurrent.CancellationException
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 /** Role labels used in [Turn] signatures. Kept as plain strings so [turnSignature] is a
  *  pure function the provider and the runtime can both call without sharing an enum. */
@@ -222,6 +223,27 @@ class LiteRtRuntime(private val context: Context) {
     /** Drop markers the launch sweep has judged. */
     fun clearCrashMarkers(markers: Collection<GpuCrashMarker>) = gpu.clear(markers.map { it.key })
 
+    // ---- Chat hold ----
+    //
+    // The app keeps helper calls (titles, summaries) off this runtime while it serves a chat. A
+    // helper's prompt would replace the chat's turns in the KV cache, so the next chat turn would
+    // read the whole chat again, or it would land between the chat's engine load and its turn.
+    private val chatHold = ChatHold()
+
+    /**
+     * True while a chat request runs here, from the provider's start (the engine load included)
+     * to its end, or while the loaded Conversation's KV cache holds a chat's turns that the next
+     * chat turn would reuse. A chat is a request through [LiteRtProvider.streamText], or through
+     * [LiteRtProvider.generateText] with a session id (a chat with streaming off); a helper's call
+     * carries none and never holds it. Takes no lock, so it is safe to ask from any thread.
+     */
+    fun holdsChat(): Boolean = chatHold.holds()
+
+    /** The provider brackets every chat request with [chatStarted] and [chatEnded]. */
+    internal fun chatStarted() = chatHold.chatStarted()
+
+    internal fun chatEnded() = chatHold.chatEnded()
+
     /** Last-known telemetry from [streamTurns]. Read by [LiteRtProvider] after each stream
      *  completes so the rolling perf samples can be persisted. Cleared on engine teardown. */
     @Volatile
@@ -300,6 +322,7 @@ class LiteRtRuntime(private val context: Context) {
                     try { current.conversation.close() } catch (_: Throwable) {}
                     try { current.engine.close() } catch (_: Throwable) {}
                     loaded = null
+                    chatHold.turnsLost()
                     lastTelemetry = null
                 }
             }
@@ -530,6 +553,7 @@ class LiteRtRuntime(private val context: Context) {
             // Engine kept, Conversation config changed — recreate just the Conversation.
             // The KV cache is gone, so [processed] must be cleared. On the GPU, creating a
             // conversation allocates on the delegate too, so it is guarded like a load.
+            chatHold.turnsLost()
             armFor(modelPath, current.engineKey.accelerator)
             try {
                 try { current.conversation.close() } catch (_: Throwable) {}
@@ -557,6 +581,7 @@ class LiteRtRuntime(private val context: Context) {
         try { current?.conversation?.close() } catch (_: Throwable) {}
         try { current?.engine?.close() } catch (_: Throwable) {}
         loaded = null
+        chatHold.turnsLost()
 
         // Try the requested accelerator first; fall back to CPU if it isn't already CPU.
         // Arm the durable marker first: engine init is one of the places a broken GPU delegate
@@ -894,6 +919,12 @@ class LiteRtRuntime(private val context: Context) {
         images: List<Bitmap> = emptyList(),
         audioClips: List<ByteArray> = emptyList(),
         onThinking: ((String) -> Unit)? = null,
+        /** A chat's turn rather than a helper's call: the turns the KV cache keeps afterwards
+         *  then count for [holdsChat]. */
+        chat: Boolean = false,
+        /** Called for every message the engine delivers in this turn, the ones that carry no
+         *  text included, so the caller can tell an engine at work from a hung one. */
+        onProgress: (() -> Unit)? = null,
     ): Flow<StreamEvent> = callbackFlow {
         // GPU-boost the inference. Three levers, in order of effectiveness:
         //   1. PerformanceHintManager (API 33+). Opens a hint session for this thread
@@ -944,6 +975,7 @@ class LiteRtRuntime(private val context: Context) {
                         // ensureLoaded may have kept a warm Conversation that this turn cannot
                         // reuse (a /new, an edit, a regeneration, a tool round-trip, or media).
                         // Recreate it to clear the KV cache, then send the full history.
+                        chatHold.turnsLost()
                         recreateConversationLocked(instance)
                         instance.processed.clear()
                         coldBlob
@@ -977,6 +1009,7 @@ class LiteRtRuntime(private val context: Context) {
                         }
 
                         private fun onLiveMessage(message: Message) {
+                            onProgress?.invoke()
                             if (firstMessageNs == 0L) firstMessageNs = System.nanoTime()
                             message.channels["thought"]?.let { thinking ->
                                 if (thinking.isNotEmpty()) onThinking?.invoke(thinking)
@@ -1014,6 +1047,7 @@ class LiteRtRuntime(private val context: Context) {
                             instance.processed.clear()
                             instance.processed.addAll(historySignatures)
                             instance.processed.add(turnSignature(ROLE_ASSISTANT, lastCumulative))
+                            chatHold.turnKept(chat)
                             // Stamp telemetry for the provider to read + persist.
                             val endNs = System.nanoTime()
                             val prefillMs = if (firstMessageNs > 0L)
@@ -1033,6 +1067,7 @@ class LiteRtRuntime(private val context: Context) {
                             turn.finish {
                                 // The KV-cache state is now unknown — force the next turn cold.
                                 instance.processed.clear()
+                                chatHold.turnsLost()
                                 instance.lastUseAtMs = android.os.SystemClock.elapsedRealtime()
                                 // An error the engine reported is not a crash: the process lives.
                                 gpu.disarm()
@@ -1070,6 +1105,7 @@ class LiteRtRuntime(private val context: Context) {
                         }
                     // The KV cache now holds a partial turn, so the next turn must go cold.
                     instance.processed.clear()
+                    chatHold.turnsLost()
                     // A Stop (the user's, a closed screen, the thermal guard) is not a crash,
                     // even one that lands while the prompt is still being read.
                     gpu.disarm()
@@ -1102,6 +1138,7 @@ class LiteRtRuntime(private val context: Context) {
             try { loaded?.conversation?.close() } catch (_: Throwable) {}
             try { loaded?.engine?.close() } catch (_: Throwable) {}
             loaded = null
+            chatHold.turnsLost()
             lastTelemetry = null
         }
     }
@@ -1209,4 +1246,38 @@ private class SharedPrefsCrashMarkerStore(context: Context) : CrashMarkerStore {
             android.util.Log.w("LiteRtRuntime", "could not clear ${keys.size} GPU crash marker(s)")
         }
     }
+}
+
+/**
+ * What [LiteRtRuntime.holdsChat] reads, kept apart from the runtime so it is testable without a
+ * device: the chat requests in flight, and whether the KV cache holds a chat's turns. The
+ * runtime reports every change to the cache's turns; the reads take no lock.
+ */
+internal class ChatHold {
+    private val chatsInFlight = AtomicInteger(0)
+
+    @Volatile
+    private var chatTurnsKept = false
+
+    fun chatStarted() {
+        chatsInFlight.incrementAndGet()
+    }
+
+    fun chatEnded() {
+        chatsInFlight.decrementAndGet()
+    }
+
+    /** A turn finished and the KV cache keeps it; [chat] says whether it was a chat's. A helper's
+     *  turn replaces the chat's, so the next chat turn reads its chat again anyway. */
+    fun turnKept(chat: Boolean) {
+        chatTurnsKept = chat
+    }
+
+    /** The cache's turns are gone or unknown: the Conversation was rebuilt, a turn failed or was
+     *  stopped, or the engine closed. */
+    fun turnsLost() {
+        chatTurnsKept = false
+    }
+
+    fun holds(): Boolean = chatsInFlight.get() > 0 || chatTurnsKept
 }

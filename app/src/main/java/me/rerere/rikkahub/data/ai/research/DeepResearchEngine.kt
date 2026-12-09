@@ -2501,6 +2501,9 @@ internal suspend fun completeViaProvider(
     preferredModelId: kotlin.uuid.Uuid? = null,
     /** The research step; null (older callers) keeps the old call: no level, no model extras. */
     stage: ResearchStage? = null,
+    /** The owner asked for this call himself (a second opinion, a memory import): it runs even on
+     *  a phone model that holds a chat (see generateBackgroundText). */
+    userStarted: Boolean = false,
 ): String? {
     val model = researchModel(settings, fast, preferredModelId) ?: return null
     val provider = model.findProvider(settings.providers) ?: return null
@@ -2513,6 +2516,7 @@ internal suspend fun completeViaProvider(
             handler.generateBackgroundText(
                 source = "research",
                 providerSetting = provider,
+                userStarted = userStarted,
                 messages = listOf(UIMessage.user(prompt)),
                 params = if (stage == null) {
                     TextGenerationParams(

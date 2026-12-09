@@ -3,6 +3,7 @@ package me.rerere.llamacpp
 import kotlinx.serialization.json.Json
 import me.rerere.ai.core.InputSchema
 import me.rerere.ai.core.MessageRole
+import me.rerere.ai.core.ReasoningLevel
 import me.rerere.ai.core.Tool
 import me.rerere.ai.provider.providers.PartGroup
 import me.rerere.ai.provider.providers.groupPartsByToolBoundary
@@ -23,12 +24,20 @@ object ChatRequestMapper {
      * copies them into the applied-template blob and hands them to the sampler; a null or
      * non-finite value leaves its key out, so the sampler keeps llama.cpp's defaults (0.8 and
      * 0.95). A temperature of 0 samples greedily, which makes replies repeatable.
+     *
+     * [reasoningLevel] becomes the template's thinking settings: "enable_thinking" always (the
+     * template's own default is to think, so off has to be said), and for a level that thinks a
+     * "reasoning_effort" template variable and a "reasoning_budget_tokens" cap on the thinking,
+     * sized to leave room for the answer in a reply of [replyTokens] (see [thinkingBudget]).
+     * Null sends none of them, for a model whose template cannot think.
      */
     fun toRequestJson(
         messages: List<UIMessage>,
         tools: List<Tool>,
         temperature: Float? = null,
         topP: Float? = null,
+        reasoningLevel: ReasoningLevel? = null,
+        replyTokens: Int? = null,
     ): String {
         val root = JSONObject()
         root.put("messages", messagesArray(messages))
@@ -44,7 +53,42 @@ object ChatRequestMapper {
         if (topP != null && topP.isFinite()) {
             root.put("top_p", topP.toDouble())
         }
+        if (reasoningLevel != null) {
+            val thinking = thinksAt(reasoningLevel)
+            root.put("enable_thinking", thinking)
+            if (thinking) {
+                root.put("chat_template_kwargs", JSONObject().put("reasoning_effort", reasoningEffort(reasoningLevel)))
+                root.put("reasoning_budget_tokens", thinkingBudget(reasoningLevel, replyTokens))
+            }
+        }
         return root.toString()
+    }
+
+    /** What a reply keeps for its answer after the thinking (see [thinkingBudget]). */
+    private const val ANSWER_RESERVE_TOKENS = 512
+
+    /**
+     * The thinking budget for [level] in a reply capped at [replyTokens]: the level's own budget,
+     * but never so much that the answer has no room. The reply keeps [ANSWER_RESERVE_TOKENS] for
+     * it, or half the reply when the cap is small. Without that, a HIGH budget (8000) outran the
+     * default 2048-token reply: the model thought until the cap and never answered.
+     */
+    internal fun thinkingBudget(level: ReasoningLevel, replyTokens: Int?): Int {
+        if (replyTokens == null) return level.budgetTokens
+        val room = maxOf(replyTokens - ANSWER_RESERVE_TOKENS, replyTokens / 2)
+        return minOf(level.budgetTokens, room).coerceAtLeast(1)
+    }
+
+    /**
+     * Whether a local model thinks at [level]. AUTO means no thinking here: left to the
+     * template, every thinking model would think on every reply, which on a phone costs minutes.
+     */
+    internal fun thinksAt(level: ReasoningLevel): Boolean = level.isEnabled && level != ReasoningLevel.AUTO
+
+    /** The two-step effort scale templates such as Spark-X2.6's read: low or high. */
+    internal fun reasoningEffort(level: ReasoningLevel): String = when (level) {
+        ReasoningLevel.HIGH, ReasoningLevel.XHIGH, ReasoningLevel.MAX -> "high"
+        else -> "low"
     }
 
     /**

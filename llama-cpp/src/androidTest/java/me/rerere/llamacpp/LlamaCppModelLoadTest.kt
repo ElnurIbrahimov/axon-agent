@@ -4,6 +4,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Before
@@ -72,6 +73,30 @@ class LlamaCppModelLoadTest {
         } finally {
             LlamaCppJni.nativeFreeModel(handle)
         }
+    }
+
+    @Test
+    fun loadingReportsProgressUpToTheWholeModel() {
+        assumeTrue("fixture GGUF not present at ${fixture.path}", fixture.exists())
+        val seen = mutableListOf<Float>()
+        val handle = LlamaCppJni.loadModel(fixture.absolutePath) { seen += it }
+        try {
+            assertTrue("a load reports progress", seen.isNotEmpty())
+            assertTrue("every report is a share of the model, got $seen", seen.all { it in 0f..1f })
+            assertTrue("progress only moves forward, got $seen", seen.zipWithNext().all { (a, b) -> b > a })
+            assertEquals("the load ends with the whole model", 1f, seen.last(), 0f)
+        } finally {
+            LlamaCppJni.nativeFreeModel(handle)
+        }
+    }
+
+    @Test
+    fun aProgressSinkThatThrowsStopsTheLoadWithItsOwnException() {
+        assumeTrue("fixture GGUF not present at ${fixture.path}", fixture.exists())
+        val error = assertThrows(IllegalStateException::class.java) {
+            LlamaCppJni.loadModel(fixture.absolutePath) { throw IllegalStateException("load stopped for Mona") }
+        }
+        assertEquals("load stopped for Mona", error.message)
     }
 
     @Test(expected = RuntimeException::class)

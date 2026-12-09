@@ -21,6 +21,7 @@ import me.rerere.rikkahub.service.fromLastDailyBrief
 import me.rerere.rikkahub.service.isDailyBriefTurn
 import me.rerere.rikkahub.service.recordAutoCompactionIfCreated
 import me.rerere.rikkahub.service.compactionModelFor
+import me.rerere.rikkahub.service.compactsChatOn
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -41,7 +42,9 @@ import me.rerere.rikkahub.data.ai.CompactedMessageView
 import me.rerere.rikkahub.data.ai.ContextCompactionView
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.AutoCompactionThresholdMode
+import me.rerere.rikkahub.data.datastore.findModelById
 import me.rerere.rikkahub.data.datastore.findProvider
+import me.rerere.rikkahub.data.datastore.getAssistantById
 import me.rerere.rikkahub.data.datastore.getContextCompactionTargetTokens
 import me.rerere.rikkahub.data.ai.metadata.resolveContextLength
 import me.rerere.rikkahub.data.model.Assistant
@@ -125,6 +128,9 @@ internal class ChatCompactionController(private val service: ChatService) {
                 compactedAtMs = view.compaction?.createdAt?.toEpochMilli(),
             ))
         ) return view
+        // A chat on the phone is summarised only by a compression model he picked off the phone;
+        // without one its provider trims the request itself.
+        if (!compactsChatOn(settings, model)) return view
 
         Log.i(
             TAG,
@@ -379,6 +385,17 @@ internal class ChatCompactionController(private val service: ChatService) {
                         service.context.getString(R.string.chat_page_compress_not_enough_messages)
                     )
                 }
+                val settings = me.rerere.rikkahub.data.datastore.loadedSettings(service.settingsStore.settingsFlow)
+                val chatModel = settings.findModelById(
+                    latestConversation.chatModelId
+                        ?: settings.getAssistantById(latestConversation.assistantId)?.chatModelId
+                        ?: settings.chatModelId,
+                )
+                if (!compactsChatOn(settings, chatModel)) {
+                    throw IllegalStateException(
+                        service.context.getString(R.string.chat_page_compress_on_device_needs_model)
+                    )
+                }
 
                 val currentView = loadCompactedMessageView(latestConversation)
                 // The retained-message setting is an upper bound. If a short conversation has
@@ -415,7 +432,7 @@ internal class ChatCompactionController(private val service: ChatService) {
                 }
                 generateAndStoreCompaction(
                     conversation = latestConversation,
-                    settings = me.rerere.rikkahub.data.datastore.loadedSettings(service.settingsStore.settingsFlow),
+                    settings = settings,
                     messagesToCompress = messagesToCompress,
                     rawTailStartIndex = rawTailStartIndex,
                     additionalPrompt = additionalPrompt,

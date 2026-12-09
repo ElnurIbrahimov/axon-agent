@@ -4,6 +4,7 @@ import me.rerere.ai.core.ReasoningLevel
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ModelAbility
 import me.rerere.ai.provider.ProviderSetting
+import me.rerere.rikkahub.data.ai.isOnDevice
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.findModelById
 import me.rerere.rikkahub.data.datastore.findProvider
@@ -33,8 +34,10 @@ data class RoomQuickLimits(
 
 /**
  * The fast model when one is set and on (at its own reasoning level); else [ownModelId], with no
- * reasoning and the own-model limits. Null when neither can run. The room's short calls share it:
- * the router's read of whom a message is for ([RoomRouter]) and the voice-and-role draft.
+ * reasoning and the own-model limits, unless that one runs on the phone (its engine holds the
+ * member's chat, and a short call there would push it out). Null when neither can run. The room's
+ * short calls share it: the router's read of whom a message is for ([RoomRouter]) and the
+ * voice-and-role draft.
  */
 fun roomQuickModel(settings: Settings, ownModelId: Uuid?, limits: RoomQuickLimits): RoomQuickModel? {
     fun usable(id: Uuid?): Pair<Model, ProviderSetting>? {
@@ -45,7 +48,7 @@ fun roomQuickModel(settings: Settings, ownModelId: Uuid?, limits: RoomQuickLimit
     usable(settings.fastModelId)?.let { (model, provider) ->
         return RoomQuickModel(model, provider, settings.fastModelReasoningLevel, limits.fastTimeoutMs, limits.tokens)
     }
-    usable(ownModelId)?.let { (model, provider) ->
+    usable(ownModelId)?.takeUnless { (_, provider) -> provider.isOnDevice() }?.let { (model, provider) ->
         return if (ModelAbility.REASONING in model.abilities) {
             RoomQuickModel(model, provider, ReasoningLevel.OFF, limits.thinkingTimeoutMs, limits.thinkingTokens)
         } else {

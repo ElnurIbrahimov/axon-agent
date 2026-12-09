@@ -90,7 +90,7 @@ fun MemoryTransferActions(scopeId: String, title: String, settings: Settings) {
             read = { text ->
                 withContext(Dispatchers.IO) {
                     importPieces(text).flatMap { piece ->
-                        runCatching { completeViaProvider(providers, settings, importPrompt(piece), fast = true, maxTokens = 2_048) }
+                        runCatching { completeViaProvider(providers, settings, importPrompt(piece), fast = true, maxTokens = 2_048, userStarted = true) }
                             .onFailure { android.util.Log.w("MemoryTransfer", "import piece failed", it) }
                             .getOrNull()
                             ?.let(::parseExtractionOps)

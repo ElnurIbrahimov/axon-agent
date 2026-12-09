@@ -10,6 +10,7 @@ import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.datastore.findProvider
+import me.rerere.rikkahub.data.ai.isOnDevice
 import me.rerere.rikkahub.data.ai.tools.local.SensitiveContentDetector
 import me.rerere.rikkahub.data.datastore.getCurrentChatModel
 
@@ -48,6 +49,9 @@ class NotificationConditionEvaluatorImpl(
         val settings = settingsStore.settingsFlowRaw.first()
         val model = settings.getCurrentChatModel() ?: return unavailable("no chat model is selected")
         val provider = model.findProvider(settings.providers) ?: return unavailable("the chat model has no provider")
+        // A chat model on the phone is not asked: every check would push the chat out of its
+        // engine (or load the model for a one-word answer due in seconds).
+        if (provider.isOnDevice()) return unavailable("the chat model runs on the phone")
         // The model resolves first (cheap), so an unconfigured device never
         // consumes a minute slot.
         if (!budget.allowCall()) return unavailable("too many notifications to judge right now")

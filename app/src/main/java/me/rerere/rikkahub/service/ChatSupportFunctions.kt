@@ -51,6 +51,7 @@ import me.rerere.ai.ui.finishReasoning
 import me.rerere.ai.ui.isEmptyInputMessage
 import me.rerere.common.android.Logging
 import me.rerere.rikkahub.data.ai.isContextLimitError
+import me.rerere.rikkahub.data.ai.isOnDevice
 import me.rerere.rikkahub.AppScope
 import android.app.PendingIntent
 import androidx.lifecycle.Lifecycle
@@ -195,7 +196,8 @@ internal fun compactionContextLength(settings: Settings, model: Model): Int? =
  * discovering its provider is disabled used to surface as an opaque failure. Falls through, in
  * order: the configured model (unless it's the Auto placeholder or its provider is disabled),
  * the current chat model (same guard), then the first model belonging to any enabled provider.
- * Returns null only when none of those is usable.
+ * The two stand-ins are never a model on the phone: its engine holds the chat's prompt, and a
+ * summary there would push it out. Returns null only when none of those is usable.
  */
 internal fun resolveCompressionModel(settings: Settings): Model? {
     fun Model.takeIfUsable(): Model? {
@@ -205,11 +207,25 @@ internal fun resolveCompressionModel(settings: Settings): Model? {
     }
 
     settings.findModelById(settings.compressModelId)?.takeIfUsable()?.let { return it }
-    settings.getCurrentChatModel()?.takeIfUsable()?.let { return it }
+    settings.getCurrentChatModel()?.takeIfUsable()?.takeUnless { it.isOnDevice(settings) }?.let { return it }
     return settings.providers
-        .filter { it.enabled }
+        .filter { it.enabled && !it.isOnDevice() }
         .flatMap { it.models }
         .firstNotNullOfOrNull { it.takeIfUsable() }
+}
+
+/**
+ * Whether a chat on [chatModel] may be summarised. A chat on a model on the phone only with a
+ * compression model he picked that is on and not on the phone: the provider trims that chat's
+ * request itself, and a summary on the same engine would push the chat out of it.
+ */
+internal fun compactsChatOn(settings: Settings, chatModel: Model?): Boolean {
+    if (chatModel == null || !chatModel.isOnDevice(settings)) return true
+    val picked = settings.findModelById(settings.compressModelId)
+        ?.takeIf { it.id != DEFAULT_AUTO_MODEL_ID }
+        ?: return false
+    val provider = picked.findProvider(settings.providers) ?: return false
+    return provider.enabled && !provider.isOnDevice()
 }
 
 /**

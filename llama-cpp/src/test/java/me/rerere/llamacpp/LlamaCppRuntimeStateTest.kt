@@ -5,6 +5,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.concurrent.CountDownLatch
@@ -27,7 +28,7 @@ class LlamaCppRuntimeStateTest {
         var cancelledHandle: Long? = null
         var blockOnGenerate: (() -> Unit)? = null
 
-        override fun loadModel(path: String): Long { loadedPath = path; return 1L }
+        override fun loadModel(path: String, onProgress: (Float) -> Unit): Long { loadedPath = path; return 1L }
         override fun freeModel(handle: Long) { freedModel = true }
         override fun modelInfo(handle: Long): String = """
             {"n_layers":26,"n_embd":2048,"n_head_kv":4,"n_embd_head_k":256,
@@ -42,11 +43,13 @@ class LlamaCppRuntimeStateTest {
         override fun cancelGeneration(handle: Long) { cancelledHandle = handle }
         override fun applyTemplate(modelHandle: Long, requestJson: String): String = "{}"
         override fun generate(
-            ctxHandle: Long, modelHandle: Long, appliedTemplateJson: String,
-            maxTokens: Int, onPiece: (String) -> Boolean,
-        ) {
+            ctxHandle: Long, modelHandle: Long, appliedTemplateJson: String, maxTokens: Int,
+            onProgress: (done: Int, total: Int) -> Unit, onStats: (GenerationStats) -> Unit,
+            onPiece: (String) -> Boolean,
+        ): GenerationStop {
             blockOnGenerate?.invoke()
             onPiece("hi")
+            return GenerationStop.END
         }
         override fun parseChat(text: String, isPartial: Boolean, appliedTemplateJson: String): String = "{}"
     }
@@ -171,6 +174,109 @@ class LlamaCppRuntimeStateTest {
         release.countDown()
         worker.join(5_000)
         runtime.unload()
+    }
+
+    @Test
+    fun `holdsChat covers a chat request from before its model load to its end`() {
+        val runtime = LlamaCppRuntime(FakeNative())
+        assertFalse(runtime.holdsChat())
+        runtime.chatStarted()
+        assertTrue("a chat still loading its model holds the runtime", runtime.holdsChat())
+        runtime.chatEnded()
+        assertFalse("a chat that never generated leaves nothing warm", runtime.holdsChat())
+    }
+
+    @Test
+    fun `holdsChat stays true through a chat generation and after it until a helper generates`() = runBlocking {
+        val native = FakeNative()
+        val runtime = LlamaCppRuntime(native)
+        runtime.load("/tmp/m.gguf", emptyList(), 0, 12_000_000_000L)
+
+        val started = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        native.blockOnGenerate = { started.countDown(); release.await() }
+        val worker = thread(name = "chat-generation") { runtime.generate("{}", 8, chat = true) { true } }
+        assertTrue("chat generation must start", started.await(5, TimeUnit.SECONDS))
+        assertTrue("a running chat holds the runtime, seen from another thread", runtime.holdsChat())
+        release.countDown()
+        worker.join(5_000)
+        assertTrue("its prompt stays warm for the next turn", runtime.holdsChat())
+
+        native.blockOnGenerate = null
+        runtime.generate("{}", 8) { true }
+        assertFalse("a helper's generation replaced the chat's prompt", runtime.holdsChat())
+
+        runtime.generate("{}", 8, chat = true) { true }
+        runtime.load("/tmp/other.gguf", emptyList(), 0, 12_000_000_000L)
+        assertFalse("a newly loaded model holds no chat", runtime.holdsChat())
+        runtime.unload()
+    }
+
+    @Test
+    fun `a chat's prompt left unused stops holding the runtime after the idle lapse`() = runBlocking {
+        // Nothing unloads this runtime when idle: without the lapse, one chat kept every helper
+        // off it for the rest of the process.
+        var nowMs = 1_000_000L
+        val runtime = LlamaCppRuntime(FakeNative(), clockMs = { nowMs })
+        runtime.load("/tmp/m.gguf", emptyList(), 0, 12_000_000_000L)
+        runtime.chatStarted()
+        runtime.generate("{}", 8, chat = true) { true }
+        runtime.chatEnded()
+
+        nowMs += CHAT_HOLD_IDLE_MS - 1
+        assertTrue("still warm just before the lapse", runtime.holdsChat())
+        nowMs += 1
+        assertFalse("lapsed", runtime.holdsChat())
+
+        runtime.chatStarted()
+        assertTrue("a new chat request holds it again at once", runtime.holdsChat())
+        runtime.chatEnded()
+        runtime.unload()
+    }
+
+    @Test
+    fun `generate passes prompt progress on, keeps the last stats and returns how it ended`() = runBlocking {
+        val stats = GenerationStats(promptTokens = 900, reusedTokens = 640, promptMs = 1_200, decodedTokens = 42, decodeMs = 3_000)
+        val native = object : LlamaCppNative by NoopNative() {
+            override fun modelInfo(handle: Long): String = FakeNative().modelInfo(handle)
+            override fun generate(
+                ctxHandle: Long, modelHandle: Long, appliedTemplateJson: String, maxTokens: Int,
+                onProgress: (done: Int, total: Int) -> Unit, onStats: (GenerationStats) -> Unit,
+                onPiece: (String) -> Boolean,
+            ): GenerationStop {
+                onProgress(768, 900)
+                onProgress(900, 900)
+                onPiece("hi")
+                onStats(stats)
+                return GenerationStop.LENGTH
+            }
+        }
+        val runtime = LlamaCppRuntime(native)
+        runtime.load("/tmp/m.gguf", emptyList(), 0, 12_000_000_000L)
+        assertNull("no generation has run", runtime.lastStats)
+
+        val progress = mutableListOf<Pair<Int, Int>>()
+        val stop = runtime.generate("{}", 8, onProgress = { done, total -> progress += done to total }) { true }
+
+        assertEquals(GenerationStop.LENGTH, stop)
+        assertEquals(listOf(768 to 900, 900 to 900), progress)
+        assertEquals(stats, runtime.lastStats)
+        runtime.unload()
+    }
+
+    @Test
+    fun `templateSupportsThinking asks native code about the file, with no model loaded`() {
+        val native = object : LlamaCppNative by NoopNative() {
+            override fun templateSupportsThinking(modelPath: String): Boolean? = when (modelPath) {
+                "/models/thinker.gguf" -> true
+                "/models/plain.gguf" -> false
+                else -> null
+            }
+        }
+        val runtime = LlamaCppRuntime(native)
+        assertEquals(true, runtime.templateSupportsThinking("/models/thinker.gguf"))
+        assertEquals(false, runtime.templateSupportsThinking("/models/plain.gguf"))
+        assertNull(runtime.templateSupportsThinking("/models/unreadable.gguf"))
     }
 
     @Test

@@ -49,6 +49,22 @@ internal fun Throwable.isContextLimitError(): Boolean {
         "context size has been exceeded",
         "exceed context size",
         "exceeds the available context",
+        // LiteRT-LM (the texts in its native library, 0.13 and 0.20): a prompt longer than the
+        // engine's max_num_tokens ("Input token ids are too long. Exceeding the maximum number of
+        // tokens allowed: N >= M"), a reply that fills it ("Reached maximum number of tokens.",
+        // "Max number of tokens reached, the context window is full.", the MaxNumTokensReached
+        // task state), "(N) exceeds max_num_tokens (M)" and "... exceeds the KV cache size ...".
+        // They come as a RESOURCE_EXHAUSTED or INVALID_ARGUMENT status, and are known by these
+        // words, not by the code: RESOURCE_EXHAUSTED alone is also an engine out of memory or,
+        // from Google's APIs, a spent quota. "context window" above covers its "Not enough space
+        // left in the context window for the input".
+        "input token ids are too long",
+        "exceeding the maximum number of tokens",
+        "reached maximum number of tokens",
+        "max number of tokens reached",
+        "maxnumtokensreached",
+        "exceeds max num tokens",
+        "exceeds the kv cache size",
     )
     return generateSequence(this) { it.cause }
         .take(8)

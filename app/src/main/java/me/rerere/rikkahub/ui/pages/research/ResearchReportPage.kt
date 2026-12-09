@@ -369,7 +369,7 @@ private fun SecondOpinionCard(report: String, sources: List<ResearchSource>) {
                     scope.launch {
                         val result = runCatching {
                             secondOpinion(report, sources) { prompt ->
-                                completeViaProvider(providerManager, settings, prompt, fast = false, maxTokens = VERIFY_MAX_TOKENS, preferredModelId = model.id)
+                                completeViaProvider(providerManager, settings, prompt, fast = false, maxTokens = VERIFY_MAX_TOKENS, preferredModelId = model.id, userStarted = true)
                             }
                         }.getOrNull()
                         opinion = result

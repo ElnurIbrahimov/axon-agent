@@ -1,6 +1,7 @@
 package me.rerere.llamacpp
 
 import me.rerere.ai.core.MessageRole
+import me.rerere.ai.core.ReasoningLevel
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import org.json.JSONObject
@@ -77,6 +78,72 @@ class ChatRequestMapperTest {
         assertFalse("a NaN temperature must be absent", json.has("temperature"))
         assertFalse("an infinite top_p must be absent", json.has("top_p"))
         assertEquals("hi Leonie", json.getJSONArray("messages").getJSONObject(0).getString("content"))
+    }
+
+    private fun requestAt(level: ReasoningLevel?) = JSONObject(
+        ChatRequestMapper.toRequestJson(listOf(UIMessage.user("hi Noor")), emptyList(), reasoningLevel = level)
+    )
+
+    @Test
+    fun `off and auto say no thinking out loud and send no effort or budget`() {
+        // The template's own default is to think, so leaving the key out would make every
+        // thinking model think; AUTO means no thinking on a local model.
+        for (level in listOf(ReasoningLevel.OFF, ReasoningLevel.AUTO)) {
+            val json = requestAt(level)
+            assertTrue("$level must send enable_thinking", json.has("enable_thinking"))
+            assertFalse("$level must not think", json.getBoolean("enable_thinking"))
+            assertFalse("$level sends no reasoning_effort", json.has("chat_template_kwargs"))
+            assertFalse("$level sends no budget", json.has("reasoning_budget_tokens"))
+        }
+    }
+
+    @Test
+    fun `each thinking level sends its effort and caps the thinking at its budget`() {
+        val effort = mapOf(
+            ReasoningLevel.LOW to "low",
+            ReasoningLevel.MEDIUM to "low",
+            ReasoningLevel.HIGH to "high",
+            ReasoningLevel.XHIGH to "high",
+            ReasoningLevel.MAX to "high",
+        )
+        assertEquals(
+            "every level is either a thinking one here or OFF/AUTO",
+            ReasoningLevel.entries.toSet(),
+            effort.keys + ReasoningLevel.OFF + ReasoningLevel.AUTO,
+        )
+        for ((level, expected) in effort) {
+            val json = requestAt(level)
+            assertTrue("$level must think", json.getBoolean("enable_thinking"))
+            assertEquals("$level effort", expected, json.getJSONObject("chat_template_kwargs").getString("reasoning_effort"))
+            assertEquals("$level budget", level.budgetTokens, json.getInt("reasoning_budget_tokens"))
+            assertTrue("$level budget is a real cap", json.getInt("reasoning_budget_tokens") > 0)
+        }
+    }
+
+    @Test
+    fun `the thinking budget always leaves room for the answer`() {
+        // The default 2048-token reply: thinking gets at most 1536, whatever the level asks for.
+        // A HIGH budget (8000) used to outrun the reply, which ended mid-thought with no answer.
+        assertEquals(1_000, ChatRequestMapper.thinkingBudget(ReasoningLevel.LOW, 2_048))
+        assertEquals(1_536, ChatRequestMapper.thinkingBudget(ReasoningLevel.MEDIUM, 2_048))
+        assertEquals(1_536, ChatRequestMapper.thinkingBudget(ReasoningLevel.HIGH, 2_048))
+        // A small reply keeps half for the answer; a large one lets the level's budget through.
+        assertEquals(256, ChatRequestMapper.thinkingBudget(ReasoningLevel.HIGH, 512))
+        assertEquals(8_000, ChatRequestMapper.thinkingBudget(ReasoningLevel.HIGH, 16_384))
+
+        val json = org.json.JSONObject(
+            ChatRequestMapper.toRequestJson(emptyList(), emptyList(), reasoningLevel = ReasoningLevel.HIGH, replyTokens = 2_048),
+        )
+        assertEquals(1_536, json.getInt("reasoning_budget_tokens"))
+    }
+
+    @Test
+    fun `no reasoning level sends no thinking settings at all`() {
+        // What a model whose template cannot think gets.
+        val json = requestAt(null)
+        assertFalse(json.has("enable_thinking"))
+        assertFalse(json.has("chat_template_kwargs"))
+        assertFalse(json.has("reasoning_budget_tokens"))
     }
 
     @Test

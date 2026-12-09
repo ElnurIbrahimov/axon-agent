@@ -199,6 +199,133 @@ class LlamaCppGenerateTest {
     }
 
     @Test
+    fun aGenerationReportsEachPromptSliceAndThenWhatItCost() {
+        assumeTrue("fixture GGUF not present", fixture.exists())
+        // Batch 8, as in aPromptLongerThanOneBatchStillGenerates, so even a short prompt is read
+        // in several slices.
+        val model = LlamaCppJni.nativeLoadModel(fixture.absolutePath)
+        val ctx = LlamaCppJni.nativeCreateContext(model, 256, 8, 8, "f16", "f16", 4)
+        try {
+            val blob = applied(model, "Say hi", enableThinking = false)
+            val progress = mutableListOf<Pair<Int, Int>>()
+            val stats = mutableListOf<GenerationStats>()
+            LlamaCppJni.generate(
+                ctx, model, blob, 4,
+                onProgress = { done, total -> progress += done to total },
+                onStats = { stats += it },
+            ) { true }
+
+            assertTrue("a prompt longer than one batch reports each slice, got $progress", progress.size > 1)
+            val total = progress.last().second
+            assertTrue("every report names the same prompt, got $progress", progress.all { it.second == total })
+            assertEquals("the last slice completes the prompt", total, progress.last().first)
+            assertTrue("progress only moves forward, got $progress", progress.zipWithNext().all { (a, b) -> b.first > a.first })
+            assertEquals("stats arrive once, at the end", 1, stats.size)
+            val first = stats.single()
+            assertEquals(total, first.promptTokens)
+            assertEquals("a fresh context reuses nothing", 0, first.reusedTokens)
+            assertTrue("between 1 and the 4 asked for, got ${first.decodedTokens}", first.decodedTokens in 1..4)
+            assertTrue("times are never negative, got $first", first.promptMs >= 0 && first.decodeMs >= 0)
+
+            // The same prompt again comes from the cache: only its last token is read again.
+            progress.clear()
+            stats.clear()
+            LlamaCppJni.generate(
+                ctx, model, blob, 4,
+                onProgress = { done, all -> progress += done to all },
+                onStats = { stats += it },
+            ) { true }
+            assertEquals("a cached prompt is a single slice", listOf(total to total), progress)
+            assertEquals("all but its last token came from the cache", total - 1, stats.single().reusedTokens)
+        } finally {
+            LlamaCppJni.nativeFreeContext(ctx)
+            LlamaCppJni.nativeFreeModel(model)
+        }
+    }
+
+    @Test
+    fun aReplyTheTokenCapEndsReportsALengthStop() {
+        assumeTrue("fixture GGUF not present", fixture.exists())
+        withModelAndContext { model, ctx ->
+            val blob = applied(model, "Write a long essay about the sea.", enableThinking = false)
+            // Two tokens cannot finish an essay, so only the cap can have ended this.
+            assertEquals(GenerationStop.LENGTH, LlamaCppJni.generate(ctx, model, blob, 2) { true })
+        }
+    }
+
+    @Test
+    fun aReplyTheModelEndsReportsTheEndOfTheReply() {
+        assumeTrue("fixture GGUF not present", fixture.exists())
+        withModelAndContext { model, ctx ->
+            // A grammar complete after "ok" leaves the model nothing to sample but its end token.
+            val blob = JSONObject(applied(model, "Say ok."))
+                .put("grammar", "root ::= \"ok\"")
+                .put("grammar_lazy", false)
+                .put("grammar_triggers", JSONArray())
+                .put("generation_prompt", "")
+                .toString()
+            val pieces = mutableListOf<String>()
+            val stop = LlamaCppJni.generate(ctx, model, blob, 16) { piece -> pieces += piece; true }
+            assertEquals("ok", pieces.joinToString(""))
+            assertEquals(GenerationStop.END, stop)
+        }
+    }
+
+    @Test
+    fun aReplyIsCappedAtTheRoomThePromptLeavesInTheContext() {
+        assumeTrue("fixture GGUF not present", fixture.exists())
+        // A reply allowed past the end of the context used to fail partway with "ran out of
+        // context while generating", losing the turn. A grammar the reply can never complete
+        // keeps the model going until something stops it, and asking for far more tokens than
+        // the context holds leaves that to the room the prompt left.
+        val model = LlamaCppJni.nativeLoadModel(fixture.absolutePath)
+        val ctx = LlamaCppJni.nativeCreateContext(model, 256, 256, 256, "f16", "f16", 4)
+        try {
+            val blob = JSONObject(applied(model, filler, enableThinking = false))
+                .put("grammar", "root ::= \"x\" root")
+                .put("grammar_lazy", false)
+                .put("grammar_triggers", JSONArray())
+                .put("generation_prompt", "")
+                .toString()
+            val stats = mutableListOf<GenerationStats>()
+            val stop = LlamaCppJni.generate(ctx, model, blob, 4096, onStats = { stats += it }) { true }
+
+            assertEquals(GenerationStop.LENGTH, stop)
+            val cost = stats.single()
+            assertTrue("the prompt must leave some room, got ${cost.promptTokens}", cost.promptTokens < 250)
+            assertEquals(
+                "the reply takes the room the prompt left, less one",
+                256 - cost.promptTokens - 1,
+                cost.decodedTokens,
+            )
+        } finally {
+            LlamaCppJni.nativeFreeContext(ctx)
+            LlamaCppJni.nativeFreeModel(model)
+        }
+    }
+
+    @Test
+    fun aThinkingBudgetClosesTheThinkingEarly() {
+        assumeTrue("fixture GGUF not present", fixture.exists())
+        withModelAndContext { model, ctx ->
+            val request = JSONObject()
+                .put(
+                    "messages",
+                    JSONArray().put(JSONObject().put("role", "user").put("content", "Is 7 prime? Think it through.")),
+                )
+                .put("enable_thinking", true)
+                .put("reasoning_budget_tokens", 4)
+                .put("temperature", 0.0)
+            val blob = LlamaCppJni.applyTemplate(model, request.toString())
+            val pieces = collect(ctx, model, blob, maxTokens = 24).map { String(it, Charsets.UTF_8) }
+            // Left alone this model thinks about the question for far longer than a few tokens;
+            // with a budget of 4 the sampler forces the end tag right after them.
+            val closedAt = pieces.indexOfFirst { it.contains("</think>") }
+            assertTrue("the budget must close the thinking within a few tokens, got $pieces", closedAt in 1..6)
+        }
+    }
+
+    @Test
     fun aSecondGenerationDoesNotInheritTheFirst() {
         assumeTrue("fixture GGUF not present", fixture.exists())
         // llama_batch_get_one continues from wherever the previous decode left off, so unless

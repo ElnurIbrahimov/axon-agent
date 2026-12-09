@@ -3734,6 +3734,9 @@ withContext(Dispatchers.IO) {
             settings.enableAutoCompaction &&
             generationFailure != null &&
             generationFailure.isContextLimitError() &&
+            // A chat on the phone without a compression model off it gets no summary, so the same
+            // request is not sent again.
+            compactsChatOn(settings, model) &&
             // Nothing written by an untouched regenerate can be duplicated by its retry.
             (shrinkEnd != null || canRetryAfterContextLimit)
         ) {
@@ -4394,13 +4397,9 @@ withContext(Dispatchers.IO) {
         withTimeoutOrNull(20_000) {
             try {
                 val settings = me.rerere.rikkahub.data.datastore.loadedSettings(settingsStore.settingsFlow)
-                val model = settings.findModelById(settings.fastModelId)
-                    ?: settings.getCurrentChatModel()
+                // Never a model on the phone: its engine holds the chat, and the honest stop stands.
+                val (model, provider) = me.rerere.rikkahub.data.ai.optionalHelperModel(settings, settings.getCurrentChatModel())
                     ?: return@withTimeoutOrNull ReflectionPolicy.Outcome.None
-                val provider = model.findProvider(settings.providers)
-                if (provider == null || !provider.enabled) {
-                    return@withTimeoutOrNull ReflectionPolicy.Outcome.None
-                }
                 val handler = providerManager.getProviderByType(provider)
                 val result = handler.generateBackgroundText(
                     source = "reflection",

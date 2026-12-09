@@ -15,7 +15,9 @@ interface LlamaCppNative {
      *  library directory, once per process. Must run before [loadModel]. */
     fun loadBackends(nativeLibDir: String) {}
 
-    fun loadModel(path: String): Long
+    /** Mirrors [LlamaCppJni.loadModel]: [onProgress] gets the share of the weights loaded so
+     *  far, on the calling thread. */
+    fun loadModel(path: String, onProgress: (Float) -> Unit): Long
     fun freeModel(handle: Long)
     fun modelInfo(handle: Long): String
     fun createContext(
@@ -39,18 +41,25 @@ interface LlamaCppNative {
 
     fun applyTemplate(modelHandle: Long, requestJson: String): String
 
+    /** Mirrors [LlamaCppJni.templateSupportsThinking]: reads the file's metadata, never its
+     *  weights. Null when unknown. */
+    fun templateSupportsThinking(modelPath: String): Boolean? = null
+
     /**
      * Mirrors [LlamaCppJni.generate]. [appliedTemplateJson] is the opaque blob
      * [LlamaCppJni.nativeApplyTemplate] returned, carrying the prompt, the grammar and
-     * the grammar's triggers together; it must be passed through unchanged.
+     * the grammar's triggers together; it must be passed through unchanged. [onProgress] runs
+     * after each prompt slice, [onStats] once at the end however it ended.
      */
     fun generate(
         ctxHandle: Long,
         modelHandle: Long,
         appliedTemplateJson: String,
         maxTokens: Int,
+        onProgress: (done: Int, total: Int) -> Unit,
+        onStats: (GenerationStats) -> Unit,
         onPiece: (String) -> Boolean,
-    )
+    ): GenerationStop
 
     fun parseChat(text: String, isPartial: Boolean, appliedTemplateJson: String): String
 }
@@ -61,7 +70,7 @@ object RealLlamaCppNative : LlamaCppNative {
         LlamaCppJni.loadBackends(nativeLibDir)
     }
 
-    override fun loadModel(path: String) = LlamaCppJni.nativeLoadModel(path)
+    override fun loadModel(path: String, onProgress: (Float) -> Unit) = LlamaCppJni.loadModel(path, onProgress)
     override fun freeModel(handle: Long) = LlamaCppJni.nativeFreeModel(handle)
     override fun modelInfo(handle: Long): String = LlamaCppJni.nativeModelInfo(handle)
     override fun createContext(
@@ -82,13 +91,18 @@ object RealLlamaCppNative : LlamaCppNative {
     override fun applyTemplate(modelHandle: Long, requestJson: String) =
         LlamaCppJni.applyTemplate(modelHandle, requestJson)
 
+    override fun templateSupportsThinking(modelPath: String) =
+        LlamaCppJni.templateSupportsThinking(modelPath)
+
     override fun generate(
         ctxHandle: Long,
         modelHandle: Long,
         appliedTemplateJson: String,
         maxTokens: Int,
+        onProgress: (done: Int, total: Int) -> Unit,
+        onStats: (GenerationStats) -> Unit,
         onPiece: (String) -> Boolean,
-    ) = LlamaCppJni.generate(ctxHandle, modelHandle, appliedTemplateJson, maxTokens, onPiece)
+    ) = LlamaCppJni.generate(ctxHandle, modelHandle, appliedTemplateJson, maxTokens, onProgress, onStats, onPiece)
 
     override fun parseChat(text: String, isPartial: Boolean, appliedTemplateJson: String) =
         LlamaCppJni.parseChat(text, isPartial, appliedTemplateJson)
@@ -96,6 +110,10 @@ object RealLlamaCppNative : LlamaCppNative {
 
 /** Thrown when the planned configuration cannot fit in the memory the device has free. */
 class ModelTooLargeException(message: String) : RuntimeException(message)
+
+/** How long a chat's unused prompt keeps helpers off the runtime: as long as LiteRT keeps an
+ *  idle engine loaded. */
+internal const val CHAT_HOLD_IDLE_MS: Long = 15 * 60 * 1000L
 
 /**
  * Owns one loaded model and its context.
@@ -116,7 +134,11 @@ class ModelTooLargeException(message: String) : RuntimeException(message)
  * that exact pairing is what nativeCancelGeneration's contract forbids - so it and the
  * context-free step share the narrower [cancelFreeLock] instead.
  */
-class LlamaCppRuntime(private val native: LlamaCppNative = RealLlamaCppNative) {
+class LlamaCppRuntime(
+    private val native: LlamaCppNative = RealLlamaCppNative,
+    /** Monotonic milliseconds, for how long a chat's prompt has sat unused. */
+    private val clockMs: () -> Long = { System.nanoTime() / 1_000_000 },
+) {
 
     @Volatile
     private var modelHandle: Long = 0
@@ -145,6 +167,64 @@ class LlamaCppRuntime(private val native: LlamaCppNative = RealLlamaCppNative) {
      *  nativeCancelGeneration on it is in flight. */
     private val cancelFreeLock = Any()
 
+    /** Whether the loaded model's chat template can think, as the first template applied after
+     *  the load reported it; null until then, and after [unload]. */
+    @Volatile
+    var templateThinks: Boolean? = null
+        private set
+
+    /** What the last generation cost, as native code reported it at its end however it ended;
+     *  null before the first. */
+    @Volatile
+    var lastStats: GenerationStats? = null
+        private set
+
+    /** Chat requests between [chatStarted] and [chatEnded]. */
+    private val chatsInFlight = java.util.concurrent.atomic.AtomicInteger(0)
+
+    /** The cache holds a chat's prompt: the last generation was a chat's. A helper's generation
+     *  replaces that prompt, and so do [load] and [unload]. */
+    @Volatile
+    private var chatResident = false
+
+    /** When a chat last used this runtime ([clockMs]). */
+    @Volatile
+    private var chatUsedAtMs = 0L
+
+    /**
+     * True while a chat request runs on this runtime ([chatStarted] to [chatEnded], its model
+     * load included), and while a chat's prompt is still what the cache holds, the warm prefix
+     * the chat's next turn reuses instead of reading the whole prompt again. A helper's
+     * generation ([generate] with chat false: a generateText call with no session id) replaces
+     * that prompt, and so do [load] and [unload]. A prompt left unused for [CHAT_HOLD_IDLE_MS]
+     * no longer counts: nothing unloads this runtime when idle, so without that lapse one chat
+     * would keep every helper off it for the rest of the process. Cheap and thread-safe: it
+     * reads three fields and takes no lock.
+     */
+    fun holdsChat(): Boolean =
+        chatsInFlight.get() > 0 || (chatResident && clockMs() - chatUsedAtMs < CHAT_HOLD_IDLE_MS)
+
+    /** A chat request begins (the provider's streamText, or a generateText call that carries a
+     *  session id), before its model load; pair it with [chatEnded]. */
+    internal fun chatStarted() {
+        chatsInFlight.incrementAndGet()
+        chatUsedAtMs = clockMs()
+    }
+
+    /** The chat request [chatStarted] announced is over, however it ended. */
+    internal fun chatEnded() {
+        chatUsedAtMs = clockMs()
+        chatsInFlight.decrementAndGet()
+    }
+
+    /**
+     * Whether the GGUF at [modelPath] has a chat template that can think, read from the file's
+     * metadata without loading its weights; null when the file or its template cannot be read.
+     * Blocking, so call it off the main thread. It needs no loaded model and takes no lock, so it
+     * is safe while a generation runs.
+     */
+    fun templateSupportsThinking(modelPath: String): Boolean? = native.templateSupportsThinking(modelPath)
+
     /**
      * Registers ggml's compute backends from [nativeLibDir], the app's
      * `applicationInfo.nativeLibraryDir` (see [LlamaCppJni.nativeLoadBackends]). Must have
@@ -161,7 +241,8 @@ class LlamaCppRuntime(private val native: LlamaCppNative = RealLlamaCppNative) {
      *
      * [maxContext] is this model's ceiling after an earlier kill while loading (null for
      * none). [onPlanned] runs with the plan once it passed the memory check, right before the
-     * context is created: the provider arms its load guard there.
+     * context is created: the provider arms its load guard there. [onLoadProgress] gets the
+     * share of the weights loaded so far while the model file loads, on the calling thread.
      */
     suspend fun load(
         path: String,
@@ -171,10 +252,11 @@ class LlamaCppRuntime(private val native: LlamaCppNative = RealLlamaCppNative) {
         threads: Int = defaultThreads(),
         maxContext: Int? = null,
         onPlanned: (ContextPlan) -> Unit = {},
+        onLoadProgress: (Float) -> Unit = {},
     ): ContextPlan = mutex.withLock {
         unloadLocked()
 
-        val model = native.loadModel(path)
+        val model = native.loadModel(path, onLoadProgress)
         val plan = try {
             val info = parseModelInfo(native.modelInfo(model))
             val planned = ContextPlanner.plan(info, availableRamBytes, tools, systemPromptBytes, maxContext)
@@ -244,6 +326,8 @@ class LlamaCppRuntime(private val native: LlamaCppNative = RealLlamaCppNative) {
             modelHandle = 0
         }
         plan = null
+        templateThinks = null
+        chatResident = false
     }
 
     /**
@@ -293,6 +377,9 @@ class LlamaCppRuntime(private val native: LlamaCppNative = RealLlamaCppNative) {
      * native call allowed to overlap [LlamaCppJni.nativeGenerate], so calling this while a
      * generation or an unload is in flight would race the model handle the same way an
      * unmutexed [generate] would.
+     *
+     * The first result after a load also tells [templateThinks]: the template is the model's
+     * own, so that answer holds until the next load.
      */
     fun applyTemplate(requestJson: String): String {
         if (!mutex.tryLock()) {
@@ -301,24 +388,32 @@ class LlamaCppRuntime(private val native: LlamaCppNative = RealLlamaCppNative) {
         try {
             val model = modelHandle
             check(model != 0L) { "no model is loaded" }
-            return native.applyTemplate(model, requestJson)
+            val applied = native.applyTemplate(model, requestJson)
+            if (templateThinks == null) {
+                templateThinks = supportsThinkingOf(applied)
+            }
+            return applied
         } finally {
             mutex.unlock()
         }
     }
 
     /**
-     * Runs one generation, blocking the calling thread until it completes. Returning
-     * false from [onPiece] stops it; so does [cancelGeneration] called from another
-     * thread. Throws [IllegalStateException] if no model is loaded, or if another
-     * generation is already running.
+     * Runs one generation, blocking the calling thread until it completes, and returns how it
+     * ended. Returning false from [onPiece] stops it; so does [cancelGeneration] called from
+     * another thread. [onProgress] runs after each slice of the prompt is read. [chat] marks a
+     * chat's generation, whose prompt stays warm for its next turn (see [holdsChat]); a
+     * helper's generation passes false. Throws [IllegalStateException] if no model is loaded,
+     * or if another generation is already running.
      */
     fun generate(
         appliedTemplateJson: String,
         maxTokens: Int,
         generation: Long = newGeneration(),
+        chat: Boolean = false,
+        onProgress: (done: Int, total: Int) -> Unit = { _, _ -> },
         onPiece: (String) -> Boolean,
-    ) {
+    ): GenerationStop {
         if (!mutex.tryLock()) {
             throw IllegalStateException("this model is busy with another operation (load, unload, or generate)")
         }
@@ -335,8 +430,16 @@ class LlamaCppRuntime(private val native: LlamaCppNative = RealLlamaCppNative) {
             native.resetCancel(ctx)
             runningGeneration = generation
             try {
-                if (generation <= cancelledUpTo.get()) return
-                native.generate(ctx, model, appliedTemplateJson, maxTokens, onPiece)
+                if (generation <= cancelledUpTo.get()) return GenerationStop.STOPPED
+                // From here this generation's prompt replaces whatever the cache held.
+                chatResident = chat
+                if (chat) chatUsedAtMs = clockMs()
+                return native.generate(
+                    ctx, model, appliedTemplateJson, maxTokens,
+                    onProgress = onProgress,
+                    onStats = { lastStats = it },
+                    onPiece = onPiece,
+                )
             } finally {
                 runningGeneration = 0L
             }
@@ -368,6 +471,12 @@ class LlamaCppRuntime(private val native: LlamaCppNative = RealLlamaCppNative) {
      *  with respect to the loaded model, so it carries no loaded-model check. */
     fun parse(text: String, isPartial: Boolean, appliedTemplateJson: String): String =
         native.parseChat(text, isPartial, appliedTemplateJson)
+
+    /** The applied blob's "supports_thinking", or null when it carries none. */
+    private fun supportsThinkingOf(applied: String): Boolean? {
+        val o = JSONObject(applied)
+        return if (o.has("supports_thinking")) o.getBoolean("supports_thinking") else null
+    }
 
     private fun parseModelInfo(json: String): GgufModelInfo {
         val o = JSONObject(json)

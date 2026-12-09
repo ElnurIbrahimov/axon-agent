@@ -116,6 +116,7 @@ internal fun ArtifactEditSheet(artifactId: String, selection: String, onDismiss:
                         providerSetting = provider,
                         messages = listOf(UIMessage.user(prompt)),
                         params = TextGenerationParams(model = model),
+                        userStarted = true,
                     ).message.toText()
                 }
                 val revised = extractRevisedDocument(reply)

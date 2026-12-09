@@ -1,9 +1,14 @@
 package me.rerere.locallm.litert
 
 import android.util.Log
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.ProducerScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.launch
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.provider.ImageGenerationParams
 import me.rerere.ai.provider.Model
@@ -11,6 +16,8 @@ import me.rerere.ai.provider.Provider
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.TextGenerationParams
 import me.rerere.ai.provider.TextGenerationResult
+import me.rerere.ai.provider.stream.StreamLiveness
+import me.rerere.ai.provider.stream.launchByteHeartbeats
 import me.rerere.ai.ui.ImageGenerationItem
 import me.rerere.ai.ui.StreamChunk
 import me.rerere.ai.ui.StreamChunkHandler
@@ -26,6 +33,12 @@ import com.google.ai.edge.litertlm.tool as litertTool
 import com.google.ai.edge.litertlm.ToolProvider
 
 private const val TAG = "LiteRtProvider"
+
+/** How often a stream turns a touched liveness into a heartbeat, as the network providers do. */
+private const val HEARTBEAT_TICK_MS = 15_000L
+
+/** How often silent engine work is vouched for: a few times per heartbeat tick. */
+private const val SILENT_WORK_PULSE_MS = 5_000L
 
 /**
  * Outcome of [decideImageForwarding]: whether to hand image bytes to the runtime this turn,
@@ -59,6 +72,69 @@ internal fun decideImageForwarding(
     forwardImages = visionEnabledPostLoad,
     noteImagesDropped = userSentImages && modelImageCapable && !visionEnabledPostLoad,
 )
+
+/**
+ * The engine's side of a stream's liveness. The LiteRT-LM SDK reports no progress while an engine
+ * initialises or reads the prompt, and the app's stall watchdog ends a stream that stays quiet,
+ * so a slow but healthy first turn was cut. While such work runs, [silentWork] vouches for it by
+ * touching the liveness every few seconds, up to a cap, so a hung engine still meets the
+ * watchdog. The first message ends the vouching: from then on each message touches the liveness
+ * itself ([onMessage]), including the ones that carry no text.
+ */
+internal class EngineLiveness(
+    private val scope: CoroutineScope,
+    private val liveness: StreamLiveness,
+    private val pulseMs: Long,
+) {
+    @Volatile
+    private var vouching: Job? = null
+
+    /** Work that sends nothing until the engine's first message has started: vouch for it for
+     *  at most [capMs]. */
+    fun silentWork(capMs: Long) {
+        vouching?.cancel()
+        vouching = scope.launch {
+            var vouchedMs = 0L
+            while (vouchedMs < capMs) {
+                liveness.touch()
+                delay(pulseMs)
+                vouchedMs += pulseMs
+            }
+        }
+    }
+
+    /** The engine delivered a message. Called on the SDK's callback thread. */
+    fun onMessage() {
+        vouching?.cancel()
+        liveness.touch()
+    }
+
+    fun stop() {
+        vouching?.cancel()
+    }
+}
+
+/**
+ * A provider stream with heartbeats: one [StreamChunk.Heartbeat] for every [tickMs] in which the
+ * engine's liveness was touched (see [EngineLiveness]), the way the network providers send them
+ * for bytes on the wire. [body] produces the reply.
+ */
+internal fun engineStream(
+    tickMs: Long = HEARTBEAT_TICK_MS,
+    pulseMs: Long = SILENT_WORK_PULSE_MS,
+    clock: () -> Long = { System.nanoTime() },
+    body: suspend ProducerScope<StreamChunk>.(EngineLiveness) -> Unit,
+): Flow<StreamChunk> = channelFlow {
+    val liveness = StreamLiveness(clock)
+    val beats = launchByteHeartbeats(liveness, tickMs)
+    val engine = EngineLiveness(this, liveness, pulseMs)
+    try {
+        body(this, engine)
+    } finally {
+        engine.stop()
+        beats.cancel()
+    }
+}
 
 /**
  * Implements the existing Provider interface so any assistant can pick a LiteRT
@@ -160,13 +236,16 @@ class LiteRtProvider(
     ): TextGenerationResult {
         var collected = listOf(UIMessage(role = MessageRole.ASSISTANT, parts = emptyList()))
         val handler = StreamChunkHandler(params.model)
-        streamText(providerSetting, messages, params).collect { chunk ->
+        // A chat turn with streaming off comes through here too; only a chat turn carries a
+        // session id (helper calls never set one).
+        stream(messages, params, chat = params.sessionId != null).collect { chunk ->
             collected = handler.handle(collected, chunk)
         }
         return TextGenerationResult(
             id = "litert-${System.currentTimeMillis()}",
             model = params.model.modelId,
             message = collected.last(),
+            finishReason = collected.last().finishReason,
         )
     }
 
@@ -174,7 +253,32 @@ class LiteRtProvider(
         providerSetting: ProviderSetting.LiteRtLocal,
         messages: List<UIMessage>,
         params: TextGenerationParams,
-    ): Flow<StreamChunk> = flow {
+    ): Flow<StreamChunk> = stream(messages, params, chat = true)
+
+    /**
+     * One reply. A chat turn ([streamText], or [generateText] with a session id) holds the
+     * runtime from here to its end, the engine load included (see [LiteRtRuntime.holdsChat]); a
+     * helper's call does not.
+     */
+    private fun stream(
+        messages: List<UIMessage>,
+        params: TextGenerationParams,
+        chat: Boolean,
+    ): Flow<StreamChunk> = engineStream { engine ->
+        if (chat) runtime.chatStarted()
+        try {
+            reply(engine, messages, params, chat)
+        } finally {
+            if (chat) runtime.chatEnded()
+        }
+    }
+
+    private suspend fun ProducerScope<StreamChunk>.reply(
+        engine: EngineLiveness,
+        messages: List<UIMessage>,
+        params: TextGenerationParams,
+        chat: Boolean,
+    ) {
         val installed = prefs.installedModels(LocalRuntime.LiteRT)
         val modelPath = installed[params.model.modelId]
             ?: throw IllegalStateException("Model ${params.model.modelId} not installed")
@@ -377,6 +481,16 @@ class LiteRtProvider(
             config.visionAccelerator != null &&
             !visionPersistentlyUnavailable
 
+        // Nothing comes back from the engine before its first message: not while it loads, not
+        // while it reads the prompt. Vouch for that silence for as long as this model's last
+        // measured prompt speed says it should take, and no longer.
+        engine.silentWork(
+            silentWorkCapMs(
+                promptChars = prefillChars,
+                prefillTokensPerSecond = prefs.perfTelemetry(LocalRuntime.LiteRT, params.model.modelId)?.prefillTps,
+            ),
+        )
+
         // ---- Engine load with full per-model + per-call config ----
         val outcome = try {
             runtime.ensureLoaded(
@@ -522,7 +636,7 @@ class LiteRtProvider(
                 "vision not live post-load for ${params.model.modelId}; dropped " +
                     "${userImageParts.size} image(s), noting it to the user",
             )
-            emit(StreamChunk.TextDelta(textId, VISION_DROPPED_NOTE))
+            send(StreamChunk.TextDelta(textId, VISION_DROPPED_NOTE))
         }
 
         var toolCallCount = 0
@@ -533,6 +647,8 @@ class LiteRtProvider(
                     coldBlob = coldBlob,
                     images = turnImages,
                     audioClips = turnAudio,
+                    chat = chat,
+                    onProgress = engine::onMessage,
                 ).collect { event ->
                     when (event) {
                         is StreamEvent.Delta -> {
@@ -552,7 +668,7 @@ class LiteRtProvider(
                             fullResponseBuilder.append(cumulative)
 
                             if (delta.isNotEmpty()) {
-                                emit(StreamChunk.TextDelta(textId, delta))
+                                send(StreamChunk.TextDelta(textId, delta))
                             }
                         }
 
@@ -565,8 +681,8 @@ class LiteRtProvider(
                             event.calls.forEach { call ->
                                 val id = "$streamId-tool-${toolCallCount++}"
                                 Log.i(TAG, "model requested tool '${call.name}' (id=$id)")
-                                emit(StreamChunk.ToolCallStart(id = id, toolName = call.name))
-                                emit(StreamChunk.ToolCallDelta(id = id, inputDelta = call.argumentsJson))
+                                send(StreamChunk.ToolCallStart(id = id, toolName = call.name))
+                                send(StreamChunk.ToolCallDelta(id = id, inputDelta = call.argumentsJson))
                             }
                         }
                     }
@@ -617,7 +733,7 @@ class LiteRtProvider(
         // then calls back in with the results. Reporting "tool_calls" is what tells the
         // agent loop to do that; reporting "stop" would end the turn with the model's
         // request silently dropped.
-        emit(StreamChunk.Finish(finishReason = if (toolCallCount > 0) "tool_calls" else "stop"))
+        send(StreamChunk.Finish(finishReason = if (toolCallCount > 0) "tool_calls" else "stop"))
     }
 
     /**
@@ -799,6 +915,31 @@ class LiteRtProvider(
 
         /** Rough chars-per-token used to turn a model's token context into a char budget. */
         private const val CHARS_PER_TOKEN = 4
+
+        /** The engine init is never measured: a cold CPU load takes 10-60 s, and a GPU start that
+         *  fails and falls back to the CPU pays for both. */
+        private const val ENGINE_INIT_ALLOWANCE_MS = 120_000L
+
+        /** For a model whose prompt speed was never measured. */
+        private const val UNMEASURED_SILENT_WORK_CAP_MS = 300_000L
+
+        /** However slow the last measurement, silence is never vouched for longer than this. */
+        private const val MAX_SILENT_WORK_CAP_MS = 900_000L
+
+        /**
+         * How long a stream vouches for an engine that has not delivered its first message yet:
+         * the engine init plus twice the prompt read this model's last measured speed predicts,
+         * or a generous default when it was never measured. [prefillTokensPerSecond] is the
+         * persisted sample, counted at [CHARS_PER_TOKEN] like [promptChars] here.
+         */
+        internal fun silentWorkCapMs(promptChars: Int, prefillTokensPerSecond: Double?): Long {
+            val tokensPerSecond = prefillTokensPerSecond?.takeIf { it > 0.0 && it.isFinite() }
+                ?: return UNMEASURED_SILENT_WORK_CAP_MS
+            val readMs = promptChars.toDouble() / CHARS_PER_TOKEN / tokensPerSecond * 1000.0
+            return (ENGINE_INIT_ALLOWANCE_MS + 2 * readMs)
+                .coerceAtMost(MAX_SILENT_WORK_CAP_MS.toDouble())
+                .toLong()
+        }
 
         /**
          * Char budget for the joined native tool declarations, scaled to the model's

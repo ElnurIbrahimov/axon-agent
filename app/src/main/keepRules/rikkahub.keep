@@ -108,13 +108,18 @@
 # streams a token. -dontobfuscate above does not help here: nothing is renamed, this is R8's
 # optimizer (inlining, class merging, member removal) erasing the method outright, so only a
 # -keep closes it. Keep the whole JNI-facing surface: LlamaCppJni itself and its native
-# methods, the TokenSink interface, and every class implementing it.
+# methods, the TokenSink interface (onToken, and onProgress / onStats, which are default
+# methods some implementors inherit), and every class implementing it. The model load's
+# LoadProgressSink is resolved the same way (GetMethodID "onLoadProgress", "(F)V") and kept
+# for the same reason.
 -keep class me.rerere.llamacpp.LlamaCppJni { *; }
 -keepclasseswithmembers class me.rerere.llamacpp.LlamaCppJni {
     native <methods>;
 }
 -keep interface me.rerere.llamacpp.LlamaCppJni$TokenSink { *; }
 -keep class * implements me.rerere.llamacpp.LlamaCppJni$TokenSink { *; }
+-keep interface me.rerere.llamacpp.LlamaCppJni$LoadProgressSink { *; }
+-keep class * implements me.rerere.llamacpp.LlamaCppJni$LoadProgressSink { *; }
 
 # SLF4J 2.x service-loader binding. Without these rules the ServiceLoader<SLF4JServiceProvider>
 # lookup can return empty in release (R8 keeps the META-INF/services file but the implementing

@@ -4,8 +4,10 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
@@ -121,6 +123,51 @@ class LlamaCppTemplateTest {
             // call side, or a regression dropping the assistant's tool_calls entry while still
             // emitting the tool message would pass unnoticed.
             assertTrue("the tool call itself must also reach the rendered prompt", prompt.contains("get_weather"))
+        } finally {
+            LlamaCppJni.nativeFreeModel(handle)
+        }
+    }
+
+    @Test
+    fun theFixturesTemplateCanThinkReadWithoutLoadingTheModel() {
+        assumeTrue("fixture GGUF not present", fixture.exists())
+        // No model is loaded here: the answer comes from the file's metadata alone.
+        assertEquals(true, LlamaCppJni.templateSupportsThinking(fixture.absolutePath))
+        assertEquals(true, LlamaCppRuntime().templateSupportsThinking(fixture.absolutePath))
+    }
+
+    @Test
+    fun aFileThatCannotBeReadHasNoAnswer() {
+        assertNull(LlamaCppJni.templateSupportsThinking("/data/local/tmp/definitely-not-here.gguf"))
+    }
+
+    @Test
+    fun theAppliedTemplateSaysItCanThinkAndCarriesABudgetOnlyWhenThinking() {
+        assumeTrue("fixture GGUF not present", fixture.exists())
+        val handle = LlamaCppJni.nativeLoadModel(fixture.absolutePath)
+        try {
+            fun appliedWith(thinking: Boolean) = JSONObject(
+                LlamaCppJni.applyTemplate(
+                    handle,
+                    JSONObject()
+                        .put("messages", JSONArray().put(JSONObject().put("role", "user").put("content", "Is 9 prime?")))
+                        .put("enable_thinking", thinking)
+                        .put("reasoning_budget_tokens", 1000)
+                        .put("chat_template_kwargs", JSONObject().put("reasoning_effort", "low"))
+                        .toString(),
+                ),
+            )
+
+            val thinking = appliedWith(true)
+            assertTrue("the fixture's template can think", thinking.getBoolean("supports_thinking"))
+            assertEquals(1000, thinking.getInt("reasoning_budget_tokens"))
+            // The budget sampler works between these tags; without them there is no budget.
+            assertTrue(thinking.getString("thinking_start_tag").isNotBlank())
+            assertTrue(thinking.getJSONArray("thinking_end_tags").length() > 0)
+
+            val off = appliedWith(false)
+            assertTrue("whether it can think does not depend on the request", off.getBoolean("supports_thinking"))
+            assertEquals("no thinking, no budget", -1, off.getInt("reasoning_budget_tokens"))
         } finally {
             LlamaCppJni.nativeFreeModel(handle)
         }
