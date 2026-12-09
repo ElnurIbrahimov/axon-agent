@@ -145,8 +145,8 @@ class ContextPlannerTest {
 
     @Test
     fun `a sliding window whose cache keeps growing is quantised like any big cache`() {
-        // A full-size window cache grows with the whole context on every layer, as Spark's does,
-        // so it is judged by what it measures, not by having a window.
+        // A window cache kept full-size grows with the whole context on every layer, as Spark's
+        // did, so a model is judged by what its cache measures, not by having a window.
         val model = FakeModel(
             weightsBytes = 2_400_000_000L,
             f16CacheBytesPerToken = 36L * 4 * 256 * 2 * 2,
@@ -160,6 +160,73 @@ class ContextPlannerTest {
         assertEquals(16384, plan.nCtx)
         assertEquals(KvCacheType.Q8_0, plan.cacheTypeK)
         assertEquals(plan.cacheTypeK, plan.cacheTypeV)
+    }
+
+    @Test
+    fun `a window kept to its own size grows only with the full-attention layers and stays f16`() {
+        // Spark-X2.6 with its window cache at 1,024 cells: 27 window layers stay at 108 MiB, and
+        // only its 9 full-attention layers grow, 36 KiB a token.
+        val windowCells = 27L * 1024 * 4096
+        val model = object {
+            val measured = mutableListOf<Int>()
+            fun measure(nCtx: Int, cache: KvCacheType): MemoryMeasure {
+                measured += nCtx
+                val perToken = if (cache == KvCacheType.F16) 9L * 4096 else 9L * 4096 * 34 / 64
+                return MemoryMeasure(nCtx, 2_400_000_000L, windowCells + perToken * nCtx, 300_000_000L, 1_048_576, 512, false, "spark2_5")
+            }
+        }
+        val plan = ContextPlanner.plan(model::measure, plentyOfRam, tools(40), 500)!!
+        assertEquals(16384, plan.nCtx)
+        assertEquals("growth under the quantising line keeps f16", KvCacheType.F16, plan.cacheTypeK)
+        assertEquals(
+            "the line through 4K and 8K is exact at 16K, with three window states' room capped",
+            2_400_000_000L + windowCells + 9L * 4096 * 16384 + 300_000_000L + PromptCheckpoints.MAX_BYTES,
+            plan.residentBytes,
+        )
+        assertEquals(listOf(4096, 8192), model.measured)
+    }
+
+    // checkpoints --------------------------------------------------------------------------
+
+    /** Spark-X2.6's window cache: 1,024 cells of 27 layers, 4 KiB each. */
+    private val sparkWindowCache = 27L * 1024 * 4096
+
+    /** LFM3's window cache (768 cells of 5 layers, 2 KiB each) and its 13 short-convolution states. */
+    private val lfm3ConstantCache = 768L * 5 * 2048 + 13L * 6 * 2048 * 4
+
+    @Test
+    fun `a model whose cache is checkpointed is planned with room for three of its checkpoints`() {
+        // What does not grow with the context bounds one checkpoint: the window cache holds the
+        // window and a batch, and the recurrent state is the same at every size.
+        val lfm3 = FakeModel(weightsBytes = 1_050_000_000L, f16CacheBytesPerToken = 6L * 2048, slidingWindow = 256, recurrent = true, constantCacheBytes = lfm3ConstantCache)
+        val lfm3Plan = plan(lfm3)
+        assertEquals(
+            "three of LFM3's checkpoints, a few MB each",
+            lfm3.measure(16384, KvCacheType.F16).residentBytes + 3 * lfm3ConstantCache,
+            lfm3Plan.residentBytes,
+        )
+        assertTrue("far under the cap: ${3 * lfm3ConstantCache}", 3 * lfm3ConstantCache < 30L * 1024 * 1024)
+
+        val spark = FakeModel(slidingWindow = 512, constantCacheBytes = sparkWindowCache)
+        assertEquals(
+            "Spark-X2.6's three reach the cap",
+            spark.measure(16384, KvCacheType.F16).residentBytes + PromptCheckpoints.MAX_BYTES,
+            plan(spark).residentBytes,
+        )
+
+        val dense = FakeModel()
+        assertEquals("a dense cache keeps none", dense.measure(16384, KvCacheType.F16).residentBytes, plan(dense).residentBytes)
+    }
+
+    @Test
+    fun `the room for checkpoints can cost a rung`() {
+        // Free memory that holds the 16K load alone but not with the checkpoints' room: the guard
+        // would refuse the checkpoints' memory later, so the plan takes 8K now.
+        val model = FakeModel(slidingWindow = 512, constantCacheBytes = sparkWindowCache)
+        val available = ramFor(model.measure(16384, KvCacheType.F16).residentBytes)
+        val plan = plan(model, available)
+        assertEquals(8192, plan.nCtx)
+        assertEquals(MemoryGuard.Decision.Ok, MemoryGuard.decideMeasured(plan.residentBytes, available))
     }
 
     // when nothing fits --------------------------------------------------------------------

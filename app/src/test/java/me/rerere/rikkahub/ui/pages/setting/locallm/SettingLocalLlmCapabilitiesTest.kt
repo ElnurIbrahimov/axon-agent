@@ -21,7 +21,7 @@ class SettingLocalLlmCapabilitiesTest {
 
     @Test
     fun `llama cpp catalog file gets TOOL and REASONING from its tags`() {
-        val caps = deriveLocalModelCapabilities(LocalRuntime.LlamaCpp, "Qwen3-4B-Q4_K_M.gguf")
+        val caps = deriveLocalModelCapabilities(LocalRuntime.LlamaCpp, "LFM3-1.7B-QAD-Q4_0.gguf")
 
         assertEquals(listOf(Modality.TEXT), caps.inputModalities)
         assertEquals(listOf(ModelAbility.TOOL, ModelAbility.REASONING), caps.abilities)

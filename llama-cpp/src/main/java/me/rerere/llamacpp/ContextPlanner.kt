@@ -13,9 +13,10 @@ import kotlin.math.roundToLong
  *
  * Sizes come from dry runs of the load ([LlamaCppJni.nativeMeasureMemory]), never from the
  * metadata: a figure worked out from the layer count and head sizes missed what llama.cpp
- * really holds (a looped model's repeated layers, a hybrid's recurrent state, the full-size
- * cache a sliding-window model keeps, repacked weights). The planner itself stays pure: it is
- * handed a measure function and takes two measurements of it.
+ * really holds (a looped model's repeated layers, a hybrid's recurrent state, the window-sized
+ * cache of a sliding-window model's window layers, repacked weights). The planner itself stays
+ * pure: it is handed a measure function and takes two measurements of it. A model whose cache
+ * is checkpointed is planned with room for its checkpoints too ([MemoryLine.checkpointBytes]).
  */
 object ContextPlanner {
 
@@ -66,9 +67,9 @@ object ContextPlanner {
     fun stepDown(nCtx: Int): Int = LADDER.lastOrNull { it < nCtx } ?: minOf(nCtx, LADDER.first())
 
     /**
-     * The largest rung of the ladder (up to the model's trained context) whose measured load fits
-     * the memory MemoryGuard allows a measured load out of [availableRamBytes]
-     * ([MemoryGuard.decideMeasured]), with an f16 cache, or a q8_0 one for a model whose cache
+     * The largest rung of the ladder (up to the model's trained context) whose measured load, with
+     * room for its checkpoints, fits the memory MemoryGuard allows a measured load out of
+     * [availableRamBytes] ([MemoryGuard.decideMeasured]), with an f16 cache, or a q8_0 one for a model whose cache
      * grows fast ([BIG_CACHE_BYTES_PER_TOKEN]) before stepping down: a
      * context too small to hold the tools costs the agent its capabilities outright, a quantised
      * cache only a little quality. The guard judges the same figure the same way, so it never
@@ -215,9 +216,11 @@ object ContextPlanner {
 
     /**
      * A model's load at any context size with one cache type: the straight line through its two
-     * dry runs at [MEASURED_SIZES]. Exact at those two sizes, and past them the cache grows the
-     * same amount a token, except where a sliding window's part stops growing at its window: there
-     * the line overstates, on the safe side.
+     * dry runs at [MEASURED_SIZES], plus the memory its checkpoints may take. Exact at those two
+     * sizes, and past them the cache grows the same amount a token: a sliding window's cache holds
+     * its window and one batch at both sizes, so only the full-attention layers grow. A window wider
+     * than the smaller size still grows between the two, and the line then overstates past them, on
+     * the safe side.
      */
     internal class MemoryLine private constructor(private val first: MemoryMeasure, private val second: MemoryMeasure) {
 
@@ -233,10 +236,27 @@ object ContextPlanner {
         /** True for a model worth a q8_0 cache: no recurrent state, and a cache that grows fast. */
         val quantisable: Boolean get() = !first.recurrent && cacheBytesPerToken >= BIG_CACHE_BYTES_PER_TOKEN
 
+        /**
+         * The room kept for the context's checkpoints ([PromptCheckpoints]): none for a dense cache,
+         * which is cut anywhere; otherwise what [PromptCheckpoints.MAX_COUNT] of them take, up to
+         * [PromptCheckpoints.MAX_BYTES]. One checkpoint is the window's cells and the recurrent
+         * state, and the part of the cache that does not grow with the context holds both (the
+         * window cache holds the window and one batch), so that part bounds it: LFM3's is a few MB,
+         * where Spark-X2.6's reaches the cap. A dry run cannot size a checkpoint itself, since no
+         * cell holds anything until a prompt is read.
+         */
+        val checkpointBytes: Long =
+            if (first.dense) {
+                0L
+            } else {
+                val constant = (first.cacheBytes - cacheBytesPerToken * first.nCtx).roundToLong().coerceAtLeast(0L)
+                minOf(PromptCheckpoints.MAX_BYTES, PromptCheckpoints.MAX_COUNT * constant)
+            }
+
         fun residentAt(nCtx: Int): Long =
             (first.residentBytes + residentBytesPerToken.coerceAtLeast(0.0) * (nCtx - first.nCtx))
                 .roundToLong()
-                .coerceAtLeast(first.weightsBytes)
+                .coerceAtLeast(first.weightsBytes) + checkpointBytes
 
         companion object {
             /** The line for [cache], or null when either dry run fails. */

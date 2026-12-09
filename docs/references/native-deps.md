@@ -104,6 +104,25 @@ commit in the message.
    threadpool calls reach the CPU backend through `ggml_backend_reg_get_proc_address`
    (`ggml_threadpool_new`, `ggml_threadpool_pause`, `ggml_threadpool_free`), so check those
    names in `ggml/src/ggml-cpu/ggml-cpu.cpp` too.
+   Prompt checkpoints: a model with a sliding window gets `swa_full = false` (its window cache
+   holds the window and one batch) unless one window's state could not fit the checkpoints' cap;
+   `PromptCheckpoints.keepsWindowWhole` decides from `llama_model_n_swa`, `_n_layer`, `_n_embd`,
+   `_n_head`, `_n_head_kv` and the head sizes, for the dry run and the real context alike. A cache
+   that cannot be cut back at any position (a window cut to its size, or a recurrent part:
+   `common_context_can_seq_rm` says FULL) is checkpointed while a prompt is read. `nativeGenerate`
+   saves and restores those parts with `llama_state_seq_get_size_ext` /
+   `llama_state_seq_get_data_ext` / `llama_state_seq_set_data_ext` and
+   `LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY` into `common_prompt_checkpoint` (`common/common.h`, filled
+   by our own code: its `update_tgt` aborts on a size mismatch), reads
+   `llama_memory_seq_pos_min` / `_max` (a window's partial state starts at the window, which is
+   what is recorded), and finds the first and the last user message with
+   `common_chat_msg_delimiters` (`common_chat_params::message_delimiters`, carried in the applied
+   blob as role strings). The decisions follow llama.cpp's server
+   (`tools/server/server-context.cpp` `create_checkpoint` and the restore before prompt
+   processing, `server-slot-sched.cpp` `get_reuse`), ported to `PromptCheckpoints.kt`; compare
+   them after a bump, and check that a failed `llama_state_seq_set_data_ext` still returns 0
+   rather than aborting and that the window cache still holds the window and one batch
+   (`llama-kv-cache-iswa.cpp`).
    Check that the CMake options and targets used here still exist: `GGML_BACKEND_DL`,
    `GGML_CPU_ALL_VARIANTS` and `GGML_NATIVE` (build.gradle.kts); `LLAMA_BUILD_TESTS`,
    `LLAMA_BUILD_EXAMPLES`, `LLAMA_BUILD_SERVER`, `LLAMA_BUILD_TOOLS`, `LLAMA_CURL`,

@@ -120,6 +120,11 @@
 -keep class * implements me.rerere.llamacpp.LlamaCppJni$TokenSink { *; }
 -keep interface me.rerere.llamacpp.LlamaCppJni$LoadProgressSink { *; }
 -keep class * implements me.rerere.llamacpp.LlamaCppJni$LoadProgressSink { *; }
+# nativeGenerate asks PromptCheckpoints where to checkpoint a prompt and which checkpoint the next
+# one starts from, and nativeCreateContext / nativeMeasureMemory whether a window cache stays
+# full-size, through FindClass + GetStaticMethodID ("reuseForNative", "positionsForNative",
+# "evictionsForNative", "keepsWindowWholeForNative"): kept whole for the same reason.
+-keep class me.rerere.llamacpp.PromptCheckpoints { *; }
 
 # SLF4J 2.x service-loader binding. Without these rules the ServiceLoader<SLF4JServiceProvider>
 # lookup can return empty in release (R8 keeps the META-INF/services file but the implementing

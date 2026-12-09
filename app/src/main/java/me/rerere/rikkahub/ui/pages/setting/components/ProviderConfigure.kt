@@ -35,6 +35,7 @@ import androidx.compose.foundation.background
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -1604,6 +1605,22 @@ private fun LlamaCppCatalogEntryCard(
                         )
                     }
                 }
+            }
+
+            if (entry.languages.isNotEmpty()) {
+                // The model card's languages, named in the app's language, so whether a model
+                // speaks the user's is clear before a multi-gigabyte download.
+                val displayLocale = LocalConfiguration.current.locales[0]
+                Text(
+                    text = stringResource(
+                        R.string.local_llm_catalog_languages_format,
+                        entry.languages.joinToString(", ") { tag ->
+                            java.util.Locale.forLanguageTag(tag).getDisplayLanguage(displayLocale)
+                        },
+                    ),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
 
             Text(

@@ -54,6 +54,7 @@ snippet are summaries of this file.
 | `tools/eval-smoke.sh` | — | nightly |
 | `tools/check-profile-liveness.sh` | — | nightly (warn-only; `--strict` gates) |
 | `tools/audit-release-history.sh` | — | nightly |
+| `node tools/check-model-catalog.mjs [--self-test]` | — (needs the network, so run it by hand after editing `LlamaCppCatalog.kt`: every entry's file must exist at its pinned commit with the pinned size and LFS SHA-256, in a public, ungated repo; `--self-test` is offline) | — |
 | `tools/dsh-harness-gate.mjs` | — | — (maintainer ops: DSH profile health, read-only) |
 | `tools/prune-agent-artifacts.mjs` | — | — (maintainer ops; dry-run by default) |
 | `tools/macrobench.sh`, `tools/startup_bench.sh` | — | — (device benchmarks) |

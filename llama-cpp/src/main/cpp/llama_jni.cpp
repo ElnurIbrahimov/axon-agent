@@ -247,8 +247,8 @@ static llama_model_params productionModelParams() {
 }
 
 // The settings every context is created with, shared with nativeMeasureMemory's dry run for the
-// same reason as productionModelParams.
-static llama_context_params productionContextParams(int nCtx, int nBatch, int nUBatch,
+// same reason as productionModelParams. fullWindow comes from windowKeptWhole.
+static llama_context_params productionContextParams(bool fullWindow, int nCtx, int nBatch, int nUBatch,
                                                     ggml_type typeK, ggml_type typeV, int nThreads) {
     llama_context_params params = llama_context_default_params();
     params.n_ctx           = static_cast<uint32_t>(nCtx);
@@ -258,6 +258,13 @@ static llama_context_params productionContextParams(int nCtx, int nBatch, int nU
     params.n_threads_batch = nThreads;
     params.type_k          = typeK;
     params.type_v          = typeV;
+    // A sliding-window layer reads only its last window, so its cache holds that window and one
+    // batch instead of the whole context: Spark-X2.6's cache at 16K is then under a third of the
+    // full-size one. The cells before the window are overwritten as the context fills, so a later
+    // prompt that shares less than the cache holds starts from a checkpoint (PromptCheckpoints),
+    // which nativeGenerate keeps for such a model. The dry run takes the same setting, so the
+    // planner sizes the smaller cache.
+    params.swa_full        = fullWindow;
     return params;
 }
 
@@ -411,6 +418,41 @@ static int metaInt(const llama_model *model, const std::string &suffix, int fall
         }
     }
     return fallback;
+}
+
+// Whether model's window cache stays full-size, holding the whole context: for a model without a
+// window it has no window cache and llama.cpp's default stands; for one whose window state could
+// not fit the checkpoints' cap, PromptCheckpoints.keepsWindowWhole says so from the model's shape,
+// since no checkpoint could save what a cache cut to its window would lose. The real context and
+// the dry run both ask, so they agree. False with a Java exception pending when the policy could
+// not be asked.
+static bool windowKeptWhole(JNIEnv *env, const llama_model *model, bool &fullWindow) {
+    const int32_t window = llama_model_n_swa(model);
+    fullWindow = true;
+    if (window <= 0) {
+        return true;
+    }
+    jclass cls = env->FindClass("me/rerere/llamacpp/PromptCheckpoints");
+    if (cls == nullptr) {
+        return false;
+    }
+    const jmethodID keepsWhole = env->GetStaticMethodID(cls, "keepsWindowWholeForNative", "(IIIIIII)Z");
+    if (keepsWhole == nullptr) {
+        env->DeleteLocalRef(cls);
+        return false;
+    }
+    const jboolean answer = env->CallStaticBooleanMethod(
+            cls, keepsWhole, static_cast<jint>(window), static_cast<jint>(llama_model_n_layer(model)),
+            static_cast<jint>(llama_model_n_embd(model)), static_cast<jint>(llama_model_n_head(model)),
+            static_cast<jint>(llama_model_n_head_kv(model)),
+            static_cast<jint>(metaInt(model, "attention.key_length", 0)),
+            static_cast<jint>(metaInt(model, "attention.value_length", 0)));
+    env->DeleteLocalRef(cls);
+    if (env->ExceptionCheck()) {
+        return false;
+    }
+    fullWindow = answer == JNI_TRUE;
+    return true;
 }
 
 extern "C" JNIEXPORT jstring JNICALL
@@ -626,6 +668,21 @@ Java_me_rerere_llamacpp_LlamaCppJni_nativeApplyTemplate(
             out["repeat_penalty"] = request.at("repeat_penalty").get<double>();
         }
 
+        // The text each message of this template starts with, by role, so nativeGenerate can find
+        // where the first and the last user message start and checkpoint the prompt there
+        // (PromptCheckpoints): a prompt with older turns trimmed or edited reads again from the
+        // end of the system prompt, and an edit of the last message from that message on. Empty
+        // for a template llama.cpp has no delimiters for, and the prompt is then checkpointed
+        // near its end only.
+        nlohmann::ordered_json delimiters = nlohmann::ordered_json::array();
+        for (const auto &delimiter : params.message_delimiters.delimiters) {
+            delimiters.push_back({
+                {"role",      common_chat_role_to_string(delimiter.role)},
+                {"delimiter", delimiter.delimiter},
+            });
+        }
+        out["message_delimiters"] = delimiters;
+
         // The id of the parser the template layer built for this exact request, kept natively
         // (see KeptParser). That parser is the whole of what reading the response back needs:
         // common_chat_parse does NOT dispatch on "format" above, it parses with
@@ -708,8 +765,12 @@ Java_me_rerere_llamacpp_LlamaCppJni_nativeMeasureMemory(
             JNI_LOG("MEASURE: %s does not load", path.c_str());
             return nullptr;
         }
+        bool fullWindow = true;
+        if (!windowKeptWhole(env, model.get(), fullWindow)) {
+            return nullptr;
+        }
         const llama_context_params cparams = productionContextParams(
-                nCtx, nBatch, nUBatch, typeK, typeV, GGML_DEFAULT_N_THREADS);
+                fullWindow, nCtx, nBatch, nUBatch, typeK, typeV, GGML_DEFAULT_N_THREADS);
         const llama_context_ptr ctx(llama_init_from_model(model.get(), cparams));
         if (!ctx) {
             JNI_LOG("MEASURE: %s takes no context of %d tokens with a %s cache", path.c_str(),
@@ -737,8 +798,8 @@ Java_me_rerere_llamacpp_LlamaCppJni_nativeMeasureMemory(
         out["sliding_window"] = llama_model_n_swa(model.get());
         out["recurrent"]      = llama_model_is_recurrent(model.get()) || llama_model_is_hybrid(model.get());
         out["architecture"]   = std::string(arch);
-        JNI_LOG("MEASURE: %s n_ctx=%d %s weights=%zu cache=%zu compute=%zu in %.0f ms", arch,
-                (int) nCtx, ggml_type_name(typeK), weights, cache, compute, nowMs() - t0);
+        JNI_LOG("MEASURE: %s n_ctx=%d %s weights=%zu cache=%zu compute=%zu fullWindow=%d in %.0f ms", arch,
+                (int) nCtx, ggml_type_name(typeK), weights, cache, compute, fullWindow ? 1 : 0, nowMs() - t0);
         return env->NewStringUTF(out.dump().c_str());
     })
 }
@@ -766,16 +827,26 @@ struct GenerationContext {
     // history) on every message, so a cleared cache costs thousands of prompt tokens before
     // the first sampled one (measured at ~10 minutes for a 6.6k-token prompt on a phone).
     // Cleared whenever the cache is dropped or a failure leaves part of a prompt unaccounted
-    // for; appended to as tokens are decoded so it stays exact even through a cancel.
+    // for; appended to as prompt slices are read and tokens decoded, so it stays exact even
+    // through a cancel. It never claims more than the cache holds; what the cache can still serve
+    // of it, the next generation checks (PromptCheckpoints.reuse).
     std::vector<llama_token> cachedTokens;
 
-    // Whether a prompt read only in part may stay in the cache: true when the cache can be cut at
-    // any position (common_context_can_seq_rm says PART) and the model has no sliding window.
-    // Then the next generation's seq_rm trims whatever a stopped slice half wrote, and a Stop or a
-    // retry carries on from what was read. Other caches cannot be cut back to an arbitrary
-    // position (recurrent state) or may no longer hold what an earlier position needs (a sliding
-    // window), so a prompt read in part is dropped and read again whole.
-    bool keepsPartialRead = false;
+    // Whether prompts are checkpointed: the cache cannot be cut back at any position, because it
+    // has a recurrent part (common_context_can_seq_rm says FULL), or a sliding window whose cache
+    // keeps only its last window. Asked once, when the context is made.
+    bool usesCheckpoints = false;
+
+    // The window a state may start inside of and still serve the token after it
+    // (PromptCheckpoints.reuse): a plain sliding-window model's window, 0 where a recurrent part
+    // means the state must end right before that token.
+    int32_t nSwaReuse = 0;
+
+    // The parts of the cache that cannot be cut back (a window's cells, a recurrent state), saved
+    // at points of the prompts read, fewest tokens first. They live as long as the context, so an
+    // unload, a model change and a new context all drop them, and they are dropped whenever the
+    // cache is cleared.
+    std::vector<common_prompt_checkpoint> checkpoints;
 
     ~GenerationContext() {
         if (ctx != nullptr) {
@@ -804,8 +875,12 @@ Java_me_rerere_llamacpp_LlamaCppJni_nativeCreateContext(
             return 0L;
         }
 
+        bool fullWindow = true;
+        if (!windowKeptWhole(env, model, fullWindow)) {
+            return 0L;
+        }
         const llama_context_params params = productionContextParams(
-                nCtx, nBatch, nUBatch,
+                fullWindow, nCtx, nBatch, nUBatch,
                 cacheTypeFromId(jstringToUtf8(env, cacheKIn)),
                 cacheTypeFromId(jstringToUtf8(env, cacheVIn)),
                 nThreads);
@@ -818,16 +893,21 @@ Java_me_rerere_llamacpp_LlamaCppJni_nativeCreateContext(
         }
         // Asked once, here: the check decodes two tokens and clears the cache. It runs before a
         // threadpool is attached, on ggml's own threads, which leave the calling thread's
-        // placement alone (see nativeCreateThreadpool).
-        gen->keepsPartialRead =
-                common_context_can_seq_rm(gen->ctx) == COMMON_CONTEXT_SEQ_RM_TYPE_PART &&
-                llama_model_n_swa(model) == 0;
+        // placement alone (see nativeCreateThreadpool). RS (a recurrent state with rollback
+        // snapshots) never comes back here, since no context asks for snapshots; llama.cpp's
+        // server checkpoints it as well. A window cache kept full-size is cut anywhere.
+        const common_context_seq_rm_type seqRm = common_context_can_seq_rm(gen->ctx);
+        const int32_t window = llama_model_n_swa(model);
+        gen->usesCheckpoints = seqRm == COMMON_CONTEXT_SEQ_RM_TYPE_FULL ||
+                               seqRm == COMMON_CONTEXT_SEQ_RM_TYPE_RS ||
+                               (seqRm == COMMON_CONTEXT_SEQ_RM_TYPE_PART && window > 0 && !fullWindow);
+        gen->nSwaReuse = llama_model_is_recurrent(model) || llama_model_is_hybrid(model) ? 0 : window;
         // Installed once for the context's whole life rather than around each generation:
         // there is then no window in which the callback holds a pointer to something already
         // gone, and no set/clear pair for a throwing path to leave half done.
         llama_set_abort_callback(gen->ctx, abortIfCancelled, gen.get());
-        JNI_LOG("CTX done: n_ctx=%d n_batch=%d n_ubatch=%d threads=%d keepsPartialRead=%d",
-                nCtx, nBatch, nUBatch, nThreads, gen->keepsPartialRead ? 1 : 0);
+        JNI_LOG("CTX done: n_ctx=%d n_batch=%d n_ubatch=%d threads=%d window=%d fullWindow=%d checkpoints=%d",
+                nCtx, nBatch, nUBatch, nThreads, (int) window, fullWindow ? 1 : 0, gen->usesCheckpoints ? 1 : 0);
         return reinterpret_cast<jlong>(gen.release());
     })
 }
@@ -863,6 +943,28 @@ Java_me_rerere_llamacpp_LlamaCppJni_nativeResetCancel(JNIEnv *env, jobject, jlon
         }
         reinterpret_cast<GenerationContext *>(handle)->cancelled.store(
                 false, std::memory_order_relaxed);
+    })
+}
+
+// For tests: cuts the last byte off every checkpoint the context keeps, so the next prompt that
+// starts from one finds it damaged, as a state that no longer loads would be, and reads the whole
+// prompt instead. Returns how many it cut. Never while a generation runs on the context.
+extern "C" JNIEXPORT jint JNICALL
+Java_me_rerere_llamacpp_LlamaCppJni_nativeDamageCheckpoints(JNIEnv *env, jobject, jlong handle) {
+    JNI_GUARD(env, 0, {
+        auto *gen = reinterpret_cast<GenerationContext *>(handle);
+        if (gen == nullptr) {
+            throwJava(env, "context handle is null");
+            return 0;
+        }
+        jint damaged = 0;
+        for (common_prompt_checkpoint &checkpoint : gen->checkpoints) {
+            if (checkpoint.data_tgt.size() > 1) {
+                checkpoint.data_tgt.resize(checkpoint.data_tgt.size() - 1);
+                ++damaged;
+            }
+        }
+        return damaged;
     })
 }
 
@@ -1189,6 +1291,314 @@ struct GenerationReport {
     }
 };
 
+// ---------------------------------------------------------------------------
+// Checkpoints
+// ---------------------------------------------------------------------------
+
+// The checkpoint decisions, made by Kotlin's PromptCheckpoints: which saved state a prompt starts
+// from, where it is checkpointed, and what makes room for a new checkpoint. They are pure functions
+// there, tested on the JVM; this side keeps the states and does what it is told. Resolved by name
+// for each generation, on its thread; the keep rules keep the class.
+struct CheckpointPolicy {
+    JNIEnv   *env       = nullptr;
+    jclass    cls       = nullptr;
+    jmethodID reuse     = nullptr;
+    jmethodID positions = nullptr;
+    jmethodID evictions = nullptr;
+
+    // False with NoClassDefFoundError or NoSuchMethodError pending. Each lookup runs only if the
+    // one before it succeeded, as no JNI call is allowed on top of a pending exception.
+    bool resolve(JNIEnv *jni) {
+        env = jni;
+        cls = env->FindClass("me/rerere/llamacpp/PromptCheckpoints");
+        if (cls == nullptr) {
+            return false;
+        }
+        reuse = env->GetStaticMethodID(cls, "reuseForNative", "(IIII[I)[I");
+        if (reuse == nullptr) {
+            return false;
+        }
+        positions = env->GetStaticMethodID(cls, "positionsForNative", "(IIIIII[I)[I");
+        if (positions == nullptr) {
+            return false;
+        }
+        evictions = env->GetStaticMethodID(cls, "evictionsForNative", "([I[JIJ)[I");
+        return evictions != nullptr;
+    }
+};
+
+// The checkpoints as PromptCheckpoints reads them: token count, first and last position of each in
+// turn. Null with OutOfMemoryError pending when the array cannot be made.
+static jintArray checkpointTriples(JNIEnv *env, const std::vector<common_prompt_checkpoint> &checkpoints) {
+    std::vector<jint> flat;
+    flat.reserve(checkpoints.size() * 3);
+    for (const common_prompt_checkpoint &checkpoint : checkpoints) {
+        flat.push_back(static_cast<jint>(checkpoint.n_tokens));
+        flat.push_back(static_cast<jint>(checkpoint.pos_min));
+        flat.push_back(static_cast<jint>(checkpoint.pos_max));
+    }
+    jintArray out = env->NewIntArray(static_cast<jsize>(flat.size()));
+    if (out != nullptr && !flat.empty()) {
+        env->SetIntArrayRegion(out, 0, static_cast<jsize>(flat.size()), flat.data());
+    }
+    return out;
+}
+
+// Copies the int[] a policy call answered into out and releases it. False with an exception
+// pending when the call threw; present is false for a null answer.
+static bool takeInts(JNIEnv *env, jobject answer, std::vector<jint> &out, bool &present) {
+    if (env->ExceptionCheck()) {
+        if (answer != nullptr) {
+            env->DeleteLocalRef(answer);
+        }
+        return false;
+    }
+    present = answer != nullptr;
+    out.clear();
+    if (!present) {
+        return true;
+    }
+    auto *array = static_cast<jintArray>(answer);
+    const jsize n = env->GetArrayLength(array);
+    out.resize(static_cast<size_t>(n));
+    if (n > 0) {
+        env->GetIntArrayRegion(array, 0, n, out.data());
+    }
+    env->DeleteLocalRef(answer);
+    return true;
+}
+
+// What PromptCheckpoints.reuse answered for one prompt.
+struct ReusePlan {
+    int32_t           nPast   = 0;
+    int32_t           restore = -1;
+    std::vector<bool> keep;
+};
+
+// PromptCheckpoints.reuse for a prompt of nPrompt tokens whose first nPrefix are what the cache was
+// filled with. False with a Java exception pending when it could not be asked, or answered with
+// something that does not fit the cache: never reuse more than is shared.
+static bool askReuse(const CheckpointPolicy &policy, const GenerationContext &gen, int32_t nPrefix,
+                     int32_t nPrompt, llama_pos livePosMin, ReusePlan &plan) {
+    JNIEnv *env = policy.env;
+    jintArray triples = checkpointTriples(env, gen.checkpoints);
+    if (triples == nullptr) {
+        return false;
+    }
+    jobject answer = env->CallStaticObjectMethod(
+            policy.cls, policy.reuse, static_cast<jint>(nPrefix), static_cast<jint>(nPrompt),
+            static_cast<jint>(gen.nSwaReuse), static_cast<jint>(livePosMin), triples);
+    env->DeleteLocalRef(triples);
+    std::vector<jint> out;
+    bool present = false;
+    if (!takeInts(env, answer, out, present)) {
+        return false;
+    }
+    const size_t count = gen.checkpoints.size();
+    if (!present || out.size() != 2 + count || out[0] < 0 || out[0] > nPrefix || out[1] < -1 ||
+        out[1] >= static_cast<jint>(count)) {
+        throwJava(env, "the checkpoint policy answered with a reuse that does not fit the cache");
+        return false;
+    }
+    plan.nPast   = out[0];
+    plan.restore = out[1];
+    plan.keep.assign(count, false);
+    for (size_t i = 0; i < count; ++i) {
+        plan.keep[i] = out[2 + i] != 0;
+    }
+    return true;
+}
+
+// PromptCheckpoints.positions: where a prompt read from token start on is checkpointed, in
+// increasing order and within what is left to read. False with a Java exception pending when it
+// could not be asked or answered otherwise.
+static bool askPositions(const CheckpointPolicy &policy, const GenerationContext &gen, int32_t nPrompt,
+                         int32_t start, int32_t firstUserStart, int32_t lastUserStart,
+                         std::vector<int32_t> &marks) {
+    JNIEnv *env = policy.env;
+    std::vector<jint> kept;
+    kept.reserve(gen.checkpoints.size());
+    for (const common_prompt_checkpoint &checkpoint : gen.checkpoints) {
+        kept.push_back(static_cast<jint>(checkpoint.n_tokens));
+    }
+    jintArray keptArg = env->NewIntArray(static_cast<jsize>(kept.size()));
+    if (keptArg == nullptr) {
+        return false;
+    }
+    if (!kept.empty()) {
+        env->SetIntArrayRegion(keptArg, 0, static_cast<jsize>(kept.size()), kept.data());
+    }
+    jobject answer = env->CallStaticObjectMethod(
+            policy.cls, policy.positions, static_cast<jint>(nPrompt), static_cast<jint>(start),
+            static_cast<jint>(llama_n_batch(gen.ctx)), static_cast<jint>(llama_n_ubatch(gen.ctx)),
+            static_cast<jint>(firstUserStart), static_cast<jint>(lastUserStart), keptArg);
+    env->DeleteLocalRef(keptArg);
+    std::vector<jint> out;
+    bool present = false;
+    if (!takeInts(env, answer, out, present)) {
+        return false;
+    }
+    if (!present) {
+        throwJava(env, "the checkpoint policy answered with no positions");
+        return false;
+    }
+    marks.clear();
+    for (const jint position : out) {
+        if (position < start || position >= nPrompt || (!marks.empty() && position <= marks.back())) {
+            throwJava(env, "the checkpoint policy answered with positions outside the prompt left to read");
+            return false;
+        }
+        marks.push_back(position);
+    }
+    return true;
+}
+
+// PromptCheckpoints.evictions for a new checkpoint after nTokens taking bytes: which of the kept
+// ones go first (indices in increasing order), and create false when it is not made at all. False
+// with a Java exception pending when it could not be asked or answered otherwise.
+static bool askEvictions(const CheckpointPolicy &policy, const GenerationContext &gen, int32_t nTokens,
+                         size_t bytes, std::vector<int32_t> &evict, bool &create) {
+    JNIEnv *env = policy.env;
+    const size_t count = gen.checkpoints.size();
+    jintArray triples = checkpointTriples(env, gen.checkpoints);
+    if (triples == nullptr) {
+        return false;
+    }
+    std::vector<jlong> sizes;
+    sizes.reserve(count);
+    for (const common_prompt_checkpoint &checkpoint : gen.checkpoints) {
+        sizes.push_back(static_cast<jlong>(checkpoint.size()));
+    }
+    jlongArray sizesArg = env->NewLongArray(static_cast<jsize>(count));
+    if (sizesArg == nullptr) {
+        env->DeleteLocalRef(triples);
+        return false;
+    }
+    if (count > 0) {
+        env->SetLongArrayRegion(sizesArg, 0, static_cast<jsize>(count), sizes.data());
+    }
+    jobject answer = env->CallStaticObjectMethod(
+            policy.cls, policy.evictions, triples, sizesArg, static_cast<jint>(nTokens),
+            static_cast<jlong>(bytes));
+    env->DeleteLocalRef(triples);
+    env->DeleteLocalRef(sizesArg);
+    std::vector<jint> out;
+    if (!takeInts(env, answer, out, create)) {
+        return false;
+    }
+    evict.clear();
+    for (const jint index : out) {
+        if (index < 0 || index >= static_cast<jint>(count) || (!evict.empty() && index <= evict.back())) {
+            throwJava(env, "the checkpoint policy answered with checkpoints the context does not keep");
+            return false;
+        }
+        evict.push_back(index);
+    }
+    return true;
+}
+
+// Where the first and the last user message start in tokens, found with the message delimiters
+// nativeApplyTemplate carried in the applied blob: the first one starts where the system prompt,
+// the tools and the context end. -1 when the template names none or no user message is found.
+static void userMessageStarts(const nlohmann::ordered_json &applied, const llama_vocab *vocab,
+                              const std::vector<llama_token> &tokens, int32_t &first, int32_t &last) {
+    first = -1;
+    last  = -1;
+    const auto found = applied.find("message_delimiters");
+    if (found == applied.end() || !found->is_array()) {
+        return;
+    }
+    common_chat_msg_delimiters delimiters;
+    for (const auto &entry : *found) {
+        if (!entry.is_object()) {
+            continue;
+        }
+        common_chat_msg_delimiter delimiter;
+        delimiter.role      = common_chat_role_from_string(entry.value("role", std::string()));
+        delimiter.delimiter = entry.value("delimiter", std::string());
+        delimiter.tokens    = common_tokenize(vocab, delimiter.delimiter, false, true);
+        // A delimiter with no tokens would match at every position.
+        if (delimiter.role != COMMON_CHAT_ROLE_UNKNOWN && !delimiter.tokens.empty()) {
+            delimiters.delimiters.push_back(std::move(delimiter));
+        }
+    }
+    if (delimiters.delimiters.empty()) {
+        return;
+    }
+    const common_chat_msg_spans spans = delimiters.split(tokens);
+    for (const common_chat_msg_span &span : spans.spans) {
+        if (span.role == COMMON_CHAT_ROLE_USER) {
+            if (first < 0) {
+                first = static_cast<int32_t>(span.pos);
+            }
+            last = static_cast<int32_t>(span.pos);
+        }
+    }
+}
+
+// Saves the parts of the cache that cannot be cut back (a window's cells, a recurrent state) as
+// they are after the first nTokens of the prompt, once PromptCheckpoints has made room for them.
+// The full-attention layers are not saved: they keep every position and are simply cut. A state
+// that cannot be saved is skipped and logged, and the prompt reads on without it. False only with
+// a Java exception pending, when the policy could not be asked.
+static bool saveCheckpoint(const CheckpointPolicy &policy, GenerationContext &gen, int32_t nTokens) {
+    llama_context *ctx = gen.ctx;
+    // 0 when the state cannot be measured, which the policy refuses.
+    const size_t size = llama_state_seq_get_size_ext(ctx, 0, LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY);
+    std::vector<int32_t> evict;
+    bool create = false;
+    if (!askEvictions(policy, gen, nTokens, size, evict, create)) {
+        return false;
+    }
+    if (!create) {
+        JNI_LOG("CHECKPOINT after %d tokens skipped: %s", (int) nTokens,
+                size == 0 ? "the state could not be measured" : "it alone is over the cap");
+        return true;
+    }
+    for (auto index = evict.rbegin(); index != evict.rend(); ++index) {
+        gen.checkpoints.erase(gen.checkpoints.begin() + *index);
+    }
+
+    llama_memory_t mem = llama_get_memory(ctx);
+    const llama_pos posMax = llama_memory_seq_pos_max(mem, 0);
+    llama_pos posMin = llama_memory_seq_pos_min(mem, 0);
+    // The partial state of a window holds only the window's cells, those the next token still
+    // reads, so its first position is the window's start even where the cache holds older cells:
+    // the reuse check needs where the saved cells start. llama.cpp's chunked windows keep less, and
+    // none of the models here uses one. A recurrent state holds its last position only, which this
+    // leaves alone.
+    const int32_t window = llama_model_n_swa(llama_get_model(ctx));
+    if (window > 0) {
+        posMin = std::max(posMin, posMax - window + 1);
+    }
+    common_prompt_checkpoint checkpoint;
+    checkpoint.update_pos(nTokens, posMin, posMax);
+    // Saved here rather than with common_prompt_checkpoint::update_tgt, which aborts the process
+    // when the state comes out at another size than measured.
+    try {
+        checkpoint.data_tgt.resize(size);
+    } catch (const std::bad_alloc &) {
+        JNI_LOG("CHECKPOINT after %d tokens skipped: no memory for %zu bytes", (int) nTokens, size);
+        return true;
+    }
+    const size_t written = llama_state_seq_get_data_ext(
+            ctx, checkpoint.data_tgt.data(), size, 0, LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY);
+    if (written != size) {
+        JNI_LOG("CHECKPOINT after %d tokens skipped: the state came out at %zu of %zu bytes",
+                (int) nTokens, written, size);
+        return true;
+    }
+    auto at = gen.checkpoints.begin();
+    while (at != gen.checkpoints.end() && at->n_tokens < nTokens) {
+        ++at;
+    }
+    JNI_LOG("CHECKPOINT after %d tokens: positions %d..%d, %.1f MiB, %zu kept before it",
+            (int) nTokens, (int) checkpoint.pos_min, (int) checkpoint.pos_max,
+            size / 1024.0 / 1024.0, gen.checkpoints.size());
+    gen.checkpoints.insert(at, std::move(checkpoint));
+    return true;
+}
+
 // nativeGenerate's body, kept out of the JNI_GUARD macro so it can use any C++ syntax. Returns
 // one of the STOP_ values; a failure raises a Java exception, and then the return value is never
 // read.
@@ -1222,6 +1632,10 @@ static jint runGeneration(JNIEnv *env, jlong ctxHandle, jlong modelHandle, jbyte
     jmethodID onStats    = onProgress == nullptr ? nullptr : env->GetMethodID(sinkCls, "onStats", "(IIJIJ)V");
     env->DeleteLocalRef(sinkCls);
     if (onStats == nullptr) {
+        return STOP_STOPPED;
+    }
+    CheckpointPolicy policy;
+    if (!policy.resolve(env)) {
         return STOP_STOPPED;
     }
     GenerationReport report(env, sink, onStats);
@@ -1275,63 +1689,111 @@ static jint runGeneration(JNIEnv *env, jlong ctxHandle, jlong modelHandle, jbyte
     JNI_LOG("GEN opts: temp=%.2f top_k=%d top_p=%.2f repeat=%.2f grammar=%s triggers=%zu thinking_budget=%d", sparams.temp, (int) sparams.top_k, sparams.top_p, sparams.penalty_repeat, sparams.grammar.empty() ? "none" : "PRESENT", sparams.grammar_triggers.size(), (int) sparams.reasoning_budget_tokens);
 
     // The prompt already carries the whole history, and llama_batch_get_one continues where
-    // the previous decode left off, so the cache must be trimmed back to whatever prefix
-    // this prompt shares with the previous one before prefilling the rest. Dropping only
-    // the unshared tail keeps the rest of the KV cache valid because those entries carry
-    // the same tokens at the same positions the new prompt gives them.
+    // the previous decode left off, so the cache must be cut back to what this prompt shares
+    // with what it holds before the rest is read. Where it can be cut depends on the cache: a
+    // full-attention layer keeps every position, a sliding window only its last window, and a
+    // recurrent state only the point it reached, which after a stopped read may be past what
+    // cachedTokens counts and half written. PromptCheckpoints decides from the earliest position
+    // the cache holds and the checkpoints kept: use the cache as it is, restore a checkpoint, or
+    // read the whole prompt.
     llama_memory_t mem = llama_get_memory(ctx);
-    size_t common = 0;
+    int32_t nPrefix = 0;
     {
         const size_t n = std::min(gen->cachedTokens.size(), tokens.size());
-        while (common < n && gen->cachedTokens[common] == tokens[common]) {
-            ++common;
+        while (static_cast<size_t>(nPrefix) < n && gen->cachedTokens[nPrefix] == tokens[nPrefix]) {
+            ++nPrefix;
         }
     }
-    // A fully shared prompt still needs one decode: the sampler reads logits produced by
-    // this call, so re-evaluate the final shared token rather than reuse logits the
-    // previous generation left behind.
-    if (common > 0 && common == tokens.size()) {
-        --common;
+    int32_t common = 0;
+    if (nPrefix > 0) {
+        ReusePlan plan;
+        if (!askReuse(policy, *gen, nPrefix, nPrompt, llama_memory_seq_pos_min(mem, 0), plan)) {
+            return STOP_STOPPED;
+        }
+        common = plan.nPast;
+        if (plan.restore >= 0) {
+            const common_prompt_checkpoint &checkpoint = gen->checkpoints[static_cast<size_t>(plan.restore)];
+            // A load that fails returns false and leaves the sequence cleared or half restored;
+            // the clear below drops whatever is left.
+            if (checkpoint.load_tgt(ctx, 0, LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY)) {
+                JNI_LOG("REUSE: restored the checkpoint after %d tokens to keep %d of %d shared",
+                        (int) checkpoint.n_tokens, (int) common, (int) nPrefix);
+            } else {
+                JNI_LOG("REUSE: the checkpoint after %d tokens did not load: reading the whole prompt",
+                        (int) checkpoint.n_tokens);
+                common = 0;
+            }
+        } else if (common == 0) {
+            JNI_LOG("REUSE: neither the cache nor a checkpoint serves the %d tokens shared: reading the whole prompt",
+                    (int) nPrefix);
+        }
+        if (common > 0) {
+            // After the restore, which may have used one of those dropped here.
+            for (size_t i = plan.keep.size(); i-- > 0;) {
+                if (!plan.keep[i]) {
+                    gen->checkpoints.erase(gen->checkpoints.begin() + static_cast<std::ptrdiff_t>(i));
+                }
+            }
+            // A recurrent state refuses a cut it cannot make, and seq_rm then returns false without
+            // touching anything: the prompt would be read on after a stale tail.
+            if (!llama_memory_seq_rm(mem, 0, common, -1)) {
+                JNI_LOG("REUSE: the cache cannot be cut after %d tokens: reading the whole prompt", (int) common);
+                common = 0;
+            }
+        }
     }
-    // Hybrid (attention + recurrent) memories cannot remove an arbitrary partial range:
-    // seq_rm returns false WITHOUT mutating when the recurrent half cannot be trimmed,
-    // and this call site previously ignored that result. The stale tail would then stay
-    // in the cache while the new prompt is appended after it - silently wrong output
-    // from the second turn on. Fall back to a full clear + re-prefill whenever partial
-    // removal is unsupported.
-    if (common == 0 || !llama_memory_seq_rm(mem, 0, static_cast<llama_pos>(common), -1)) {
+    if (common == 0) {
         llama_memory_clear(mem, /*data*/ true);
-        common = 0;
+        gen->checkpoints.clear();
     }
-    // From here cachedTokens says what the cache holds while the prompt is read. Where a prompt
-    // read in part may stay (GenerationContext::keepsPartialRead) that is the reused prefix, and
-    // every slice read below is added to it, so a Stop or a failure leaves the next generation
-    // all that was read; whatever an interrupted slice half wrote past it, that generation's
-    // seq_rm above trims. Elsewhere nothing counts until the whole prompt is in.
-    if (gen->keepsPartialRead) {
-        gen->cachedTokens.resize(common);
-    } else {
-        gen->cachedTokens.clear();
+    // From here cachedTokens says what the cache holds while the prompt is read: the reused prefix,
+    // and every slice read below as it is read, so a Stop or a failure leaves the next generation
+    // all that was read. Whatever an interrupted slice half wrote past it is no part of it: the
+    // next generation cuts a cache that allows it, and a recurrent state that does not then starts
+    // past cachedTokens, so it is restored from a checkpoint or read again.
+    gen->cachedTokens.resize(static_cast<size_t>(common));
+    report.reusedTokens = common;
+
+    // Where this prompt is checkpointed, for the next one to start from.
+    std::vector<int32_t> marks;
+    if (gen->usesCheckpoints) {
+        int32_t firstUserStart = -1;
+        int32_t lastUserStart  = -1;
+        userMessageStarts(applied, vocab, tokens, firstUserStart, lastUserStart);
+        if (!askPositions(policy, *gen, nPrompt, common, firstUserStart, lastUserStart, marks)) {
+            return STOP_STOPPED;
+        }
     }
-    report.reusedTokens = static_cast<int32_t>(common);
+    size_t nextMark = 0;
 
     // Prefill in n_batch-sized slices. Handing llama_decode more tokens than n_batch is not
     // an error return, it is GGML_ASSERT(n_tokens_all <= cparams.n_batch) in
     // llama_context::decode, which aborts the process; and any real chat prompt carrying a
     // system prompt and tool schemas is longer than the planner's batch. llama_batch_get_one
     // tracks positions itself, so consecutive calls continue the same sequence, and with a
-    // null logits array only the final token of each slice is an output.
+    // null logits array only the final token of each slice is an output. A slice also ends at
+    // each checkpoint, which is saved before the next slice is read.
     const int32_t batchSize = static_cast<int32_t>(llama_n_batch(ctx));
     const double prefillT0 = nowMs();
     report.prefillStartMs = prefillT0;
-    for (int32_t start = static_cast<int32_t>(common); start < nPrompt; start += batchSize) {
+    for (int32_t start = common; start < nPrompt;) {
         // Checked before the first decode as well as between slices, so a cancel that
         // lands in the window between tokenizing and decoding is honoured instead of
         // being read only after a full prefill has already run.
         if (gen->cancelled.load(std::memory_order_relaxed)) {
             return STOP_STOPPED;
         }
-        const int32_t count = std::min(batchSize, nPrompt - start);
+        if (nextMark < marks.size() && marks[nextMark] == start) {
+            if (!saveCheckpoint(policy, *gen, start)) {
+                return STOP_STOPPED;
+            }
+            ++nextMark;
+        }
+        int32_t end = std::min(start + batchSize, nPrompt);
+        if (nextMark < marks.size()) {
+            end = std::min(end, marks[nextMark]);
+        }
+        const int32_t count = end - start;
         const int32_t rc = llama_decode(ctx, llama_batch_get_one(tokens.data() + start, count));
         if (rc != 0) {
             // A cancel that lands mid-decode comes back as rc 2 from the abort callback.
@@ -1350,21 +1812,20 @@ static jint runGeneration(JNIEnv *env, jlong ctxHandle, jlong modelHandle, jbyte
             }
             return STOP_STOPPED;
         }
-        if (gen->keepsPartialRead) {
-            gen->cachedTokens.insert(gen->cachedTokens.end(), tokens.begin() + start, tokens.begin() + start + count);
-        }
+        gen->cachedTokens.insert(gen->cachedTokens.end(), tokens.begin() + start, tokens.begin() + end);
         // A long prompt takes minutes to read and produces no token meanwhile; each slice is
         // the progress the caller's stall watchdog is fed from. done counts the prompt tokens
         // now in the cache, reused ones included.
-        env->CallVoidMethod(sink, onProgress, static_cast<jint>(start + count), static_cast<jint>(nPrompt));
+        env->CallVoidMethod(sink, onProgress, static_cast<jint>(end), static_cast<jint>(nPrompt));
         if (env->ExceptionCheck()) {
             return STOP_STOPPED;
         }
+        start = end;
     }
     report.decodeStartMs = nowMs();
 
     gen->cachedTokens.assign(tokens.begin(), tokens.end());
-    JNI_LOG("PREFILL done: %d/%d eval in %.1f ms (%.1f t/s), reused %d", nPrompt - (int) common, nPrompt, nowMs() - prefillT0, (nowMs() - prefillT0) > 0 ? (nPrompt - (int) common) * 1000.0 / (nowMs() - prefillT0) : 0.0, (int) common);
+    JNI_LOG("PREFILL done: %d/%d eval in %.1f ms (%.1f t/s), reused %d, %zu checkpoints", nPrompt - (int) common, nPrompt, nowMs() - prefillT0, (nowMs() - prefillT0) > 0 ? (nPrompt - (int) common) * 1000.0 / (nowMs() - prefillT0) : 0.0, (int) common, gen->checkpoints.size());
 
     std::string pending;  // bytes held back because they are mid-character
     bool        stopped    = false;

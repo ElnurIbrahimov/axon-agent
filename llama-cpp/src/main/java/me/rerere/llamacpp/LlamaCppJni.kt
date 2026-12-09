@@ -134,7 +134,10 @@ object LlamaCppJni {
      * template can think at all.
      *
      * The result's "prompt_tokens" is the rendered prompt's size in tokens, counted exactly as
-     * [nativeGenerate] will tokenize it; absent when it could not be counted.
+     * [nativeGenerate] will tokenize it; absent when it could not be counted. Its
+     * "message_delimiters" is the text each message starts with, by role, which [nativeGenerate]
+     * checkpoints the first and the last user message's starts by; empty when the template has
+     * none known.
      *
      * Bytes, not a String: request or rendered prompt text containing a supplementary-plane
      * character (an emoji, for example) is not valid Modified UTF-8, which is what a jstring
@@ -205,6 +208,14 @@ object LlamaCppJni {
     external fun nativeResetCancel(handle: Long)
 
     /**
+     * For tests: cuts the last byte off every checkpoint the context at [ctxHandle] keeps
+     * ([PromptCheckpoints]), so the next prompt that would start from one finds it damaged, as a
+     * state that no longer loads would be, and reads the whole prompt instead. Returns how many it
+     * cut. Never while [nativeGenerate] runs on the context.
+     */
+    external fun nativeDamageCheckpoints(ctxHandle: Long): Int
+
+    /**
      * Receives generated text, and how the generation is going. Return false from [onToken] to
      * stop generation. Called from native code by name, so it is kept from R8.
      */
@@ -240,6 +251,12 @@ object LlamaCppJni {
      *
      * [maxTokens] is capped at the room the prompt leaves in the context; a reply that ends on
      * either cap is a length stop.
+     *
+     * The context's cache keeps what the last generation read and wrote, a Stop's included. This
+     * one reuses as much of it as its prompt shares and the cache can serve: as it is, or from a
+     * checkpoint saved while an earlier prompt was read, for a cache with a sliding window or a
+     * recurrent state that cannot be cut back at any position ([PromptCheckpoints]). The rest is
+     * read. [TokenSink.onStats]' reusedTokens is what was kept.
      *
      * [appliedTemplateJson] is the bytes that call returned, passed through unchanged. It
      * carries the prompt, the grammar and the grammar's triggers and preserved tokens

@@ -69,9 +69,10 @@ object HuggingFaceModelSearch {
         return FilesResult.Files(files)
     }
 
-    /** Same `/resolve/main/` URL shape [me.rerere.llamacpp.LlamaCppCatalogEntry.resolveUrl]
-     *  builds for a curated entry: `ModelInstall.download` already normalises and streams
-     *  this URL shape, so a HuggingFace search result installs through the identical path. */
+    /** A search result's file on the repo's main branch. A curated entry pins a commit instead
+     *  ([me.rerere.llamacpp.LlamaCppCatalogEntry.resolveUrl]); `ModelInstall.download` normalises
+     *  and streams both shapes, so a HuggingFace search result installs through the same path,
+     *  but only a pinned download resumes after an interruption: main can move in between. */
     fun resolveUrl(repoId: String, fileName: String): String =
         "https://huggingface.co/$repoId/resolve/main/$fileName"
 }
