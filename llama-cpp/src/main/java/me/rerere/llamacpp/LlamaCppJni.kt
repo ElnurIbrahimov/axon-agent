@@ -93,6 +93,17 @@ object LlamaCppJni {
     external fun nativeModelInfo(handle: Long): String
 
     /**
+     * [nativeModelInfo] for the GGUF at [path], read from its metadata without loading the model:
+     * no weights, no registered backend and no lock needed. Null when the file cannot be read.
+     * Blocking: the metadata includes the whole vocabulary.
+     */
+    external fun nativeReadModelInfo(path: String): String?
+
+    /** The llama.cpp commit this library was built from (llama.cpp's own build info), or
+     *  "unknown" when the build had no git to ask. */
+    external fun nativeBuildCommit(): String
+
+    /**
      * Renders an OpenAI-shaped request through the model's own chat template.
      * Returns prompt, grammar and stop conditions as JSON. Optional numeric "temperature" and
      * "top_p" in the request are copied into the result for [nativeGenerate]'s sampler; left
@@ -103,6 +114,9 @@ object LlamaCppJni {
      * long the thinking may run before the sampler closes it; kept only for a request that
      * thinks on a template that can). The result's "supports_thinking" says whether the
      * template can think at all.
+     *
+     * The result's "prompt_tokens" is the rendered prompt's size in tokens, counted exactly as
+     * [nativeGenerate] will tokenize it; absent when it could not be counted.
      *
      * Bytes, not a String: request or rendered prompt text containing a supplementary-plane
      * character (an emoji, for example) is not valid Modified UTF-8, which is what a jstring
@@ -138,8 +152,8 @@ object LlamaCppJni {
      * Asks the generation running on this context to stop, from any thread.
      *
      * This is the only call on a model or context that may be made while [nativeGenerate] is
-     * running ([nativeTemplateSupportsThinking] touches neither), and the only reason it exists:
-     * returning false from a [TokenSink] can only stop generation
+     * running ([nativeTemplateSupportsThinking] and [nativeReadModelInfo] touch neither), and
+     * the only reason it exists: returning false from a [TokenSink] can only stop generation
      * between tokens, so it cannot interrupt a long prefill, during which no token is
      * produced at all. Setting the flag when nothing is running is harmless, since each
      * generation clears it before starting.

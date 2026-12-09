@@ -335,6 +335,7 @@
   <string name="chat_page_compress_warning">Compaction only updates the context summary sent to the model. Original messages are preserved.</string>
   <string name="chat_page_compressing">Compressing...</string>
   <string name="chat_page_planning">Planning…</string>
+  <string name="chat_page_reading_chat">Reading your chat…</string>
   <string name="chat_page_reflecting">Reflecting…</string>
   <plurals name="chat_message_plan_header">
     <item quantity="one">Plan · %1$d step</item>

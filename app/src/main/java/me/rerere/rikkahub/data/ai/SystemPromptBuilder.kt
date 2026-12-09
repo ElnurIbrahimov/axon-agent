@@ -45,6 +45,8 @@ class SystemPromptBuilder {
         toolPrompts: List<String> = emptyList(),
         systemAddendum: String? = null,
         selfModelPrompt: String = "",
+        /** False for a chat whose tool set is fixed (a model on the phone): no tool_search to point at. */
+        toolSearch: Boolean = true,
     ): Pair<String, String> {
         val base = buildString {
             if (assistantPrompt.isNotBlank()) append(assistantPrompt)
@@ -58,7 +60,7 @@ class SystemPromptBuilder {
                 // step; this paragraph is the baseline that every turn carries.
                 appendLine(UNTRUSTED_CONTENT_GUIDANCE)
                 appendLine("Tool cost guidance: prefer low-cost text tools before expensive visual or broad tools. Use read_window_tree/browser_get_text before screenshots when text is enough, and avoid repeating high-cost tools unless the state likely changed.")
-                appendLine(DOCUMENTS_GUIDANCE)
+                appendLine(if (toolSearch) DOCUMENTS_GUIDANCE else DOCUMENTS_GUIDANCE_FIXED_TOOLS)
                 toolPrompts.forEachIndexed { index, toolPrompt ->
                     if (index > 0) appendLine()
                     append(toolPrompt)
@@ -128,3 +130,12 @@ internal const val DOCUMENTS_GUIDANCE: String =
         "make_spreadsheet (find them with tool_search \"document\", \"slides\" or \"spreadsheet\" if they " +
         "are not in your toolbox). They save a new file in Documents/Axon and the chat shows it with " +
         "Open and Share. write_text_file is only for plain text (.md, .csv, .html, .txt)."
+
+/**
+ * [DOCUMENTS_GUIDANCE] for a chat whose tool set is fixed (a model on the phone has no tool_search):
+ * the same rule, for the tools it has.
+ */
+internal const val DOCUMENTS_GUIDANCE_FIXED_TOOLS: String =
+    "Documents: for a PDF or Word file use make_document, for PowerPoint make_slides, for Excel " +
+        "make_spreadsheet, when they are in your toolbox. They save a new file in Documents/Axon and the " +
+        "chat shows it with Open and Share. write_text_file is only for plain text (.md, .csv, .html, .txt)."

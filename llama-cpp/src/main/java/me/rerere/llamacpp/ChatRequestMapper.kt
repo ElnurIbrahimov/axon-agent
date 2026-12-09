@@ -11,6 +11,7 @@ import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import org.json.JSONArray
 import org.json.JSONObject
+import kotlin.uuid.ExperimentalUuidApi
 
 /**
  * Converts the app's messages and tools into the OpenAI-shaped request that
@@ -92,19 +93,21 @@ object ChatRequestMapper {
     }
 
     /**
-     * Drops the oldest turns until the rendered conversation fits [budgetBytes].
+     * Drops the oldest turns until the conversation's history (every message but the system
+     * ones) fits [budgetBytes].
      *
      * The newest non-system turn is always kept, even if it alone exceeds the budget:
      * sending a conversation with no user turn breaks the chat template, and an
      * overflowing prompt that produces a readable error beats that. System messages are
-     * kept too, since the template needs them and they are already capped by the
-     * planner's budget.
+     * kept too, since the template needs them, and are not measured: [budgetBytes] is what
+     * is left once the planner reserved their bytes (ContextPlan.reservedInputBytes).
+     * Measured here as well, a long system prompt counted twice and left room for nothing
+     * but the newest message.
      */
     fun trimToBudget(messages: List<UIMessage>, budgetBytes: Int): List<UIMessage> {
         if (messages.isEmpty()) return messages
 
-        fun sizeOf(list: List<UIMessage>): Int =
-            messagesArray(list).toString().toByteArray().size
+        fun sizeOf(list: List<UIMessage>): Int = historyBytes(list)
 
         val total = sizeOf(messages)
         if (total <= budgetBytes) return messages
@@ -144,6 +147,79 @@ object ChatRequestMapper {
 
     /** Share of the budget one trimming step frees (the cut holds still while a step lasts). */
     internal const val CUT_STEP_FRACTION = 0.4
+
+    /**
+     * [trimToBudget] in whole turns: its cut, moved on to the start of the next turn. A turn is a
+     * user message the owner wrote and everything after it up to the next one: the replies, a
+     * tool call and its result, and what the app put in on the way (a continue request, a
+     * steering note, a room cue: user messages marked UIMessage.isSynthetic). So a tool call never
+     * loses its result, and the history opens with the owner's words, never with a request of the
+     * app's that points at messages no longer sent. A cut inside the newest turn moves back to
+     * that turn's start instead: the owner's newest message always stays. System messages always
+     * stay.
+     */
+    internal fun trimTurnsToBudget(messages: List<UIMessage>, budgetBytes: Int): List<UIMessage> {
+        val kept = trimToBudget(messages, budgetBytes)
+        if (kept.size == messages.size) return kept
+        // trimToBudget only ever drops the oldest messages, so where its history starts is the cut.
+        val cut = startOf(messages, kept)
+        val starts = turnStarts(messages)
+        return keptFrom(messages, starts.firstOrNull { it >= cut } ?: starts.lastOrNull() ?: cut)
+    }
+
+    /** The system messages and the newest turn of [messages] (see [trimTurnsToBudget]): the
+     *  least a request can carry. */
+    internal fun newestTurn(messages: List<UIMessage>): List<UIMessage> =
+        keptFrom(messages, turnStarts(messages).lastOrNull() ?: messages.indexOfLast { it.role != MessageRole.SYSTEM })
+
+    /** Where the turn holding the message with [id] (see [firstMessageId]) starts in [messages]
+     *  (the history's first message, for one before the first turn), or -1 when it is gone. */
+    internal fun turnStartOf(messages: List<UIMessage>, id: String?): Int {
+        val index = indexOfMessage(messages, id)
+        if (index < 0) return -1
+        return turnStarts(messages).lastOrNull { it <= index }
+            ?: messages.indexOfFirst { it.role != MessageRole.SYSTEM }
+    }
+
+    /**
+     * Where [messages]' turns start (see [trimTurnsToBudget]): at each user message the owner
+     * wrote. A history with none of them, one the app opened itself, counts every user message.
+     */
+    private fun turnStarts(messages: List<UIMessage>): List<Int> {
+        val owners = messages.indices.filter { messages[it].role == MessageRole.USER && !messages[it].isSynthetic }
+        return owners.ifEmpty { messages.indices.filter { messages[it].role == MessageRole.USER } }
+    }
+
+    /** Where [kept], [messages] less some of their oldest history, starts in them: the index of
+     *  its first message after the system ones (messages.size when it keeps none of them). */
+    internal fun startOf(messages: List<UIMessage>, kept: List<UIMessage>): Int {
+        val history = messages.indices.filter { messages[it].role != MessageRole.SYSTEM }
+        return history.getOrElse(history.size - kept.count { it.role != MessageRole.SYSTEM }) { messages.size }
+    }
+
+    /** The system messages, and every other message from [start] on. */
+    internal fun keptFrom(messages: List<UIMessage>, start: Int): List<UIMessage> =
+        messages.filterIndexed { index, message -> message.role == MessageRole.SYSTEM || index >= start }
+
+    /** Bytes of [messages]' history, its messages but the system ones, as they go into the
+     *  request's "messages" array: the measure every trim uses. */
+    internal fun historyBytes(messages: List<UIMessage>): Int =
+        messagesArray(messages.filter { it.role != MessageRole.SYSTEM }).toString().toByteArray().size
+
+    /**
+     * The id of [messages]' first message after the system prompt that the app did not put in
+     * (UIMessage.isSynthetic), or null when there is none: where the conversation, or a trimmed
+     * request, starts. The filler the app puts before an assistant-first history is new on every
+     * request, so it cannot tell where anything starts.
+     */
+    @OptIn(ExperimentalUuidApi::class)
+    internal fun firstMessageId(messages: List<UIMessage>): String? =
+        messages.firstOrNull { it.role != MessageRole.SYSTEM && !it.isSynthetic }?.id?.toString()
+
+    /** Where in [messages] the message with [id] (see [firstMessageId]) is, or -1. */
+    @OptIn(ExperimentalUuidApi::class)
+    internal fun indexOfMessage(messages: List<UIMessage>, id: String?): Int =
+        if (id == null) -1 else messages.indexOfFirst { it.id.toString() == id }
 
     fun toolDeclarations(tools: List<Tool>): List<ToolDeclaration> {
         val array = toolsArray(tools)

@@ -289,6 +289,16 @@ class IdeasVMTest {
     }
 
     @Test
+    fun `a load that starts while the page is still being built finds its lock`() {
+        // Unconfined runs the first load inside init, the way an IO thread that wins the race
+        // does. Declared after init, the lock was still null then: a crash, and a page stuck
+        // loading (what timed out on CI, and broke the next test with the leaked exception).
+        val vm = IdeasVM(FakeSource(listOf(idea(1))), kotlinx.coroutines.Dispatchers.Unconfined).also { vms += it }
+        waitUntil { !vm.state.value.loading }
+        assertEquals(listOf(1), vm.state.value.groups.of(IdeaTab.ACTIVE).ids())
+    }
+
+    @Test
     fun `a failed load is an error with retry, not an empty page`() {
         val source = FakeSource(listOf(idea(1)), failIdeas = true)
         val vm = ideasVm(source)

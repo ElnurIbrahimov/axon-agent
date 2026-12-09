@@ -12,6 +12,7 @@
 
 #include "llama.h"
 #include "ggml-backend.h"
+#include "build-info.h"
 #include "jni_util.h"
 #include "json.h"
 #include "chat.h"
@@ -41,23 +42,20 @@ static std::mutex g_perLayerKvMutex;
 static std::unordered_map<llama_model *, int> g_perLayerKvHeads;
 
 // Ceiling of the per-layer average (rounded up so KV-size estimates stay conservative),
-// or 0 when the file declares no usable per-layer array.
-static int readPerLayerKvHeads(const std::string &path, int nLayers) {
+// or 0 when the metadata declares no usable per-layer array.
+static int perLayerKvHeads(const gguf_context *ctx, int nLayers) {
     if (nLayers <= 0) {
         return 0;
     }
-    gguf_init_params params = { /*.no_alloc =*/ true, /*.ctx =*/ nullptr };
-    gguf_context *ctx = gguf_init_from_file(path.c_str(), params);
-    if (ctx == nullptr) {
-        return 0;
-    }
-
     int result = 0;
     const int64_t archId = gguf_find_key(ctx, "general.architecture");
     if (archId >= 0 && gguf_get_kv_type(ctx, archId) == GGUF_TYPE_STRING) {
         const std::string key = std::string(gguf_get_val_str(ctx, archId)) + ".attention.head_count_kv";
         const int64_t id = gguf_find_key(ctx, key.c_str());
-        if (id >= 0 && gguf_get_kv_type(ctx, id) == GGUF_TYPE_ARRAY) {
+        // gguf_get_arr_data asserts on an array of strings, and a failed assert aborts the
+        // process, so such a file is turned away before it is read.
+        if (id >= 0 && gguf_get_kv_type(ctx, id) == GGUF_TYPE_ARRAY &&
+            gguf_get_arr_type(ctx, id) != GGUF_TYPE_STRING) {
             const enum gguf_type at = gguf_get_arr_type(ctx, id);
             const int64_t n = static_cast<int64_t>(gguf_get_arr_n(ctx, id));
             const void *data = gguf_get_arr_data(ctx, id);
@@ -84,7 +82,20 @@ static int readPerLayerKvHeads(const std::string &path, int nLayers) {
             }
         }
     }
+    return result;
+}
 
+// perLayerKvHeads for the GGUF at path, or 0 when it cannot be read.
+static int readPerLayerKvHeads(const std::string &path, int nLayers) {
+    if (nLayers <= 0) {
+        return 0;
+    }
+    gguf_init_params params = { /*.no_alloc =*/ true, /*.ctx =*/ nullptr };
+    gguf_context *ctx = gguf_init_from_file(path.c_str(), params);
+    if (ctx == nullptr) {
+        return 0;
+    }
+    const int result = perLayerKvHeads(ctx, nLayers);
     gguf_free(ctx);
     return result;
 }
@@ -148,6 +159,15 @@ Java_me_rerere_llamacpp_LlamaCppJni_nativeLoadBackends(JNIEnv *env, jobject, jst
             llama_backend_init();
         }
         return registeredBackendNames(env);
+    })
+}
+
+// The llama.cpp commit this library was built from, from common's generated build info:
+// "unknown" when the build had no git to ask. Kotlin drops speeds learnt on another build.
+extern "C" JNIEXPORT jstring JNICALL
+Java_me_rerere_llamacpp_LlamaCppJni_nativeBuildCommit(JNIEnv *env, jobject) {
+    JNI_GUARD(env, nullptr, {
+        return env->NewStringUTF(llama_commit());
     })
 }
 
@@ -424,6 +444,139 @@ Java_me_rerere_llamacpp_LlamaCppJni_nativeModelInfo(JNIEnv *env, jobject, jlong 
     })
 }
 
+// One integer from a GGUF's metadata, whatever integer type the file stores it as, or fallback
+// when the key is absent or holds anything else. With firstOfArray an array gives its first
+// element: what llama.cpp reports for a per-layer key such as head_count (layer 0). Every typed
+// gguf getter asserts on a type it does not expect, and a failed assert aborts the process, so
+// the type is checked before any value is read.
+static int64_t ggufInt(const gguf_context *ctx, const std::string &key, int64_t fallback,
+                       bool firstOfArray) {
+    const int64_t id = gguf_find_key(ctx, key.c_str());
+    if (id < 0) {
+        return fallback;
+    }
+    enum gguf_type type = gguf_get_kv_type(ctx, id);
+    const void *data = nullptr;
+    if (type == GGUF_TYPE_ARRAY) {
+        if (!firstOfArray) {
+            return fallback;
+        }
+        type = gguf_get_arr_type(ctx, id);
+        if (type == GGUF_TYPE_STRING || type == GGUF_TYPE_ARRAY || gguf_get_arr_n(ctx, id) == 0) {
+            return fallback;
+        }
+        data = gguf_get_arr_data(ctx, id);
+    } else if (type != GGUF_TYPE_STRING) {
+        data = gguf_get_val_data(ctx, id);
+    }
+    if (data == nullptr) {
+        return fallback;
+    }
+    switch (type) {
+        case GGUF_TYPE_UINT8:  return *static_cast<const uint8_t *>(data);
+        case GGUF_TYPE_INT8:   return *static_cast<const int8_t *>(data);
+        case GGUF_TYPE_UINT16: return *static_cast<const uint16_t *>(data);
+        case GGUF_TYPE_INT16:  return *static_cast<const int16_t *>(data);
+        case GGUF_TYPE_UINT32: return *static_cast<const uint32_t *>(data);
+        case GGUF_TYPE_INT32:  return *static_cast<const int32_t *>(data);
+        case GGUF_TYPE_UINT64: return static_cast<int64_t>(*static_cast<const uint64_t *>(data));
+        case GGUF_TYPE_INT64:  return *static_cast<const int64_t *>(data);
+        default:               return fallback;
+    }
+}
+
+// What nativeModelInfo reports for a model, read from the GGUF at path without loading it: the
+// metadata and the tensor list only, never the weights, and no backend needed. The same keys,
+// the same per-layer recovery and the same head-dimension fallback, so a context planned from it
+// is the one a load would plan. Empty when the file cannot be read.
+static std::string fileModelInfo(const std::string &path) {
+    gguf_init_params params = { /*.no_alloc =*/ true, /*.ctx =*/ nullptr };
+    gguf_context *raw = gguf_init_from_file(path.c_str(), params);
+    if (raw == nullptr) {
+        return std::string();
+    }
+    const std::unique_ptr<gguf_context, void (*)(gguf_context *)> ctx(raw, &gguf_free);
+
+    std::string arch;
+    const int64_t archId = gguf_find_key(ctx.get(), "general.architecture");
+    if (archId >= 0 && gguf_get_kv_type(ctx.get(), archId) == GGUF_TYPE_STRING) {
+        arch = gguf_get_val_str(ctx.get(), archId);
+    }
+    const auto archInt = [&ctx, &arch](const char *suffix, int64_t fallback, bool firstOfArray) {
+        return ggufInt(ctx.get(), arch + "." + suffix, fallback, firstOfArray);
+    };
+
+    // llama.cpp leaves the multi-token-prediction layers out of its layer count.
+    const int64_t nLayers   = archInt("block_count", 0, false) - archInt("nextn_predict_layers", 0, false);
+    const int64_t nEmbd     = archInt("embedding_length", 0, false);
+    const int64_t nCtxTrain = archInt("context_length", 0, false);
+    const int64_t nHeadCnt  = archInt("attention.head_count", 0, true);
+    // Optional in llama.cpp, which then takes head_count.
+    int64_t nHeadKv = archInt("attention.head_count_kv", nHeadCnt, true);
+    // llama_model_n_swa reports no window for these two whatever the file says: the Phi-3 loader
+    // turns sliding-window attention off, and DeepSeek V4's cache cannot use it.
+    const int64_t slidingWindow = (arch == "phi3" || arch == "deepseek4")
+            ? 0 : archInt("attention.sliding_window", 0, false);
+
+    bool perLayerKv = false;
+    if (nHeadKv <= 0) {
+        const int recovered = perLayerKvHeads(ctx.get(), static_cast<int>(std::max<int64_t>(0, nLayers)));
+        if (recovered > 0) {
+            nHeadKv = recovered;
+            perLayerKv = true;
+        }
+    }
+    // nativeModelInfo reads these as plain numbers, so an array counts as absent here too.
+    int64_t headK = archInt("attention.key_length", 0, false);
+    int64_t headV = archInt("attention.value_length", 0, false);
+    if (headK == 0 && nHeadCnt > 0 && (nHeadKv == nHeadCnt || perLayerKv)) {
+        headK = nEmbd / nHeadCnt;
+    }
+    if (headV == 0 && nHeadCnt > 0 && (nHeadKv == nHeadCnt || perLayerKv)) {
+        headV = nEmbd / nHeadCnt;
+    }
+
+    int64_t nVocab = 0;
+    const int64_t tokensId = gguf_find_key(ctx.get(), "tokenizer.ggml.tokens");
+    if (tokensId >= 0 && gguf_get_kv_type(ctx.get(), tokensId) == GGUF_TYPE_ARRAY) {
+        nVocab = static_cast<int64_t>(gguf_get_arr_n(ctx.get(), tokensId));
+    }
+
+    // The bytes of every tensor, as the model loader adds them up for llama_model_size.
+    uint64_t weightsBytes = 0;
+    const int64_t nTensors = gguf_get_n_tensors(ctx.get());
+    for (int64_t i = 0; i < nTensors; ++i) {
+        weightsBytes += gguf_get_tensor_size(ctx.get(), i);
+    }
+
+    std::ostringstream out;
+    out << "{"
+        << "\"n_layers\":"       << nLayers       << ","
+        << "\"n_embd\":"         << nEmbd         << ","
+        << "\"n_head_kv\":"      << nHeadKv       << ","
+        << "\"n_embd_head_k\":"  << headK         << ","
+        << "\"n_embd_head_v\":"  << headV         << ","
+        << "\"n_vocab\":"        << nVocab        << ","
+        << "\"n_ctx_train\":"    << nCtxTrain     << ","
+        << "\"sliding_window\":" << slidingWindow << ","
+        << "\"weights_bytes\":"  << weightsBytes
+        << "}";
+    return out.str();
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_me_rerere_llamacpp_LlamaCppJni_nativeReadModelInfo(JNIEnv *env, jobject, jstring pathIn) {
+    JNI_GUARD(env, nullptr, {
+        const std::string path = jstringToUtf8(env, pathIn);
+        const std::string info = fileModelInfo(path);
+        if (info.empty()) {
+            JNI_LOG("READ_MODEL_INFO: cannot read the metadata of %s", path.c_str());
+            return nullptr;
+        }
+        return env->NewStringUTF(info.c_str());
+    })
+}
+
 // Emits the trigger type by name rather than the enum's positional ordinal
 // (common_grammar_trigger_type has no explicit values), so a llama.cpp bump that inserts a new
 // variant produces a visible lookup miss on the Kotlin side instead of silently relabelling
@@ -453,6 +606,22 @@ static int32_t requestedReasoningBudget(const common_json &request) {
         return -1;
     }
     return static_cast<int32_t>(std::min<long long>(budget, std::numeric_limits<int32_t>::max()));
+}
+
+// How many tokens prompt is, tokenized exactly as runGeneration tokenizes it (special tokens
+// added and parsed), so its real size can be checked against the context before a long read.
+// Given no buffer, llama_tokenize only counts: it returns minus the count. -1 when it cannot be
+// counted.
+static int32_t countPromptTokens(const llama_vocab *vocab, const std::string &prompt) {
+    if (prompt.size() > static_cast<size_t>(std::numeric_limits<int32_t>::max())) {
+        return -1;
+    }
+    const int32_t n = llama_tokenize(vocab, prompt.c_str(), static_cast<int32_t>(prompt.size()),
+                                     nullptr, 0, /*add_special*/ true, /*parse_special*/ true);
+    if (n == std::numeric_limits<int32_t>::min()) {
+        return -1;
+    }
+    return n < 0 ? -n : n;
 }
 
 extern "C" JNIEXPORT jbyteArray JNICALL
@@ -527,6 +696,12 @@ Java_me_rerere_llamacpp_LlamaCppJni_nativeApplyTemplate(
 
         nlohmann::ordered_json out;
         out["prompt"]             = params.prompt;
+        // The prompt's real size in tokens, so the provider can trim the history to the context
+        // by count rather than by a bytes-per-token guess. Left out when it cannot be counted.
+        const int32_t promptTokens = countPromptTokens(llama_model_get_vocab(model), params.prompt);
+        if (promptTokens >= 0) {
+            out["prompt_tokens"] = promptTokens;
+        }
         out["grammar"]            = params.grammar;
         out["grammar_lazy"]       = params.grammar_lazy;
         out["additional_stops"]   = params.additional_stops;
@@ -580,7 +755,7 @@ Java_me_rerere_llamacpp_LlamaCppJni_nativeApplyTemplate(
         // requires Modified UTF-8, which does not allow the four-byte sequences a
         // supplementary-plane character in the rendered prompt would produce.
         jbyteArray rendered = utf8ToByteArray(env, out.dump());
-        JNI_LOG("APPLY_TEMPLATE: %.1f ms (prompt=%zu bytes)", nowMs() - t0, std::string(out["prompt"].get<std::string>()).size());
+        JNI_LOG("APPLY_TEMPLATE: %.1f ms (prompt=%zu bytes, %d tokens)", nowMs() - t0, params.prompt.size(), (int) promptTokens);
         return rendered;
     })
 }

@@ -35,6 +35,14 @@ interface Provider<T : ProviderSetting> {
         params: TextGenerationParams,
     ): Flow<StreamChunk>
 
+    /**
+     * The context a request to [model] really gets, in tokens, or null when this provider cannot
+     * say (a network model's own metadata is the answer there). On-device providers answer from
+     * the engine that runs the request, which can mean reading the model file: call it off the
+     * main thread, about once per turn.
+     */
+    suspend fun contextTokens(providerSetting: T, model: Model): Int? = null
+
     suspend fun generateEmbedding(
         providerSetting: T,
         params: EmbeddingGenerationParams,

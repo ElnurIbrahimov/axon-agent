@@ -1577,7 +1577,10 @@ private fun TopBar(
     // helper (same one the size warning uses) and the window is resolved once per settings object.
     // The figure itself is a zero-allocation walk (lastAssistantInputTokens), so it can be read
     // directly; only the window resolution - which walks model metadata - is memoised.
-    val resolvedWindow = remember(settings) {
+    // A model on the phone has no stored window: it answers with the context its last request got
+    // from the engine, which arrives after the settings did.
+    val localContextSizes by me.rerere.rikkahub.data.ai.local.OnDeviceFacts.contextSizes.collectAsStateWithLifecycle()
+    val resolvedWindow = remember(settings, localContextSizes) {
         settings.getCurrentChatModel()?.let { settings.resolveContextLength(it) }
     }
     // What this chat has cost so far, shown beside the context meter. Keyed on what prices it

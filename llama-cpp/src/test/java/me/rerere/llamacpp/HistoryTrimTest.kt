@@ -2,6 +2,7 @@ package me.rerere.llamacpp
 
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.ui.UIMessage
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -67,6 +68,22 @@ class HistoryTrimTest {
             trimmed.any { it.role == MessageRole.USER },
         )
         assertEquals(messages, trimmed)
+    }
+
+    @Test
+    fun `the system prompt is not measured against the history's budget`() {
+        // The planner reserved the system prompt's bytes out of this budget already: measured
+        // again here, a long one left room for nothing but the newest message.
+        val history = listOf(
+            UIMessage.user("first question from Ada"),
+            UIMessage.assistant("first answer"),
+            UIMessage.user("second question from Ada"),
+        )
+        val messages = listOf(UIMessage.system("s".repeat(5_000))) + history
+        val historyOnly = JSONObject(ChatRequestMapper.toRequestJson(history, emptyList()))
+            .getJSONArray("messages").toString().length
+
+        assertEquals(messages, ChatRequestMapper.trimToBudget(messages, budgetBytes = historyOnly))
     }
 
     @Test

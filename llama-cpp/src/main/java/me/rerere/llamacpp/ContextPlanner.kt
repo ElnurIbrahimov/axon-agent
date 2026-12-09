@@ -138,10 +138,15 @@ object ContextPlanner {
      * subtracts [ContextPlan.reservedInputBytes] from it), so the two can never drift
      * apart into disagreeing about what the input half of the context actually holds.
      */
-    fun inputByteBudget(nCtx: Int): Int {
-        val inputTokens = (nCtx * (1.0 - RESPONSE_RESERVE)).toInt() - HISTORY_HEADROOM_TOKENS
-        return inputTokens * BYTES_PER_TOKEN
-    }
+    fun inputByteBudget(nCtx: Int): Int = inputTokenBudget(nCtx) * BYTES_PER_TOKEN
+
+    /**
+     * [inputByteBudget] in tokens: what the whole rendered prompt (system prompt, tools and
+     * history) may take of [nCtx]. The provider checks the prompt's real token count against it
+     * once the template is applied, since the byte estimate undershoots on dense text.
+     */
+    fun inputTokenBudget(nCtx: Int): Int =
+        (nCtx * (1.0 - RESPONSE_RESERVE)).toInt() - HISTORY_HEADROOM_TOKENS
 
     /** The per-request outcome of fitting [tools] and the system prompt into [nCtx]'s input
      *  budget: which tools had to be dropped, and how many of the input budget's bytes the

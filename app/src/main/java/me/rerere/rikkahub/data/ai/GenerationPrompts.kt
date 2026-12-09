@@ -91,6 +91,21 @@ internal fun memoryBudgetFor(contextTokens: Int?): MemoryBudget {
 }
 
 /**
+ * The rows' budget when the section's size is given in characters: a model on the phone, whose
+ * share comes from its prompt budget (see LocalPromptBudget), not from its window, so a bigger
+ * context does not make its first turn slower. Pinned rows draw from a third, the others from the
+ * rest, so together they stay within [chars]; there is no floor.
+ */
+internal fun memoryBudgetForChars(chars: Int): MemoryBudget {
+    val total = chars.coerceIn(0, MEMORY_PROMPT_MAX_CHARS)
+    return MemoryBudget(
+        maxChars = total - total / 3,
+        pinnedMaxChars = minOf(MEMORY_PINNED_MAX_CHARS, total / 3),
+        maxEntries = MEMORY_PROMPT_MAX_ENTRIES,
+    )
+}
+
+/**
  * Phase 9.2 - bounded, ordered memory injection. The caller supplies memories
  * newest-first (the semantic recall path in MemoryRepository);
  * the selection ([selectMemories]) caps the entry count and the approximate character

@@ -78,6 +78,12 @@ class ChatEngineRigSmokeTest {
 
         rig.send(id, "hi")
         rig.awaitGate(rig.provider.gate(MODEL_ID, 1))
+        // The provider pausing after its first chunk does not mean the chat has that chunk yet: on
+        // a slow machine it can still be on its way, and a Stop then rightly keeps nothing. Stop
+        // once the partial reply shows, as he would.
+        rig.awaitState(id) { c ->
+            c.currentMessages.lastOrNull()?.let { it.role == MessageRole.ASSISTANT && it.toText() == "Hello" } == true
+        }
         rig.drive { rig.service.stopGeneration(id) }
         rig.awaitIdle(id)
 

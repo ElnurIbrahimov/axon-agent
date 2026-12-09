@@ -2,6 +2,7 @@ package me.rerere.rikkahub.data.ai.metadata
 
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ProviderSetting
+import me.rerere.rikkahub.data.ai.isOnDevice
 import me.rerere.rikkahub.data.datastore.Settings
 
 /** models.dev publishes USD per MILLION tokens; Model fields are per-token. */
@@ -138,12 +139,18 @@ fun Settings.metadataFor(
  *
  * Provider-scoped only. The global exact-id match is fine for price, but
  * handing a cloud entry's window to a same-named local server broke every budget that reads this.
+ *
+ * A model on the phone answers with the context its last request really got from the engine
+ * (the loaded or planned size, recorded at request time); null until it made one. The size stored
+ * with such a model is only shown on screen.
  */
 fun Settings.resolveContextLength(
     model: Model,
     cache: ModelMetadataCache = ModelMetadataRuntime.cache,
-): Int? = model.contextLength
-    ?: metadataFor(model, cache, allowGlobalFallback = false)?.contextLength
+): Int? {
+    if (model.isOnDevice(this)) return me.rerere.rikkahub.data.ai.local.OnDeviceFacts.contextOf(model.id)
+    return model.contextLength ?: metadataFor(model, cache, allowGlobalFallback = false)?.contextLength
+}
 
 /**
  * Compact label for pickers and result rows: "1M ctx  ·  $0.15/M in  ·  $0.6/M out".

@@ -147,4 +147,14 @@ class SystemPromptBuilderTest {
         )
         assertTrue(builder.build(assistantPrompt = "A", memoryPrompt = "M", selfModelPrompt = selfModel).startsWith("A\n\n$selfModel\nM"))
     }
+
+    @Test
+    fun `a chat with a fixed tool set is never pointed at tool_search`() {
+        val (fixed, _) = builder.buildSections(assistantPrompt = "A", toolPrompts = listOf("tool_a docs"), toolSearch = false)
+        val (searching, _) = builder.buildSections(assistantPrompt = "A", toolPrompts = listOf("tool_a docs"))
+
+        assertTrue(fixed.contains(DOCUMENTS_GUIDANCE_FIXED_TOOLS))
+        assertFalse(fixed.contains("tool_search"))
+        assertTrue("a chat with tool search keeps its pointer", searching.contains(DOCUMENTS_GUIDANCE))
+    }
 }

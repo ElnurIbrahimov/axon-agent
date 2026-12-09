@@ -122,6 +122,11 @@ class IdeasVM internal constructor(
     private val _state = MutableStateFlow(IdeasState())
     val state: StateFlow<IdeasState> = _state.asStateFlow()
 
+    // Above init: the load init starts can run on an IO thread before the constructor reaches
+    // anything declared after it, and a lock not yet set is a crash (synchronized on null).
+    private val loadLock = Any()
+    private var newestLoad = 0L
+
     init {
         load()
     }
@@ -179,9 +184,6 @@ class IdeasVM internal constructor(
             reload()
         }
     }
-
-    private val loadLock = Any()
-    private var newestLoad = 0L
 
     /**
      * Quick changes each start a reload, on IO threads that can finish out of order: only the

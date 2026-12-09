@@ -70,6 +70,31 @@ class HelperSpendTest {
     }
 
     @Test
+    fun `a helper call on the phone books the engine's tokens and never a price`() = runBlocking {
+        val heldBefore = me.rerere.rikkahub.data.ai.OnDeviceChats.held
+        me.rerere.rikkahub.data.ai.OnDeviceChats.held = { false }
+        try {
+            val booked = mutableListOf<HelperCost>()
+            val onPhone = OnPhoneProvider(TokenUsage(promptTokens = 2_000, completionTokens = 100, cachedTokens = 1_500))
+            onPhone.generateBackgroundText(
+                source = "room_pick",
+                conversationId = "conv-4",
+                providerSetting = ProviderSetting.LlamaCppLocal(),
+                messages = listOf(UIMessage.user("pick who answers")),
+                // A price listed for the model (typed in by hand, say) still costs nothing per token on the phone.
+                params = TextGenerationParams(model = priced),
+                ledger = null,
+                helperSpend = HelperSpendSink { _, _, cost -> booked += cost },
+            )
+            val cost = booked.single()
+            assertNull("unpriced: ${cost.usd}", cost.usd)
+            assertEquals("uncached input plus output", 600L, cost.tokens)
+        } finally {
+            me.rerere.rikkahub.data.ai.OnDeviceChats.held = heldBefore
+        }
+    }
+
+    @Test
     fun `booking leaves the call's result as it was`() = runBlocking {
         val provider = FakeProvider { TokenUsage(promptTokens = 5, completionTokens = 5) }
         val result = provider.call("title", "conv-3", HelperSpendSink { _, _, _ -> })
@@ -91,6 +116,30 @@ class HelperSpendTest {
         ledger = null,
         helperSpend = sink,
     )
+
+    /** A model on the phone whose engine reports [usage] for a helper call. */
+    private class OnPhoneProvider(private val usage: TokenUsage) : Provider<ProviderSetting.LlamaCppLocal> {
+        override suspend fun listModels(providerSetting: ProviderSetting.LlamaCppLocal) = emptyList<Model>()
+        override suspend fun generateText(
+            providerSetting: ProviderSetting.LlamaCppLocal,
+            messages: List<UIMessage>,
+            params: TextGenerationParams,
+        ) = TextGenerationResult(
+            id = "r",
+            model = params.model.modelId,
+            message = UIMessage.assistant("Mira"),
+            usage = usage,
+        )
+        override suspend fun streamText(
+            providerSetting: ProviderSetting.LlamaCppLocal,
+            messages: List<UIMessage>,
+            params: TextGenerationParams,
+        ) = kotlinx.coroutines.flow.emptyFlow<me.rerere.ai.ui.StreamChunk>()
+        override suspend fun generateImage(
+            providerSetting: ProviderSetting,
+            params: me.rerere.ai.provider.ImageGenerationParams,
+        ) = kotlinx.coroutines.flow.emptyFlow<me.rerere.ai.ui.ImageGenerationItem>()
+    }
 
     private class FakeProvider(private val usage: () -> TokenUsage) : Provider<ProviderSetting.OpenAI> {
         override suspend fun listModels(providerSetting: ProviderSetting.OpenAI) = emptyList<Model>()
