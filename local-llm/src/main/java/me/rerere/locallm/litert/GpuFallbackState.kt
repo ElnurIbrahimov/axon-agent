@@ -51,6 +51,16 @@ internal class GpuFallbackState(
         sessionFallback = accelerator
     }
 
+    /**
+     * The accelerator a load of a model will ask for: [requestedAccelerator], except the CPU
+     * while an earlier process's death in GPU work on that model awaits the launch sweep
+     * ([armedByEarlierProcess] for the marker [keyFor] names on that accelerator).
+     */
+    fun acceleratorFor(forceCpu: Boolean, keyFor: (accelerator: String) -> String): String {
+        val requested = requestedAccelerator(forceCpu)
+        return if (requested != "CPU" && armedByEarlierProcess(keyFor(requested))) "CPU" else requested
+    }
+
     // arm, disarm, clear and reset each read [armedKey] and write the store. They run on the
     // load thread, the SDK callback thread and the "Try GPU again" coroutine, so each runs whole
     // under one lock: a reset landing between a marker's write and [armedKey] would delete the

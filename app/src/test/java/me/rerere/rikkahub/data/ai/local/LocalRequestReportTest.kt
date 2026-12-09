@@ -49,6 +49,8 @@ import me.rerere.rikkahub.data.repository.MemoryRepository
 import me.rerere.rikkahub.testsupport.chat.ChatEngineRig
 import me.rerere.rikkahub.testsupport.chat.scriptedChunks
 import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -56,17 +58,24 @@ import org.robolectric.annotation.Config
 
 /**
  * What the two on-device providers (llama.cpp and LiteRT) receive for a realistic assistant over
- * three turns, and what each provider's own trimming keeps of it. Nothing about the numbers is
- * asserted yet: the report this writes (app/build/reports/local-request-report/report.md, also
- * printed) is the baseline later changes are measured against.
+ * three turns, and what each provider's own trimming keeps of it. The report this writes
+ * (app/build/reports/local-request-report/report.md, also printed) is compared with the baseline,
+ * and these targets are asserted after it is written:
+ *  - the system text is byte-identical across the three turns (the engine reads it from its cache
+ *    after the first turn);
+ *  - llama.cpp: the chat's context block rides the system message, byte-identical across the turns
+ *    and within its share of [LocalPromptBudget]; with memory on, the request keeps history beyond
+ *    the newest message on a 16K context, and the last turns at 8K with a measured speed;
+ *  - LiteRT (0.13.1 cuts its system text) keeps its context on the newest message.
  *
  * The real ChatService builds every request (the chat-engine rig). Each local provider is a
- * recording stand-in under its runtime's registered name. The built-in tools are the app's real
+ * recording stand-in under its runtime's registered name; the engine's context and measured speed
+ * come from each [Setup] ([OnDeviceFacts] stands in). The built-in tools are the app's real
  * LocalTools for the Basic preset and the bundled skills are seeded from the app's assets, so the
  * system prompt and the tool declarations are the ones the phone would send.
  *
- * One test per provider, each with its own rig and the same seeded data. The report file holds
- * every provider measured so far in this JVM, so a run of the whole class writes both.
+ * One test per setup, each with its own rig and the same seeded data. The report file holds every
+ * setup measured so far in this JVM, so a run of the whole class writes them all.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], application = Application::class)
@@ -75,30 +84,75 @@ class LocalRequestReportTest {
     private var rig: ChatEngineRig? = null
     private val lockedWasLoaded = LockedChats.loaded.value
     private val lockedBefore = LockedChats.ids.value
+    private val contextBefore = OnDeviceFacts.contextTokens
+    private val speedBefore = OnDeviceFacts.speed
 
     @After
     fun tearDown() {
         rig?.close()
         if (lockedWasLoaded) LockedChats.replace(lockedBefore) else LockedChats.resetForTest()
+        OnDeviceFacts.contextTokens = contextBefore
+        OnDeviceFacts.speed = speedBefore
+        OnDeviceFacts.clearContexts()
     }
 
     @Test
-    fun `llama cpp receives the request a realistic assistant builds`() = measure(LocalEngine.LLAMA_CPP)
+    fun `llama cpp receives the request a realistic assistant builds`() = measure(Setup.LLAMA_CPP_16K)
 
     @Test
-    fun `LiteRT receives the request a realistic assistant builds`() = measure(LocalEngine.LITERT)
+    fun `LiteRT receives the request a realistic assistant builds`() = measure(Setup.LITERT_16K)
 
-    private fun measure(engine: LocalEngine) {
-        measuredScenarios[engine] = runScenario(engine)
-        val report = buildReport(LocalEngine.entries.mapNotNull { measuredScenarios[it] })
+    @Test
+    fun `llama cpp at 8K with a measured speed keeps the last turns`() = measure(Setup.LLAMA_CPP_8K_MEASURED)
+
+    private fun measure(setup: Setup) {
+        OnDeviceFacts.contextTokens = { _, _, _ -> setup.contextTokens }
+        OnDeviceFacts.speed = { setting, _ -> LocalSpeed(sample = setup.sample, onGpu = setting is ProviderSetting.LiteRtLocal) }
+        val scenario = runScenario(setup)
+        measuredScenarios[setup] = scenario
+        val report = buildReport(Setup.entries.mapNotNull { measuredScenarios[it] })
         val file = reportFile()
         file.parentFile?.mkdirs()
         file.writeText(report)
         println(report)
         println("Local request report written to ${file.absolutePath}")
+        assertTargets(scenario)
     }
 
-    private fun runScenario(engine: LocalEngine): ScenarioResult {
+    /** The targets the report is held to (see the class comment). */
+    private fun assertTargets(scenario: ScenarioResult) {
+        val setup = scenario.setup
+        val label = setup.title
+        val systems = scenario.turns.map { systemText(it.request.messages) }
+        assertEquals("$label: the system text changed between turns", 1, systems.distinct().size)
+        val blocks = scenario.turns.map { frozenBlock(it.request.messages) }
+        if (setup.engine == LocalEngine.LITERT) {
+            // LiteRT 0.13.1 cuts its system text at 500 characters: its context stays on the newest message.
+            assertTrue("$label: a context block in the system message: $blocks", blocks.all { it == null })
+            assertTrue(
+                "$label: a turn without context on its newest message",
+                scenario.turns.all { contextBlock(it.request.messages) != null },
+            )
+            return
+        }
+        assertTrue("$label: no context block in the system message: $blocks", blocks.all { it != null })
+        assertEquals("$label: the context block changed between turns", 1, blocks.distinct().size)
+        val budget = budgetFor(setup)
+        val block = blocks.first()!!
+        assertTrue(
+            "$label: the context block is ${block.length} chars, over its budget of ${budget.contextBlockChars}",
+            block.length <= budget.contextBlockChars,
+        )
+        val last = scenario.turns.last()
+        val fit = llamaFit(last.request.messages, last.request.params.tools, setup.contextTokens)
+        assertTrue(
+            "$label: llama.cpp @${setup.contextTokens} keeps only ${fit.keptNonSystem} of ${fit.totalNonSystem} messages",
+            fit.keptNonSystem >= setup.keptAtLeast,
+        )
+    }
+
+    private fun runScenario(setup: Setup): ScenarioResult {
+        val engine = setup.engine
         val assistantId = Uuid.random()
         val llamaCppModel = Model(
             modelId = LLAMA_CPP_MODEL_FILE,
@@ -157,7 +211,7 @@ class LocalRequestReportTest {
         val provider = if (engine == LocalEngine.LLAMA_CPP) llamaCpp else liteRt
         val turns = USER_TURNS.mapIndexed { index, text -> runTurn(rig, provider, chatId, index + 1, text) }
         return ScenarioResult(
-            engine = engine,
+            setup = setup,
             modelFile = chatModel.modelId,
             assistantNote = assistantNote,
             toolsNote = toolsNote,
@@ -277,11 +331,35 @@ class LocalRequestReportTest {
 }
 
 /** Every scenario measured in this JVM, so the report file holds both providers once both ran. */
-private val measuredScenarios = ConcurrentHashMap<LocalEngine, ScenarioResult>()
+private val measuredScenarios = ConcurrentHashMap<Setup, ScenarioResult>()
 
 private enum class LocalEngine(val label: String, val providerName: String) {
     LLAMA_CPP("llama.cpp", "local_llamacpp"),
     LITERT("LiteRT", "local_litert"),
+}
+
+/**
+ * One measured setup: the engine, the context it gives every request, the speed measured for it
+ * (null: none yet) and how many non-system messages the last turn must keep.
+ */
+private enum class Setup(
+    val title: String,
+    val engine: LocalEngine,
+    val contextTokens: Int,
+    val sample: PromptSpeed?,
+    val keptAtLeast: Int,
+) {
+    LLAMA_CPP_16K("llama.cpp", LocalEngine.LLAMA_CPP, 16_384, null, keptAtLeast = 2),
+    LITERT_16K("LiteRT", LocalEngine.LITERT, 16_384, null, keptAtLeast = 0),
+
+    /** A smaller context, read at a measured 60 tokens a second: the last turns must survive. */
+    LLAMA_CPP_8K_MEASURED(
+        "llama.cpp at 8K, 60 tokens a second measured",
+        LocalEngine.LLAMA_CPP,
+        8_192,
+        PromptSpeed(prefillTokensPerSecond = 60.0, fixedCostMs = 1_500),
+        keptAtLeast = 3,
+    ),
 }
 
 /** One request a local provider received: the messages and every generation parameter. */
@@ -296,14 +374,16 @@ private class TurnCapture(
 )
 
 private class ScenarioResult(
-    val engine: LocalEngine,
+    val setup: Setup,
     val modelFile: String,
     val assistantNote: String,
     val toolsNote: String,
     val skillsNote: String,
     val turns: List<TurnCapture>,
     val uncaught: List<String>,
-)
+) {
+    val engine: LocalEngine get() = setup.engine
+}
 
 /**
  * Stands in for an on-device provider under its runtime's registered name. It records every
@@ -356,13 +436,34 @@ private fun systemText(messages: List<UIMessage>): String = messages
     .filter { it.isNotBlank() }
     .joinToString("\n\n")
 
-/** The leading block the engine puts on the newest user message (GenerationLoop.kt:1258-1280). */
+/**
+ * The leading block the engine puts on the newest user message (injectVolatileTail). On the phone it
+ * holds only that message's own context: the memories new to the chat and this turn's notes.
+ */
 private fun contextBlock(messages: List<UIMessage>): String? = messages
     .lastOrNull { it.role == MessageRole.USER }
     ?.parts
     ?.filterIsInstance<UIMessagePart.Text>()
     ?.firstOrNull { it.text.startsWith("<context>\n") && it.text.endsWith("\n</context>\n\n") }
     ?.text
+
+/** The chat's context block at the end of the system message, without its tags (LocalTurn.attach). */
+private fun frozenBlock(messages: List<UIMessage>): String? = messages
+    .firstOrNull { it.role == MessageRole.SYSTEM }
+    ?.parts
+    ?.filterIsInstance<UIMessagePart.Text>()
+    ?.lastOrNull { it.text.contains("<context>\n") && it.text.endsWith("\n</context>") }
+    ?.text
+    ?.substringAfter("<context>\n")
+    ?.removeSuffix("\n</context>")
+
+/** The budget the engine's turns were sized with: a 16K context, no speed measured yet. */
+private fun budgetFor(setup: Setup): LocalPromptBudget = LocalPromptBudget.of(
+    contextTokens = setup.contextTokens,
+    sample = setup.sample,
+    onGpu = setup.engine == LocalEngine.LITERT,
+    inputTokens = ContextPlanner.inputByteBudget(setup.contextTokens) / ContextPlanner.BYTES_PER_TOKEN,
+)
 
 private fun nonSystemChars(messages: List<UIMessage>): Int = messages
     .filter { it.role != MessageRole.SYSTEM }
@@ -574,8 +675,11 @@ private fun buildReport(results: List<ScenarioResult>): String = buildString {
     appendLine(
         "What the on-device providers receive for one realistic assistant over three turns, and what " +
             "each provider's own trimming keeps of it. Measured on the JVM by `LocalRequestReportTest`: " +
-            "the real ChatService in the chat-engine rig, each local provider a recording stand-in. " +
-            "Nothing here is a target yet; later changes compare against these numbers.",
+            "the real ChatService in the chat-engine rig, each local provider a recording stand-in, the " +
+            "engine's context and measured speed as each setup says. The test holds it to targets: llama.cpp " +
+            "keeps history beyond the newest message (at 16K) and the last turns (at 8K with a measured speed); the " +
+            "system text and the chat's context block in it are byte-identical across the turns; the block " +
+            "stays within its share of the prompt budget.",
     )
     appendLine()
     appendLine("Date: ${LocalDate.now()}")
@@ -604,7 +708,7 @@ private fun buildReport(results: List<ScenarioResult>): String = buildString {
 
 private fun StringBuilder.appendScenario(result: ScenarioResult) {
     appendLine()
-    appendLine("## ${result.engine.label} (`${result.engine.providerName}`, model `${result.modelFile}`)")
+    appendLine("## ${result.setup.title} (`${result.engine.providerName}`, model `${result.modelFile}`)")
     appendLine()
     appendLine("- Assistant: ${result.assistantNote}")
     appendLine("- Built-in tools: ${result.toolsNote}")
@@ -613,10 +717,11 @@ private fun StringBuilder.appendScenario(result: ScenarioResult) {
         appendLine("- Failures that reached the app scope: ${result.uncaught.size} (first: ${result.uncaught.first().take(200)})")
     }
     appendLine("- Tools on turn 1, by declaration bytes: ${toolList(result.turns.first().request.params.tools)}")
-    result.turns.forEachIndexed { index, turn -> appendTurn(result.engine, turn, result.turns.getOrNull(index - 1)) }
+    result.turns.forEachIndexed { index, turn -> appendTurn(result.setup, turn, result.turns.getOrNull(index - 1)) }
 }
 
-private fun StringBuilder.appendTurn(engine: LocalEngine, turn: TurnCapture, previous: TurnCapture?) {
+private fun StringBuilder.appendTurn(setup: Setup, turn: TurnCapture, previous: TurnCapture?) {
+    val engine = setup.engine
     val messages = turn.request.messages
     val params = turn.request.params
     val system = systemText(messages)
@@ -639,6 +744,12 @@ private fun StringBuilder.appendTurn(engine: LocalEngine, turn: TurnCapture, pre
             "${n(ChatRequestMapper.toolDeclarations(params.tools).sumOf { it.jsonBytes })} declaration bytes |",
     )
     appendLine("| Tool declarations vs the turn before | ${previous?.let { toolChange(it.request.params.tools, params.tools) } ?: "first turn"} |")
+    val block = frozenBlock(messages)
+    val previousBlock = previous?.let { frozenBlock(it.request.messages) }
+    appendLine(
+        "| Context block in the system message | ${block?.let { "${n(it.length)} chars (budget ${n(budgetFor(setup).contextBlockChars)})" } ?: "none"}" +
+            "${if (previous == null) "" else if (previousBlock == block) ", byte-identical to the turn before" else ", changed"} |",
+    )
     appendLine("| `<context>` block on the newest user message | ${contextBlock(messages)?.let { "${n(it.length)} chars" } ?: "none"} |")
     appendLine("| Non-system text (block included) | ${n(nonSystemChars(messages))} chars |")
     appendLine(
@@ -691,7 +802,7 @@ private fun StringBuilder.appendSummary(results: List<ScenarioResult>) {
     appendLine("## Summary")
     appendLine()
     results.forEach { result ->
-        val label = result.engine.label
+        val label = result.setup.title
         val systems = result.turns.map { systemText(it.request.messages) }
         val last = result.turns.last()
         val lastMessages = last.request.messages
@@ -704,8 +815,17 @@ private fun StringBuilder.appendSummary(results: List<ScenarioResult>) {
             "- $label: ${lastTools.size} tools on turn ${last.number}, " +
                 "${n(ChatRequestMapper.toolDeclarations(lastTools).sumOf { it.jsonBytes })} declaration bytes.",
         )
+        val blocks = result.turns.map { frozenBlock(it.request.messages) }
+        if (result.engine == LocalEngine.LLAMA_CPP) {
+            appendLine(
+                "- $label: context block in the system message " +
+                    blocks.joinToString(" / ") { block -> block?.let { n(it.length) } ?: "none" } +
+                    " chars on turns 1-${result.turns.size} (budget ${n(budgetFor(result.setup).contextBlockChars)}); " +
+                    "byte-identical across the turns: ${yesNo(blocks.all { it != null } && blocks.distinct().size == 1)}.",
+            )
+        }
         appendLine(
-            "- $label: `<context>` block " +
+            "- $label: `<context>` block on the newest message " +
                 result.turns.joinToString(" / ") { turn -> contextBlock(turn.request.messages)?.let { n(it.length) } ?: "none" } +
                 " chars on turns 1-${result.turns.size}.",
         )
@@ -783,6 +903,7 @@ private const val OWNER_NAME = "Arif"
 private const val LLAMA_CPP_MODEL_FILE = "local-3b-instruct-q4_k_m.gguf"
 private const val LITERT_MODEL_FILE = "local-2b-it.litertlm"
 private const val LONG_WAIT_MS = 60_000L
+
 private const val DIFF_LINE_CHARS = 160
 private const val DIFF_MAX_LINES = 24
 private val LLAMA_CPP_CONTEXTS = listOf(4096, 8192, 16384)

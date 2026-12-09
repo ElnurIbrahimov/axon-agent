@@ -14,4 +14,7 @@ class AppAgentStrings(private val context: Context) : AgentStrings {
 
     override val planning: String
         get() = context.getString(R.string.chat_page_planning)
+
+    override val readingChat: String
+        get() = context.getString(R.string.chat_page_reading_chat)
 }

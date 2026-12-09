@@ -130,11 +130,126 @@ class AppAgentMemory(
         contextTokens: Int?,
     ): MemoryPromptBlock {
         val scope = scopeId(assistantId, useGlobalMemory)
-        // Memory plan 4.2 - a habit (kind:behavior) the served self-model already carries rides the
-        // stable prefix; recalling it as well would say it twice. Habits the block leaves out (not
-        // sure enough, past the first five) and every habit before the first night stay in recall.
+        val asMemories = promptRows(assistantId, useGlobalMemory, memories)
+        // Memory plan 1.7 - how each row is known. Rows he asked Axon not to bring up are never
+        // selected, so they are neither shown nor stamped as used.
+        val beliefs = beliefViewsFor(asMemories)
+        // Fit the section to the generating model's window.
+        val budget = memoryBudgetFor(contextTokens)
+        val selected = selectMemories(asMemories, budget, beliefs)
+        // Usage is stamped only after the turn completes (loop calls markUsed).
+        val previous = supersessionsOf(selected)
+        val memoryText = buildMemoryPrompt(
+            memories = asMemories,
+            budget = budget,
+            beliefs = beliefs,
+            selected = selected,
+            previous = previous,
+        )
+        // The stable "About the user" profile rides ahead of the per-turn
+        // memories with the same data-not-instructions framing.
+        val profileText = profilePrompt(profileRow(scope))
+        val journalText = journalPrompt(useGlobalMemory)
+        return MemoryPromptBlock(
+            text = profileText + memoryText + journalText,
+            usedIds = selected.map { it.id },
+        )
+    }
+
+    /**
+     * For a model on the phone the section has a size in characters, from its prompt budget,
+     * instead of a share of its window. The profile comes first, the journal only when it leaves the
+     * memories at least as much room, and the memories take the rest. Rows are priced only roughly
+     * (the headings and "previous" lines are not), so the section is built, measured and built
+     * smaller until it fits. The section comes with its stamps: each row as it was served (the
+     * snapshot the recall read, not the row as it is now), and the profile as it was read.
+     */
+    override suspend fun sizedPrompt(
+        assistantId: Uuid,
+        useGlobalMemory: Boolean,
+        memories: List<MemorySnapshot>,
+        maxChars: Int,
+        memoriesOnly: Boolean,
+    ): MemoryPromptBlock {
+        if (maxChars <= 0) return MemoryPromptBlock()
+        val scope = scopeId(assistantId, useGlobalMemory)
+        val asMemories = promptRows(assistantId, useGlobalMemory, memories)
+        val beliefs = beliefViewsFor(asMemories)
+        val profile = if (memoriesOnly) null else profileRow(scope)
+        val profileText = if (memoriesOnly) "" else profilePrompt(profile).takeIf { it.length <= maxChars }.orEmpty()
+        // Stamped whether it fits or not: a profile that changes may fit next time.
+        val profileStamps = if (memoriesOnly) emptyMap<Int, Int>() else mapOf(PROFILE_STAMP to profileStamp(profile?.content))
+        var room = maxChars - profileText.length
+        val journalText = if (memoriesOnly) "" else journalPrompt(useGlobalMemory).takeIf { it.length * 2 <= room }.orEmpty()
+        room -= journalText.length
+        var rowChars = room
+        repeat(SIZED_PROMPT_ATTEMPTS) {
+            if (rowChars <= 0) return MemoryPromptBlock(text = profileText + journalText, stamps = profileStamps)
+            val budget = memoryBudgetForChars(rowChars)
+            val chosen = selectMemories(asMemories, budget, beliefs)
+            if (chosen.isEmpty()) return MemoryPromptBlock(text = profileText + journalText, stamps = profileStamps)
+            val memoryText = buildMemoryPrompt(
+                memories = asMemories,
+                budget = budget,
+                beliefs = beliefs,
+                selected = chosen,
+                previous = supersessionsOf(chosen),
+            )
+            if (memoryText.length <= room) {
+                return MemoryPromptBlock(
+                    text = profileText + memoryText + journalText,
+                    usedIds = chosen.map { it.id },
+                    stamps = profileStamps + chosen.associate { row -> row.id to rowStamp(row.content, row.pinned, row.tags) },
+                )
+            }
+            rowChars -= maxOf(memoryText.length - room, rowChars / 4)
+        }
+        return MemoryPromptBlock(text = profileText + journalText, stamps = profileStamps)
+    }
+
+    /**
+     * The rows of [ids] in the pools the recall reads (the scope, and with [sharedPool] the pool
+     * every member of a room shares) as the prompt would serve them now, stamped by their text, pin
+     * and tags, and the profile under [PROFILE_STAMP]. A row that is gone, in another pool or that
+     * he asked not to bring up has no stamp. Unreadable: no stamps at all, so a chat on the phone
+     * builds its prompt again rather than keep one that may be stale.
+     */
+    override suspend fun servedStamps(
+        assistantId: Uuid,
+        useGlobalMemory: Boolean,
+        ids: Collection<Int>,
+        sharedPool: Boolean,
+    ): Map<Int, Int> {
+        val scope = scopeId(assistantId, useGlobalMemory)
+        val pools = if (sharedPool) listOf(scope, MemoryRepository.GLOBAL_MEMORY_ID).distinct() else listOf(scope)
+        return try {
+            val wanted = ids.filter { it >= 0 }
+            val rows = pools.flatMap { pool -> memoryRepo.rowsInScope(pool, wanted) }
+            val beliefs = beliefViewsFor(rows)
+            val profile = memoryRepo.getUserProfile(scope)
+            rows.filter { beliefs[it.id]?.quiet != true }
+                .associate { row -> row.id to rowStamp(row.content, row.pinned, row.tags) }
+                .plus(PROFILE_STAMP to profileStamp(profile?.content))
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w("GenerationLoop", "memory stamps unreadable for $scope; the prompt is built again", e)
+            emptyMap()
+        }
+    }
+
+    /**
+     * [memories] as prompt rows. A habit (kind:behavior) the served self-model already carries rides
+     * the stable prefix; recalling it as well would say it twice. Habits the block leaves out (not
+     * sure enough, past the first five) and every habit before the first night stay in recall.
+     */
+    private suspend fun promptRows(
+        assistantId: Uuid,
+        useGlobalMemory: Boolean,
+        memories: List<MemorySnapshot>,
+    ): List<AssistantMemory> {
         val selfModel = stablePrefix(assistantId.toString(), useGlobalMemory)
-        val asMemories = memories
+        return memories
             .filterNot { memoryKindOf(it.tags) == BEHAVIOR_KIND && inSelfModel(selfModel, it.content) }
             .map { snapshot ->
                 AssistantMemory(
@@ -146,14 +261,11 @@ class AppAgentMemory(
                     tags = snapshot.tags,
                 )
             }
-        // Memory plan 1.7 - how each row is known. Rows he asked Axon not to bring up are never
-        // selected, so they are neither shown nor stamped as used.
-        val beliefs = beliefViewsFor(asMemories)
-        // Fit the section to the generating model's window.
-        val budget = memoryBudgetFor(contextTokens)
-        val selected = selectMemories(asMemories, budget, beliefs)
-        // Usage is stamped only after the turn completes (loop calls markUsed).
-        val previous = if (selected.isEmpty()) {
+    }
+
+    /** What the [selected] rows said before a recent change, for their "previous" lines. */
+    private suspend fun supersessionsOf(selected: List<AssistantMemory>): Map<Int, me.rerere.rikkahub.data.repository.Supersession> =
+        if (selected.isEmpty()) {
             emptyMap()
         } else {
             runCatching {
@@ -163,38 +275,33 @@ class AppAgentMemory(
                 )
             }.getOrDefault(emptyMap())
         }
-        val memoryText = buildMemoryPrompt(
-            memories = asMemories,
-            budget = budget,
-            beliefs = beliefs,
-            selected = selected,
-            previous = previous,
-        )
-        // The stable "About the user" profile rides ahead of the per-turn
-        // memories with the same data-not-instructions framing.
-        val profileRow = runCatching { memoryRepo.getUserProfile(scope) }
+
+    /** The profile row of [scope]: null when there is none, or when it cannot be read (logged). */
+    private suspend fun profileRow(scope: String): AssistantMemory? =
+        runCatching { memoryRepo.getUserProfile(scope) }
             .onFailure { Log.w("GenerationLoop", "profile load failed", it) }
             .getOrNull()
-        val profileText = buildUserProfilePrompt(
-            profile = profileRow?.content,
-            // The profile used to be the only injected block with no
-            // age signal, so a stale one read as current truth indefinitely.
-            updatedAt = profileRow?.updatedAt ?: profileRow?.createdAt,
-        )
-        // Phase 4 - the decision journal's track record and yesterday's episode. The journal is
-        // written from the shared-memory chats, so only an assistant on shared memory sees it.
-        val journalText = if (!useGlobalMemory) "" else runCatching {
+
+    /** The "About the user" block of [profileRow], "" when there is none. */
+    private fun profilePrompt(profileRow: AssistantMemory?): String = buildUserProfilePrompt(
+        profile = profileRow?.content,
+        // The profile used to be the only injected block with no
+        // age signal, so a stale one read as current truth indefinitely.
+        updatedAt = profileRow?.updatedAt ?: profileRow?.createdAt,
+    )
+
+    /**
+     * The decision journal's track record and yesterday's episode. The journal is written from the
+     * shared-memory chats, so only an assistant on shared memory sees it.
+     */
+    private suspend fun journalPrompt(useGlobalMemory: Boolean): String =
+        if (!useGlobalMemory) "" else runCatching {
             me.rerere.rikkahub.data.ai.memory.buildJournalPrompt(
                 journal.allEntries(),
                 journal.allEpisodes(),
                 java.time.LocalDate.now(),
             )
         }.onFailure { Log.w("GenerationLoop", "journal prompt failed", it) }.getOrDefault("")
-        return MemoryPromptBlock(
-            text = profileText + memoryText + journalText,
-            usedIds = selected.map { it.id },
-        )
-    }
 
     override suspend fun markUsed(ids: List<Int>) {
         if (ids.isEmpty()) return
@@ -278,5 +385,17 @@ class AppAgentMemory(
 
 /** A habit counts as carried by the self-model when this much of its start is in the block (it cuts lines at 110). */
 private const val HABIT_MATCH_CHARS = 80
+
+/** Builds of a sized memory section before it gives up on the rows. */
+private const val SIZED_PROMPT_ATTEMPTS = 4
+
+/** The profile's key among the stamps (memory ids are never negative). */
+private const val PROFILE_STAMP = -1
+
+/** A row as the prompt shows it: its text, its pin and its tags (its kind, an archive or a stale mark...). */
+private fun rowStamp(content: String, pinned: Boolean, tags: String?): Int = listOf(content, pinned, tags.orEmpty()).hashCode()
+
+/** The profile as it was read; none and an unreadable one stamp alike. */
+private fun profileStamp(content: String?): Int = content?.hashCode() ?: 0
 
 private val WHITESPACE = Regex("\\s+")

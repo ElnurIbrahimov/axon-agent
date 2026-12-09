@@ -26,6 +26,12 @@ data class MemorySnapshot(
 data class MemoryPromptBlock(
     val text: String = "",
     val usedIds: List<Int> = emptyList(),
+    /**
+     * Each row of [usedIds] as it was served, and the profile, stamped the way
+     * [AgentMemory.servedStamps] stamps them now; filled by [AgentMemory.sizedPrompt]. A chat on
+     * the phone compares the two on its next turn, and cannot keep a prompt with a row that has none.
+     */
+    val stamps: Map<Int, Int> = emptyMap(),
 )
 
 interface AgentMemory {
@@ -52,6 +58,38 @@ interface AgentMemory {
         memories: List<MemorySnapshot>,
         contextTokens: Int? = null,
     ): MemoryPromptBlock
+
+    /**
+     * [prompt] sized in characters instead of from a context window, for a model on the phone: its
+     * prompt budget comes from how fast it reads, so the app's binding keeps the text within
+     * [maxChars]. [memoriesOnly] leaves out the profile and the journal (the few memories that ride
+     * one message). The default, for bindings without sizing, serves [prompt] as it is, and nothing
+     * for [memoriesOnly].
+     */
+    suspend fun sizedPrompt(
+        assistantId: Uuid,
+        useGlobalMemory: Boolean,
+        memories: List<MemorySnapshot>,
+        maxChars: Int,
+        memoriesOnly: Boolean = false,
+    ): MemoryPromptBlock = if (memoriesOnly) MemoryPromptBlock() else prompt(assistantId, useGlobalMemory, memories)
+
+    /**
+     * A stamp of each memory in [ids] as the prompt would serve it now (its text, its pin, its tags,
+     * whether it may be shown at all) and of the profile, by id. A chat on the phone keeps the
+     * memories it was sent in its cached prompt; when a stamp no longer matches the one the prompt
+     * was built with ([MemoryPromptBlock.stamps]: a memory edited, deleted, archived, marked stale or
+     * put out of the prompt, the profile rewritten) that prompt is built again. [sharedPool]: the
+     * recall also read the pool every member of a room shares. A memory that is gone, in no pool the
+     * recall reads, or may not be shown has no stamp; a failed read stamps nothing at all. The
+     * default stamps nothing.
+     */
+    suspend fun servedStamps(
+        assistantId: Uuid,
+        useGlobalMemory: Boolean,
+        ids: Collection<Int>,
+        sharedPool: Boolean = false,
+    ): Map<Int, Int> = emptyMap()
 
     /** Stamp usage after a completed turn (never for a failed/cancelled one). */
     suspend fun markUsed(ids: List<Int>)

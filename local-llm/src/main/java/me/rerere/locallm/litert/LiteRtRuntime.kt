@@ -217,6 +217,15 @@ class LiteRtRuntime(private val context: Context) {
      */
     fun resetGpuFallback() = gpu.reset()
 
+    /**
+     * The processor ("GPU" or "CPU") the next [ensureLoaded] of [modelPath] asks the engine for,
+     * decided as it decides: the CPU when [forceCpu], after a failed GPU start in this process,
+     * or while an earlier process's death in GPU work on this model awaits the launch sweep;
+     * otherwise the GPU. A GPU that then fails to start still lands the load on the CPU.
+     */
+    fun acceleratorFor(modelPath: String, forceCpu: Boolean): String =
+        gpu.acceleratorFor(forceCpu) { accel -> crashMarkerKey(modelPath, accel) }
+
     /** Crash markers earlier processes left on disk, for the app's launch sweep to judge. */
     fun crashMarkersFromEarlierProcesses(): List<GpuCrashMarker> = gpu.markersFromEarlierProcesses()
 
@@ -256,6 +265,12 @@ class LiteRtRuntime(private val context: Context) {
      * first onMessage to onDone. Token counts are character-based estimates (cumulative
      * String.length divided by ~4 chars/token) because the SDK does not surface a per-call
      * tokenizer counter — accurate within ~10% for English text, less for CJK.
+     *
+     * [outputCharCount] covers the reply's text and its tool calls. [warm] says the turn sent only
+     * its new message to a conversation that held the rest; [setupMs] is the turn's work before
+     * that send (a conversation rebuilt, images encoded). [tokensBefore] and [tokensAfter] are what
+     * the conversation's KV cache held before the send and after the reply, as the engine counts
+     * them (prefill plus decode; a rebuilt conversation starts at 0); null when it could not say.
      */
     data class StreamTelemetry(
         val prefillMs: Long,
@@ -263,6 +278,10 @@ class LiteRtRuntime(private val context: Context) {
         val inputCharCount: Int,
         val outputCharCount: Int,
         val specDecodingEngaged: Boolean,
+        val warm: Boolean = false,
+        val setupMs: Long = 0L,
+        val tokensBefore: Int? = null,
+        val tokensAfter: Int? = null,
     ) {
         val prefillTps: Double = if (prefillMs > 0)
             (inputCharCount.toDouble() / CHARS_PER_TOKEN) * 1000.0 / prefillMs else 0.0
@@ -389,6 +408,9 @@ class LiteRtRuntime(private val context: Context) {
         /** Monotonic timestamp of the last [streamTurns] invocation. The idle-teardown
          *  watchdog ([armIdleTeardown]) uses this to decide whether to close the engine. */
         @Volatile var lastUseAtMs: Long = android.os.SystemClock.elapsedRealtime(),
+        /** The tokens the KV cache held after the last finished turn, as the engine counted
+         *  them; what the next warm turn reuses. Null when the engine could not say. */
+        var heldTokens: Int? = null,
     )
 
     /**
@@ -882,6 +904,10 @@ class LiteRtRuntime(private val context: Context) {
         }
     }
 
+    /** The tokens [conversation]'s KV cache holds (prefill plus decode), as the engine counts
+     *  them; null when it cannot say. */
+    private fun tokenCountOf(conversation: Conversation): Int? = countOrNull { conversation.getTokenCount() }
+
     /** Close + rebuild the live Conversation in place, clearing its KV cache. Caller must
      *  hold [mutex] and must clear [LoadedModel.processed] itself. */
     private fun recreateConversationLocked(instance: LoadedModel) {
@@ -925,6 +951,9 @@ class LiteRtRuntime(private val context: Context) {
         /** Called for every message the engine delivers in this turn, the ones that carry no
          *  text included, so the caller can tell an engine at work from a hung one. */
         onProgress: (() -> Unit)? = null,
+        /** Called once the engine finished this turn, with what it cost (also [lastTelemetry]),
+         *  before the flow completes. Not called for a turn that failed or was stopped. */
+        onTelemetry: ((StreamTelemetry) -> Unit)? = null,
     ): Flow<StreamEvent> = callbackFlow {
         // GPU-boost the inference. Three levers, in order of effectiveness:
         //   1. PerformanceHintManager (API 33+). Opens a hint session for this thread
@@ -953,6 +982,7 @@ class LiteRtRuntime(private val context: Context) {
         }
 
         try { mutex.withLock {
+            val setupStartNs = System.nanoTime()
             val instance = loaded
                 ?: throw IllegalStateException("Call ensureLoaded(...) before streamTurns()")
 
@@ -968,6 +998,8 @@ class LiteRtRuntime(private val context: Context) {
             // Tells a natural end from a cancellation, and keeps a callback that arrives after
             // Stop away from the Conversation state the next turn may already be using.
             val turn = TurnGuard()
+            // This turn's telemetry once the engine finished it; the token count is added below.
+            val finishedTelemetry = java.util.concurrent.atomic.AtomicReference<StreamTelemetry?>(null)
             val conv = try {
                 val inputText: String = when (plan) {
                     is TurnPlan.Warm -> history[plan.sendFromIndex].rawText
@@ -981,6 +1013,9 @@ class LiteRtRuntime(private val context: Context) {
                         coldBlob
                     }
                 }
+                // What the KV cache holds that this turn reuses: what the last finished turn
+                // left, on a warm path; nothing in a rebuilt conversation.
+                val tokensBefore = if (plan is TurnPlan.Warm) instance.heldTokens else 0
 
                 val started = instance.conversation
                 // Build Contents in Gallery's order: images and audio first, text last.
@@ -996,11 +1031,14 @@ class LiteRtRuntime(private val context: Context) {
                 // budget for this call.
                 val telemetryInputChars = inputText.length
                 val callStartedNs = System.nanoTime()
+                val setupMs = (callStartedNs - setupStartNs) / 1_000_000L
                 var firstMessageNs: Long = 0L
                 var lastCumulative = ""
                 // How many of the message's tool calls have already been forwarded. The SDK
                 // re-delivers the full list on each callback, so forward only the new tail.
                 var emittedToolCalls = 0
+                // The forwarded calls' names and arguments: written tokens too, with no text.
+                var toolCallChars = 0
                 started.sendMessageAsync(
                     Contents.of(contentList),
                     object : MessageCallback {
@@ -1028,6 +1066,7 @@ class LiteRtRuntime(private val context: Context) {
                                     )
                                 }
                                 emittedToolCalls = calls.size
+                                toolCallChars += fresh.sumOf { it.name.length + it.argumentsJson.length }
                                 trySend(StreamEvent.ToolCalls(fresh))
                             }
                         }
@@ -1054,13 +1093,18 @@ class LiteRtRuntime(private val context: Context) {
                                 (firstMessageNs - callStartedNs) / 1_000_000L else 0L
                             val decodeMs = if (firstMessageNs > 0L)
                                 (endNs - firstMessageNs) / 1_000_000L else 0L
-                            lastTelemetry = StreamTelemetry(
+                            val telemetry = StreamTelemetry(
                                 prefillMs = prefillMs,
                                 decodeMs = decodeMs,
                                 inputCharCount = telemetryInputChars,
-                                outputCharCount = lastCumulative.length,
+                                outputCharCount = lastCumulative.length + toolCallChars,
                                 specDecodingEngaged = instance.speculativeDecodingEngaged,
+                                warm = plan is TurnPlan.Warm,
+                                setupMs = setupMs,
+                                tokensBefore = tokensBefore,
                             )
+                            lastTelemetry = telemetry
+                            finishedTelemetry.set(telemetry)
                             instance.lastUseAtMs = android.os.SystemClock.elapsedRealtime()
                         }
                         override fun onError(throwable: Throwable) {
@@ -1111,6 +1155,16 @@ class LiteRtRuntime(private val context: Context) {
                     gpu.disarm()
                 }
             }
+            // Reached when the engine ended the turn (a Stop cancels out of awaitClose above).
+            // A finished turn asks the engine what its KV cache holds now: here, between turns
+            // and still under the lock, never from the engine's own callbacks.
+            finishedTelemetry.get()?.let { finished ->
+                val held = tokenCountOf(conv)
+                instance.heldTokens = held
+                val complete = finished.copy(tokensAfter = held)
+                lastTelemetry = complete
+                onTelemetry?.invoke(complete)
+            }
         } } finally {
             runCatching { hintSession?.close() }
             runCatching { Process.setThreadPriority(callerTid, originalPriority) }
@@ -1150,6 +1204,25 @@ class LiteRtRuntime(private val context: Context) {
     }
 
     companion object {
+        /** The thread count LiteRT's speed samples are kept under: the engine picks its own
+         *  threads (LocalRuntimePreferences.speedSample). */
+        const val SPEED_SAMPLE_THREADS = 0
+
+        /**
+         * [count], or null when it fails in any way: the count only feeds the usage, read after
+         * the reply has streamed, and an SDK error there (an Error included) must not fail that
+         * turn; the usage is then estimated. A cancellation still cancels.
+         */
+        internal fun countOrNull(count: () -> Int): Int? =
+            try {
+                count()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                android.util.Log.w("LiteRtRuntime", "the engine could not count its tokens", e)
+                null
+            }
+
         /**
          * Pure decision function: given the signatures the live Conversation has already
          * consumed ([processed]) and the caller's full [historySignatures], decide whether

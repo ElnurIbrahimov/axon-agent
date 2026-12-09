@@ -3339,7 +3339,12 @@ withContext(Dispatchers.IO) {
                 pauseHostGrant = { host -> me.rerere.rikkahub.data.ai.tools.ToolApprovalAllowList.pauseHostGrant(conversationId, host) },
                 hostGrantUsed = { host -> me.rerere.rikkahub.data.ai.tools.ToolApprovalAllowList.touchHostGrant(conversationId, host) },
                 onAfterToolExecution = { generatedMessages ->
-                    if (roomTurn != null || messageRange != null || !settings.enableAutoCompaction) {
+                    // A chat on the phone is summarised only by a compression model he picked off
+                    // the phone: the usage its engine reports never starts one, nor swaps the
+                    // request for the stored view.
+                    if (roomTurn != null || messageRange != null || !settings.enableAutoCompaction ||
+                        !compactsChatOn(settings, model)
+                    ) {
                         null
                     } else {
                         val actualPromptTokens = generatedMessages.lastOrNull()?.usage

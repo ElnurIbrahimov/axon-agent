@@ -393,6 +393,10 @@ stage_guards() {
     # top-level one fails its whole file at class load (deep research, 2026-11-08).
     node tools/check-android-regex.mjs --self-test
     node tools/check-android-regex.mjs
+    # Native code looks up Kotlin callbacks by name (GetMethodID); R8 cannot see that, so each one
+    # must be kept with its implementors, and the release smoke test never loads a model.
+    node tools/check-jni-keep-rules.mjs --self-test
+    node tools/check-jni-keep-rules.mjs
     # audit-2026-10-25 1.5 - mutating tools must declare an effect contract; the backlog may
     # only shrink, and an accounted tool that loses its contract fails (see
     # docs/references/effect-coverage-ledger.json). The self-test proves the matcher first.

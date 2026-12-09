@@ -2,6 +2,7 @@ package me.rerere.locallm.litert
 
 import android.util.Log
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.ProducerScope
 import kotlinx.coroutines.delay
@@ -9,7 +10,9 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import me.rerere.ai.core.MessageRole
+import me.rerere.ai.core.TokenUsage
 import me.rerere.ai.provider.ImageGenerationParams
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.Provider
@@ -246,6 +249,8 @@ class LiteRtProvider(
             model = params.model.modelId,
             message = collected.last(),
             finishReason = collected.last().finishReason,
+            // A helper's caller books this, as it books a network model's.
+            usage = collected.last().usage,
         )
     }
 
@@ -254,6 +259,20 @@ class LiteRtProvider(
         messages: List<UIMessage>,
         params: TextGenerationParams,
     ): Flow<StreamChunk> = stream(messages, params, chat = true)
+
+    /**
+     * The context a request to [model] gets: the engine's max tokens for it, the user's override
+     * or else the model's default, never past what the file can hold (see [engineContextFor]).
+     * Reads the file's header, on [Dispatchers.IO].
+     */
+    override suspend fun contextTokens(providerSetting: ProviderSetting.LiteRtLocal, model: Model): Int? {
+        val path = prefs.installedModels(LocalRuntime.LiteRT)[model.modelId] ?: return null
+        val maxTokensOverride = prefs.maxNumTokensOverride(LocalRuntime.LiteRT)
+        val declaredCeiling = withContext(Dispatchers.IO) {
+            LiteRtModelFile.readDeclaredMaxTokens(java.io.File(path))
+        }
+        return engineContextFor(model.modelId, declaredCeiling, maxTokensOverride)
+    }
 
     /**
      * One reply. A chat turn ([streamText], or [generateText] with a session id) holds the
@@ -315,29 +334,20 @@ class LiteRtProvider(
         // GPU-broken devices (Adreno 7xx + restrictive OEM ROMs, Google Tensor) by
         // making the bigger Gemma-4 models completely unreachable when a text-only
         // load would have worked.
-        // The model's real context ceiling, most trustworthy source first:
-        //   1. what the file declares about itself (LlmMetadataProto field 5),
-        //   2. the `ekvNNNN` marker its packager put in the filename,
-        //   3. our curated table.
-        // This is NOT advisory. `EngineConfig.maxNumTokens` is taken on trust by the
-        // engine, so a value above the KV cache the file was built for makes prefill run
-        // off the end of that cache and fault inside the native executor: SIGSEGV on the
-        // execution thread, nothing catchable, process gone. The comment that used to sit
-        // here claimed "the underlying KV cache size still caps it" — it does not, and
-        // that assumption is what let a 32000-token setting reach a 2048-token model.
-        val contextCeiling = LiteRtModelFile.readDeclaredMaxTokens(java.io.File(modelPath))
-            ?: LiteRtModelDefaults.contextCeilingFromFileName(params.model.modelId)
-            ?: config.maxContextLength
-
-        // User-set max-context override. Lets capable models (Gemma 4 E2B = 32k) use more
-        // than Gallery's curated default, but never past the ceiling above.
+        // The engine's context: the user's max-context override (it lets capable models such
+        // as Gemma 4 E2B use more than Gallery's curated default), else that default, never past
+        // the model's real ceiling (see engineContextFor; contextTokens reports the same number).
         val maxNumTokensOverride = prefs.maxNumTokensOverride(LocalRuntime.LiteRT)
         val requestedMaxNumTokens = maxNumTokensOverride ?: config.maxTokens
-        val effectiveMaxNumTokens = engineContextTokens(requestedMaxNumTokens, contextCeiling)
-        if (contextCeiling != null && requestedMaxNumTokens > contextCeiling) {
+        val effectiveMaxNumTokens = engineContextFor(
+            modelId = params.model.modelId,
+            declaredCeiling = LiteRtModelFile.readDeclaredMaxTokens(java.io.File(modelPath)),
+            maxTokensOverride = maxNumTokensOverride,
+        )
+        if (requestedMaxNumTokens > effectiveMaxNumTokens) {
             Log.w(
                 TAG,
-                "clamped maxNumTokens $requestedMaxNumTokens -> $contextCeiling for " +
+                "clamped maxNumTokens $requestedMaxNumTokens -> $effectiveMaxNumTokens for " +
                     "${params.model.modelId}: the model cannot hold more than its declared " +
                     "ceiling, and asking for more faults the native executor",
             )
@@ -482,12 +492,18 @@ class LiteRtProvider(
             !visionPersistentlyUnavailable
 
         // Nothing comes back from the engine before its first message: not while it loads, not
-        // while it reads the prompt. Vouch for that silence for as long as this model's last
-        // measured prompt speed says it should take, and no longer.
+        // while it reads the prompt. Vouch for that silence for as long as this model's measured
+        // prompt speed on the processor it is about to load on says it should take, and no longer.
+        val speed = prefs.speedSample(
+            LocalRuntime.LiteRT,
+            params.model.modelId,
+            accelerator = runtime.acceleratorFor(modelPath, forceCpu),
+            threads = LiteRtRuntime.SPEED_SAMPLE_THREADS,
+        )
         engine.silentWork(
             silentWorkCapMs(
                 promptChars = prefillChars,
-                prefillTokensPerSecond = prefs.perfTelemetry(LocalRuntime.LiteRT, params.model.modelId)?.prefillTps,
+                prefillTokensPerSecond = speed?.prefillTokensPerSecond,
             ),
         )
 
@@ -640,6 +656,8 @@ class LiteRtProvider(
         }
 
         var toolCallCount = 0
+        // This turn's cost, from the runtime once the engine finished it.
+        var finished: LiteRtRuntime.StreamTelemetry? = null
         run {
             try {
                 runtime.streamTurns(
@@ -649,6 +667,7 @@ class LiteRtProvider(
                     audioClips = turnAudio,
                     chat = chat,
                     onProgress = engine::onMessage,
+                    onTelemetry = { finished = it },
                 ).collect { event ->
                     when (event) {
                         is StreamEvent.Delta -> {
@@ -698,11 +717,12 @@ class LiteRtProvider(
         }
 
         // ---- Persist tok/s telemetry --------------------------------------------------
-        // After a clean stream the runtime stamps lastTelemetry with prefill / decode
-        // timings and character counts. Persist it per-model so the Settings page can
+        // After a clean stream the runtime reports this turn's prefill / decode timings and
+        // character counts. Persist them per-model so the Settings page can
         // render "Last gen: 12.4 tok/s prefill, 2.7 tok/s decode" without re-running
         // inference. Best-effort: a write failure must never break the user's reply.
-        runtime.lastTelemetry?.let { tele ->
+        val telemetry = finished
+        telemetry?.let { tele ->
             // Only persist samples with non-trivial timings — a zero-decode case would
             // be the SDK emitting no tokens, which is already a bug we want to see
             // elsewhere; persisting tps=0 muddies the rolling average.
@@ -724,6 +744,32 @@ class LiteRtProvider(
                     "telemetry: prefill=${"%.2f".format(tele.prefillTps)} tok/s decode=${"%.2f".format(tele.decodeTps)} tok/s " +
                         "(prefillMs=${tele.prefillMs} decodeMs=${tele.decodeMs} inChars=${tele.inputCharCount} outChars=${tele.outputCharCount} " +
                         "specDecoding=${tele.specDecodingEngaged})",
+                )
+            }
+        }
+
+        // What the turn cost, before its Finish: the context meter and the token limits read it.
+        val usage = turnUsage(
+            promptChars = prefillChars,
+            newChars = if (telemetry != null && telemetry.warm) telemetry.inputCharCount else prefillChars,
+            replyChars = telemetry?.outputCharCount ?: fullResponseBuilder.length,
+            tokensBefore = telemetry?.tokensBefore,
+            tokensAfter = telemetry?.tokensAfter,
+        )
+        send(StreamChunk.Usage(usage))
+        // The same numbers teach this model's speed on the processor it ran on.
+        if (telemetry != null) {
+            recordQuietly("recordSpeed") {
+                prefs.recordSpeed(
+                    runtime = LocalRuntime.LiteRT,
+                    modelId = params.model.modelId,
+                    accelerator = resolvedAccel,
+                    threads = LiteRtRuntime.SPEED_SAMPLE_THREADS,
+                    newTokens = usage.promptTokens - usage.cachedTokens,
+                    promptMs = telemetry.prefillMs,
+                    decodedTokens = usage.completionTokens,
+                    decodeMs = telemetry.decodeMs,
+                    fixedCostMs = telemetry.setupMs,
                 )
             }
         }
@@ -967,6 +1013,65 @@ class LiteRtProvider(
          */
         internal fun engineContextTokens(requestedMaxTokens: Int, contextCeiling: Int?): Int =
             contextCeiling?.let { minOf(requestedMaxTokens, it) } ?: requestedMaxTokens
+
+        /**
+         * The context the engine gets for [modelId]: the user's [maxTokensOverride], else the
+         * model's curated default, clamped to the model's real ceiling ([engineContextTokens]).
+         * That ceiling comes from the most trustworthy source first:
+         *   1. what the file declares about itself ([declaredCeiling], LlmMetadataProto field 5),
+         *   2. the `ekvNNNN` marker its packager put in the filename,
+         *   3. our curated table.
+         * This is NOT advisory. `EngineConfig.maxNumTokens` is taken on trust by the engine, so
+         * a value above the KV cache the file was built for makes prefill run off the end of
+         * that cache and fault inside the native executor: SIGSEGV on the execution thread,
+         * nothing catchable, process gone. "The underlying KV cache size still caps it" is not
+         * true, and that assumption is what once let a 32000-token setting reach a 2048-token
+         * model.
+         */
+        internal fun engineContextFor(modelId: String, declaredCeiling: Int?, maxTokensOverride: Int?): Int {
+            val config = LiteRtModelDefaults.forModelFile(modelId)
+            val ceiling = declaredCeiling
+                ?: LiteRtModelDefaults.contextCeilingFromFileName(modelId)
+                ?: config.maxContextLength
+            return engineContextTokens(maxTokensOverride ?: config.maxTokens, ceiling)
+        }
+
+        /**
+         * A turn's token usage. The 0.13.1 SDK counts the tokens its conversation holds
+         * (Conversation.getTokenCount: prefill plus decode) but not how they split between the
+         * prompt and the reply, so the reply is estimated at [CHARS_PER_TOKEN] chars a token
+         * from [replyChars] and the prompt is the rest of [tokensAfter], [tokensBefore] of it
+         * reused from the warm cache. Without those counts it is all estimated from the text at
+         * the same rate: [promptChars] the whole prompt (system, tools, history), [newChars] the
+         * part this turn sent.
+         */
+        internal fun turnUsage(
+            promptChars: Int,
+            newChars: Int,
+            replyChars: Int,
+            tokensBefore: Int?,
+            tokensAfter: Int?,
+        ): TokenUsage {
+            val reply = estimatedTokens(replyChars)
+            if (tokensBefore != null && tokensAfter != null && tokensAfter >= tokensBefore) {
+                val completion = reply.coerceAtMost(tokensAfter - tokensBefore)
+                return TokenUsage(
+                    promptTokens = tokensAfter - completion,
+                    completionTokens = completion,
+                    cachedTokens = tokensBefore,
+                    totalTokens = tokensAfter,
+                )
+            }
+            val prompt = estimatedTokens(promptChars)
+            return TokenUsage(
+                promptTokens = prompt,
+                completionTokens = reply,
+                cachedTokens = (prompt - estimatedTokens(newChars)).coerceAtLeast(0),
+                totalTokens = prompt + reply,
+            )
+        }
+
+        private fun estimatedTokens(chars: Int): Int = (chars + CHARS_PER_TOKEN - 1) / CHARS_PER_TOKEN
 
         /**
          * The text a user turn is signed by for the warm-cache check: its text parts without
