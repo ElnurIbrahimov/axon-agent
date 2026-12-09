@@ -2,6 +2,8 @@ package me.rerere.llamacpp
 
 import android.app.ActivityManager
 import android.content.Context
+import android.util.Log
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.ProducerScope
 import kotlinx.coroutines.channels.awaitClose
@@ -13,6 +15,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import me.rerere.ai.core.MessageRole
+import me.rerere.ai.core.TokenUsage
 import me.rerere.ai.provider.ImageGenerationParams
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.Provider
@@ -28,9 +31,13 @@ import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.locallm.LocalRuntime
 import me.rerere.locallm.LocalRuntimePreferences
+import org.json.JSONObject
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
+import kotlin.math.floor
+
+private const val TAG = "LlamaCppProvider"
 
 /**
  * Turns one [ChatDeltaTracker] channel's deltas into the safe suffix to forward downstream,
@@ -64,6 +71,73 @@ private class ChannelWatermark {
         }
         shown += deltaValue
         return deltaValue
+    }
+}
+
+/**
+ * What one generation cost: native code's [stats], [fixedCostMs] of the turn that was neither
+ * reading the prompt nor writing the reply (templating, counting, setting up the sampler), and
+ * the [threads] it ran with.
+ */
+internal data class GenerationCost(
+    val stats: GenerationStats,
+    val fixedCostMs: Long,
+    val threads: Int?,
+)
+
+/**
+ * What a conversation's last fit leaves for its next turn (see [LlamaCppProvider.fitPrompt]):
+ * the share of the history's byte budget that fit ([scale], under 1; the smallest one tried when
+ * the newest turn went alone), for the conversation that starts with the message
+ * [firstMessageId], and [cutMessageId], the first message of that request's history that the app
+ * did not put in: where the prompt the cache holds now starts.
+ */
+internal data class HistoryFit(val scale: Double, val firstMessageId: String?, val cutMessageId: String?)
+
+/**
+ * The conversations' last fits by session id: only the ones under full scale, and only the
+ * [capacity] used most recently. A conversation without one starts from the plain byte budget.
+ */
+internal class HistoryFits(private val capacity: Int = 32) {
+    private val fits = object : LinkedHashMap<String, HistoryFit>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, HistoryFit>?): Boolean =
+            size > capacity
+    }
+
+    @Synchronized
+    operator fun get(sessionId: String?): HistoryFit? = sessionId?.let { fits[it] }
+
+    @Synchronized
+    fun put(sessionId: String?, fit: HistoryFit?) {
+        if (sessionId == null) return
+        if (fit == null || fit.scale >= 1.0) fits.remove(sessionId) else fits[sessionId] = fit
+    }
+
+    @Synchronized
+    fun clear() = fits.clear()
+
+    @Synchronized
+    fun size(): Int = fits.size
+}
+
+/**
+ * [body], run until it has once finished without throwing: a caller that comes while it runs
+ * waits for it, and after a run that threw the next call runs it again. A flag set before the
+ * check finished let a caller meanwhile go on without it, and a check that failed never ran again.
+ */
+internal class OneTimeCheck(private val body: suspend () -> Unit) {
+    private val mutex = Mutex()
+
+    @Volatile
+    private var done = false
+
+    suspend fun run() {
+        if (done) return
+        mutex.withLock {
+            if (done) return
+            body()
+            done = true
+        }
     }
 }
 
@@ -127,6 +201,31 @@ class LlamaCppProvider(
         loadGuard.disarm()
     }
 
+    /** Each conversation's history budget as its last turn left it (see [fitPrompt]). Tokens
+     *  depend on the model's tokenizer, so a model load forgets them all. */
+    private val historyFits = HistoryFits()
+
+    /** Makes sure, once per process, that the stored speeds were learnt on this llama.cpp build. */
+    private val buildCheck = OneTimeCheck {
+        runtime.buildCommit()?.let { prefs.resetSpeedsIfEngineChanged(LocalRuntime.LlamaCpp, it) }
+    }
+
+    /**
+     * Forgets the speeds learnt on another llama.cpp build than this one, once per process: a new
+     * build can read and write at other speeds. The launch reset cannot see it, since it tracks
+     * the LiteRT runtime's version. A caller meanwhile waits for it; a failure is logged, does not
+     * stop the turn, and the next call checks again.
+     */
+    private suspend fun forgetSpeedsOfOtherBuilds() {
+        try {
+            buildCheck.run()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            Log.w(TAG, "could not check which llama.cpp build the speeds were learnt on", e)
+        }
+    }
+
     override suspend fun listModels(providerSetting: ProviderSetting.LlamaCppLocal): List<Model> =
         providerSetting.models
 
@@ -137,8 +236,9 @@ class LlamaCppProvider(
     ): TextGenerationResult {
         val chat = isChatTurn(params)
         if (chat) runtime.chatStarted()
-        try {
-            return loadMutex.withLock {
+        var cost: GenerationCost? = null
+        val result = try {
+            loadMutex.withLock {
                 ensureModelReady(messages, params)
                 try {
                     generateFromLoadedModel(
@@ -147,6 +247,9 @@ class LlamaCppProvider(
                         params,
                         onFirstPiece = { disarmLoadGuard() },
                         chat = chat,
+                        onCost = { cost = it },
+                        lastFit = historyFits[params.sessionId],
+                        onFit = { historyFits.put(params.sessionId, it) },
                     )
                 } finally {
                     disarmLoadGuard()
@@ -155,6 +258,8 @@ class LlamaCppProvider(
         } finally {
             if (chat) runtime.chatEnded()
         }
+        cost?.let { learnSpeed(params.model.modelId, it) }
+        return result
     }
 
     override suspend fun streamText(
@@ -165,6 +270,7 @@ class LlamaCppProvider(
         // A chat from here on, its load included: a helper that arrives meanwhile must not take
         // the model or the warm prompt this chat is about to use (LlamaCppRuntime.holdsChat).
         runtime.chatStarted()
+        var cost: GenerationCost? = null
         try {
             // loadMutex is held across the whole load-then-generate sequence, not just the load -
             // see the mutex's doc comment for why the generation itself must stay inside the lock.
@@ -178,6 +284,9 @@ class LlamaCppProvider(
                         onFirstPiece = { disarmLoadGuard() },
                         onActivity = onActivity,
                         chat = true,
+                        onCost = { cost = it },
+                        lastFit = historyFits[params.sessionId],
+                        onFit = { historyFits.put(params.sessionId, it) },
                     ).collect { send(it) }
                 } finally {
                     // However the first generation after a load ended (done, error, Stop), the
@@ -187,6 +296,58 @@ class LlamaCppProvider(
             }
         } finally {
             runtime.chatEnded()
+        }
+        cost?.let { learnSpeed(params.model.modelId, it) }
+    }
+
+    /**
+     * The context a request to [model] gets: the loaded context when [model] is the model loaded
+     * now, otherwise the one a load would plan from the file's metadata, the free memory and the
+     * model's context ceiling. Reads the file without loading it, on [Dispatchers.IO].
+     */
+    override suspend fun contextTokens(providerSetting: ProviderSetting.LlamaCppLocal, model: Model): Int? {
+        val path = prefs.installedModels(LocalRuntime.LlamaCpp)[model.modelId] ?: return null
+        val maxContext = prefs.contextCap(LocalRuntime.LlamaCpp, model.modelId)?.maxContext
+        return withContext(Dispatchers.IO) {
+            // Asked before a turn's speeds are read: they must be this build's.
+            forgetSpeedsOfOtherBuilds()
+            try {
+                contextTokensFor(runtime, loadedPath, path, { readAvailableRamBytes() }, maxContext)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                // A native library that failed to load fails with an Error: the turn goes on
+                // without the size either way.
+                Log.w(TAG, "could not size the context for ${model.modelId}", e)
+                null
+            }
+        }
+    }
+
+    /**
+     * Learns the model's speeds from a finished generation (LocalRuntimePreferences.recordSpeed,
+     * which keeps only turns that read enough new tokens). A failed write is logged; it never
+     * fails the reply.
+     */
+    private suspend fun learnSpeed(modelId: String, cost: GenerationCost) {
+        forgetSpeedsOfOtherBuilds()
+        val stats = cost.stats
+        try {
+            prefs.recordSpeed(
+                runtime = LocalRuntime.LlamaCpp,
+                modelId = modelId,
+                accelerator = LlamaCppRuntime.ACCELERATOR,
+                threads = cost.threads ?: LlamaCppRuntime.defaultThreads(),
+                newTokens = stats.promptTokens - stats.reusedTokens,
+                promptMs = stats.promptMs,
+                decodedTokens = stats.decodedTokens,
+                decodeMs = stats.decodeMs,
+                fixedCostMs = cost.fixedCostMs,
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "recording the speed of $modelId failed", e)
         }
     }
 
@@ -213,6 +374,7 @@ class LlamaCppProvider(
             // The CPU backend is a separate library ggml must be pointed at before any model
             // can load (see LlamaCppJni.nativeLoadBackends); a cheap no-op after the first call.
             runtime.loadBackends(context.applicationInfo.nativeLibraryDir)
+            if (loadedPath.get() != modelPath) historyFits.clear()
             try {
                 ensureLoaded(
                     runtime = runtime,
@@ -385,10 +547,22 @@ class LlamaCppProvider(
             params: TextGenerationParams,
             onFirstPiece: () -> Unit = {},
             chat: Boolean = false,
+            onCost: (GenerationCost) -> Unit = {},
+            lastFit: HistoryFit? = null,
+            onFit: (HistoryFit?) -> Unit = {},
         ): TextGenerationResult {
             var collected = listOf(UIMessage(role = MessageRole.ASSISTANT, parts = emptyList()))
             val handler = StreamChunkHandler(params.model)
-            streamFromLoadedModel(runtime, messages, params, onFirstPiece, chat = chat).collect { chunk ->
+            streamFromLoadedModel(
+                runtime,
+                messages,
+                params,
+                onFirstPiece,
+                chat = chat,
+                onCost = onCost,
+                lastFit = lastFit,
+                onFit = onFit,
+            ).collect { chunk ->
                 collected = handler.handle(collected, chunk)
             }
             return TextGenerationResult(
@@ -398,6 +572,8 @@ class LlamaCppProvider(
                 // Callers that read the result rather than the message ("cut off, ask again with
                 // more room") need the length stop here too.
                 finishReason = collected.last().finishReason,
+                // A helper's caller books this, as it books a network model's.
+                usage = collected.last().usage,
             )
         }
 
@@ -417,6 +593,14 @@ class LlamaCppProvider(
          * settings (see [ChatRequestMapper.toRequestJson]), unless the loaded model's template is
          * known not to think. A reply the token cap cut short ends with
          * `Finish(finishReason = "length")`, so the generation loop runs none of its tool calls.
+         *
+         * Every reply that ends (its own end, the cap, tool calls, a Stop) sends a
+         * [StreamChunk.Usage] right before its Finish: the whole prompt (the reused part
+         * included), the reused part as cached, and the tokens written. [onCost] hears the same
+         * generation's cost, for the speed samples.
+         *
+         * [lastFit] and [onFit] carry the conversation's history budget from turn to turn (see
+         * [fitPrompt]).
          */
         internal fun streamFromLoadedModel(
             runtime: LlamaCppRuntime,
@@ -425,16 +609,20 @@ class LlamaCppProvider(
             onFirstPiece: () -> Unit = {},
             onActivity: () -> Unit = {},
             chat: Boolean = false,
+            onCost: (GenerationCost) -> Unit = {},
+            lastFit: HistoryFit? = null,
+            onFit: (HistoryFit?) -> Unit = {},
         ): Flow<StreamChunk> = callbackFlow {
+            val startedNs = System.nanoTime()
             val streamId = "llamacpp-${System.currentTimeMillis()}"
             // One stable id per channel for the whole turn, so StreamChunkHandler appends
             // every delta into a single Text / Reasoning part - mirrors the old positional
             // append-only merge.
             val textId = "$streamId-text"
             val reasoningId = "$streamId-reasoning"
-            // Trim history to the input half of the planned context before templating, so a
-            // long conversation drops its oldest turns instead of overflowing the prompt.
-            val trimmedMessages = ChatRequestMapper.trimToBudget(messages, runtime.inputBudgetBytes())
+            // History is trimmed to the input half of the planned context before templating, so
+            // a long conversation drops its oldest turns instead of overflowing the prompt.
+            val budgetBytes = runtime.inputBudgetBytes()
             // Send only the tools the plan kept: the budget above reserved bytes for those
             // alone, so a dropped tool sent anyway overflows the context.
             val droppedTools = runtime.droppedToolNames().toSet()
@@ -443,16 +631,26 @@ class LlamaCppProvider(
             // carries them into the applied blob for the sampler (unset keeps its defaults). So
             // do the thinking settings, except to a model whose template cannot think.
             val replyTokens = params.maxTokens ?: DEFAULT_MAX_TOKENS
-            val appliedTemplateJson = runtime.applyTemplate(
-                ChatRequestMapper.toRequestJson(
-                    messages = trimmedMessages,
-                    tools = plannedTools,
-                    temperature = params.temperature,
-                    topP = params.topP,
-                    reasoningLevel = params.reasoningLevel.takeUnless { runtime.templateThinks == false },
-                    replyTokens = replyTokens,
+            val reasoningLevel = params.reasoningLevel.takeUnless { runtime.templateThinks == false }
+            val appliedTemplateJson = fitPrompt(
+                messages = messages,
+                budgetBytes = budgetBytes,
+                budgetTokens = runtime.inputBudgetTokens(),
+                contextTokens = runtime.loadedContextTokens() ?: error("no model is loaded"),
+                lastFit = lastFit,
+                onFit = onFit,
+            ) { kept ->
+                runtime.applyTemplate(
+                    ChatRequestMapper.toRequestJson(
+                        messages = kept,
+                        tools = plannedTools,
+                        temperature = params.temperature,
+                        topP = params.topP,
+                        reasoningLevel = reasoningLevel,
+                        replyTokens = replyTokens,
+                    )
                 )
-            )
+            }
             val tracker = ChatDeltaTracker()
             val accumulated = StringBuilder()
             val finished = AtomicBoolean(false)
@@ -503,12 +701,14 @@ class LlamaCppProvider(
             var firstPiece = true
             val worker = launch(Dispatchers.IO) {
                 try {
+                    var stats: GenerationStats? = null
                     val stop = runtime.generate(
                         appliedTemplateJson,
                         replyTokens,
                         generation,
                         chat = chat,
                         onProgress = { _, _ -> onActivity() },
+                        onStats = { stats = it },
                     ) { piece ->
                         // Every token is a sign of life, a tool call's included: its tokens reach
                         // no chunk until its arguments are complete.
@@ -526,6 +726,19 @@ class LlamaCppProvider(
                     // were still settling when generation stopped (see ChatDeltaTracker.consume).
                     val finalParsed = runtime.parse(accumulated.toString(), false, appliedTemplateJson)
                     sendDelta(tracker.consume(finalParsed, isPartial = false), true)
+                    // What the reply cost, before its Finish: the context meter and the token
+                    // limits read it. None when a Stop kept the generation from starting.
+                    stats?.let { spent ->
+                        trySend(StreamChunk.Usage(usageOf(spent)))
+                        val wallMs = (System.nanoTime() - startedNs) / 1_000_000
+                        onCost(
+                            GenerationCost(
+                                stats = spent,
+                                fixedCostMs = (wallMs - spent.promptMs - spent.decodeMs).coerceAtLeast(0L),
+                                threads = runtime.loadedThreads,
+                            )
+                        )
+                    }
                     // A reply the cap cut short may end inside a tool call; "length" tells the
                     // generation loop not to run its tools.
                     trySend(
@@ -547,6 +760,161 @@ class LlamaCppProvider(
                 }
                 worker.cancel()
             }
+        }
+
+        /** [stats] as the usage the app books: the whole prompt with the reused part included,
+         *  that part as cached, and the tokens written. */
+        internal fun usageOf(stats: GenerationStats): TokenUsage = TokenUsage(
+            promptTokens = stats.promptTokens,
+            completionTokens = stats.decodedTokens,
+            cachedTokens = stats.reusedTokens,
+            totalTokens = stats.promptTokens + stats.decodedTokens,
+        )
+
+        /** Times the older history is cut to its measured share and templated again, at most,
+         *  before the request comes down to the newest turn: with the first try and the newest
+         *  turn alone, a request is templated [MAX_FIT_ROUNDS] + 2 times at most, a try from the
+         *  cached start included. */
+        internal const val MAX_FIT_ROUNDS = 2
+
+        /** The steps a conversation's history budget moves in (see [fitPrompt]). */
+        internal const val HISTORY_SCALE_STEP = 1.0 / 16
+
+        /**
+         * The applied template for [messages], trimmed to fit by the prompt's real size.
+         *
+         * The history is trimmed to [budgetBytes] ([LlamaCppRuntime.inputBudgetBytes]) in whole
+         * turns ([ChatRequestMapper.trimTurnsToBudget]: the owner's newest message always goes,
+         * with all that follows it) and templated, and native code counts the rendered prompt's
+         * tokens ([promptTokensOf]). The byte budget assumes [ContextPlanner.BYTES_PER_TOKEN] bytes
+         * a token, which undershoots on dense text (code, many languages) and on long tool schemas,
+         * and native code then failed the read with "prompt does not fit the context", on every
+         * turn of a chat with nothing to compact it. So when the count is over [budgetTokens], the
+         * newest turn is templated alone once: that is what the system prompt, the tools and the
+         * turn cost whatever history goes with them. The older history then keeps the share of its
+         * tokens that the rest of the budget holds, as a share of the byte budget rounded down to a
+         * [HISTORY_SCALE_STEP]. At most [MAX_FIT_ROUNDS] + 2 templates in all; after them, or when
+         * no older turn fits beside the newest, the newest turn goes alone, even over the budget
+         * when the model's [contextTokens] can hold it (the reply gets what is left). One it cannot
+         * hold fails here, before minutes of reading.
+         *
+         * [onFit] hears what the conversation's next turn starts from ([HistoryFit]; null is the
+         * plain byte budget): the share that fit, or the smallest one tried when the newest turn
+         * went alone, so the next turn does not go through every try again. Carried over, the
+         * share keeps the cut moving in [ChatRequestMapper.trimToBudget]'s steps and a dense chat
+         * fits at the first try, and the start of the prompt the cache holds stays while the
+         * window from it fits. The window never starts before it: a regenerate or an edit that
+         * shortened the history used to move the cut back over turns the cache no longer holds.
+         * Where the share would move the cut past it, the window from that start is tried first,
+         * and when it fits the share grows a step; it grows a step for free when the bigger share
+         * would send the same request. A fit learnt for another start of the conversation (after a
+         * compaction, say) is dropped.
+         */
+        internal fun fitPrompt(
+            messages: List<UIMessage>,
+            budgetBytes: Int,
+            budgetTokens: Int,
+            contextTokens: Int,
+            lastFit: HistoryFit? = null,
+            onFit: (HistoryFit?) -> Unit = {},
+            template: (List<UIMessage>) -> String,
+        ): String {
+            val firstMessageId = ChatRequestMapper.firstMessageId(messages)
+            val carried = lastFit?.takeIf { it.firstMessageId == firstMessageId && it.scale < 1.0 }
+            var scale = carried?.scale ?: 1.0
+            // Where the prompt the cache holds starts: the turn the last request began with, or -1.
+            val cacheStart = carried?.let { ChatRequestMapper.turnStartOf(messages, it.cutMessageId) } ?: -1
+            val base = historyAt(messages, budgetBytes, scale)
+            val baseStart = ChatRequestMapper.startOf(messages, base)
+            var kept = if (baseStart < cacheStart) ChatRequestMapper.keptFrom(messages, cacheStart) else base
+            var templates = 0
+            var applied = ""
+            // Templates [window] and returns its count: null when native code gave none.
+            fun countOf(window: List<UIMessage>): Int? {
+                templates++
+                applied = template(window)
+                return promptTokensOf(applied)
+            }
+            if (carried != null) {
+                val up = scale + HISTORY_SCALE_STEP
+                if (cacheStart in 0 until baseStart) {
+                    // The share would move the cut on: the cached start first, while it still fits.
+                    val cached = ChatRequestMapper.keptFrom(messages, cacheStart)
+                    val cachedTokens = countOf(cached) ?: return applied
+                    if (cachedTokens <= budgetTokens) {
+                        onFit(fitOf(up, firstMessageId, cached))
+                        return applied
+                    }
+                }
+                // The same request either way: the share grows for free.
+                if (historyAt(messages, budgetBytes, up).size == base.size) scale = up
+            }
+            var tokens = countOf(kept) ?: return applied
+            if (tokens <= budgetTokens) {
+                onFit(fitOf(scale, firstMessageId, kept))
+                return applied
+            }
+            // Over: what the prompt costs with none of the older history.
+            val newest = ChatRequestMapper.newestTurn(messages)
+            val fixedTokens = if (newest.size == kept.size) tokens else (countOf(newest) ?: return applied)
+            val newestApplied = applied
+            val newestBytes = ChatRequestMapper.historyBytes(newest)
+            while (fixedTokens < budgetTokens && kept.size > newest.size && templates < MAX_FIT_ROUNDS + 2) {
+                val olderTokens = tokens - fixedTokens
+                val olderBytes = ChatRequestMapper.historyBytes(kept) - newestBytes
+                if (olderTokens <= 0 || olderBytes <= 0 || budgetBytes <= 0) break
+                val fitBytes = newestBytes + (budgetTokens - fixedTokens).toDouble() * olderBytes / olderTokens
+                scale = minOf(
+                    floor(fitBytes / budgetBytes / HISTORY_SCALE_STEP) * HISTORY_SCALE_STEP,
+                    scale - HISTORY_SCALE_STEP,
+                )
+                if (scale < HISTORY_SCALE_STEP) break
+                // Fewer bytes than the window that did not fit, so it starts later than that one.
+                kept = historyAt(messages, budgetBytes, scale)
+                tokens = countOf(kept) ?: return applied
+                if (tokens <= budgetTokens) {
+                    onFit(fitOf(scale, firstMessageId, kept))
+                    return applied
+                }
+            }
+            // No older turn fits beside what the newest one needs anyway.
+            onFit(fitOf(maxOf(scale, HISTORY_SCALE_STEP), firstMessageId, newest))
+            // The same words native code uses, so the app knows it for an overflow.
+            check(fixedTokens < contextTokens) {
+                "prompt does not fit the context: $fixedTokens tokens, and this model's context holds $contextTokens"
+            }
+            return newestApplied
+        }
+
+        /** [messages] trimmed in whole turns to [scale] of [budgetBytes]. */
+        private fun historyAt(messages: List<UIMessage>, budgetBytes: Int, scale: Double): List<UIMessage> =
+            ChatRequestMapper.trimTurnsToBudget(messages, (budgetBytes * scale).toInt())
+
+        /** What a fit at [scale] leaves for the next turn: nothing at full scale. */
+        private fun fitOf(scale: Double, firstMessageId: String?, kept: List<UIMessage>): HistoryFit? =
+            if (scale >= 1.0) null else HistoryFit(scale, firstMessageId, ChatRequestMapper.firstMessageId(kept))
+
+        /** The rendered prompt's token count in an applied-template blob, or null when the blob
+         *  carries none ("prompt_tokens", see [LlamaCppJni.nativeApplyTemplate]). */
+        internal fun promptTokensOf(appliedTemplateJson: String): Int? {
+            val applied = JSONObject(appliedTemplateJson)
+            return if (applied.has("prompt_tokens")) applied.getInt("prompt_tokens") else null
+        }
+
+        /**
+         * [contextTokens]' answer for the GGUF at [path]: the loaded context when [loadedPath]
+         * says [path] is loaded, otherwise the plan a load would make now
+         * ([LlamaCppRuntime.plannedContextTokens]); [availableRamBytes] is read only for that.
+         */
+        internal fun contextTokensFor(
+            runtime: LlamaCppRuntime,
+            loadedPath: AtomicReference<String?>,
+            path: String,
+            availableRamBytes: () -> Long,
+            maxContext: Int?,
+        ): Int? {
+            if (loadedPath.get() == path) runtime.loadedContextTokens()?.let { return it }
+            return runtime.plannedContextTokens(path, availableRamBytes(), maxContext)
         }
     }
 }

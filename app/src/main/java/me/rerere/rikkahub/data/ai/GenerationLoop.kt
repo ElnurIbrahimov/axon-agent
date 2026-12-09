@@ -85,6 +85,12 @@ import me.rerere.rikkahub.data.ai.tools.ToolResultProvenance
 import me.rerere.rikkahub.data.ai.tools.withApprovalPolicy
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.ai.metadata.resolveContextLength
+import me.rerere.rikkahub.data.ai.local.LocalContextStore
+import me.rerere.rikkahub.data.ai.local.LocalPromptBudget
+import me.rerere.rikkahub.data.ai.local.LocalTurn
+import me.rerere.rikkahub.data.ai.local.OnDeviceFacts
+import me.rerere.rikkahub.data.ai.local.declarationChars
+import me.rerere.rikkahub.data.ai.local.rankLocalTools
 import me.rerere.rikkahub.data.datastore.findProvider
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.ai.agent.ports.MemorySnapshot
@@ -438,6 +444,14 @@ private suspend fun planTurn(
 }
 
 /**
+ * The planning pass' [steps] as the request carries them. It names update_plan only when the model
+ * has it ([canUpdate]): a model on the phone may have no room for it in its tool set.
+ */
+internal fun draftPlanBlock(steps: List<String>, canUpdate: Boolean): String =
+    "## Draft plan (adopt, edit or replace it" + (if (canUpdate) " with update_plan" else "") + ")\n" +
+        steps.mapIndexed { index, step -> "${index + 1}. $step" }.joinToString("\n")
+
+/**
  * A clean stream close counts as success only when the stream
  * produced meaningful output. Every SSE transport synthesizes a bookkeeping Finish chunk on a
  * clean close, so "any chunk arrived" no longer distinguishes a real reply: a content-free
@@ -655,6 +669,8 @@ internal fun <T> kotlinx.coroutines.flow.Flow<T>.inactivityTimeout(
     /** How long heartbeats alone may keep a stream waiting for its first real chunk, counted
      *  from the start; null for no ceiling (the turn's own deadline still applies). */
     heartbeatCeilingMs: Long? = firstChunkTimeoutMs * HEARTBEAT_FIRST_CHUNK_STRETCH,
+    /** Called for each heartbeat that arrives before the first real chunk: the model is still at work on the prompt. */
+    onHeartbeat: () -> Unit = {},
 ): kotlinx.coroutines.flow.Flow<T> = kotlinx.coroutines.flow.flow {
     kotlinx.coroutines.coroutineScope {
         val channel = this@inactivityTimeout.produceIn(this)
@@ -691,7 +707,10 @@ internal fun <T> kotlinx.coroutines.flow.Flow<T>.inactivityTimeout(
                 }
                 val item = next.getOrNull() ?: break
                 lastItemAt = now()
-                if (isHeartbeat(item)) continue
+                if (isHeartbeat(item)) {
+                    if (received == 0) onHeartbeat()
+                    continue
+                }
                 received++
                 emit(item)
             }
@@ -1406,6 +1425,9 @@ internal fun buildWireMessages(
                 // E1 - the block lands on the owner's own message first; the notes he sent mid-task
                 // are split in after, so the block never moves onto a note.
                 injectVolatileTail(stored, volatileBlock).withSteersExpanded()
+            } else if (volatileBlock.isBlank()) {
+                // Nothing to carry (a model on the phone keeps its block in the system message).
+                stored
             } else {
                 stored + UIMessage(
                     role = MessageRole.SYSTEM,
@@ -1431,6 +1453,7 @@ internal fun buildWireMessages(
         anchored -> injectVolatileTail(view, volatileBlock, me.rerere.rikkahub.room.RoomProjection::isOwnerTurn)
         foldIntoCue -> view
         view.any { it.role == MessageRole.USER } -> injectVolatileTail(view, volatileBlock)
+        volatileBlock.isBlank() -> view
         else -> view + UIMessage(
             role = MessageRole.SYSTEM,
             parts = listOf(UIMessagePart.Text(volatileBlock)),
@@ -1798,6 +1821,40 @@ class GenerationLoop(
     private val dispatcher: kotlinx.coroutines.CoroutineDispatcher = Dispatchers.IO,
 ) {
 
+    /** What chats on the phone keep between turns: their context blocks and tool sets (see LocalContextStore). */
+    private val localContexts = LocalContextStore()
+
+    /**
+     * The style the reply mirrors: the assistant's own directive, else what was learned from the
+     * owner's messages. That describes him, so never in someone else's turn.
+     */
+    private fun styleDirectiveFor(assistant: Assistant, othersTurn: Boolean, inRoom: Boolean): String? =
+        assistant.styleDirective?.takeIf { it.isNotBlank() }
+            ?: if (othersTurn) null else StyleTracker.shared.directiveFor(assistant.id.toString(), room = inRoom)
+
+    /**
+     * The prompt a turn's system message starts with. Conversation-level system prompt override
+     * (upstream): when the assistant allows it and the conversation supplies one, it replaces the
+     * assistant prompt. A room member always carries the group rules after it, even when the
+     * conversation overrides the assistant's prompt: the overrides say who the assistant is, the
+     * room rules say how a turn in a room works, and losing them to an override would make peers
+     * read as the user. Stable text only (see RoomPreamble), so it does not churn the cacheable
+     * prefix between wakes.
+     */
+    private fun turnSystemPrompt(assistant: Assistant, conversationSystemPrompt: String?, room: RoomPromptContext?): String {
+        val effectiveSystemPrompt =
+            if (assistant.allowConversationSystemPrompt && !conversationSystemPrompt.isNullOrBlank()) {
+                conversationSystemPrompt
+            } else {
+                assistant.systemPrompt
+            }
+        return if (room?.preamble.isNullOrBlank()) {
+            effectiveSystemPrompt
+        } else {
+            effectiveSystemPrompt.trimEnd() + "\n\n" + room.preamble
+        }
+    }
+
     fun generateText(
         settings: Settings,
         model: Model,
@@ -2129,8 +2186,87 @@ class GenerationLoop(
             return withPlanAnnotation(list.dropLast(1) + updated, turnPlan(list, plannedSteps, room?.replyOwner))
         }
         // The context block of this turn, built by its first model request and re-sent
-        // byte-identical by the rest (prefix caching; see generateInternal).
+        // byte-identical by the rest (prefix caching; see generateInternal). On the phone it is
+        // the chat's own block, kept from turn to turn while the engine has it cached.
         var turnContextBlock: String? = null
+
+        // A model on the phone: this turn's prompt budget, the chat's block and tool set (see
+        // LocalTurn). Null for every other model.
+        var local: LocalTurn? = null
+
+        /**
+         * What a turn on a model on the phone needs before its first request: the context the
+         * engine will really give it, how fast the model reads there, and the chat's block when it
+         * still holds. Null for any other model.
+         *
+         * Only llama.cpp gets the block and the fixed tool set for now. LiteRT 0.13.1 keeps 500
+         * characters of system text, so a block there would be cut off while its memories still
+         * counted as shown; it keeps the per-turn context on the newest message until its rework
+         * (real history, no system cut) lands. Its request's context is recorded all the same.
+         */
+        suspend fun beginLocalTurn(): LocalTurn? {
+            if (!provider.isOnDevice()) return null
+            val contextTokens = OnDeviceFacts.contextTokens(providerImpl, provider, model)
+            contextTokens?.let { OnDeviceFacts.recordContext(model.id, it) }
+            if (provider !is ProviderSetting.LlamaCppLocal) return null
+            val speed = OnDeviceFacts.speed(provider, model)
+            val historyIds = messages.map { it.id }
+            val window = contextTokens?.takeIf { it > 0 } ?: LocalPromptBudget.ASSUMED_CONTEXT_TOKENS
+            val budget = LocalPromptBudget.of(
+                contextTokens = window,
+                sample = speed.sample,
+                onGpu = speed.onGpu,
+                // What llama.cpp lets the whole prompt hold: the prefix may take only a share of it.
+                inputTokens = me.rerere.llamacpp.ContextPlanner.inputByteBudget(window) /
+                    me.rerere.llamacpp.ContextPlanner.BYTES_PER_TOKEN,
+            )
+            // What the block's content depends on besides the memories themselves: built under other
+            // settings (the memory switch, recent chats, someone else's turn, a style he wrote), it is
+            // built again. A style learned from his messages stays as the block was built with it.
+            val blockSettings = listOf(
+                assistant.enableMemory,
+                assistant.useGlobalMemory,
+                assistant.enableRecentChatsReference,
+                othersTurn,
+                assistant.styleDirective?.trim().orEmpty(),
+            ).joinToString("|")
+            var kept = localContexts.begin(
+                engine = provider.javaClass.name,
+                conversationId = conversationId,
+                assistantId = assistant.id,
+                modelId = model.id,
+                historyIds = historyIds,
+                settings = blockSettings,
+                measured = budget.measured,
+                prefixTokens = budget.coldPrefixTokens,
+            )
+            // A memory the kept prompt carries was edited, deleted, archived or put out of the
+            // prompt since (or the profile was rewritten): it is built again without the old text.
+            // A room member's recall reads the pool its members share as well.
+            val key = conversationId?.let { LocalContextStore.Key(it, assistant.id) }
+            if (kept != null && key != null) {
+                val stamps = localContexts.keptStamps(key, historyIds)
+                if (stamps.isNotEmpty()) {
+                    val now = agentMemory.servedStamps(assistant.id, assistant.useGlobalMemory, stamps.keys, sharedPool = room != null)
+                    if (stamps.any { (id, stamp) -> now[id] != stamp }) {
+                        localContexts.drop(key)
+                        kept = null
+                    }
+                }
+            }
+            return LocalTurn(
+                budget = budget,
+                store = localContexts,
+                conversationId = conversationId,
+                assistantId = assistant.id,
+                modelId = model.id,
+                historyIds = historyIds,
+                settings = blockSettings,
+                kept = kept,
+                // A retry after a reflection tells the newest message what went wrong.
+                freshNotes = replanNote != null,
+            )
+        }
 
         // The reply through this turn's output transformers: as stored, as shown, and once a
         // request has finished.
@@ -2486,10 +2622,10 @@ class GenerationLoop(
             // Prebuilt once for the wire prompts; rides the volatile tail in generateInternal.
             planBlockForRequest = plannedSteps
                 ?.takeIf { it.isNotEmpty() }
-                ?.let { steps ->
-                    "## Draft plan (adopt, edit or replace it with update_plan)\n" +
-                        steps.mapIndexed { index, step -> "${index + 1}. $step" }.joinToString("\n")
-                }
+                ?.let { steps -> draftPlanBlock(steps, canUpdate = true) }
+            // A model on the phone: a follow-up turn re-sends the chat's block the engine has cached.
+            local = beginLocalTurn()
+            turnContextBlock = local?.keptBlock
 
             for (stepIndex in 0 until maxSteps) {
                 // ONE output budget per STEP (= one model request). The
@@ -2608,7 +2744,7 @@ class GenerationLoop(
         }
 
         /** This step's tools: the whole scoped list, and what the request shows of it (tool search). */
-        private fun buildStepTools(): StepTools {
+        private suspend fun buildStepTools(): StepTools {
             val toolsFull = buildList {
                 // The Assistant interpolation was built eagerly on every
                 // step; this line is debug material.
@@ -2647,6 +2783,56 @@ class GenerationLoop(
                 // Someone other than the owner: his safe list, the memory tools added above included.
                 if (othersTurn) me.rerere.rikkahub.data.ai.tools.othersSafeTools(scoped) else scoped
             }.let { scoped -> scoped.withApprovalPolicy() }
+
+            // A model on the phone shows one tool set per chat, ranked once and then kept, and has no
+            // tool search: any change to the tool list makes its engine read the whole prompt again.
+            // The set is ranked again only when the tools the chat can use change, and the chat's
+            // block is built again (the prompt is read from the start anyway) only when that changes
+            // the list. The tools always kept come first; the rest get what the cold prefix leaves
+            // after the system text and them.
+            local?.let { turn ->
+                val available = toolsFull.mapTo(HashSet()) { it.name }
+                if (turn.needsRanking(available)) {
+                    val reserved = me.rerere.rikkahub.data.ai.local.LOCAL_TOOL_FLOOR +
+                        (if (memoryToolsAllowed(assistant.enableMemory, ephemeral)) me.rerere.rikkahub.data.ai.local.LOCAL_MEMORY_TOOLS else emptySet()) +
+                        (if (room != null) me.rerere.rikkahub.room.ROOM_TOOL_NAMES else emptySet())
+                    val kept = toolsFull.filter { it.name in reserved }
+                    val keptChars = kept.sumOf { declarationChars(it) }
+                    // The system text as far as it is known before the rest are picked: the prompt,
+                    // the room's rules, the kept tools' own prompts and the self-model.
+                    val systemChars = systemPromptBuilder.buildSections(
+                        assistantPrompt = turnSystemPrompt(assistant, conversationSystemPrompt, room),
+                        toolPrompts = kept.map { tool -> tool.systemPrompt(model, messages) },
+                        selfModelPrompt = if (assistant.enableMemory) {
+                            agentMemory.stablePrefix(assistant.id.toString(), assistant.useGlobalMemory)
+                        } else {
+                            ""
+                        },
+                        toolSearch = false,
+                    ).first.length
+                    val ranked = rankLocalTools(
+                        full = toolsFull,
+                        reserved = reserved,
+                        first = messages.flatMapTo(HashSet()) { message -> message.getTools().map { it.toolName } },
+                        core = me.rerere.rikkahub.data.ai.tools.CORE_TOOL_NAMES + me.rerere.rikkahub.subagent.SubAgentRoster.coreFor(assistant),
+                        budgetChars = keptChars + turn.budget.otherToolChars(systemChars, keptChars),
+                    )
+                    if (turn.keepToolNames(ranked, available)) turnContextBlock = null
+                }
+                val names = turn.toolNames.orEmpty()
+                // A tool the model already called stays: approval and resume run it from this list.
+                val calledNames = messages.lastOrNull()?.getTools()?.filter { !it.isExecuted }?.map { it.toolName }.orEmpty()
+                val shown = toolsFull.filter { it.name in names || it.name in calledNames }
+                // The draft plan names update_plan only when the model has it.
+                plannedSteps?.takeIf { it.isNotEmpty() }?.let { steps ->
+                    planBlockForRequest = draftPlanBlock(
+                        steps,
+                        canUpdate = shown.any { it.name == me.rerere.rikkahub.data.ai.tools.UPDATE_PLAN_TOOL_NAME },
+                    )
+                }
+                lastStepTools = shown
+                return StepTools(toolsFull, shown)
+            }
 
             // Tool-search round - deferred exposure, ON by default: CORE_TOOL_NAMES + tools
             // activated by `tool_search` calls (this turn's and, through the history, earlier
@@ -2731,6 +2917,7 @@ class GenerationLoop(
                     planBlock = planBlockForRequest,
                     frozenVolatileBlock = turnContextBlock,
                     onVolatileBlockBuilt = { turnContextBlock = it },
+                    local = local,
                     messages = messages,
                     onUpdateMessages = {
                         messages = it.outputTransforms()
@@ -3428,6 +3615,7 @@ class GenerationLoop(
                         room = room?.withNudges(),
                         planBlock = planBlockForRequest,
                         frozenVolatileBlock = turnContextBlock,
+                        local = local,
                         messages = messages,
                         onUpdateMessages = {
                             messages = it.outputTransforms()
@@ -3615,6 +3803,9 @@ class GenerationLoop(
         // (see generateText's turnContextBlock).
         frozenVolatileBlock: String? = null,
         onVolatileBlockBuilt: (String) -> Unit = {},
+        // A model on the phone (see LocalTurn): the context goes in two parts, the chat's block
+        // in the system message and the newest message's own context on it.
+        local: LocalTurn? = null,
         messages: List<UIMessage>,
         onUpdateMessages: suspend (List<UIMessage>) -> Unit,
         transformers: List<MessageTransformer>,
@@ -3637,24 +3828,8 @@ class GenerationLoop(
         /** This step's thinking level when it differs from the assistant's (see [stepReasoningLevel]). */
         reasoningOverride: me.rerere.ai.core.ReasoningLevel? = null,
     ) {
-        // Conversation-level system prompt override (upstream): when the assistant
-        // allows it and the conversation supplies one, it replaces the assistant prompt.
-        val effectiveSystemPrompt =
-            if (assistant.allowConversationSystemPrompt && !conversationSystemPrompt.isNullOrBlank()) {
-                conversationSystemPrompt
-            } else {
-                assistant.systemPrompt
-            }
-        // audit/rooms P3 - a room member always carries the group rules, even when the
-        // conversation overrides the assistant's prompt: the overrides say who the assistant is,
-        // the room rules say how a turn in a room works, and losing them to an override would
-        // make peers read as the user. Stable text only (see RoomPreamble), so it does not
-        // churn the cacheable prefix between wakes.
-        val promptWithRoom = if (room?.preamble.isNullOrBlank()) {
-            effectiveSystemPrompt
-        } else {
-            effectiveSystemPrompt.trimEnd() + "\n\n" + room.preamble
-        }
+        // The conversation's own prompt or the assistant's, and a room member's group rules.
+        val promptWithRoom = turnSystemPrompt(assistant, conversationSystemPrompt, room)
         // Style mirroring samples: record the owner's own message (local heuristics only; the
         // consecutive-duplicate guard makes regenerates idempotent). Not a message the app wrote
         // (a sub-agent's brief, a job's task) and not a run nobody is typing into.
@@ -3669,7 +3844,9 @@ class GenerationLoop(
         // from step 0: selecting them again on every step was wasted work, and the ids stamped on
         // the reply are step 0's (the ones the model actually saw).
         val volatileFrozen = frozenVolatileBlock != null
-        val memoryBlock = if (assistant.enableMemory && !volatileFrozen) {
+        // On the phone the memories are sized by the prompt budget instead of the window (see
+        // LocalTurn): the chat's block carries them, and each newest message the ones new to it.
+        val memoryBlock = if (assistant.enableMemory && !volatileFrozen && local == null) {
             // The block is volatile and paid every turn; fit it
             // to the window of the model that will actually receive it.
             agentMemory.prompt(
@@ -3681,13 +3858,10 @@ class GenerationLoop(
         } else {
             MemoryPromptBlock()
         }
-        val usedMemoryIds = memoryBlock.usedIds
         val memoryPrompt = memoryBlock.text
         // Style mirroring: locally analyzed user-habit signals become a
         // compact directive; a manual override on the assistant always wins.
-        // Z1-A minor: what was learned from his own messages describes him: never in someone else's turn.
-        val styleDirective = assistant.styleDirective?.takeIf { it.isNotBlank() }
-            ?: if (othersTurn) null else StyleTracker.shared.directiveFor(assistant.id.toString(), room = room != null)
+        val styleDirective = styleDirectiveFor(assistant, othersTurn, inRoom = room != null)
         val stylePrompt = buildStylePrompt(styleDirective)
         val recentChatsPrompt = if (assistant.enableRecentChatsReference && !volatileFrozen) {
             conversationHistory.recentChatsPrompt(assistant.id)
@@ -3710,7 +3884,23 @@ class GenerationLoop(
             toolPrompts = toolPrompts,
             systemAddendum = systemAddendum,
             selfModelPrompt = selfModelPrompt,
+            // On the phone the tool set is fixed: no tool_search to point at.
+            toolSearch = local == null,
         )
+        // On the phone: the chat's block (its text and the memories it carries), kept from an
+        // earlier turn or step, or built now within what the system text and the tools leave of the
+        // prompt budget's cold prefix.
+        val localBlock = local?.let { turn ->
+            frozenVolatileBlock?.let { kept -> kept to emptyList<Int>() }
+                ?: turn.buildBlock(
+                    memory = agentMemory,
+                    assistant = assistant,
+                    memories = memories,
+                    stylePrompt = stylePrompt,
+                    recentChatsPrompt = recentChatsPrompt,
+                    maxChars = turn.budget.blockChars(stableSystem.length, tools.sumOf { declarationChars(it) }),
+                )
+        }
         // Phase 11.4 - cache-maximal layout. The system message carries ONLY the stable
         // prefix (assistant prompt + tool guidance); everything volatile (memory, recent
         // chats, addendum, today's date) travels as a <context> block on the LAST user
@@ -3780,7 +3970,35 @@ class GenerationLoop(
                     },
                 )
             }
+        }.let { request ->
+            // On the phone the chat's block rides the system message, and each earlier message
+            // carries the context it was sent with, so the prompt reads as the engine cached it.
+            // A room member's view is rebuilt on every wake, so there only the block rides.
+            if (local == null || localBlock == null) request else local.attach(request, localBlock.first, earlierContext = room == null)
         }
+
+        // On the phone the newest message carries its own context instead of the block below: the
+        // memories new to the chat, this turn's notes, placeholder values and draft plan. It stays
+        // with that message on later turns (see LocalTurn.tail).
+        val localTail = local?.tail(
+            memory = agentMemory,
+            assistant = assistant,
+            memories = memories,
+            request = internalMessages,
+            // A room member's earlier messages carry no context (see attach above).
+            earlierContext = room == null,
+            extras = buildString {
+                if (!systemAddendum.isNullOrBlank()) append(systemAddendum)
+                volatilePlaceholderValues.forEach { (key, value) ->
+                    appendLine()
+                    append("$key: $value")
+                }
+                if (!planBlock.isNullOrBlank()) {
+                    appendLine()
+                    append(planBlock)
+                }
+            },
+        )
 
         // Phase 11.4 + wire-up round - the volatile context block is assembled AFTER the
         // transformers ran (they may insert synthetic user messages; the block must ride
@@ -3788,6 +4006,11 @@ class GenerationLoop(
         // values recorded during substitution. It is attached to the WIRE copy only
         // .
         val volatileBlock = buildString {
+            // On the phone the newest message carries only its own context (see LocalTurn.tail).
+            if (localTail != null) {
+                append(localTail.first)
+                return@buildString
+            }
             // Byte-stable within a turn: the block sits before every tool result of the turn,
             // so a block that changed between steps (battery level, a re-read recent-chats
             // list) re-billed the whole tool chain at full price on every provider's prefix
@@ -3820,7 +4043,10 @@ class GenerationLoop(
         // byte-identical to the stored conversation.
         // Continue: the partial reply goes out as an assistant turn and a request only the wire
         // sees asks for the rest; the new words join the same message (StreamChunkHandler).
-        if (frozenVolatileBlock == null) onVolatileBlockBuilt(volatileBlock)
+        // On the phone the turn's block is the chat's own (the system message's part).
+        if (frozenVolatileBlock == null) onVolatileBlockBuilt(localBlock?.first ?: volatileBlock)
+        // The memories this request newly brought in: the stamp and the reply's "memories used".
+        val usedMemoryIds = memoryBlock.usedIds + localBlock?.second.orEmpty() + localTail?.second.orEmpty()
         val wireMessages = buildWireMessages(internalMessages, volatileBlock, room?.cue, room?.projection)
             .let { if (continueReply) continuationRequest(it, keepThinking = keepsThinkingOnContinue(provider)) else it }
             .let { request -> tailRequest?.let { request + UIMessage.user(it).copy(isSynthetic = true) } ?: request }
@@ -3886,6 +4112,10 @@ class GenerationLoop(
                 // SOTA round - provider telemetry: TTFT + total + outcome for this attempt.
                 val attemptStartedAt = System.currentTimeMillis()
                 var attemptFirstChunkAt: Long? = null
+                // A model on the phone sends heartbeats while it reads the prompt: until its first
+                // chunk the chat says it is reading. The line is cleared at that chunk and when the
+                // request ends however it ends (BrowserMiniChat reads any status as "generating").
+                val readingStatus = if (provider.isOnDevice()) agentStrings.readingChat else null
                 try {
                     providerImpl.streamText(
                     providerSetting = provider,
@@ -3899,6 +4129,7 @@ class GenerationLoop(
                     onDeadline = { stoppedAtDeadline = true },
                     isHeartbeat = { it is StreamChunk.Heartbeat },
                     heartbeatCeilingMs = heartbeatCeilingFor(reasoningLevel, onDevice = provider.isOnDevice()),
+                    onHeartbeat = { if (readingStatus != null) processingStatus.value = readingStatus },
                     // What arrived together is handled together (see batchedAsArrived): a burst
                     // is one rebuild and one emission. It sits before onCompletion, so the
                     // empty-stream check there runs only after every batch reached the collector.
@@ -3964,6 +4195,7 @@ class GenerationLoop(
                     shouldRetry
                 }.collect { batch ->
                     if (attemptFirstChunkAt == null) attemptFirstChunkAt = System.currentTimeMillis()
+                    if (readingStatus != null) processingStatus.compareAndSet(readingStatus, null)
                     if (batch.any { isMeaningfulStreamChunk(it) }) {
                         receivedMeaningfulOutput = true
                         clearRetryStatus(processingStatus)

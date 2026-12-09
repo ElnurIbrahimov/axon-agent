@@ -50,14 +50,15 @@ internal suspend fun <T : ProviderSetting> Provider<T>.generateBackgroundText(
         val promptChars = messages.sumOf { it.toText().length }
         val estimate = TokenUsage(promptTokens = promptChars / 4)
         ledger?.record(source, conversationId, params.model.id.toString(), estimate)
-        bookHelperSpend(helperSpend, source, conversationId, params.model, estimate)
+        bookHelperSpend(helperSpend, source, conversationId, params.model, estimate, unpriced = providerSetting.isOnDevice())
         throw e
     }
     // DeepSeek bills by the hour the call ran (peak is twice off-peak).
     val usage = CostEngine.withDeepSeekHourCost(providerSetting, params.model, result.usage)
-    // Keyed by the model's id, as chat messages are, so the cost page can find its price.
+    // Keyed by the model's id, as chat messages are, so the cost page can find its price. A model on
+    // the phone reports its usage too, so its tokens count toward the chat's limits.
     ledger?.recordNow(source, conversationId, params.model.id.toString(), usage)
-    bookHelperSpend(helperSpend, source, conversationId, params.model, usage)
+    bookHelperSpend(helperSpend, source, conversationId, params.model, usage, unpriced = providerSetting.isOnDevice())
     return result
 }
 
@@ -96,10 +97,20 @@ internal object HelperSpend {
     var sink: HelperSpendSink? = null
 }
 
-/** Best effort: a sink that fails never fails the call it books. */
-private fun bookHelperSpend(sink: HelperSpendSink?, source: String, conversationId: String?, model: Model, usage: TokenUsage?) {
+/**
+ * Best effort: a sink that fails never fails the call it books. An [unpriced] call (a model on the
+ * phone, which costs nothing per token whatever price is listed for it) books its tokens only.
+ */
+private fun bookHelperSpend(
+    sink: HelperSpendSink?,
+    source: String,
+    conversationId: String?,
+    model: Model,
+    usage: TokenUsage?,
+    unpriced: Boolean = false,
+) {
     if (sink == null || conversationId.isNullOrBlank()) return
-    val cost = helperCostOf(model, usage) ?: return
+    val cost = helperCostOf(model, usage)?.let { if (unpriced) it.copy(usd = null) else it } ?: return
     try {
         sink.add(conversationId, source, cost)
     } catch (e: kotlinx.coroutines.CancellationException) {

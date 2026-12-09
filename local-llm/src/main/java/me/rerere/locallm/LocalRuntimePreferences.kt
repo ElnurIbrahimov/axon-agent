@@ -16,6 +16,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.SetSerializer
 import kotlinx.serialization.builtins.serializer
+import kotlin.math.roundToLong
 
 private val Context.localRuntimeDataStore by preferencesDataStore(name = "local_runtime_prefs")
 
@@ -133,6 +134,67 @@ class LocalRuntimePreferences(private val context: Context) {
         }
     }
 
+    /**
+     * How fast one model reads a prompt and writes a reply on one processor, learnt from its real
+     * turns (see [recordSpeed]): an exponentially weighted average, so it follows a phone that
+     * warms up or a model that changed. [decodeTokensPerSecond] is 0 until a turn wrote enough to
+     * measure it. [fixedCostMs] is a turn's work outside reading and writing (templating, setup).
+     */
+    data class SpeedSample(
+        val prefillTokensPerSecond: Double,
+        val decodeTokensPerSecond: Double,
+        val fixedCostMs: Long,
+        val samples: Int,
+    )
+
+    /**
+     * The speed sample for [modelId] on [accelerator] with [threads] (llama.cpp's thread count;
+     * LiteRT picks its own threads and keeps its samples under 0), or null before a turn taught
+     * one.
+     */
+    suspend fun speedSample(runtime: LocalRuntime, modelId: String, accelerator: String, threads: Int): SpeedSample? =
+        readSpeedSample(context.localRuntimeDataStore.data.first(), runtime, speedKey(modelId, accelerator, threads))
+
+    /**
+     * Folds one finished turn into the sample for its model and processor (see [speedSample]):
+     * [newTokens] prompt tokens read (the reused ones do not count) in [promptMs], [decodedTokens]
+     * written in [decodeMs], and [fixedCostMs]. A turn that read fewer than
+     * [MIN_SPEED_SAMPLE_TOKENS] new tokens is skipped: fixed costs swamp its prompt speed.
+     * Returns the updated sample, or null when the turn was skipped.
+     */
+    suspend fun recordSpeed(
+        runtime: LocalRuntime,
+        modelId: String,
+        accelerator: String,
+        threads: Int,
+        newTokens: Int,
+        promptMs: Long,
+        decodedTokens: Int,
+        decodeMs: Long,
+        fixedCostMs: Long,
+    ): SpeedSample? {
+        if (newTokens < MIN_SPEED_SAMPLE_TOKENS || promptMs <= 0) return null
+        var updated: SpeedSample? = null
+        context.localRuntimeDataStore.edit { prefs ->
+            updated = recordSpeedIn(
+                prefs, runtime, speedKey(modelId, accelerator, threads),
+                newTokens, promptMs, decodedTokens, decodeMs, fixedCostMs,
+            )
+        }
+        return updated
+    }
+
+    /**
+     * Forgets [runtime]'s learnt speeds when they were learnt on another build of its engine than
+     * [engineBuild], and records [engineBuild]; true when speeds were dropped. For llama.cpp, whose
+     * build the launch reset cannot see: that one follows the LiteRT runtime's version.
+     */
+    suspend fun resetSpeedsIfEngineChanged(runtime: LocalRuntime, engineBuild: String): Boolean {
+        var dropped = false
+        context.localRuntimeDataStore.edit { prefs -> dropped = applyEngineBuild(prefs, runtime, engineBuild) }
+        return dropped
+    }
+
     /** What [runStartupResets] did, for the launch log and the crash-marker clean-up. */
     data class StartupResets(
         /** The runtime version differs from the one the stored decisions were made under. */
@@ -168,7 +230,8 @@ class LocalRuntimePreferences(private val context: Context) {
          * 1. Runtime-version reset: when the compiled-in version differs from the stored one
          *    (first launch included), the decisions made under the old version go: the last-used
          *    accelerator, the vision-unavailable flags, the crash banner, the inferred GPU crash
-         *    and the last GPU start failure. The user's own switch stays.
+         *    and the last GPU start failure. So do the learnt speeds, measured on the old
+         *    engine. The user's own switch stays.
          * 2. One-time GPU retry (`gpu_retry_v1`): the old crash sweep wrote its CPU pin into the
          *    user's own switch, re-forced it on every launch and made it look like a choice; a
          *    dismissed banner left the pin behind with no trace, and the old switch's text
@@ -191,6 +254,7 @@ class LocalRuntimePreferences(private val context: Context) {
                 prefs.remove(Keys.crashRecovery(runtime))
                 prefs.remove(Keys.gpuCrash(runtime))
                 prefs.remove(Keys.gpuInitFailure(runtime))
+                prefs.remove(Keys.speedSamples(runtime))
                 prefs[Keys.sdkVersion(runtime)] = currentSdkVersion
             }
             val retryRan = prefs[Keys.gpuRetryV1(runtime)] != true
@@ -205,6 +269,115 @@ class LocalRuntimePreferences(private val context: Context) {
                 gpuRetryRan = retryRan,
                 legacyCpuPinCleared = retryRan && legacyPin,
             )
+        }
+
+        /** Turns that read fewer new prompt tokens than this teach nothing about the prompt
+         *  speed: the fixed costs of a turn swamp it. */
+        const val MIN_SPEED_SAMPLE_TOKENS = 256
+
+        /** Turns that wrote fewer tokens than this teach nothing about the reply speed. */
+        private const val MIN_DECODE_SAMPLE_TOKENS = 8
+
+        /** Weight of the newest turn once a few were seen; the first ones are averaged. */
+        private const val SPEED_WEIGHT = 0.3
+
+        internal fun speedKey(modelId: String, accelerator: String, threads: Int): String =
+            "$modelId|$accelerator|$threads"
+
+        /**
+         * [previous] with one more turn folded in, or null when the turn teaches nothing: fewer
+         * than [MIN_SPEED_SAMPLE_TOKENS] new tokens, or no prompt time measured. The first turns
+         * are a plain average; from the fourth on the newest keeps [SPEED_WEIGHT]. A turn that
+         * wrote too little to time leaves the reply speed as it was.
+         */
+        internal fun foldSpeed(
+            previous: SpeedSample?,
+            newTokens: Int,
+            promptMs: Long,
+            decodedTokens: Int,
+            decodeMs: Long,
+            fixedCostMs: Long,
+        ): SpeedSample? {
+            if (newTokens < MIN_SPEED_SAMPLE_TOKENS || promptMs <= 0) return null
+            val prefill = newTokens * 1000.0 / promptMs
+            val decode = if (decodedTokens >= MIN_DECODE_SAMPLE_TOKENS && decodeMs > 0) {
+                decodedTokens * 1000.0 / decodeMs
+            } else {
+                null
+            }
+            val fixed = fixedCostMs.coerceAtLeast(0L)
+            if (previous == null) {
+                return SpeedSample(prefill, decode ?: 0.0, fixed, samples = 1)
+            }
+            val weight = maxOf(SPEED_WEIGHT, 1.0 / (previous.samples + 1))
+            fun blend(old: Double, new: Double): Double = old + (new - old) * weight
+            return SpeedSample(
+                prefillTokensPerSecond = blend(previous.prefillTokensPerSecond, prefill),
+                decodeTokensPerSecond = when {
+                    decode == null -> previous.decodeTokensPerSecond
+                    previous.decodeTokensPerSecond <= 0.0 -> decode
+                    else -> blend(previous.decodeTokensPerSecond, decode)
+                },
+                fixedCostMs = blend(previous.fixedCostMs.toDouble(), fixed.toDouble()).roundToLong(),
+                samples = previous.samples + 1,
+            )
+        }
+
+        /** [resetSpeedsIfEngineChanged] as an edit of the stored preferences. */
+        internal fun applyEngineBuild(prefs: MutablePreferences, runtime: LocalRuntime, engineBuild: String): Boolean {
+            if (prefs[Keys.engineBuild(runtime)] == engineBuild) return false
+            prefs[Keys.engineBuild(runtime)] = engineBuild
+            val hadSpeeds = prefs[Keys.speedSamples(runtime)] != null
+            prefs.remove(Keys.speedSamples(runtime))
+            return hadSpeeds
+        }
+
+        /** The sample stored under [key] (see [speedKey]) for [runtime], or null. */
+        internal fun readSpeedSample(prefs: Preferences, runtime: LocalRuntime, key: String): SpeedSample? =
+            decodeSpeedSamples(prefs[Keys.speedSamples(runtime)])[key]
+
+        /** [foldSpeed] into the sample stored under [key], written back; null and nothing
+         *  written when the turn teaches nothing. */
+        internal fun recordSpeedIn(
+            prefs: MutablePreferences,
+            runtime: LocalRuntime,
+            key: String,
+            newTokens: Int,
+            promptMs: Long,
+            decodedTokens: Int,
+            decodeMs: Long,
+            fixedCostMs: Long,
+        ): SpeedSample? {
+            val all = decodeSpeedSamples(prefs[Keys.speedSamples(runtime)]).toMutableMap()
+            val updated = foldSpeed(all[key], newTokens, promptMs, decodedTokens, decodeMs, fixedCostMs)
+                ?: return null
+            all[key] = updated
+            prefs[Keys.speedSamples(runtime)] = Json.encodeToString(
+                MapSerializer(String.serializer(), String.serializer()),
+                all.mapValues { (_, s) ->
+                    "${s.prefillTokensPerSecond}|${s.decodeTokensPerSecond}|${s.fixedCostMs}|${s.samples}"
+                },
+            )
+            return updated
+        }
+
+        private fun decodeSpeedSamples(raw: String?): Map<String, SpeedSample> {
+            if (raw.isNullOrBlank()) return emptyMap()
+            val packed = try {
+                Json.decodeFromString(MapSerializer(String.serializer(), String.serializer()), raw)
+            } catch (e: IllegalArgumentException) {
+                Log.w(TAG, "unreadable speed samples; learning them again", e)
+                return emptyMap()
+            }
+            return packed.mapNotNull { (key, value) ->
+                val parts = value.split('|')
+                if (parts.size != 4) return@mapNotNull null
+                val prefill = parts[0].toDoubleOrNull() ?: return@mapNotNull null
+                val decode = parts[1].toDoubleOrNull() ?: return@mapNotNull null
+                val fixed = parts[2].toLongOrNull() ?: return@mapNotNull null
+                val samples = parts[3].toIntOrNull() ?: return@mapNotNull null
+                key to SpeedSample(prefill, decode, fixed, samples)
+            }.toMap()
         }
     }
 
@@ -235,6 +408,12 @@ class LocalRuntimePreferences(private val context: Context) {
 
         /** Per-model llama.cpp context ceilings, a JSON map of file name -> "max|failed|atMs". */
         fun contextCaps(runtime: LocalRuntime) = stringPreferencesKey("context_caps_${runtime.displayName}")
+
+        /** Learnt speeds, a JSON map of "model|accelerator|threads" -> "prefill|decode|fixedMs|samples". */
+        fun speedSamples(runtime: LocalRuntime) = stringPreferencesKey("speed_samples_${runtime.displayName}")
+
+        /** The engine build the stored speeds were learnt on (llama.cpp's commit). */
+        fun engineBuild(runtime: LocalRuntime) = stringPreferencesKey("engine_build_${runtime.displayName}")
 
         /** The newest process exit the launch sweep has handled. */
         val exitSweepWatermark = longPreferencesKey("exit_sweep_watermark")

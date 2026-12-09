@@ -14,4 +14,8 @@ interface AgentStrings {
 
     /** Status shown while the planning pass runs. */
     val planning: String
+
+    /** Status shown while a model on the phone reads the chat, before its first word. */
+    val readingChat: String
+        get() = "Reading your chat…"
 }

@@ -45,6 +45,14 @@ interface LlamaCppNative {
      *  weights. Null when unknown. */
     fun templateSupportsThinking(modelPath: String): Boolean? = null
 
+    /** Mirrors [LlamaCppJni.nativeReadModelInfo]: [modelInfo] for a file that is not loaded,
+     *  read from its metadata. Null when the file cannot be read. */
+    fun readModelInfo(path: String): String? = null
+
+    /** Mirrors [LlamaCppJni.nativeBuildCommit]: the llama.cpp commit this library was built
+     *  from. Null when unknown. */
+    fun buildCommit(): String? = null
+
     /**
      * Mirrors [LlamaCppJni.generate]. [appliedTemplateJson] is the opaque blob
      * [LlamaCppJni.nativeApplyTemplate] returned, carrying the prompt, the grammar and
@@ -93,6 +101,10 @@ object RealLlamaCppNative : LlamaCppNative {
 
     override fun templateSupportsThinking(modelPath: String) =
         LlamaCppJni.templateSupportsThinking(modelPath)
+
+    override fun readModelInfo(path: String): String? = LlamaCppJni.nativeReadModelInfo(path)
+
+    override fun buildCommit(): String? = LlamaCppJni.nativeBuildCommit()
 
     override fun generate(
         ctxHandle: Long,
@@ -179,6 +191,11 @@ class LlamaCppRuntime(
     var lastStats: GenerationStats? = null
         private set
 
+    /** The threads the loaded context computes with; null while nothing is loaded. */
+    @Volatile
+    var loadedThreads: Int? = null
+        private set
+
     /** Chat requests between [chatStarted] and [chatEnded]. */
     private val chatsInFlight = java.util.concurrent.atomic.AtomicInteger(0)
 
@@ -224,6 +241,10 @@ class LlamaCppRuntime(
      * is safe while a generation runs.
      */
     fun templateSupportsThinking(modelPath: String): Boolean? = native.templateSupportsThinking(modelPath)
+
+    /** The llama.cpp commit the native library was built from ("unknown" for a build made
+     *  without git), or null when it cannot be read. Needs no model and takes no lock. */
+    fun buildCommit(): String? = native.buildCommit()
 
     /**
      * Registers ggml's compute backends from [nativeLibDir], the app's
@@ -307,6 +328,7 @@ class LlamaCppRuntime(
         modelHandle = model
         contextHandle = ctx
         this.plan = plan
+        loadedThreads = threads
         plan
     }
 
@@ -326,8 +348,24 @@ class LlamaCppRuntime(
             modelHandle = 0
         }
         plan = null
+        loadedThreads = null
         templateThinks = null
         chatResident = false
+    }
+
+    /** The loaded context's size in tokens, as it was created; null while nothing is loaded. */
+    fun loadedContextTokens(): Int? = plan?.nCtx
+
+    /**
+     * The context [ContextPlanner] would plan for the GGUF at [path] if it were loaded now: from
+     * the file's metadata, [availableRamBytes] free and [maxContext] (the model's ceiling after
+     * an earlier kill while loading, null for none). Reads the metadata only, never loads the
+     * model, and takes no lock, so it is safe while another model generates. Null when the file
+     * cannot be read. Blocking.
+     */
+    fun plannedContextTokens(path: String, availableRamBytes: Long, maxContext: Int? = null): Int? {
+        val info = native.readModelInfo(path)?.let { parseModelInfo(it) } ?: return null
+        return ContextPlanner.plan(info, availableRamBytes, emptyList(), 0, maxContext).nCtx
     }
 
     /**
@@ -347,6 +385,13 @@ class LlamaCppRuntime(
         val current = plan ?: error("no model is loaded")
         return (ContextPlanner.inputByteBudget(current.nCtx) - current.reservedInputBytes)
             .coerceAtLeast(0)
+    }
+
+    /** Tokens the whole rendered prompt may take in the planned context
+     *  ([ContextPlanner.inputTokenBudget]). Throws if no model is loaded. */
+    fun inputBudgetTokens(): Int {
+        val current = plan ?: error("no model is loaded")
+        return ContextPlanner.inputTokenBudget(current.nCtx)
     }
 
     /** Names of the tools the current plan left out to fit the context
@@ -401,10 +446,12 @@ class LlamaCppRuntime(
     /**
      * Runs one generation, blocking the calling thread until it completes, and returns how it
      * ended. Returning false from [onPiece] stops it; so does [cancelGeneration] called from
-     * another thread. [onProgress] runs after each slice of the prompt is read. [chat] marks a
-     * chat's generation, whose prompt stays warm for its next turn (see [holdsChat]); a
-     * helper's generation passes false. Throws [IllegalStateException] if no model is loaded,
-     * or if another generation is already running.
+     * another thread. [onProgress] runs after each slice of the prompt is read, and [onStats]
+     * once at the end with what this generation cost (also kept as [lastStats]); a generation
+     * a Stop kept from starting reports none. [chat] marks a chat's generation, whose prompt
+     * stays warm for its next turn (see [holdsChat]); a helper's generation passes false.
+     * Throws [IllegalStateException] if no model is loaded, or if another generation is
+     * already running.
      */
     fun generate(
         appliedTemplateJson: String,
@@ -412,6 +459,7 @@ class LlamaCppRuntime(
         generation: Long = newGeneration(),
         chat: Boolean = false,
         onProgress: (done: Int, total: Int) -> Unit = { _, _ -> },
+        onStats: (GenerationStats) -> Unit = {},
         onPiece: (String) -> Boolean,
     ): GenerationStop {
         if (!mutex.tryLock()) {
@@ -434,10 +482,14 @@ class LlamaCppRuntime(
                 // From here this generation's prompt replaces whatever the cache held.
                 chatResident = chat
                 if (chat) chatUsedAtMs = clockMs()
+                val reportStats = onStats
                 return native.generate(
                     ctx, model, appliedTemplateJson, maxTokens,
                     onProgress = onProgress,
-                    onStats = { lastStats = it },
+                    onStats = { stats ->
+                        lastStats = stats
+                        reportStats(stats)
+                    },
                     onPiece = onPiece,
                 )
             } finally {
@@ -493,6 +545,14 @@ class LlamaCppRuntime(
         )
     }
 
-    private fun defaultThreads(): Int =
-        (Runtime.getRuntime().availableProcessors() - 2).coerceIn(2, 8)
+    companion object {
+        /** The processor llama.cpp runs on here (no GPU offload), the one its speed samples
+         *  (LocalRuntimePreferences.speedSample) are kept for. */
+        const val ACCELERATOR = "CPU"
+
+        /** The threads a load computes with unless told otherwise: every core but two, from two
+         *  to eight. */
+        fun defaultThreads(): Int =
+            (Runtime.getRuntime().availableProcessors() - 2).coerceIn(2, 8)
+    }
 }
