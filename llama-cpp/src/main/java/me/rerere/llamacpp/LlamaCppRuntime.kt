@@ -1,5 +1,8 @@
 package me.rerere.llamacpp
 
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import me.rerere.locallm.MemoryGuard
@@ -19,6 +22,23 @@ fun interface ReplyParser {
 }
 
 /**
+ * The owner's switches a load is made with (Settings → Local → llama.cpp). A model already loaded
+ * keeps the ones it was loaded with until it loads again ([LlamaCppRuntime.loadedSettings]).
+ */
+data class LlamaCppLoadSettings(
+    /** The threads stay on the fast cores ([FastCores]). Off: no core is singled out and the
+     *  system places them, as it does on a phone whose core speeds cannot be read. */
+    val pinToFastCores: Boolean = true,
+    /** A cache that cannot be cut back at any position is checkpointed ([PromptCheckpoints]), and a
+     *  sliding window's cache holds only its window. Off: neither, as before checkpoints. */
+    val checkpoints: Boolean = true,
+)
+
+/** The model a runtime has loaded: its file, the switches it was loaded with, and what its plan
+ *  holds in memory ([ContextPlan.residentBytes]), which unloading it gives back. */
+data class LoadedModel(val path: String, val settings: LlamaCppLoadSettings, val residentBytes: Long)
+
+/**
  * Seam over [LlamaCppJni] so the runtime's state machine is testable on the JVM without
  * loading native code. Mirrors [LlamaCppJni]'s String-in/String-out convenience wrappers
  * rather than the raw byte-array externs.
@@ -34,10 +54,19 @@ interface LlamaCppNative {
     fun freeModel(handle: Long)
 
     /** Mirrors [LlamaCppJni.measureMemory]: a dry run of loading the GGUF at [path] with a context
-     *  of [nCtx] tokens, allocating nothing. Null when the file does not load or such a context
-     *  cannot be made. */
-    fun measureMemory(path: String, nCtx: Int, nBatch: Int, nUBatch: Int, cacheTypeK: String, cacheTypeV: String): MemoryMeasure?
+     *  of [nCtx] tokens and [checkpoints] as [createContext] takes it, allocating nothing. Null
+     *  when the file does not load or such a context cannot be made. */
+    fun measureMemory(
+        path: String,
+        nCtx: Int,
+        nBatch: Int,
+        nUBatch: Int,
+        cacheTypeK: String,
+        cacheTypeV: String,
+        checkpoints: Boolean,
+    ): MemoryMeasure?
 
+    /** Mirrors [LlamaCppJni.nativeCreateContext]. */
     fun createContext(
         modelHandle: Long,
         nCtx: Int,
@@ -46,6 +75,7 @@ interface LlamaCppNative {
         cacheTypeK: String,
         cacheTypeV: String,
         nThreads: Int,
+        checkpoints: Boolean,
     ): Long
 
     fun freeContext(handle: Long)
@@ -79,6 +109,10 @@ interface LlamaCppNative {
     /** Mirrors [LlamaCppJni.nativeBuildCommit]: the llama.cpp commit this library was built
      *  from. Null when unknown. */
     fun buildCommit(): String? = null
+
+    /** Mirrors [LlamaCppJni.systemInfo]: the features the registered backends were built with,
+     *  "CPU : NEON = 1 | DOTPROD = 1 | ...". Needs [loadBackends] first. Null when unknown. */
+    fun systemInfo(): String? = null
 
     /**
      * Mirrors [LlamaCppJni.generate]. [appliedTemplateJson] is the opaque blob
@@ -119,8 +153,15 @@ object RealLlamaCppNative : LlamaCppNative {
 
     override fun loadModel(path: String, onProgress: (Float) -> Unit) = LlamaCppJni.loadModel(path, onProgress)
     override fun freeModel(handle: Long) = LlamaCppJni.nativeFreeModel(handle)
-    override fun measureMemory(path: String, nCtx: Int, nBatch: Int, nUBatch: Int, cacheTypeK: String, cacheTypeV: String) =
-        LlamaCppJni.measureMemory(path, nCtx, nBatch, nUBatch, cacheTypeK, cacheTypeV)
+    override fun measureMemory(
+        path: String,
+        nCtx: Int,
+        nBatch: Int,
+        nUBatch: Int,
+        cacheTypeK: String,
+        cacheTypeV: String,
+        checkpoints: Boolean,
+    ) = LlamaCppJni.measureMemory(path, nCtx, nBatch, nUBatch, cacheTypeK, cacheTypeV, checkpoints)
 
     override fun createContext(
         modelHandle: Long,
@@ -130,8 +171,9 @@ object RealLlamaCppNative : LlamaCppNative {
         cacheTypeK: String,
         cacheTypeV: String,
         nThreads: Int,
+        checkpoints: Boolean,
     ) = LlamaCppJni.nativeCreateContext(
-        modelHandle, nCtx, nBatch, nUBatch, cacheTypeK, cacheTypeV, nThreads,
+        modelHandle, nCtx, nBatch, nUBatch, cacheTypeK, cacheTypeV, nThreads, checkpoints,
     )
 
     override fun freeContext(handle: Long) = LlamaCppJni.nativeFreeContext(handle)
@@ -148,6 +190,8 @@ object RealLlamaCppNative : LlamaCppNative {
         LlamaCppJni.templateSupportsThinking(modelPath)
 
     override fun buildCommit(): String? = LlamaCppJni.nativeBuildCommit()
+
+    override fun systemInfo(): String? = LlamaCppJni.systemInfo()
 
     override fun generate(
         ctxHandle: Long,
@@ -194,7 +238,8 @@ internal const val CHAT_HOLD_IDLE_MS: Long = 15 * 60 * 1000L
  * Every generation computes on one thread this runtime keeps for it, with a ggml threadpool
  * pinned to [fastCores] ([LlamaCppJni.nativeCreateThreadpool]). ggml pins the thread that
  * computes as well, so a caller's thread, often one of a shared pool, would leave pinned to one
- * core.
+ * core. ggml never unpins it, so a load with the threads left to Android replaces a thread a
+ * pinned pool ran on.
  */
 class LlamaCppRuntime(
     private val native: LlamaCppNative = RealLlamaCppNative,
@@ -235,15 +280,36 @@ class LlamaCppRuntime(
      *  nativeCancelGeneration on it is in flight. */
     private val cancelFreeLock = Any()
 
-    /** The thread every generation computes on (see the class doc). */
-    private val generationThread: ExecutorService by lazy {
+    /**
+     * The thread every generation computes on (see the class doc). Its thread is made at the first
+     * generation, by the caller's thread, whose placement a new thread inherits: never this one's.
+     */
+    @Volatile
+    private var generationThread: ExecutorService = newGenerationThread()
+
+    /** True once a pool pinned to the fast cores ran on [generationThread]: ggml pinned it then. */
+    @Volatile
+    private var generationThreadPinned = false
+
+    private fun newGenerationThread(): ExecutorService =
         Executors.newSingleThreadExecutor { task -> Thread(task, "llama-generate").apply { isDaemon = true } }
-    }
+
+    private val _loadedModel = MutableStateFlow<LoadedModel?>(null)
+
+    /** The model loaded now, and how; null while nothing is loaded. Changes at every load and unload. */
+    val loadedModel: StateFlow<LoadedModel?> = _loadedModel.asStateFlow()
 
     /** Dry runs of loads, by file identity: a file replaced in place is measured again. */
     private val measured = ConcurrentHashMap<MeasureKey, MemoryMeasure>()
 
-    private data class MeasureKey(val path: String, val bytes: Long, val modifiedMs: Long, val nCtx: Int, val cache: KvCacheType)
+    private data class MeasureKey(
+        val path: String,
+        val bytes: Long,
+        val modifiedMs: Long,
+        val nCtx: Int,
+        val cache: KvCacheType,
+        val checkpoints: Boolean,
+    )
 
     /** Whether the loaded model's chat template can think, as the first template applied after
      *  the load reported it; null until then, and after [unload]. */
@@ -266,6 +332,16 @@ class LlamaCppRuntime(
     /** The threads the loaded context computes with; null while nothing is loaded. */
     @Volatile
     var loadedThreads: Int? = null
+        private set
+
+    /** The switches the loaded model was loaded with; null while nothing is loaded. */
+    @Volatile
+    var loadedSettings: LlamaCppLoadSettings? = null
+        private set
+
+    /** The file the loaded model was loaded from; null while nothing is loaded. */
+    @Volatile
+    var loadedModelPath: String? = null
         private set
 
     /** Chat requests between [chatStarted] and [chatEnded]. */
@@ -291,7 +367,11 @@ class LlamaCppRuntime(
      * reads three fields and takes no lock.
      */
     fun holdsChat(): Boolean =
-        chatsInFlight.get() > 0 || (chatResident && clockMs() - chatUsedAtMs < CHAT_HOLD_IDLE_MS)
+        chatInFlight() || (chatResident && clockMs() - chatUsedAtMs < CHAT_HOLD_IDLE_MS)
+
+    /** True while a chat request runs on this runtime ([chatStarted] to [chatEnded], its model
+     *  load included): the part of [holdsChat] that is a chat generating or about to. */
+    fun chatInFlight(): Boolean = chatsInFlight.get() > 0
 
     /** A chat request begins (the provider's streamText, or a generateText call that carries a
      *  session id), before its model load; pair it with [chatEnded]. */
@@ -318,6 +398,10 @@ class LlamaCppRuntime(
      *  without git), or null when it cannot be read. Needs no model and takes no lock. */
     fun buildCommit(): String? = native.buildCommit()
 
+    /** What the CPU backend ggml picked for this processor was built with ([LlamaCppNative.systemInfo]);
+     *  [loadBackends] must have run. Needs no model and takes no lock. */
+    fun systemInfo(): String? = native.systemInfo()
+
     /**
      * Registers ggml's compute backends from [nativeLibDir], the app's
      * `applicationInfo.nativeLibraryDir` (see [LlamaCppJni.nativeLoadBackends]). Must have
@@ -337,10 +421,12 @@ class LlamaCppRuntime(
      *
      * [maxContext] is this model's ceiling after an earlier kill while loading (null for
      * none). [replyTokens] is the request's reply cap, which the input budget leaves room for
-     * (null: [ContextPlanner.DEFAULT_REPLY_TOKENS]). [onPlanned] runs with the plan once it passed
-     * the memory check, right before the context is created: the provider arms its load guard
-     * there. [onLoadProgress] gets the share of the weights loaded so far while the model file
-     * loads, on the calling thread.
+     * (null: [ContextPlanner.DEFAULT_REPLY_TOKENS]). [settings] are the owner's switches: the
+     * threads on the fast cores or placed by the system, and checkpoints, which the plan, the dry
+     * runs and the context all follow. [onPlanned] runs with the plan once it passed the memory
+     * check, right before the context is created: the provider arms its load guard there.
+     * [onLoadProgress] gets the share of the weights loaded so far while the model file loads, on
+     * the calling thread.
      */
     suspend fun load(
         path: String,
@@ -350,6 +436,7 @@ class LlamaCppRuntime(
         threads: Int = defaultThreads(),
         maxContext: Int? = null,
         replyTokens: Int? = null,
+        settings: LlamaCppLoadSettings = LlamaCppLoadSettings(),
         onPlanned: (ContextPlan) -> Unit = {},
         onLoadProgress: (Float) -> Unit = {},
     ): ContextPlan = mutex.withLock {
@@ -357,8 +444,10 @@ class LlamaCppRuntime(
         val freeBytes = availableRamBytes()
 
         // The same words a native load of an unreadable file fails with.
-        val plan = ContextPlanner.plan(measureOf(path), freeBytes, tools, systemPromptBytes, maxContext, replyTokens)
-            ?: throw IllegalStateException("failed to load model: $path")
+        val plan = ContextPlanner.plan(
+            measureOf(path, settings.checkpoints), freeBytes, tools, systemPromptBytes, maxContext, replyTokens,
+            checkpoints = settings.checkpoints,
+        ) ?: throw IllegalStateException("failed to load model: $path")
 
         // Refuse before loading anything. An over-budget load is killed by the OS partway through,
         // which looks like a crash rather than a decision. The guard judges what the dry runs
@@ -379,14 +468,22 @@ class LlamaCppRuntime(
             onPlanned(plan)
             native.createContext(
                 model, plan.nCtx, plan.nBatch, plan.nUBatch,
-                plan.cacheTypeK.id, plan.cacheTypeV.id, threads,
+                plan.cacheTypeK.id, plan.cacheTypeV.id, threads, settings.checkpoints,
             )
         } catch (t: Throwable) {
             native.freeModel(model)
             throw t
         }
+        if (!onFastCores(settings) && generationThreadPinned) {
+            // ggml pinned the generation thread to a fast core and never unpins it: a fresh thread
+            // leaves it to Android. Under the lock no generation runs, so the old one is idle.
+            generationThread.shutdown()
+            generationThread = newGenerationThread()
+            generationThreadPinned = false
+        }
         val pool = try {
-            attachedThreadpool(ctx, threads)
+            // Off the fast cores no core is named: no mask, so the pool is not strict either.
+            attachedThreadpool(ctx, threads, if (settings.pinToFastCores) fastCores else emptyList())
         } catch (t: Throwable) {
             native.freeContext(ctx)
             native.freeModel(model)
@@ -398,14 +495,17 @@ class LlamaCppRuntime(
         threadpool = pool
         this.plan = plan
         loadedThreads = threads
-        architecture = measureOf(path)(ContextPlanner.MEASURED_SIZES.first, KvCacheType.F16)?.architecture
+        loadedSettings = settings
+        loadedModelPath = path
+        _loadedModel.value = LoadedModel(path, settings, plan.residentBytes)
+        architecture = measureOf(path, settings.checkpoints)(ContextPlanner.MEASURED_SIZES.first, KvCacheType.F16)?.architecture
         plan
     }
 
-    /** A threadpool of [threads] on [fastCores], attached to [ctx]; 0 when the CPU backend offers
+    /** A threadpool of [threads] on [cores], attached to [ctx]; 0 when the CPU backend offers
      *  none, and the context then computes with threads ggml starts for every graph. */
-    private fun attachedThreadpool(ctx: Long, threads: Int): Long {
-        val pool = native.createThreadpool(threads, fastCores.toIntArray())
+    private fun attachedThreadpool(ctx: Long, threads: Int, cores: List<Int>): Long {
+        val pool = native.createThreadpool(threads, cores.toIntArray())
         if (pool == 0L) return 0L
         try {
             native.attachThreadpool(ctx, pool)
@@ -438,6 +538,9 @@ class LlamaCppRuntime(
         }
         plan = null
         loadedThreads = null
+        loadedSettings = null
+        loadedModelPath = null
+        _loadedModel.value = null
         templateThinks = null
         architecture = null
         chatResident = false
@@ -445,6 +548,10 @@ class LlamaCppRuntime(
 
     /** The loaded context's size in tokens, as it was created; null while nothing is loaded. */
     fun loadedContextTokens(): Int? = plan?.nCtx
+
+    /** The plan the loaded context was created from (its tools and reply budget as last re-fit);
+     *  null while nothing is loaded. */
+    fun loadedPlan(): ContextPlan? = plan
 
     /**
      * The context [ContextPlanner] would plan for the GGUF at [path] if it were loaded now: from
@@ -454,19 +561,37 @@ class LlamaCppRuntime(
      * the first call for a file runs its dry runs, later ones reuse them. [loadBackends] must have
      * run.
      */
-    fun plannedContextTokens(path: String, availableRamBytes: Long, maxContext: Int? = null): Int? =
-        ContextPlanner.plan(measureOf(path), availableRamBytes, emptyList(), 0, maxContext)?.nCtx
+    fun plannedContextTokens(
+        path: String,
+        availableRamBytes: Long,
+        maxContext: Int? = null,
+        settings: LlamaCppLoadSettings = LlamaCppLoadSettings(),
+    ): Int? = plannedLoad(path, availableRamBytes, maxContext, settings)?.nCtx
+
+    /** The whole plan behind [plannedContextTokens]: its context and what it holds in memory
+     *  ([ContextPlan.residentBytes]), for no tools and no system prompt. */
+    fun plannedLoad(
+        path: String,
+        availableRamBytes: Long,
+        maxContext: Int? = null,
+        settings: LlamaCppLoadSettings = LlamaCppLoadSettings(),
+    ): ContextPlan? =
+        ContextPlanner.plan(
+            measureOf(path, settings.checkpoints), availableRamBytes, emptyList(), 0, maxContext,
+            checkpoints = settings.checkpoints,
+        )
 
     /**
      * [LlamaCppNative.measureMemory] for [path], kept by file identity (path, size and modification
-     * time): a dry run reads the whole metadata and builds the compute graphs, so each size is
-     * measured once per version of the file. A failed run is not kept.
+     * time) and [checkpoints], which sets the size of a window's cache: a dry run reads the whole
+     * metadata and builds the compute graphs, so each size is measured once per version of the
+     * file. A failed run is not kept.
      */
-    private fun measureOf(path: String): (Int, KvCacheType) -> MemoryMeasure? = { nCtx, cache ->
+    private fun measureOf(path: String, checkpoints: Boolean): (Int, KvCacheType) -> MemoryMeasure? = { nCtx, cache ->
         val file = File(path)
-        val key = MeasureKey(path, file.length(), file.lastModified(), nCtx, cache)
+        val key = MeasureKey(path, file.length(), file.lastModified(), nCtx, cache, checkpoints)
         measured[key]
-            ?: native.measureMemory(path, nCtx, ContextPlanner.N_BATCH, ContextPlanner.N_UBATCH, cache.id, cache.id)
+            ?: native.measureMemory(path, nCtx, ContextPlanner.N_BATCH, ContextPlanner.N_UBATCH, cache.id, cache.id, checkpoints)
                 ?.also { measured[key] = it }
     }
 
@@ -578,6 +703,8 @@ class LlamaCppRuntime(
             val ctx = contextHandle
             check(model != 0L && ctx != 0L) { "no model is loaded" }
             val pool = threadpool
+            // A pool with a mask pins the thread it resumes on.
+            if (pool != 0L && loadedSettings?.let(::onFastCores) == true) generationThreadPinned = true
             return onGenerationThread {
                 // A Stop could land before this thread reached native code, and the native side
                 // used to clear its flag as each generation began, so that Stop was lost: the
@@ -680,10 +807,45 @@ class LlamaCppRuntime(
         return if (o.has("supports_thinking")) o.getBoolean("supports_thinking") else null
     }
 
+    /** The processor a load with [settings] keeps its speeds under ([speedAccelerator]). */
+    fun acceleratorFor(settings: LlamaCppLoadSettings): String = speedAccelerator(settings.pinToFastCores, fastCores)
+
+    /** Whether a load with [settings] computes on the fast cores: pinned there, and they are known. */
+    fun onFastCores(settings: LlamaCppLoadSettings): Boolean = settings.pinToFastCores && fastCores.isNotEmpty()
+
     companion object {
         /** The processor llama.cpp runs on here (no GPU offload), the one its speed samples
          *  (LocalRuntimePreferences.speedSample) are kept for. */
         const val ACCELERATOR = "CPU"
+
+        /** [ACCELERATOR] with the threads left to the system on a phone whose fast cores are known. */
+        const val ACCELERATOR_UNPINNED = "CPU-unpinned"
+
+        /**
+         * The processor a load's speeds are kept for: [ACCELERATOR] with its threads on the fast
+         * cores, or when no fast core is known (the system places the threads either way);
+         * [ACCELERATOR_UNPINNED] when the owner left the placement to the system on a phone whose
+         * fast cores are known. The two place the threads differently, so they run at different
+         * speeds, and an average over both would describe neither.
+         */
+        fun speedAccelerator(pinToFastCores: Boolean, fastCores: List<Int>): String =
+            if (!pinToFastCores && fastCores.isNotEmpty()) ACCELERATOR_UNPINNED else ACCELERATOR
+
+        /**
+         * The instruction sets the CPU backend ggml picked for this processor reports, from
+         * [systemInfo] ("CPU : NEON = 1 | DOTPROD = 1 | ..."): the CPU part's features that are on.
+         * Empty when it names none.
+         */
+        fun cpuFeatures(systemInfo: String): List<String> =
+            systemInfo.substringAfter("CPU :", missingDelimiterValue = "")
+                .split('|')
+                .map { it.trim() }
+                .takeWhile { !it.contains(" : ") }
+                .mapNotNull { feature ->
+                    val name = feature.substringBefore('=').trim()
+                    val value = feature.substringAfter('=', missingDelimiterValue = "").trim()
+                    name.takeIf { it.isNotEmpty() && value.isNotEmpty() && value != "0" }
+                }
 
         /** The threads a load computes with unless told otherwise: one for each fast core, or for
          *  each core when the fast ones are unknown, at most [FastCores.MAX_THREADS]. */

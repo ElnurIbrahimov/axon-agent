@@ -529,8 +529,9 @@ class LlamaCppProviderTest {
             loadModelCallCount++
             return 1L
         }
-        override fun measureMemory(path: String, nCtx: Int, nBatch: Int, nUBatch: Int, cacheTypeK: String, cacheTypeV: String) =
-            (if (path == tooLargePath) huge else small).measure(nCtx, cacheTypeK)
+        override fun measureMemory(
+            path: String, nCtx: Int, nBatch: Int, nUBatch: Int, cacheTypeK: String, cacheTypeV: String, checkpoints: Boolean,
+        ) = (if (path == tooLargePath) huge else small).measure(nCtx, cacheTypeK)
     }
 
     @Test

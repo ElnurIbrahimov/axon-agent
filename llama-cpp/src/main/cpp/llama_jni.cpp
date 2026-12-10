@@ -421,15 +421,16 @@ static int metaInt(const llama_model *model, const std::string &suffix, int fall
 }
 
 // Whether model's window cache stays full-size, holding the whole context: for a model without a
-// window it has no window cache and llama.cpp's default stands; for one whose window state could
-// not fit the checkpoints' cap, PromptCheckpoints.keepsWindowWhole says so from the model's shape,
-// since no checkpoint could save what a cache cut to its window would lose. The real context and
-// the dry run both ask, so they agree. False with a Java exception pending when the policy could
-// not be asked.
-static bool windowKeptWhole(JNIEnv *env, const llama_model *model, bool &fullWindow) {
+// window it has no window cache and llama.cpp's default stands; with checkpoints off it stays
+// whole, as before checkpoints, since nothing could save what a cache cut to its window would
+// lose; for one whose window state could not fit the checkpoints' cap, PromptCheckpoints
+// .keepsWindowWhole says so from the model's shape, for the same reason. The real context and the
+// dry run both ask, so they agree. False with a Java exception pending when the policy could not
+// be asked.
+static bool windowKeptWhole(JNIEnv *env, const llama_model *model, bool checkpoints, bool &fullWindow) {
     const int32_t window = llama_model_n_swa(model);
     fullWindow = true;
-    if (window <= 0) {
+    if (window <= 0 || !checkpoints) {
         return true;
     }
     jclass cls = env->FindClass("me/rerere/llamacpp/PromptCheckpoints");
@@ -729,15 +730,16 @@ static ggml_type cacheTypeFromId(const std::string &id) {
 // settings loadModel and nativeCreateContext use but with no_alloc, so nothing is allocated and
 // no weight is read. Returns, as JSON, what the load would hold in memory, summed over every
 // buffer common_memory_breakdown_rows reports (the weights as loaded, repacked copies included;
-// the cache; the compute buffers), and the facts the planner keys on. Null when the file does
-// not load or the context cannot be made; the log says which.
+// the cache; the compute buffers), and the facts the planner keys on. checkpointsIn is the same
+// switch nativeCreateContext takes, since it decides the window cache's size. Null when the file
+// does not load or the context cannot be made; the log says which.
 //
 // common_fit_measure runs the same dry run, but it swaps llama.cpp's process-wide logger for its
 // duration, and a generation on another model may log meanwhile: this one leaves it alone.
 extern "C" JNIEXPORT jstring JNICALL
 Java_me_rerere_llamacpp_LlamaCppJni_nativeMeasureMemory(
         JNIEnv *env, jobject, jstring pathIn, jint nCtx, jint nBatch, jint nUBatch,
-        jstring cacheKIn, jstring cacheVIn) {
+        jstring cacheKIn, jstring cacheVIn, jboolean checkpointsIn) {
     JNI_GUARD(env, nullptr, {
         if (!backendsRegistered()) {
             throwJava(env, "no ggml backend is registered: call LlamaCppJni.loadBackends("
@@ -766,7 +768,7 @@ Java_me_rerere_llamacpp_LlamaCppJni_nativeMeasureMemory(
             return nullptr;
         }
         bool fullWindow = true;
-        if (!windowKeptWhole(env, model.get(), fullWindow)) {
+        if (!windowKeptWhole(env, model.get(), checkpointsIn == JNI_TRUE, fullWindow)) {
             return nullptr;
         }
         const llama_context_params cparams = productionContextParams(
@@ -863,7 +865,7 @@ static bool abortIfCancelled(void *data) {
 extern "C" JNIEXPORT jlong JNICALL
 Java_me_rerere_llamacpp_LlamaCppJni_nativeCreateContext(
         JNIEnv *env, jobject, jlong modelHandle, jint nCtx, jint nBatch, jint nUBatch,
-        jstring cacheKIn, jstring cacheVIn, jint nThreads) {
+        jstring cacheKIn, jstring cacheVIn, jint nThreads, jboolean checkpointsIn) {
     JNI_GUARD(env, 0L, {
         auto *model = reinterpret_cast<llama_model *>(modelHandle);
         if (model == nullptr) {
@@ -875,8 +877,11 @@ Java_me_rerere_llamacpp_LlamaCppJni_nativeCreateContext(
             return 0L;
         }
 
+        // With checkpoints off nothing is checkpointed and a window's cache holds the whole
+        // context: the behaviour before checkpoints, for a model they do not suit.
+        const bool checkpoints = checkpointsIn == JNI_TRUE;
         bool fullWindow = true;
-        if (!windowKeptWhole(env, model, fullWindow)) {
+        if (!windowKeptWhole(env, model, checkpoints, fullWindow)) {
             return 0L;
         }
         const llama_context_params params = productionContextParams(
@@ -898,9 +903,10 @@ Java_me_rerere_llamacpp_LlamaCppJni_nativeCreateContext(
         // server checkpoints it as well. A window cache kept full-size is cut anywhere.
         const common_context_seq_rm_type seqRm = common_context_can_seq_rm(gen->ctx);
         const int32_t window = llama_model_n_swa(model);
-        gen->usesCheckpoints = seqRm == COMMON_CONTEXT_SEQ_RM_TYPE_FULL ||
-                               seqRm == COMMON_CONTEXT_SEQ_RM_TYPE_RS ||
-                               (seqRm == COMMON_CONTEXT_SEQ_RM_TYPE_PART && window > 0 && !fullWindow);
+        gen->usesCheckpoints = checkpoints &&
+                               (seqRm == COMMON_CONTEXT_SEQ_RM_TYPE_FULL ||
+                                seqRm == COMMON_CONTEXT_SEQ_RM_TYPE_RS ||
+                                (seqRm == COMMON_CONTEXT_SEQ_RM_TYPE_PART && window > 0 && !fullWindow));
         gen->nSwaReuse = llama_model_is_recurrent(model) || llama_model_is_hybrid(model) ? 0 : window;
         // Installed once for the context's whole life rather than around each generation:
         // there is then no window in which the callback holds a pointer to something already

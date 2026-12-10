@@ -80,7 +80,8 @@ object ContextPlanner {
      * cannot be loaded or such a context cannot be made; the plan is null when the f16 dry runs
      * fail. [maxContext] is a per-model ceiling from an earlier kill while loading (null for
      * none): every rung above it is skipped, so the next load cannot walk into the same kill.
-     * [replyTokens] is the request's reply cap (null: [DEFAULT_REPLY_TOKENS]).
+     * [replyTokens] is the request's reply cap (null: [DEFAULT_REPLY_TOKENS]). [checkpoints] off
+     * keeps no room for checkpoints, as none are made then; [measure] measures that load too.
      */
     fun plan(
         measure: (nCtx: Int, cache: KvCacheType) -> MemoryMeasure?,
@@ -89,8 +90,9 @@ object ContextPlanner {
         systemPromptBytes: Int,
         maxContext: Int? = null,
         replyTokens: Int? = null,
+        checkpoints: Boolean = true,
     ): ContextPlan? {
-        val f16 = MemoryLine.of(measure, KvCacheType.F16) ?: return null
+        val f16 = MemoryLine.of(measure, KvCacheType.F16, checkpoints) ?: return null
         val trainedCtx = f16.nCtxTrain
         val trained = if (trainedCtx <= 0) LADDER else LADDER.filter { it <= trainedCtx }.ifEmpty { listOf(trainedCtx) }
         val rungs = if (maxContext == null) {
@@ -99,7 +101,7 @@ object ContextPlanner {
             trained.filter { it <= maxContext }.ifEmpty { listOf(trained.first()) }
         }
         // Measured only when an f16 cache does not fit somewhere, and only for a model it suits.
-        val q8 by lazy { if (f16.quantisable) MemoryLine.of(measure, KvCacheType.Q8_0) else null }
+        val q8 by lazy { if (f16.quantisable) MemoryLine.of(measure, KvCacheType.Q8_0, checkpoints) else null }
 
         fun fits(bytes: Long) = MemoryGuard.decideMeasured(bytes, availableRamBytes) == MemoryGuard.Decision.Ok
         fun planAt(nCtx: Int, cache: KvCacheType, residentBytes: Long): ContextPlan {
@@ -220,9 +222,13 @@ object ContextPlanner {
      * sizes, and past them the cache grows the same amount a token: a sliding window's cache holds
      * its window and one batch at both sizes, so only the full-attention layers grow. A window wider
      * than the smaller size still grows between the two, and the line then overstates past them, on
-     * the safe side.
+     * the safe side. With [checkpoints] off none are made, so none take room.
      */
-    internal class MemoryLine private constructor(private val first: MemoryMeasure, private val second: MemoryMeasure) {
+    internal class MemoryLine private constructor(
+        private val first: MemoryMeasure,
+        private val second: MemoryMeasure,
+        private val checkpoints: Boolean,
+    ) {
 
         val nCtxTrain: Int get() = first.nCtxTrain
 
@@ -246,7 +252,7 @@ object ContextPlanner {
          * cell holds anything until a prompt is read.
          */
         val checkpointBytes: Long =
-            if (first.dense) {
+            if (first.dense || !checkpoints) {
                 0L
             } else {
                 val constant = (first.cacheBytes - cacheBytesPerToken * first.nCtx).roundToLong().coerceAtLeast(0L)
@@ -260,10 +266,10 @@ object ContextPlanner {
 
         companion object {
             /** The line for [cache], or null when either dry run fails. */
-            fun of(measure: (Int, KvCacheType) -> MemoryMeasure?, cache: KvCacheType): MemoryLine? {
+            fun of(measure: (Int, KvCacheType) -> MemoryMeasure?, cache: KvCacheType, checkpoints: Boolean = true): MemoryLine? {
                 val first = measure(MEASURED_SIZES.first, cache) ?: return null
                 val second = measure(MEASURED_SIZES.second, cache) ?: return null
-                return MemoryLine(first, second)
+                return MemoryLine(first, second, checkpoints)
             }
         }
     }

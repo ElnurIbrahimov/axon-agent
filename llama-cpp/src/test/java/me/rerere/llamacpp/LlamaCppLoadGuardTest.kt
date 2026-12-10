@@ -26,14 +26,44 @@ class LlamaCppLoadGuardTest {
     @Test
     fun `a low-memory kill during the load caps the model one rung lower`() {
         assertEquals(
-            LocalRuntimePreferences.ContextCap(maxContext = 16384, failedContext = 32768, atMs = 2_000),
+            LocalRuntimePreferences.ContextCap(
+                maxContext = 16384,
+                failedContext = 32768,
+                atMs = 2_000,
+                cause = LocalRuntimePreferences.ContextCap.Cause.MEMORY,
+            ),
             LlamaCppLoadGuard.capAfter(marker(), listOf(exit(ProcessExit.Kind.LOW_MEMORY)), bootAtMs = 0L),
         )
     }
 
     @Test
     fun `a memory kill reported as signal 9 caps it too`() {
-        assertEquals(16384, LlamaCppLoadGuard.capAfter(marker(), listOf(exit(ProcessExit.Kind.SIGKILL)), bootAtMs = 0L)?.maxContext)
+        val cap = LlamaCppLoadGuard.capAfter(marker(), listOf(exit(ProcessExit.Kind.SIGKILL)), bootAtMs = 0L)
+        assertEquals(16384, cap?.maxContext)
+        assertEquals("a signal 9 is Android taking memory back", LocalRuntimePreferences.ContextCap.Cause.MEMORY, cap?.cause)
+    }
+
+    @Test
+    fun `a cap says whether the load crashed or ran out of memory`() {
+        assertEquals(
+            LocalRuntimePreferences.ContextCap.Cause.CRASH,
+            LlamaCppLoadGuard.capAfter(marker(), listOf(exit(ProcessExit.Kind.NATIVE_CRASH)), bootAtMs = 0L)?.cause,
+        )
+        assertEquals(
+            LocalRuntimePreferences.ContextCap.Cause.MEMORY,
+            LlamaCppLoadGuard.capAfter(marker(), listOf(exit(ProcessExit.Kind.LOW_MEMORY)), bootAtMs = 0L)?.cause,
+        )
+    }
+
+    @Test
+    fun `a deleted model's marker is the one that goes, and only that one`() {
+        val stored = marker().encode()
+        assertTrue(LlamaCppLoadGuard.namesFile(stored, "gemma-4-E2B_q4_0-it.gguf"))
+        assertFalse("another model's marker stays", LlamaCppLoadGuard.namesFile(stored, "LFM3-1.7B-QAD-Q4_0.gguf"))
+        assertFalse("no marker", LlamaCppLoadGuard.namesFile(null, "gemma-4-E2B_q4_0-it.gguf"))
+        val odd = marker().copy(fileName = "weird|name.gguf").encode()
+        assertTrue("a name with the separator in it", LlamaCppLoadGuard.namesFile(odd, "weird|name.gguf"))
+        assertFalse(LlamaCppLoadGuard.namesFile(odd, "name.gguf"))
     }
 
     @Test

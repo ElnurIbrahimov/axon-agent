@@ -41,7 +41,7 @@ class LlamaCppPromptCountTest {
     fun theAppliedPromptsCountIsWhatGenerateReads() {
         assumeTrue("fixture GGUF not present", fixture.exists())
         val model = LlamaCppJni.nativeLoadModel(fixture.absolutePath)
-        val ctx = LlamaCppJni.nativeCreateContext(model, 512, 512, 512, "f16", "f16", 4)
+        val ctx = LlamaCppJni.nativeCreateContext(model, 512, 512, 512, "f16", "f16", 4, true)
         try {
             listOf("Say hi", "Zähle bis drei, bitte 😀", "fun main() { println(\"x\".repeat(3)) }").forEach { text ->
                 val applied = LlamaCppJni.applyTemplate(model, request(text))
@@ -111,6 +111,19 @@ class LlamaCppPromptCountTest {
         // is the same at both sizes, so only the full-attention layers double: the dry run uses the
         // setting the context is made with.
         assertTrue("window cache sized to the window: $small, $large", large.cacheBytes < 2 * small.cacheBytes)
+    }
+
+    @Test
+    fun withCheckpointsOffAWindowCacheHoldsTheWholeContext() {
+        val file = File("/data/local/tmp/axon-fixtures/swa.gguf")
+        assumeTrue("sliding-window fixture GGUF not present", file.exists())
+        // Off, nothing could restore what a cache cut to its window loses: it stays full-size, as
+        // before checkpoints, and doubles with the context like a dense one.
+        val small = LlamaCppJni.measureMemory(file.absolutePath, 4096, 512, 512, "f16", "f16", checkpoints = false)!!
+        val large = LlamaCppJni.measureMemory(file.absolutePath, 8192, 512, 512, "f16", "f16", checkpoints = false)!!
+        val cut = LlamaCppJni.measureMemory(file.absolutePath, 8192, 512, 512, "f16", "f16", checkpoints = true)!!
+        assertTrue("full-size window cache: $small, $large", large.cacheBytes >= 2 * small.cacheBytes - small.cacheBytes / 16)
+        assertTrue("bigger than the one cut to its window: $large, $cut", large.cacheBytes > cut.cacheBytes)
     }
 
     @Test

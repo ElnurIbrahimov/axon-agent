@@ -2,6 +2,7 @@ package me.rerere.locallm
 
 import android.content.Context
 import android.util.Log
+import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.MutablePreferences
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
@@ -26,17 +27,20 @@ private val Context.localRuntimeDataStore by preferencesDataStore(name = "local_
  *    inferred (see [CpuDecision]); plus what the last load actually ran on and why the GPU did
  *    not start, both for display only;
  *  - the installed-models index per runtime (filename -> absolute path on disk);
- *  - per-model flags (vision unavailable, "load anyway", llama.cpp context ceilings).
+ *  - per-model flags (vision unavailable, "load anyway", llama.cpp context ceilings, speeds);
+ *  - llama.cpp's own switches (threads on the fast cores, prompt checkpoints).
  *
  * One DataStore instance, keyed on the [LocalRuntime]'s displayName so a future third runtime
- * doesn't need a schema migration.
+ * doesn't need a schema migration. [store] is the app's own file; a test hands in another.
  */
-class LocalRuntimePreferences(private val context: Context) {
+class LocalRuntimePreferences(
+    context: Context,
+    private val store: DataStore<Preferences> = context.localRuntimeDataStore,
+) {
 
     private val json = Json { ignoreUnknownKeys = true }
 
-    private fun installedModelsKey(runtime: LocalRuntime) =
-        stringPreferencesKey("installed_${runtime.displayName}")
+    private fun installedModelsKey(runtime: LocalRuntime) = Keys.installed(runtime)
 
     /** The default when the user has not chosen and no GPU crash was inferred. Computed once
      *  from the SoC: GPU for capable devices, CPU for Google Tensor (where LiteRT-LM 0.11.0's
@@ -67,8 +71,7 @@ class LocalRuntimePreferences(private val context: Context) {
      *  the memory guard's refusal ("load anyway"). The hard gate still runs on every load;
      *  this set is the only bypass and it is per-file, so a different oversized model
      *  re-prompts. Stored as a JSON-encoded set like the vision flags. */
-    private fun oversizedAllowedKey(runtime: LocalRuntime) =
-        stringPreferencesKey("oversized_allowed_${runtime.displayName}")
+    private fun oversizedAllowedKey(runtime: LocalRuntime) = Keys.oversizedAllowed(runtime)
 
     /** Compiled-in SDK identifier. Bumped in lockstep with the dependency line in
      *  `local-llm/build.gradle.kts`. A mismatch with the persisted version triggers the
@@ -78,8 +81,7 @@ class LocalRuntimePreferences(private val context: Context) {
 
     /** Per-modelId last-known telemetry sample: prefill tok/s and decode tok/s. Stored as
      *  a JSON map: { modelId -> "prefillTps|decodeTps|specDecodingEngaged|sampledAtMs" }. */
-    private fun perfTelemetryKey(runtime: LocalRuntime) =
-        stringPreferencesKey("perf_telemetry_${runtime.displayName}")
+    private fun perfTelemetryKey(runtime: LocalRuntime) = Keys.perfTelemetry(runtime)
 
     data class PerfSample(
         val modelId: String,
@@ -118,7 +120,7 @@ class LocalRuntimePreferences(private val context: Context) {
 
     /** Observe the last-known perf sample for every model under [runtime]. */
     fun perfTelemetryFlow(runtime: LocalRuntime): Flow<Map<String, PerfSample>> =
-        context.localRuntimeDataStore.data.map { decodePerfMap(it[perfTelemetryKey(runtime)]) }
+        store.data.map { decodePerfMap(it[perfTelemetryKey(runtime)]) }
 
     /** One-shot read of the perf sample for [modelId], if any. */
     suspend fun perfTelemetry(runtime: LocalRuntime, modelId: String): PerfSample? =
@@ -127,7 +129,7 @@ class LocalRuntimePreferences(private val context: Context) {
     /** Record the latest perf sample for [modelId]. Overwrites the prior sample for the
      *  same modelId; other models' samples are preserved. */
     suspend fun setPerfTelemetry(runtime: LocalRuntime, sample: PerfSample) {
-        context.localRuntimeDataStore.edit { prefs ->
+        store.edit { prefs ->
             val current = decodePerfMap(prefs[perfTelemetryKey(runtime)]).toMutableMap()
             current[sample.modelId] = sample
             prefs[perfTelemetryKey(runtime)] = encodePerfMap(current)
@@ -140,6 +142,9 @@ class LocalRuntimePreferences(private val context: Context) {
      * warms up or a model that changed. [decodeTokensPerSecond] is 0 until a turn wrote enough to
      * measure it. [fixedCostMs] is a turn's work outside reading and writing (templating, setup).
      */
+    /** A [speedKey] read back: the model, the processor and the threads. */
+    data class SpeedKeyParts(val modelId: String, val accelerator: String, val threads: Int)
+
     data class SpeedSample(
         val prefillTokensPerSecond: Double,
         val decodeTokensPerSecond: Double,
@@ -153,7 +158,11 @@ class LocalRuntimePreferences(private val context: Context) {
      * one.
      */
     suspend fun speedSample(runtime: LocalRuntime, modelId: String, accelerator: String, threads: Int): SpeedSample? =
-        readSpeedSample(context.localRuntimeDataStore.data.first(), runtime, speedKey(modelId, accelerator, threads))
+        readSpeedSample(store.data.first(), runtime, speedKey(modelId, accelerator, threads))
+
+    /** Every speed learnt for [runtime], by [speedKey]: the model, the processor and the threads. */
+    fun speedSamplesFlow(runtime: LocalRuntime): Flow<Map<String, SpeedSample>> =
+        store.data.map { decodeSpeedSamples(it[Keys.speedSamples(runtime)]) }
 
     /**
      * Folds one finished turn into the sample for its model and processor (see [speedSample]):
@@ -175,7 +184,7 @@ class LocalRuntimePreferences(private val context: Context) {
     ): SpeedSample? {
         if (newTokens < MIN_SPEED_SAMPLE_TOKENS || promptMs <= 0) return null
         var updated: SpeedSample? = null
-        context.localRuntimeDataStore.edit { prefs ->
+        store.edit { prefs ->
             updated = recordSpeedIn(
                 prefs, runtime, speedKey(modelId, accelerator, threads),
                 newTokens, promptMs, decodedTokens, decodeMs, fixedCostMs,
@@ -191,7 +200,7 @@ class LocalRuntimePreferences(private val context: Context) {
      */
     suspend fun resetSpeedsIfEngineChanged(runtime: LocalRuntime, engineBuild: String): Boolean {
         var dropped = false
-        context.localRuntimeDataStore.edit { prefs -> dropped = applyEngineBuild(prefs, runtime, engineBuild) }
+        store.edit { prefs -> dropped = applyEngineBuild(prefs, runtime, engineBuild) }
         return dropped
     }
 
@@ -211,7 +220,7 @@ class LocalRuntimePreferences(private val context: Context) {
      */
     suspend fun runStartupResets(runtime: LocalRuntime): StartupResets {
         var result = StartupResets(sdkChanged = false, gpuRetryRan = false, legacyCpuPinCleared = false)
-        context.localRuntimeDataStore.edit { prefs ->
+        store.edit { prefs ->
             result = applyStartupResets(prefs, runtime, currentSdkVersion)
         }
         return result
@@ -281,8 +290,67 @@ class LocalRuntimePreferences(private val context: Context) {
         /** Weight of the newest turn once a few were seen; the first ones are averaged. */
         private const val SPEED_WEIGHT = 0.3
 
-        internal fun speedKey(modelId: String, accelerator: String, threads: Int): String =
+        /** Where the speed of [modelId] on [accelerator] with [threads] is kept ([speedSamplesFlow]). */
+        fun speedKey(modelId: String, accelerator: String, threads: Int): String =
             "$modelId|$accelerator|$threads"
+
+        /** [speedKey]'s parts, or null for a key it did not make. The model comes first and may
+         *  itself hold the separator, so the processor and the threads are read from the end. */
+        fun parseSpeedKey(key: String): SpeedKeyParts? {
+            val threads = key.substringAfterLast('|', missingDelimiterValue = "").toIntOrNull() ?: return null
+            val rest = key.substringBeforeLast('|')
+            if ('|' !in rest) return null
+            return SpeedKeyParts(rest.substringBeforeLast('|'), rest.substringAfterLast('|'), threads)
+        }
+
+        /**
+         * Removes every flag kept for one model file of [runtime]: its place in the installed index,
+         * the vision and "load anyway" marks, its context ceiling, its last telemetry sample and every
+         * speed learnt for it, on any processor. A file installed again under that name starts over.
+         */
+        internal fun forgetModelIn(prefs: MutablePreferences, runtime: LocalRuntime, fileName: String) {
+            editStoredMap(prefs, Keys.installed(runtime)) { it - fileName }
+            editStoredSet(prefs, Keys.visionUnavailable(runtime)) { it - fileName }
+            editStoredSet(prefs, Keys.oversizedAllowed(runtime)) { it - fileName }
+            editStoredMap(prefs, Keys.contextCaps(runtime)) { it - fileName }
+            editStoredMap(prefs, Keys.perfTelemetry(runtime)) { it - fileName }
+            editStoredMap(prefs, Keys.speedSamples(runtime)) { all -> all.filterKeys { parseSpeedKey(it)?.modelId != fileName } }
+        }
+
+        /** Rewrites the JSON map stored under [key] with [change]; an empty result removes the key. An
+         *  unreadable map is left as it is: nothing in it could be told apart. */
+        private fun editStoredMap(
+            prefs: MutablePreferences,
+            key: Preferences.Key<String>,
+            change: (Map<String, String>) -> Map<String, String>,
+        ) {
+            val raw = prefs[key] ?: return
+            val serializer = MapSerializer(String.serializer(), String.serializer())
+            val current = try {
+                Json.decodeFromString(serializer, raw)
+            } catch (e: IllegalArgumentException) {
+                Log.w(TAG, "unreadable ${key.name}; left as it is", e)
+                return
+            }
+            val next = change(current)
+            if (next == current) return
+            if (next.isEmpty()) prefs.remove(key) else prefs[key] = Json.encodeToString(serializer, next)
+        }
+
+        /** [editStoredMap] for a JSON set. */
+        private fun editStoredSet(prefs: MutablePreferences, key: Preferences.Key<String>, change: (Set<String>) -> Set<String>) {
+            val raw = prefs[key] ?: return
+            val serializer = SetSerializer(String.serializer())
+            val current = try {
+                Json.decodeFromString(serializer, raw)
+            } catch (e: IllegalArgumentException) {
+                Log.w(TAG, "unreadable ${key.name}; left as it is", e)
+                return
+            }
+            val next = change(current)
+            if (next == current) return
+            if (next.isEmpty()) prefs.remove(key) else prefs[key] = Json.encodeToString(serializer, next)
+        }
 
         /**
          * [previous] with one more turn folded in, or null when the turn teaches nothing: fewer
@@ -415,6 +483,21 @@ class LocalRuntimePreferences(private val context: Context) {
         /** The engine build the stored speeds were learnt on (llama.cpp's commit). */
         fun engineBuild(runtime: LocalRuntime) = stringPreferencesKey("engine_build_${runtime.displayName}")
 
+        /** The installed-models index, a JSON map of file name -> absolute path. */
+        fun installed(runtime: LocalRuntime) = stringPreferencesKey("installed_${runtime.displayName}")
+
+        /** The files loaded despite the memory guard ("load anyway"), a JSON set. */
+        fun oversizedAllowed(runtime: LocalRuntime) = stringPreferencesKey("oversized_allowed_${runtime.displayName}")
+
+        /** The last telemetry sample per model, a JSON map of model -> "prefill|decode|spec|atMs". */
+        fun perfTelemetry(runtime: LocalRuntime) = stringPreferencesKey("perf_telemetry_${runtime.displayName}")
+
+        /** llama.cpp's threads stay on the fast cores. Absent: on. */
+        fun pinThreads(runtime: LocalRuntime) = booleanPreferencesKey("pin_threads_${runtime.displayName}")
+
+        /** llama.cpp saves prompt checkpoints, with a window cache cut to its window. Absent: on. */
+        fun checkpoints(runtime: LocalRuntime) = booleanPreferencesKey("checkpoints_${runtime.displayName}")
+
         /** The newest process exit the launch sweep has handled. */
         val exitSweepWatermark = longPreferencesKey("exit_sweep_watermark")
     }
@@ -438,11 +521,11 @@ class LocalRuntimePreferences(private val context: Context) {
 
     /** What the last load ran on, for display. */
     fun acceleratorFlow(runtime: LocalRuntime): Flow<String?> =
-        context.localRuntimeDataStore.data.map { it[Keys.accelerator(runtime)] }
+        store.data.map { it[Keys.accelerator(runtime)] }
 
     /** Record what a load ran on. A load on the GPU also clears the last GPU start failure. */
     suspend fun setAccelerator(runtime: LocalRuntime, accel: String) {
-        context.localRuntimeDataStore.edit { prefs ->
+        store.edit { prefs ->
             prefs[Keys.accelerator(runtime)] = accel
             if (accel == "GPU") prefs.remove(Keys.gpuInitFailure(runtime))
         }
@@ -464,7 +547,7 @@ class LocalRuntimePreferences(private val context: Context) {
     /** CPU or GPU, and why: the user's switch, a GPU crash inferred under this runtime
      *  version, or the device default (see [CpuDecision.decide]). */
     fun cpuDecisionFlow(runtime: LocalRuntime): Flow<CpuDecision> =
-        context.localRuntimeDataStore.data.map { decisionFrom(it, runtime) }
+        store.data.map { decisionFrom(it, runtime) }
 
     suspend fun cpuDecision(runtime: LocalRuntime): CpuDecision = cpuDecisionFlow(runtime).first()
 
@@ -473,12 +556,12 @@ class LocalRuntimePreferences(private val context: Context) {
 
     /** The user's own switch. Nothing automatic writes it. */
     suspend fun setUserForceCpu(runtime: LocalRuntime, force: Boolean) {
-        context.localRuntimeDataStore.edit { it[Keys.forceCpu(runtime)] = force }
+        store.edit { it[Keys.forceCpu(runtime)] = force }
     }
 
     /** The status line of the settings tile and the Doctor, computed when read. */
     fun acceleratorStatusFlow(runtime: LocalRuntime): Flow<AcceleratorStatus> =
-        context.localRuntimeDataStore.data.map { prefs ->
+        store.data.map { prefs ->
             AcceleratorStatus(
                 decision = decisionFrom(prefs, runtime),
                 lastUsed = prefs[Keys.accelerator(runtime)],
@@ -488,7 +571,7 @@ class LocalRuntimePreferences(private val context: Context) {
 
     /** The launch sweep inferred a native GPU crash: record it, and raise the crash banner. */
     suspend fun recordGpuCrash(runtime: LocalRuntime, crash: InferredGpuCrash) {
-        context.localRuntimeDataStore.edit { prefs ->
+        store.edit { prefs ->
             prefs[Keys.gpuCrash(runtime)] = crash.encode()
             prefs[Keys.crashRecovery(runtime)] = crash.accelerator
         }
@@ -497,7 +580,7 @@ class LocalRuntimePreferences(private val context: Context) {
     /** "Try GPU again", or the user turning the GPU on: forget the inferred crash, its banner
      *  and the last GPU start failure. The user's switch is not touched. */
     suspend fun clearGpuFallback(runtime: LocalRuntime) {
-        context.localRuntimeDataStore.edit { prefs ->
+        store.edit { prefs ->
             prefs.remove(Keys.gpuCrash(runtime))
             prefs.remove(Keys.crashRecovery(runtime))
             prefs.remove(Keys.gpuInitFailure(runtime))
@@ -506,16 +589,16 @@ class LocalRuntimePreferences(private val context: Context) {
 
     /** The GPU did not start on a load and the runtime fell back to the CPU in-process. */
     suspend fun setGpuInitFailure(runtime: LocalRuntime, failure: GpuInitFailure) {
-        context.localRuntimeDataStore.edit { it[Keys.gpuInitFailure(runtime)] = failure.encode() }
+        store.edit { it[Keys.gpuInitFailure(runtime)] = failure.encode() }
     }
 
     /** The newest process exit an earlier launch sweep handled (0 when none). */
     suspend fun exitSweepWatermark(): Long =
-        context.localRuntimeDataStore.data.first()[Keys.exitSweepWatermark] ?: 0L
+        store.data.first()[Keys.exitSweepWatermark] ?: 0L
 
     /** Move the handled-exit watermark forward; it never moves back. */
     suspend fun setExitSweepWatermark(timestampMs: Long) {
-        context.localRuntimeDataStore.edit { prefs ->
+        store.edit { prefs ->
             if ((prefs[Keys.exitSweepWatermark] ?: 0L) < timestampMs) {
                 prefs[Keys.exitSweepWatermark] = timestampMs
             }
@@ -528,13 +611,13 @@ class LocalRuntimePreferences(private val context: Context) {
      *  Gallery's default is 4000). The model's underlying KV cache size is still a
      *  hard ceiling — Qwen's `ekv4096` files cannot exceed 4096 regardless of this. */
     fun maxNumTokensOverrideFlow(runtime: LocalRuntime): Flow<Int?> =
-        context.localRuntimeDataStore.data.map { it[maxNumTokensOverrideKey(runtime)] }
+        store.data.map { it[maxNumTokensOverrideKey(runtime)] }
 
     suspend fun maxNumTokensOverride(runtime: LocalRuntime): Int? =
         maxNumTokensOverrideFlow(runtime).first()
 
     suspend fun setMaxNumTokensOverride(runtime: LocalRuntime, value: Int?) {
-        context.localRuntimeDataStore.edit { prefs ->
+        store.edit { prefs ->
             if (value == null) prefs.remove(maxNumTokensOverrideKey(runtime))
             else prefs[maxNumTokensOverrideKey(runtime)] = value
         }
@@ -543,14 +626,32 @@ class LocalRuntimePreferences(private val context: Context) {
     private fun maxNumTokensOverrideKey(runtime: LocalRuntime) =
         androidx.datastore.preferences.core.intPreferencesKey("max_tokens_${runtime.displayName}")
 
+    /** Whether [runtime]'s threads stay on the fast cores (llama.cpp). On unless the owner turned it off. */
+    fun pinThreadsFlow(runtime: LocalRuntime): Flow<Boolean> = store.data.map { it[Keys.pinThreads(runtime)] ?: true }
+
+    suspend fun pinThreads(runtime: LocalRuntime): Boolean = pinThreadsFlow(runtime).first()
+
+    suspend fun setPinThreads(runtime: LocalRuntime, pin: Boolean) {
+        store.edit { it[Keys.pinThreads(runtime)] = pin }
+    }
+
+    /** Whether [runtime] checkpoints prompts (llama.cpp). On unless the owner turned it off. */
+    fun checkpointsFlow(runtime: LocalRuntime): Flow<Boolean> = store.data.map { it[Keys.checkpoints(runtime)] ?: true }
+
+    suspend fun checkpoints(runtime: LocalRuntime): Boolean = checkpointsFlow(runtime).first()
+
+    suspend fun setCheckpoints(runtime: LocalRuntime, on: Boolean) {
+        store.edit { it[Keys.checkpoints(runtime)] = on }
+    }
+
     /** Non-null while a GPU crash the launch sweep inferred has not been dismissed. Holds the
      *  accelerator that crashed so the banner can name it. Dismissing keeps the runtime on the
      *  CPU; "Try GPU again" clears both ([clearGpuFallback]). */
     fun crashRecoveryFlow(runtime: LocalRuntime): Flow<String?> =
-        context.localRuntimeDataStore.data.map { it[Keys.crashRecovery(runtime)] }
+        store.data.map { it[Keys.crashRecovery(runtime)] }
 
     suspend fun clearCrashRecovery(runtime: LocalRuntime) {
-        context.localRuntimeDataStore.edit { it.remove(Keys.crashRecovery(runtime)) }
+        store.edit { it.remove(Keys.crashRecovery(runtime)) }
     }
 
     /**
@@ -558,13 +659,38 @@ class LocalRuntimePreferences(private val context: Context) {
      * app for memory (or it crashed natively) while that model was loading at [failedContext]
      * tokens. The planner skips every size above [maxContext]. It lapses a week after the kill:
      * free memory changes, and one kill while the app sat in the background should not shrink
-     * the model for good.
+     * the model for good. [cause] is how the process ended; null for a cap stored before it was
+     * kept.
      */
-    data class ContextCap(val maxContext: Int, val failedContext: Int, val atMs: Long) {
+    data class ContextCap(val maxContext: Int, val failedContext: Int, val atMs: Long, val cause: Cause? = null) {
         fun isLive(nowMs: Long): Boolean = nowMs - atMs < TTL_MS
+
+        /** How the process that was loading the model ended. */
+        enum class Cause(val id: String) {
+            /** Android stopped it for memory (the low-memory killer, or a signal 9). */
+            MEMORY("memory"),
+
+            /** Native code crashed. */
+            CRASH("crash"),
+        }
 
         companion object {
             const val TTL_MS: Long = 7L * 24 * 60 * 60 * 1000
+
+            /** "max|failed|atMs", and "|cause" when the cause is known. */
+            internal fun encode(cap: ContextCap): String =
+                "${cap.maxContext}|${cap.failedContext}|${cap.atMs}" + (cap.cause?.let { "|${it.id}" } ?: "")
+
+            /** [encode] read back; a cap stored before the cause was kept has three parts. */
+            internal fun decode(packed: String): ContextCap? {
+                val parts = packed.split('|')
+                if (parts.size != 3 && parts.size != 4) return null
+                val max = parts[0].toIntOrNull() ?: return null
+                val failed = parts[1].toIntOrNull() ?: return null
+                val at = parts[2].toLongOrNull() ?: return null
+                val cause = parts.getOrNull(3)?.let { id -> Cause.entries.firstOrNull { it.id == id } }
+                return ContextCap(max, failed, at, cause)
+            }
         }
     }
 
@@ -581,29 +707,24 @@ class LocalRuntimePreferences(private val context: Context) {
             return emptyMap()
         }
         return rawMap.mapNotNull { (fileName, packed) ->
-            val parts = packed.split('|')
-            if (parts.size != 3) return@mapNotNull null
-            val max = parts[0].toIntOrNull() ?: return@mapNotNull null
-            val failed = parts[1].toIntOrNull() ?: return@mapNotNull null
-            val at = parts[2].toLongOrNull() ?: return@mapNotNull null
-            fileName to ContextCap(max, failed, at)
+            ContextCap.decode(packed)?.let { fileName to it }
         }.toMap()
     }
 
     private fun encodeContextCaps(caps: Map<String, ContextCap>): String =
         json.encodeToString(
             MapSerializer(String.serializer(), String.serializer()),
-            caps.mapValues { (_, c) -> "${c.maxContext}|${c.failedContext}|${c.atMs}" },
+            caps.mapValues { (_, c) -> ContextCap.encode(c) },
         )
 
     fun contextCapsFlow(runtime: LocalRuntime): Flow<Map<String, ContextCap>> =
-        context.localRuntimeDataStore.data.map { decodeContextCaps(it[Keys.contextCaps(runtime)]) }
+        store.data.map { decodeContextCaps(it[Keys.contextCaps(runtime)]) }
 
     suspend fun contextCap(runtime: LocalRuntime, fileName: String): ContextCap? =
         contextCapsFlow(runtime).first()[fileName]
 
     suspend fun setContextCap(runtime: LocalRuntime, fileName: String, cap: ContextCap) {
-        context.localRuntimeDataStore.edit { prefs ->
+        store.edit { prefs ->
             val current = decodeContextCaps(prefs[Keys.contextCaps(runtime)]).toMutableMap()
             current[fileName] = cap
             prefs[Keys.contextCaps(runtime)] = encodeContextCaps(current)
@@ -611,7 +732,7 @@ class LocalRuntimePreferences(private val context: Context) {
     }
 
     suspend fun clearContextCap(runtime: LocalRuntime, fileName: String) {
-        context.localRuntimeDataStore.edit { prefs -> removeContextCap(prefs, runtime, fileName) }
+        store.edit { prefs -> removeContextCap(prefs, runtime, fileName) }
     }
 
     private fun removeContextCap(prefs: MutablePreferences, runtime: LocalRuntime, fileName: String) {
@@ -622,7 +743,7 @@ class LocalRuntimePreferences(private val context: Context) {
     }
 
     fun installedModelsFlow(runtime: LocalRuntime): Flow<Map<String, String>> =
-        context.localRuntimeDataStore.data.map { prefs ->
+        store.data.map { prefs ->
             val raw = prefs[installedModelsKey(runtime)]
             decodeInstalledMap(raw)
         }
@@ -631,7 +752,7 @@ class LocalRuntimePreferences(private val context: Context) {
         installedModelsFlow(runtime).first()
 
     suspend fun addInstalledModel(runtime: LocalRuntime, fileName: String, absolutePath: String) {
-        context.localRuntimeDataStore.edit { prefs ->
+        store.edit { prefs ->
             val raw = prefs[installedModelsKey(runtime)]
             val current = decodeInstalledMap(raw).toMutableMap()
             current[fileName] = absolutePath
@@ -644,7 +765,7 @@ class LocalRuntimePreferences(private val context: Context) {
 
     /** Observe the set of model filenames marked vision-unavailable for [runtime]. */
     fun visionUnavailableFlow(runtime: LocalRuntime): Flow<Set<String>> =
-        context.localRuntimeDataStore.data.map { prefs ->
+        store.data.map { prefs ->
             decodeStringSet(prefs[visionUnavailableKey(runtime)])
         }
 
@@ -658,7 +779,7 @@ class LocalRuntimePreferences(private val context: Context) {
 
     /** Mark [fileName] as vision-unavailable. Idempotent. */
     suspend fun setVisionUnavailable(runtime: LocalRuntime, fileName: String) {
-        context.localRuntimeDataStore.edit { prefs ->
+        store.edit { prefs ->
             val current = decodeStringSet(prefs[visionUnavailableKey(runtime)]).toMutableSet()
             if (current.add(fileName)) {
                 prefs[visionUnavailableKey(runtime)] = json.encodeToString(
@@ -672,7 +793,7 @@ class LocalRuntimePreferences(private val context: Context) {
     /** Clear the vision-unavailable flag for [fileName]. Used by the settings "Re-try vision"
      *  affordance — after the user updates GPU drivers / changes ROM / moves the file. */
     suspend fun clearVisionUnavailable(runtime: LocalRuntime, fileName: String) {
-        context.localRuntimeDataStore.edit { prefs ->
+        store.edit { prefs ->
             val current = decodeStringSet(prefs[visionUnavailableKey(runtime)]).toMutableSet()
             if (current.remove(fileName)) {
                 if (current.isEmpty()) {
@@ -690,12 +811,12 @@ class LocalRuntimePreferences(private val context: Context) {
     /** True when the user confirmed "load anyway" for [fileName] despite the memory guard. */
     suspend fun isOversizedAllowed(runtime: LocalRuntime, fileName: String): Boolean =
         fileName in decodeStringSet(
-            context.localRuntimeDataStore.data.first()[oversizedAllowedKey(runtime)],
+            store.data.first()[oversizedAllowedKey(runtime)],
         )
 
     /** Record the user's explicit "load anyway" for one file. */
     suspend fun setOversizedAllowed(runtime: LocalRuntime, fileName: String) {
-        context.localRuntimeDataStore.edit { prefs ->
+        store.edit { prefs ->
             val current = decodeStringSet(prefs[oversizedAllowedKey(runtime)]).toMutableSet()
             if (current.add(fileName)) {
                 prefs[oversizedAllowedKey(runtime)] = json.encodeToString(
@@ -708,7 +829,7 @@ class LocalRuntimePreferences(private val context: Context) {
 
     /** Clear the "load anyway" bypass (e.g. after the user frees memory or deletes the file). */
     suspend fun clearOversizedAllowed(runtime: LocalRuntime, fileName: String) {
-        context.localRuntimeDataStore.edit { prefs ->
+        store.edit { prefs ->
             val current = decodeStringSet(prefs[oversizedAllowedKey(runtime)]).toMutableSet()
             if (current.remove(fileName)) {
                 if (current.isEmpty()) {
@@ -734,7 +855,7 @@ class LocalRuntimePreferences(private val context: Context) {
      */
     suspend fun clearAllVisionUnavailable(runtime: LocalRuntime): Int {
         var removed = 0
-        context.localRuntimeDataStore.edit { prefs ->
+        store.edit { prefs ->
             val current = decodeStringSet(prefs[visionUnavailableKey(runtime)])
             removed = current.size
             if (current.isNotEmpty()) {
@@ -744,39 +865,13 @@ class LocalRuntimePreferences(private val context: Context) {
         return removed
     }
 
+    /**
+     * Takes [fileName] out of [runtime]'s installed index together with every flag kept for it
+     * ([forgetModelIn]): the same file name installed again starts with a fresh chance at vision,
+     * the full context ladder, no "load anyway", and speeds learnt anew.
+     */
     suspend fun removeInstalledModel(runtime: LocalRuntime, fileName: String) {
-        context.localRuntimeDataStore.edit { prefs ->
-            val raw = prefs[installedModelsKey(runtime)]
-            val current = decodeInstalledMap(raw).toMutableMap()
-            current.remove(fileName)
-            if (current.isEmpty()) {
-                // Remove the key entirely rather than writing an empty JSON object; this keeps the
-                // DataStore clean and makes the "no models installed" path symmetric with the
-                // initial state (key absent == empty map via decodeInstalledMap).
-                prefs.remove(installedModelsKey(runtime))
-            } else {
-                prefs[installedModelsKey(runtime)] = json.encodeToString(
-                    MapSerializer(String.serializer(), String.serializer()),
-                    current,
-                )
-            }
-            // Also drop any vision-unavailable flag for this file. Reinstalling the same
-            // filename on a new SDK / new ROM should get a fresh chance to load with vision.
-            val visionRaw = prefs[visionUnavailableKey(runtime)]
-            val visionSet = decodeStringSet(visionRaw).toMutableSet()
-            if (visionSet.remove(fileName)) {
-                if (visionSet.isEmpty()) {
-                    prefs.remove(visionUnavailableKey(runtime))
-                } else {
-                    prefs[visionUnavailableKey(runtime)] = json.encodeToString(
-                        SetSerializer(String.serializer()),
-                        visionSet,
-                    )
-                }
-            }
-            // And its context ceiling: a reinstalled file starts from the full ladder again.
-            removeContextCap(prefs, runtime, fileName)
-        }
+        store.edit { prefs -> forgetModelIn(prefs, runtime, fileName) }
     }
 }
 

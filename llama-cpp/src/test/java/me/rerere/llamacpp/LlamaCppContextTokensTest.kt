@@ -23,8 +23,9 @@ class LlamaCppContextTokensTest {
             return 1L
         }
 
-        override fun measureMemory(path: String, nCtx: Int, nBatch: Int, nUBatch: Int, cacheTypeK: String, cacheTypeV: String) =
-            files[path]?.measure(nCtx, cacheTypeK)
+        override fun measureMemory(
+            path: String, nCtx: Int, nBatch: Int, nUBatch: Int, cacheTypeK: String, cacheTypeV: String, checkpoints: Boolean,
+        ) = files[path]?.measure(nCtx, cacheTypeK)
     }
 
     private val plenty = 12_000_000_000L

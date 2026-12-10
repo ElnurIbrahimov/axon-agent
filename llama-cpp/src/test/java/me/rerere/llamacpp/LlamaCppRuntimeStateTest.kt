@@ -39,7 +39,7 @@ class LlamaCppRuntimeStateTest {
         override fun freeModel(handle: Long) { freedModel = true }
         override fun createContext(
             modelHandle: Long, nCtx: Int, nBatch: Int, nUBatch: Int,
-            cacheTypeK: String, cacheTypeV: String, nThreads: Int,
+            cacheTypeK: String, cacheTypeV: String, nThreads: Int, checkpoints: Boolean,
         ): Long { createdCtx = nCtx; return 2L }
         override fun freeContext(handle: Long) { freedContext = true }
         override fun cancelGeneration(handle: Long) { cancelledHandle = handle }
@@ -407,7 +407,7 @@ class LlamaCppRuntimeStateTest {
         override fun loadModel(path: String, onProgress: (Float) -> Unit): Long { events += "load model"; return 1L }
         override fun createContext(
             modelHandle: Long, nCtx: Int, nBatch: Int, nUBatch: Int,
-            cacheTypeK: String, cacheTypeV: String, nThreads: Int,
+            cacheTypeK: String, cacheTypeV: String, nThreads: Int, checkpoints: Boolean,
         ): Long { events += "create context ($nThreads threads)"; return 2L }
         override fun createThreadpool(nThreads: Int, cores: IntArray): Long {
             events += "create pool ($nThreads threads on ${cores.toList()})"
@@ -512,7 +512,9 @@ class LlamaCppRuntimeStateTest {
     fun `a file whose dry run fails is not loaded, and its size is unknown`() = runBlocking {
         val native = object : LlamaCppNative by NoopNative() {
             var loads = 0
-            override fun measureMemory(path: String, nCtx: Int, nBatch: Int, nUBatch: Int, cacheTypeK: String, cacheTypeV: String): MemoryMeasure? = null
+            override fun measureMemory(
+                path: String, nCtx: Int, nBatch: Int, nUBatch: Int, cacheTypeK: String, cacheTypeV: String, checkpoints: Boolean,
+            ): MemoryMeasure? = null
             override fun loadModel(path: String, onProgress: (Float) -> Unit): Long { loads++; return 1L }
         }
         val runtime = LlamaCppRuntime(native)

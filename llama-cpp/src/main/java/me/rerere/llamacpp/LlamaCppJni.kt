@@ -97,11 +97,12 @@ object LlamaCppJni {
 
     /**
      * A dry run of a load: the GGUF at [path] and a context of [nCtx] tokens with the given cache
-     * types, made exactly as [nativeLoadModel] and [nativeCreateContext] make them but with
-     * nothing allocated and no weight read. Returns what the load would hold in memory as JSON,
-     * shaped for [MemoryMeasure], or null when the file does not load or such a context cannot
-     * be made. Needs [nativeLoadBackends] first and no lock: it touches no loaded model. Blocking:
-     * it reads the metadata (the whole vocabulary included) and builds the compute graphs.
+     * types, made exactly as [nativeLoadModel] and [nativeCreateContext] make them (with the same
+     * [checkpoints]) but with nothing allocated and no weight read. Returns what the load would
+     * hold in memory as JSON, shaped for [MemoryMeasure], or null when the file does not load or
+     * such a context cannot be made. Needs [nativeLoadBackends] first and no lock: it touches no
+     * loaded model. Blocking: it reads the metadata (the whole vocabulary included) and builds the
+     * compute graphs.
      */
     external fun nativeMeasureMemory(
         path: String,
@@ -110,11 +111,20 @@ object LlamaCppJni {
         nUBatch: Int,
         cacheTypeK: String,
         cacheTypeV: String,
+        checkpoints: Boolean,
     ): String?
 
     /** [nativeMeasureMemory], read. */
-    fun measureMemory(path: String, nCtx: Int, nBatch: Int, nUBatch: Int, cacheTypeK: String, cacheTypeV: String): MemoryMeasure? =
-        nativeMeasureMemory(path, nCtx, nBatch, nUBatch, cacheTypeK, cacheTypeV)?.let(MemoryMeasure::fromJson)
+    fun measureMemory(
+        path: String,
+        nCtx: Int,
+        nBatch: Int,
+        nUBatch: Int,
+        cacheTypeK: String,
+        cacheTypeV: String,
+        checkpoints: Boolean = true,
+    ): MemoryMeasure? =
+        nativeMeasureMemory(path, nCtx, nBatch, nUBatch, cacheTypeK, cacheTypeV, checkpoints)?.let(MemoryMeasure::fromJson)
 
     /** The llama.cpp commit this library was built from (llama.cpp's own build info), or
      *  "unknown" when the build had no git to ask. */
@@ -152,6 +162,12 @@ object LlamaCppJni {
     /**
      * Creates the inference context for a loaded model, sized exactly as planned.
      *
+     * With [checkpoints], a cache that cannot be cut back at any position is checkpointed while
+     * prompts are read ([PromptCheckpoints]) and a sliding window's cache holds its window and one
+     * batch. Without, nothing is checkpointed and a window's cache holds the whole context, as
+     * before checkpoints: a recurrent state is then reused only by a prompt that carries on from
+     * everything it took in.
+     *
      * The handle is not a raw `llama_context`: it also owns the cancellation flag
      * [nativeCancelGeneration] sets. Release it with [nativeFreeContext], never with
      * [nativeFreeModel], and free it before the model it was created from.
@@ -164,6 +180,7 @@ object LlamaCppJni {
         cacheTypeK: String,
         cacheTypeV: String,
         nThreads: Int,
+        checkpoints: Boolean,
     ): Long
 
     /** Releases a handle from [nativeCreateContext]. Safe to call with 0. */

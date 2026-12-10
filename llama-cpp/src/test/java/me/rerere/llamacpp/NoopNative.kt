@@ -18,6 +18,7 @@ class NoopNative(val model: FakeModel = FakeModel()) : LlamaCppNative {
         nUBatch: Int,
         cacheTypeK: String,
         cacheTypeV: String,
+        checkpoints: Boolean,
     ): MemoryMeasure? = model.measure(nCtx, cacheTypeK)
 
     override fun createContext(
@@ -28,6 +29,7 @@ class NoopNative(val model: FakeModel = FakeModel()) : LlamaCppNative {
         cacheTypeK: String,
         cacheTypeV: String,
         nThreads: Int,
+        checkpoints: Boolean,
     ): Long = 2L
 
     override fun freeContext(handle: Long) {}

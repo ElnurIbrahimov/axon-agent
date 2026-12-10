@@ -92,7 +92,7 @@ class LlamaCppCatalogModelsTest(private val name: String, private val entry: Lla
         assertTrue("$name: trained context ${measure.nCtxTrain}", measure.nCtxTrain >= CONTEXT)
 
         withModel { model ->
-            val ctx = LlamaCppJni.nativeCreateContext(model, CONTEXT, BATCH, BATCH, "f16", "f16", THREADS)
+            val ctx = LlamaCppJni.nativeCreateContext(model, CONTEXT, BATCH, BATCH, "f16", "f16", THREADS, true)
             try {
                 assertTrue("$name: no context at $CONTEXT tokens", ctx != 0L)
             } finally {
@@ -164,7 +164,7 @@ class LlamaCppCatalogModelsTest(private val name: String, private val entry: Lla
         syntax()
         assumeOnDevice()
         withModel { model ->
-            val ctx = LlamaCppJni.nativeCreateContext(model, CONTEXT, BATCH, BATCH, "f16", "f16", THREADS)
+            val ctx = LlamaCppJni.nativeCreateContext(model, CONTEXT, BATCH, BATCH, "f16", "f16", THREADS, true)
             try {
                 val blob = blob(model, "Say hello in one short sentence.", withTool = false, thinking = false, temperature = 0.0)
                 val text = StringBuilder()

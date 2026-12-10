@@ -117,4 +117,19 @@ class LocalPromptBudgetTest {
         assertEquals(2_160 - 1_500, cpu.recallChars(messageChars = 1_500))
         assertEquals("a long message leaves none", 0, cpu.recallChars(messageChars = 5_000))
     }
+
+    @Test
+    fun `the first word of a follow-up and of a new chat come from the measured speed`() {
+        // 50 tokens a second and 2 s before the first: a message with the most memories that ride
+        // it (300 tokens) takes 6 s more; a new chat also reads its prefix, a minute's worth here.
+        val budget = LocalPromptBudget.of(contextTokens = 16_384, sample = PromptSpeed(50.0, 2_000), onGpu = false, inputTokens = 13_000)
+        assertEquals(8_000L, budget.followUpFirstWordMs)
+        assertEquals(2_900, budget.coldPrefixTokens)
+        assertEquals(2_000L + (2_900 + 300) * 1_000 / 50, budget.newChatFirstWordMs)
+
+        // Fast enough that the prompt's room caps the prefix, not the minute.
+        val fast = LocalPromptBudget.of(contextTokens = 4_096, sample = PromptSpeed(400.0, 1_000), onGpu = false, inputTokens = 2_000)
+        assertEquals(1_000, fast.coldPrefixTokens)
+        assertEquals(1_000L + (1_000 + 300) * 1_000 / 400, fast.newChatFirstWordMs)
+    }
 }

@@ -355,6 +355,9 @@ val appModule = module {
     single { me.rerere.locallm.LocalRuntimePreferences(get()) }
     single { me.rerere.locallm.litert.LiteRtRuntime(get()) }
     single { me.rerere.llamacpp.LlamaCppRuntime() }
+    // One provider: chats reach it through ProviderManager, and the llama.cpp settings tile's
+    // speed test and model cards call it directly, so both go through its one load lock.
+    single { me.rerere.llamacpp.LlamaCppProvider(context = get(), runtime = get(), prefs = get()) }
 
     single {
         ChatToolFactory(
@@ -439,6 +442,8 @@ val appModule = module {
             mcpManager = get(),
             // Agent activity: maint.agent_runs row (ledger in-flight + today counts).
             agentRunRepository = get(),
+            // llama.cpp rows: the build, the CPU features, the fast cores.
+            llamaCppRuntime = get(),
         )
     }
 }

@@ -46,7 +46,7 @@ class LlamaCppGenerateTest {
      */
     private fun withModelAndContext(block: (model: Long, ctx: Long) -> Unit) {
         val model = LlamaCppJni.nativeLoadModel(fixture.absolutePath)
-        val ctx = LlamaCppJni.nativeCreateContext(model, 512, 512, 512, "f16", "f16", 4)
+        val ctx = LlamaCppJni.nativeCreateContext(model, 512, 512, 512, "f16", "f16", 4, true)
         try {
             block(model, ctx)
         } finally {
@@ -188,7 +188,7 @@ class LlamaCppGenerateTest {
         // obvious alternative and it is the wrong trade: at this suite's speed it costs minutes
         // per run, and the slicing loop cannot tell how big the slices are.
         val model = LlamaCppJni.nativeLoadModel(fixture.absolutePath)
-        val ctx = LlamaCppJni.nativeCreateContext(model, 256, 8, 8, "f16", "f16", 4)
+        val ctx = LlamaCppJni.nativeCreateContext(model, 256, 8, 8, "f16", "f16", 4, true)
         try {
             val pieces = collect(ctx, model, applied(model, "Say hi"), maxTokens = 2)
             assertTrue("a multi-batch prompt must still produce output", pieces.isNotEmpty())
@@ -204,7 +204,7 @@ class LlamaCppGenerateTest {
         // Batch 8, as in aPromptLongerThanOneBatchStillGenerates, so even a short prompt is read
         // in several slices.
         val model = LlamaCppJni.nativeLoadModel(fixture.absolutePath)
-        val ctx = LlamaCppJni.nativeCreateContext(model, 256, 8, 8, "f16", "f16", 4)
+        val ctx = LlamaCppJni.nativeCreateContext(model, 256, 8, 8, "f16", "f16", 4, true)
         try {
             val blob = applied(model, "Say hi", enableThinking = false)
             val progress = mutableListOf<Pair<Int, Int>>()
@@ -251,7 +251,7 @@ class LlamaCppGenerateTest {
         // reading it all again. This fixture's cache can be cut at any position; the caches that
         // cannot are checked in LlamaCppCheckpointTest.
         val model = LlamaCppJni.nativeLoadModel(fixture.absolutePath)
-        val ctx = LlamaCppJni.nativeCreateContext(model, 256, 8, 8, "f16", "f16", 4)
+        val ctx = LlamaCppJni.nativeCreateContext(model, 256, 8, 8, "f16", "f16", 4, true)
         try {
             val blob = applied(model, filler, enableThinking = false)
             val stats = mutableListOf<GenerationStats>()
@@ -281,7 +281,7 @@ class LlamaCppGenerateTest {
         // The pool's functions are reached through the CPU backend's registry entry (it is a
         // library ggml opened at run time); a null there would leave every token making threads.
         val model = LlamaCppJni.nativeLoadModel(fixture.absolutePath)
-        val ctx = LlamaCppJni.nativeCreateContext(model, 256, 256, 256, "f16", "f16", 2)
+        val ctx = LlamaCppJni.nativeCreateContext(model, 256, 256, 256, "f16", "f16", 2, true)
         val pool = LlamaCppJni.nativeCreateThreadpool(2, intArrayOf())
         try {
             assertTrue("the CPU backend must offer a threadpool", pool != 0L)
@@ -335,7 +335,7 @@ class LlamaCppGenerateTest {
         // keeps the model going until something stops it, and asking for far more tokens than
         // the context holds leaves that to the room the prompt left.
         val model = LlamaCppJni.nativeLoadModel(fixture.absolutePath)
-        val ctx = LlamaCppJni.nativeCreateContext(model, 256, 256, 256, "f16", "f16", 4)
+        val ctx = LlamaCppJni.nativeCreateContext(model, 256, 256, 256, "f16", "f16", 4, true)
         try {
             val blob = JSONObject(applied(model, filler, enableThinking = false))
                 .put("grammar", "root ::= \"x\" root")
@@ -397,7 +397,7 @@ class LlamaCppGenerateTest {
         // tokens, which matters because two earlier sizings of this test passed either way:
         // a context asked for below 256 is silently rounded up to it.
         val model = LlamaCppJni.nativeLoadModel(fixture.absolutePath)
-        val ctx = LlamaCppJni.nativeCreateContext(model, 256, 256, 256, "f16", "f16", 4)
+        val ctx = LlamaCppJni.nativeCreateContext(model, 256, 256, 256, "f16", "f16", 4, true)
         try {
             val blob = applied(model, filler)
             assertTrue("the first generation must produce output", collect(ctx, model, blob, 2).isNotEmpty())
@@ -445,7 +445,7 @@ class LlamaCppGenerateTest {
         // the whole process down, and a helper whose finally block runs on the way out of a
         // failed assertion would do exactly that.
         val model = LlamaCppJni.nativeLoadModel(fixture.absolutePath)
-        val ctx = LlamaCppJni.nativeCreateContext(model, 512, 512, 512, "f16", "f16", 4)
+        val ctx = LlamaCppJni.nativeCreateContext(model, 512, 512, 512, "f16", "f16", 4, true)
         val budget = 256
 
         // The case a sink cannot cover: stopping generation from outside it. This is what a
@@ -653,7 +653,7 @@ class LlamaCppGenerateTest {
             assertEquals("the applied blob must carry top_p", 0.9, source.getDouble("top_p"), 1e-6)
 
             val replies = (1..3).map {
-                val ctx = LlamaCppJni.nativeCreateContext(model, 512, 512, 512, "f16", "f16", 4)
+                val ctx = LlamaCppJni.nativeCreateContext(model, 512, 512, 512, "f16", "f16", 4, true)
                 try {
                     collect(ctx, model, blob, maxTokens = 16).joinToString("") { piece -> String(piece, Charsets.UTF_8) }
                 } finally {
@@ -726,7 +726,7 @@ class LlamaCppGenerateTest {
     @Test
     fun createContextOnAZeroHandleThrows() {
         val error = assertThrows(RuntimeException::class.java) {
-            LlamaCppJni.nativeCreateContext(0L, 512, 128, 128, "f16", "f16", 2)
+            LlamaCppJni.nativeCreateContext(0L, 512, 128, 128, "f16", "f16", 2, true)
         }
         assertTrue("expected the null-handle message, got: ${error.message}", error.message == "model handle is null")
     }
@@ -739,7 +739,7 @@ class LlamaCppGenerateTest {
             // Falling back to f16 here would hand back a context larger than the one
             // ContextPlanner sized and proved would fit, so the unknown id has to be refused.
             val error = assertThrows(RuntimeException::class.java) {
-                LlamaCppJni.nativeCreateContext(model, 512, 128, 128, "q4_0", "f16", 2)
+                LlamaCppJni.nativeCreateContext(model, 512, 128, 128, "q4_0", "f16", 2, true)
             }
             assertTrue(
                 "expected an unknown cache type error, got: ${error.message}",

@@ -4,12 +4,16 @@ import android.content.Context
 import androidx.core.content.edit
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.Dispatchers
@@ -21,7 +25,14 @@ import me.rerere.ai.provider.ModelAbility
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.LITERT_PROVIDER_ID
 import me.rerere.ai.provider.LLAMACPP_PROVIDER_ID
+import me.rerere.llamacpp.ChatInProgressException
 import me.rerere.llamacpp.LlamaCppCatalog
+import me.rerere.llamacpp.LlamaCppLoadFacts
+import me.rerere.llamacpp.LlamaCppLoadGuard
+import me.rerere.llamacpp.LlamaCppProvider
+import me.rerere.llamacpp.LlamaCppRuntime
+import me.rerere.llamacpp.LoadedModel
+import me.rerere.llamacpp.SpeedTestResult
 import me.rerere.locallm.AcceleratorStatus
 import me.rerere.locallm.CpuDecision
 import me.rerere.locallm.LocalRuntime
@@ -64,6 +75,22 @@ class SettingLocalLlmViewModel(
     private val llamaCppTemplateThinks: (String) -> Boolean? = { path ->
         org.koin.core.context.GlobalContext.get().get<me.rerere.llamacpp.LlamaCppRuntime>().templateSupportsThinking(path)
     },
+    /** What an installed llama.cpp model's card shows about its load ([LlamaCppProvider.loadFacts]). */
+    private val llamaCppLoadFacts: suspend (String) -> LlamaCppLoadFacts? = { modelId ->
+        org.koin.core.context.GlobalContext.get().get<LlamaCppProvider>().loadFacts(modelId)
+    },
+    /** A speed test of an installed llama.cpp model ([LlamaCppProvider.testSpeed]). */
+    private val llamaCppSpeedTest: suspend (String) -> SpeedTestResult = { modelId ->
+        org.koin.core.context.GlobalContext.get().get<LlamaCppProvider>().testSpeed(modelId)
+    },
+    /** The model llama.cpp has loaded now ([LlamaCppRuntime.loadedModel]); read for llama.cpp only. */
+    private val llamaCppLoadedModel: () -> StateFlow<LoadedModel?> = {
+        org.koin.core.context.GlobalContext.get().get<LlamaCppRuntime>().loadedModel
+    },
+    /** Deletes a llama.cpp model under the provider's load lock ([LlamaCppProvider.deleteModel]). */
+    private val llamaCppDelete: suspend (String, suspend () -> Unit) -> Unit = { modelId, delete ->
+        org.koin.core.context.GlobalContext.get().get<LlamaCppProvider>().deleteModel(modelId, delete)
+    },
 ) : ViewModel() {
 
     data class Progress(val percent: Int, val bytesRead: Long, val totalBytes: Long?)
@@ -79,6 +106,11 @@ class SettingLocalLlmViewModel(
 
     private val _hfSearchInProgress = MutableStateFlow(false)
     val hfSearchInProgress: StateFlow<Boolean> = _hfSearchInProgress.asStateFlow()
+
+    /** True once a search has come back with an answer, so "nothing found" is never said before
+     *  one ran. */
+    private val _hfSearchAnswered = MutableStateFlow(false)
+    val hfSearchAnswered: StateFlow<Boolean> = _hfSearchAnswered.asStateFlow()
 
     /** Repo id the user tapped into, or null when the tile is showing search results.
      *  Non-null with [hfSelectedRepoFiles] still null means the file listing is loading. */
@@ -134,6 +166,78 @@ class SettingLocalLlmViewModel(
     val perfTelemetry: StateFlow<Map<String, LocalRuntimePreferences.PerfSample>> =
         prefs.perfTelemetryFlow(runtime)
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyMap())
+
+    /** llama.cpp's threads stay on the fast cores (the Advanced switch); a change applies at the next load. */
+    val pinThreads: StateFlow<Boolean> = prefs.pinThreadsFlow(runtime)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), true)
+
+    /** llama.cpp checkpoints prompts (the Advanced switch); a change applies at the next load. */
+    val checkpoints: StateFlow<Boolean> = prefs.checkpointsFlow(runtime)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), true)
+
+    /** Every speed learnt for this runtime, by [LocalRuntimePreferences.speedKey]: each model on
+     *  its processor and threads. */
+    val speedSamples: StateFlow<Map<String, LocalRuntimePreferences.SpeedSample>> = prefs.speedSamplesFlow(runtime)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyMap())
+
+    /** Bumped when something the cards show changed outside the flows below (a speed test's load). */
+    private val loadFactsRefresh = MutableStateFlow(0)
+
+    /** The model llama.cpp has loaded now; always null on the LiteRT tile. */
+    private val loadedLlamaModel: StateFlow<LoadedModel?> =
+        if (runtime == LocalRuntime.LlamaCpp) llamaCppLoadedModel() else MutableStateFlow(null)
+
+    /** What the model llama.cpp has loaded holds in memory: a load gives it back before it reads a
+     *  new one, so an install check counts it as free. */
+    fun llamaCppReclaimableBytes(): Long = loadedLlamaModel.value?.residentBytes ?: 0L
+
+    /**
+     * What each installed llama.cpp model's card shows about its load, by file name: the load it
+     * has now, or the one it would get. Measured again when the installed models, the switches or
+     * the ceilings change; a model the dry runs are still measuring is missing for that while.
+     */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val llamaCppLoadFactsByModel: StateFlow<Map<String, LlamaCppLoadFacts>> =
+        if (runtime != LocalRuntime.LlamaCpp) {
+            flowOf(emptyMap())
+        } else {
+            combine(
+                prefs.installedModelsFlow(runtime),
+                prefs.pinThreadsFlow(runtime),
+                prefs.checkpointsFlow(runtime),
+                prefs.contextCapsFlow(runtime),
+                // A chat that loads or switches a model changes which card shows a loaded context.
+                combine(loadFactsRefresh, loadedLlamaModel) { tick, loaded -> tick to loaded },
+            ) { installed, _, _, _, _ -> installed.keys.sorted() }
+                .mapLatest { files ->
+                    files.mapNotNull { file ->
+                        try {
+                            llamaCppLoadFacts(file)?.let { file to it }
+                        } catch (cancel: kotlinx.coroutines.CancellationException) {
+                            throw cancel
+                        } catch (e: Exception) {
+                            android.util.Log.w("SettingLocalLlmVM", "could not size the load of $file", e)
+                            null
+                        }
+                    }.toMap()
+                }
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyMap())
+
+    /** Where a speed test stands for one model; null when none ran since the tile opened. */
+    sealed interface SpeedTestState {
+        val modelId: String
+
+        data class Running(override val modelId: String) : SpeedTestState
+        data class Done(override val modelId: String, val result: SpeedTestResult) : SpeedTestState
+
+        /** A chat was replying on the model, so the test did not run. */
+        data class Busy(override val modelId: String) : SpeedTestState
+        data class Failed(override val modelId: String, val message: String) : SpeedTestState
+    }
+
+    private val _speedTest = MutableStateFlow<SpeedTestState?>(null)
+    val speedTest: StateFlow<SpeedTestState?> = _speedTest.asStateFlow()
+    private var speedTestJob: Job? = null
 
     /** Whether the provider is currently enabled in persisted settings. */
     val providerEnabled: StateFlow<Boolean> = settingsStore.settingsFlow
@@ -400,6 +504,49 @@ class SettingLocalLlmViewModel(
         viewModelScope.launch { prefs.clearContextCap(runtime, fileName) }
     }
 
+    /** The Advanced switch: llama.cpp's threads on the fast cores, or placed by Android. */
+    fun setPinThreads(on: Boolean) {
+        viewModelScope.launch { prefs.setPinThreads(runtime, on) }
+    }
+
+    /** The Advanced switch: prompt checkpoints on or off. */
+    fun setCheckpoints(on: Boolean) {
+        viewModelScope.launch { prefs.setCheckpoints(runtime, on) }
+    }
+
+    /**
+     * Runs a speed test of [modelId] ([LlamaCppProvider.testSpeed]); one at a time. Its result
+     * lands in [speedTest], and its speeds in [speedSamples].
+     */
+    fun testSpeed(modelId: String) {
+        if (_speedTest.value is SpeedTestState.Running) return
+        _speedTest.value = SpeedTestState.Running(modelId)
+        speedTestJob = viewModelScope.launch {
+            try {
+                _speedTest.value = try {
+                    SpeedTestState.Done(modelId, llamaCppSpeedTest(modelId))
+                } catch (busy: ChatInProgressException) {
+                    SpeedTestState.Busy(modelId)
+                } catch (cancel: kotlinx.coroutines.CancellationException) {
+                    throw cancel
+                } catch (e: Exception) {
+                    android.util.Log.w("SettingLocalLlmVM", "the speed test of $modelId failed", e)
+                    SpeedTestState.Failed(modelId, e.message ?: e::class.simpleName.orEmpty())
+                }
+            } finally {
+                // The test may have loaded the model, a stopped one included.
+                loadFactsRefresh.value += 1
+            }
+        }
+    }
+
+    /** Stops a running speed test; it records nothing. */
+    fun cancelSpeedTest() {
+        speedTestJob?.cancel()
+        speedTestJob = null
+        if (_speedTest.value is SpeedTestState.Running) _speedTest.value = null
+    }
+
     /** Acknowledge the crash-recovery banner — clears the persisted notice so it
      *  doesn't show again on the next launch. */
     fun dismissCrashRecovery() {
@@ -491,9 +638,14 @@ class SettingLocalLlmViewModel(
         hfSearchJob = viewModelScope.launch {
             _hfSearchInProgress.value = true
             HuggingFaceModelSearch.search(hfApi, query)
-                .onSuccess { _hfSearchResults.value = it }
+                .onSuccess {
+                    _hfSearchResults.value = it
+                    _hfSearchAnswered.value = true
+                }
                 .onFailure {
                     _hfSearchResults.value = emptyList()
+                    // The error says what happened; "nothing found" would not be true.
+                    _hfSearchAnswered.value = false
                     _errorMessage.value = context.getString(
                         R.string.local_llm_hf_search_failed_format,
                         it.message ?: it::class.simpleName ?: "",
@@ -615,7 +767,17 @@ class SettingLocalLlmViewModel(
      * validated, then registers it exactly like [collectDownloadProgress] does on success.
      */
     fun installPickedFile(inputStream: java.io.InputStream, fileName: String) {
+        if (_downloadProgress.value != null) {
+            try {
+                inputStream.close()
+            } catch (e: java.io.IOException) {
+                android.util.Log.w("LocalLlmVM", "closing a refused import failed", e)
+            }
+            return
+        }
         _errorMessage.value = null
+        // Shown at once, as a download's is: a multi-gigabyte copy starts with no event for seconds.
+        _downloadProgress.value = Progress(0, 0L, null)
         viewModelScope.launch {
             // The document provider's DISPLAY_NAME is untrusted input, so it gets reduced
             // to a bare file name the same way extractFileNameFromUrl() does for downloads,
@@ -626,6 +788,7 @@ class SettingLocalLlmViewModel(
             val safeFileName = fileName.substringAfterLast('/')
             if (safeFileName.isBlank() || safeFileName == "." || safeFileName == "..") {
                 runCatching { inputStream.close() }
+                _downloadProgress.value = null
                 _errorMessage.value = "Import failed: invalid file name from picker: $fileName"
                 return@launch
             }
@@ -665,18 +828,37 @@ class SettingLocalLlmViewModel(
 
     /**
      * Delete an installed model file from disk and remove it from the provider's model list.
-     * Handles the full three-step cleanup: disk file, LocalRuntimePreferences, provider.models.
+     * Handles the full cleanup: disk file, every flag LocalRuntimePreferences keeps for it (its
+     * ceiling, speeds and telemetry included), llama.cpp's load-guard marker, provider.models.
      */
     fun deleteModel(fileName: String) {
         viewModelScope.launch {
-            val installed = prefs.installedModels(runtime)
-            val path = installed[fileName]
-            if (path != null) {
-                runCatching { java.io.File(path).delete() }
-                // Also clean up any leftover partial file from a previous interrupted download.
-                runCatching { java.io.File("$path.partial").delete() }
+            val removeFileAndFlags: suspend () -> Unit = {
+                val installed = prefs.installedModels(runtime)
+                val path = installed[fileName]
+                if (path != null) {
+                    runCatching { java.io.File(path).delete() }
+                    // Also clean up any leftover partial file from a previous interrupted download.
+                    runCatching { java.io.File("$path.partial").delete() }
+                }
+                prefs.removeInstalledModel(runtime, fileName)
+                // A load of it that was in progress when the app last died must not cap a file that is gone.
+                if (runtime == LocalRuntime.LlamaCpp) {
+                    withContext(Dispatchers.IO) { LlamaCppLoadGuard(context).forget(fileName) }
+                }
             }
-            prefs.removeInstalledModel(runtime, fileName)
+            if (runtime == LocalRuntime.LlamaCpp) {
+                // Under the provider's load lock: unloaded first if it is the model loaded, and
+                // never while a chat is replying.
+                try {
+                    llamaCppDelete(fileName, removeFileAndFlags)
+                } catch (busy: ChatInProgressException) {
+                    _errorMessage.value = context.getString(R.string.local_llm_llamacpp_delete_busy)
+                    return@launch
+                }
+            } else {
+                removeFileAndFlags()
+            }
             updateMyProvider { p ->
                 val modelToRemove = p.models.firstOrNull { it.modelId == fileName }
                 if (modelToRemove != null) p.delModel(modelToRemove) else p

@@ -73,13 +73,71 @@ object MemoryGuard {
         return decide(modelFileBytes, info.availMem)
     }
 
-    /** Total physical RAM in GiB, used by the catalog's `minDeviceMemoryGb` hard gate. */
-    fun deviceTotalMemoryGb(context: Context): Int {
+    /** The phone's memory in GB as it is sold ([marketedMemoryGb]), for the catalogs' minimum-memory gates. */
+    fun deviceTotalMemoryGb(context: Context): Int = marketedMemoryGb(deviceTotalMemoryBytes(context))
+
+    /** The memory Android reports for the phone, in bytes: the physical memory less what the system keeps for itself. */
+    fun deviceTotalMemoryBytes(context: Context): Long {
         val info = ActivityManager.MemoryInfo()
         val am = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
         am.getMemoryInfo(info)
-        return (info.totalMem / BYTES_PER_GIB).toInt()
+        return info.totalMem
     }
+
+    /**
+     * The memory a phone is sold with, in GB, from the total Android reports ([totalBytes]): the
+     * smallest of [MARKETED_SIZES_GB] the reading does not pass, or the reading rounded up past the
+     * last. The system keeps part of the physical memory for itself, so an "8 GB" phone reports 7.3
+     * to 7.6 GiB and a "12 GB" one about 11.2. Rounded down to whole GiB those read 7 and 11, and a
+     * gate sized for 8 GB refused the very phones it was sized for.
+     */
+    fun marketedMemoryGb(totalBytes: Long): Int {
+        val gib = totalBytes / BYTES_PER_GIB
+        return MARKETED_SIZES_GB.firstOrNull { gib <= it } ?: kotlin.math.ceil(gib).toInt()
+    }
+
+    /** Why a model may not suit this phone, judged before its file is downloaded. */
+    sealed class InstallWarning {
+        /** The catalog sizes the model for phones of at least [minGb] GB; this one has [deviceGb]
+         *  ([marketedMemoryGb]). */
+        data class BelowMinimum(val minGb: Int, val deviceGb: Int) : InstallWarning()
+
+        /** The file alone needs more free memory than the phone has free now ([decide]). */
+        data class TooLargeNow(val tooLarge: Decision.TooLarge) : InstallWarning()
+    }
+
+    /**
+     * What to tell the owner before a model of [fileBytes] is downloaded, or null when nothing. A
+     * catalog entry ([minMemGb] set) is judged by its minimum alone: the catalog sized it for
+     * phones of that memory, whatever is free at the moment. A file with no minimum is judged by
+     * the memory free now ([decide]), counting [reclaimableBytes] as free: what a model loaded now
+     * holds, which a load gives back first. Either is a warning, not a refusal: the load measures
+     * what it really needs.
+     */
+    fun installWarning(
+        fileBytes: Long,
+        minMemGb: Int?,
+        deviceGb: Int,
+        availMemBytes: Long,
+        reclaimableBytes: Long = 0L,
+    ): InstallWarning? {
+        if (minMemGb != null) {
+            return if (minMemGb > deviceGb) InstallWarning.BelowMinimum(minMemGb, deviceGb) else null
+        }
+        val free = availMemBytes + reclaimableBytes.coerceAtLeast(0L)
+        return (decide(fileBytes, free) as? Decision.TooLarge)?.let { InstallWarning.TooLargeNow(it) }
+    }
+
+    /** The memory Android reports free now, in bytes ([canLoad] reads the same). */
+    fun availableMemoryBytes(context: Context): Long {
+        val info = ActivityManager.MemoryInfo()
+        val am = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+        am.getMemoryInfo(info)
+        return info.availMem
+    }
+
+    /** The memory sizes phones are sold with, in GB. */
+    private val MARKETED_SIZES_GB = listOf(1, 2, 3, 4, 6, 8, 10, 12, 16, 18, 24, 32, 48, 64)
 
     private const val BYTES_PER_GIB = 1024.0 * 1024 * 1024
 }

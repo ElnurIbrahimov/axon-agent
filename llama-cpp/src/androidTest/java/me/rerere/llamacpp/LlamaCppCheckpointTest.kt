@@ -51,7 +51,7 @@ class LlamaCppCheckpointTest {
     private fun <T> withContext(model: Long, nCtx: Int, batch: Int, ubatch: Int = batch, block: (Long) -> T): T {
         // One thread: with one token per ubatch, four threads on CI's two-core emulator spin on each
         // other at every token and read at 0.4 tokens/s, past the job's two hours.
-        val ctx = LlamaCppJni.nativeCreateContext(model, nCtx, batch, ubatch, "f16", "f16", 1)
+        val ctx = LlamaCppJni.nativeCreateContext(model, nCtx, batch, ubatch, "f16", "f16", 1, true)
         try {
             return block(ctx)
         } finally {

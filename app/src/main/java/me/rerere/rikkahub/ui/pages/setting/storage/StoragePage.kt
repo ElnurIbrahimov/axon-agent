@@ -44,10 +44,12 @@ internal data class StorageStats(
     val mediaBytes: Long = 0,
     val filesBytes: Long = 0,
     val workspaceBytes: Long = 0,
+    /** The on-device models, llama.cpp's and LiteRT's (filesDir/local-models). */
+    val localModelsBytes: Long = 0,
     val cacheBytes: Long = 0,
     val freeBytes: Long = 0,
 ) {
-    val usedBytes: Long get() = databaseBytes + mediaBytes + filesBytes + workspaceBytes
+    val usedBytes: Long get() = databaseBytes + mediaBytes + filesBytes + workspaceBytes + localModelsBytes
 }
 
 /** Bounded recursive size (50k entries; never follows symlinks). */
@@ -79,6 +81,8 @@ internal fun computeStorageStats(context: Context): StorageStats {
     val files = listOf(FileFolders.UPLOAD, FileFolders.SKILLS, FileFolders.FONTS)
         .sumOf { directorySizeBytes(File(context.filesDir, it)) }
     val workspaces = directorySizeBytes(File(context.filesDir, FileFolders.WORKSPACES))
+    // Both runtimes install under one folder, a subfolder each (ModelInstall.targetFile).
+    val localModels = directorySizeBytes(File(context.filesDir, me.rerere.locallm.ModelInstall.LOCAL_MODELS_DIRNAME))
     val cache = directorySizeBytes(context.cacheDir)
     val free = runCatching { StatFs(context.filesDir.path).availableBytes }.getOrDefault(0L)
     return StorageStats(
@@ -86,6 +90,7 @@ internal fun computeStorageStats(context: Context): StorageStats {
         mediaBytes = media,
         filesBytes = files,
         workspaceBytes = workspaces,
+        localModelsBytes = localModels,
         cacheBytes = cache,
         freeBytes = free,
     )
@@ -185,6 +190,7 @@ fun StoragePage() {
                 item { StorageRow(stringResource(R.string.storage_media), current.mediaBytes) }
                 item { StorageRow(stringResource(R.string.storage_files), current.filesBytes) }
                 item { StorageRow(stringResource(R.string.storage_workspaces), current.workspaceBytes) }
+                item { StorageRow(stringResource(R.string.storage_local_models), current.localModelsBytes) }
                 item { StorageRow(stringResource(R.string.storage_cache), current.cacheBytes) }
                 // The safe backup lives in a folder the owner picked, outside app storage.
                 if (lastSafeBackupBytes > 0L) {

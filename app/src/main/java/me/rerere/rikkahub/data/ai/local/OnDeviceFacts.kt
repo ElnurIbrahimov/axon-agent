@@ -64,10 +64,11 @@ private suspend fun engineContextTokens(provider: Provider<ProviderSetting>, set
 
 /**
  * The speed sample for the processor [model] will run on, under the same key its runtime records
- * it with: llama.cpp on the CPU with the threads its context computes with, LiteRT on the
- * accelerator it is about to load on (its own threads, kept under one count).
+ * it with: llama.cpp on the CPU with the threads its context computes with, placed as the owner's
+ * switch says (a change reloads the model at its next turn), LiteRT on the accelerator it is about
+ * to load on (its own threads, kept under one count).
  */
-private suspend fun measuredSpeed(setting: ProviderSetting, model: Model): LocalSpeed {
+internal suspend fun measuredSpeed(setting: ProviderSetting, model: Model): LocalSpeed {
     val unknown = LocalSpeed(sample = null, onGpu = setting is ProviderSetting.LiteRtLocal)
     val koin = org.koin.core.context.GlobalContext.getOrNull() ?: return unknown
     val prefs = koin.getOrNull<LocalRuntimePreferences>() ?: return unknown
@@ -75,9 +76,13 @@ private suspend fun measuredSpeed(setting: ProviderSetting, model: Model): Local
         when (setting) {
             // llama.cpp reads on the CPU (its GPU path is slower than the CPU on these phones).
             is ProviderSetting.LlamaCppLocal -> {
-                val threads = koin.getOrNull<LlamaCppRuntime>()?.loadedThreads ?: LlamaCppRuntime.defaultThreads()
+                val runtime = koin.getOrNull<LlamaCppRuntime>()
+                val threads = runtime?.loadedThreads ?: LlamaCppRuntime.defaultThreads()
+                val accelerator = runtime?.acceleratorFor(
+                    me.rerere.llamacpp.LlamaCppLoadSettings(pinToFastCores = prefs.pinThreads(LocalRuntime.LlamaCpp)),
+                ) ?: LlamaCppRuntime.ACCELERATOR
                 LocalSpeed(
-                    sample = prefs.speedSample(LocalRuntime.LlamaCpp, model.modelId, LlamaCppRuntime.ACCELERATOR, threads)
+                    sample = prefs.speedSample(LocalRuntime.LlamaCpp, model.modelId, accelerator, threads)
                         ?.let { PromptSpeed(it.prefillTokensPerSecond, it.fixedCostMs) },
                     onGpu = false,
                 )

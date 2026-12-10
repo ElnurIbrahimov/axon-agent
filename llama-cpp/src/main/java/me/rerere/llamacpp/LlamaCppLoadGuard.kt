@@ -66,15 +66,24 @@ class LlamaCppLoadGuard(context: Context) {
         disarm()
     }
 
+    /** [fileName] was deleted: a marker naming it goes, so no launch caps a file that is gone. */
+    fun forget(fileName: String) {
+        if (namesFile(prefs.getString(KEY, null), fileName)) disarm()
+    }
+
     companion object {
         private const val PREFS = "llamacpp_load_guard"
         private const val KEY = "load"
 
+        /** Whether the stored marker [raw] is a load of [fileName]. */
+        internal fun namesFile(raw: String?, fileName: String): Boolean = LoadMarker.decode(raw)?.fileName == fileName
+
         /**
          * The ceiling to remember after the process that left [marker] ended: one ladder rung
          * below the size it was loading, when a memory kill or a native crash ended it (see
-         * [NativeExitSweep.loadKillOf]; [bootAtMs] is the current boot's start). Null when it
-         * ended any other way, left no record, or had not planned a size yet.
+         * [NativeExitSweep.loadKillOf]; [bootAtMs] is the current boot's start), with which of the
+         * two it was. Null when it ended any other way, left no record, or had not planned a size
+         * yet.
          */
         fun capAfter(
             marker: LoadMarker,
@@ -87,6 +96,11 @@ class LlamaCppLoadGuard(context: Context) {
                 maxContext = ContextPlanner.stepDown(marker.nCtx),
                 failedContext = marker.nCtx,
                 atMs = kill.timestampMs,
+                cause = if (kill.kind == ProcessExit.Kind.NATIVE_CRASH) {
+                    LocalRuntimePreferences.ContextCap.Cause.CRASH
+                } else {
+                    LocalRuntimePreferences.ContextCap.Cause.MEMORY
+                },
             )
         }
     }

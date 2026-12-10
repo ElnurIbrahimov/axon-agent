@@ -219,6 +219,20 @@ class ContextPlannerTest {
     }
 
     @Test
+    fun `with checkpoints off no room is kept for them, as before checkpoints`() {
+        val spark = FakeModel(slidingWindow = 512, constantCacheBytes = sparkWindowCache)
+        val off = ContextPlanner.plan(spark::measure, plentyOfRam, tools(40), 500, checkpoints = false)!!
+        assertEquals(
+            "the load the dry runs measured and nothing more",
+            spark.measure(off.nCtx, KvCacheType.F16).residentBytes,
+            off.residentBytes,
+        )
+        val lfm3 = FakeModel(weightsBytes = 1_050_000_000L, f16CacheBytesPerToken = 6L * 2048, slidingWindow = 256, recurrent = true, constantCacheBytes = lfm3ConstantCache)
+        val lfm3Off = ContextPlanner.plan(lfm3::measure, plentyOfRam, tools(40), 500, checkpoints = false)!!
+        assertEquals(lfm3.measure(lfm3Off.nCtx, KvCacheType.F16).residentBytes, lfm3Off.residentBytes)
+    }
+
+    @Test
     fun `the room for checkpoints can cost a rung`() {
         // Free memory that holds the 16K load alone but not with the checkpoints' room: the guard
         // would refuse the checkpoints' memory later, so the plan takes 8K now.

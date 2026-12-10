@@ -1257,10 +1257,15 @@ private fun ColumnScope.ProviderConfigureLlamaCpp(
     val downloadProgress by vm.downloadProgress.collectAsStateWithLifecycle()
     val errorMessage by vm.errorMessage.collectAsStateWithLifecycle()
     val installedModelFiles by vm.installedModelFiles.collectAsStateWithLifecycle()
-    val perfTelemetry by vm.perfTelemetry.collectAsStateWithLifecycle()
     val contextCaps by vm.contextCaps.collectAsStateWithLifecycle()
+    val pinThreads by vm.pinThreads.collectAsStateWithLifecycle()
+    val checkpoints by vm.checkpoints.collectAsStateWithLifecycle()
+    val speedSamples by vm.speedSamples.collectAsStateWithLifecycle()
+    val loadFacts by vm.llamaCppLoadFactsByModel.collectAsStateWithLifecycle()
+    val speedTest by vm.speedTest.collectAsStateWithLifecycle()
 
     val context = LocalContext.current
+    val deviceMemoryBytes = remember { MemoryGuard.deviceTotalMemoryBytes(context) }
     val filePicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
     ) { uri ->
@@ -1315,6 +1320,7 @@ private fun ColumnScope.ProviderConfigureLlamaCpp(
             modifier = Modifier.padding(top = 8.dp),
         )
         provider.models.forEach { model ->
+            val facts = loadFacts[model.modelId]
             InstalledModelRow(
                 model = model,
                 // llama.cpp is CPU-only with no vision support in this build (vision and
@@ -1322,32 +1328,42 @@ private fun ColumnScope.ProviderConfigureLlamaCpp(
                 // fail, so this row never shows the vision caption or retry button.
                 visionUnavailable = false,
                 allowVisionRetry = false,
-                perfSample = perfTelemetry[model.modelId],
+                // llama.cpp keeps its speeds as speed samples, shown in the details below.
+                perfSample = null,
                 onRename = { newName -> vm.renameModel(model.modelId, newName) },
                 onDelete = { vm.deleteModel(model.modelId) },
                 onRetryVision = {},
+                details = {
+                    val test = speedTest
+                    me.rerere.rikkahub.ui.pages.setting.locallm.LlamaCppModelDetails(
+                        facts = facts,
+                        speed = me.rerere.rikkahub.ui.pages.setting.locallm.llamaCppSpeedOf(speedSamples, model.modelId, facts),
+                        cap = contextCaps[model.modelId],
+                        deviceMemoryBytes = deviceMemoryBytes,
+                        speedTest = test?.takeIf { it.modelId == model.modelId },
+                        otherTestRunning = test is SettingLocalLlmViewModel.SpeedTestState.Running,
+                        onTestSpeed = { vm.testSpeed(model.modelId) },
+                        onCancelSpeedTest = { vm.cancelSpeedTest() },
+                    )
+                },
             )
         }
     }
 
-    // A model Android stopped for lack of memory while it loaded now starts one context size
-    // smaller (set by the launch sweep). One line each, with a way back to the full size.
+    // A model whose load the app did not survive (Android stopped it for memory, or it crashed)
+    // now starts one context size smaller (set by the launch sweep): a banner each, saying what
+    // happened, with a way back to the full size.
     contextCaps.forEach { (fileName, cap) ->
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Text(
-                pluralStringResource(R.plurals.local_llm_llamacpp_context_cap_note, cap.maxContext, fileName, cap.maxContext),
-                modifier = Modifier.weight(1f),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            AppQuietButton(onClick = { vm.clearContextCap(fileName) }) {
-                Text(stringResource(R.string.local_llm_max_tokens_reset))
-            }
-        }
+        me.rerere.rikkahub.ui.pages.setting.locallm.LlamaCppCapBanner(fileName, cap, onClear = { vm.clearContextCap(fileName) })
     }
+
+    me.rerere.rikkahub.ui.pages.setting.locallm.LlamaCppAdvancedSection(
+        pinThreads = pinThreads,
+        checkpoints = checkpoints,
+        fastCores = me.rerere.llamacpp.FastCores.onThisDevice,
+        onPinThreads = vm::setPinThreads,
+        onCheckpoints = vm::setCheckpoints,
+    )
 
     // Curated GGUF picker (LlamaCppCatalog.ENTRIES). Per-entry Install button calls the
     // same startManualDownload path the LiteRT catalog uses below, so the install flow
@@ -1370,6 +1386,7 @@ private fun ColumnScope.ProviderConfigureLlamaCpp(
                 // Pass the catalog checksum so ModelInstall can
                 // verify the bytes and delete the partial on mismatch.
                 onInstall = { vm.startManualDownload(entry.resolveUrl(), entry.sha256) },
+                reclaimableBytes = vm::llamaCppReclaimableBytes,
             )
         }
     }
@@ -1386,6 +1403,7 @@ private fun ColumnScope.ProviderConfigureLlamaCpp(
         var hfQuery by remember { mutableStateOf("") }
         val hfSearchResults by vm.hfSearchResults.collectAsStateWithLifecycle()
         val hfSearchInProgress by vm.hfSearchInProgress.collectAsStateWithLifecycle()
+        val hfSearchAnswered by vm.hfSearchAnswered.collectAsStateWithLifecycle()
         val hfSelectedRepoId by vm.hfSelectedRepoId.collectAsStateWithLifecycle()
         val hfSelectedRepoFiles by vm.hfSelectedRepoFiles.collectAsStateWithLifecycle()
 
@@ -1411,7 +1429,7 @@ private fun ColumnScope.ProviderConfigureLlamaCpp(
 
         val selectedRepoId = hfSelectedRepoId
         if (selectedRepoId == null) {
-            if (!hfSearchInProgress && hfQuery.isNotBlank() && hfSearchResults.isEmpty()) {
+            if (hfSearchAnswered && !hfSearchInProgress && hfQuery.isNotBlank() && hfSearchResults.isEmpty()) {
                 Text(
                     stringResource(R.string.local_llm_hf_search_no_results),
                     style = MaterialTheme.typography.bodySmall,
@@ -1470,6 +1488,7 @@ private fun ColumnScope.ProviderConfigureLlamaCpp(
                             installed = file.fileName in installedModelFiles,
                             downloadInProgress = downloadProgress != null,
                             onInstall = { vm.installFromHuggingFace(selectedRepoId, file.fileName) },
+                            reclaimableBytes = vm::llamaCppReclaimableBytes,
                         )
                     }
                 }
@@ -1512,7 +1531,21 @@ private fun HuggingFaceFileRow(
     installed: Boolean,
     downloadInProgress: Boolean,
     onInstall: () -> Unit,
+    /** What the model loaded now holds in memory, which a load gives back first. */
+    reclaimableBytes: () -> Long = { 0L },
 ) {
+    val context = LocalContext.current
+    var installWarning by remember { mutableStateOf<MemoryGuard.InstallWarning?>(null) }
+    installWarning?.let { warning ->
+        me.rerere.rikkahub.ui.pages.setting.locallm.InstallWarningDialog(
+            warning = warning,
+            onInstallAnyway = {
+                installWarning = null
+                onInstall()
+            },
+            onDismiss = { installWarning = null },
+        )
+    }
     AppCard(
         modifier = Modifier.fillMaxWidth(),
         color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -1541,7 +1574,11 @@ private fun HuggingFaceFileRow(
                 )
             } else {
                 AppPrimaryButton(
-                    onClick = onInstall,
+                    // A file the phone's memory may not hold asks first; it has no catalog minimum.
+                    onClick = {
+                        installWarning = me.rerere.rikkahub.ui.pages.setting.locallm.installWarningNow(context, sizeBytes, null, reclaimableBytes())
+                        if (installWarning == null) onInstall()
+                    },
                     enabled = !downloadInProgress,
                 ) {
                     Text(stringResource(R.string.local_llm_catalog_install))
@@ -1552,12 +1589,26 @@ private fun HuggingFaceFileRow(
 }
 
 @Composable
-private fun LlamaCppCatalogEntryCard(
+internal fun LlamaCppCatalogEntryCard(
     entry: LlamaCppCatalogEntry,
     installed: Boolean,
     downloadInProgress: Boolean,
     onInstall: () -> Unit,
+    /** What the model loaded now holds in memory, which a load gives back first. */
+    reclaimableBytes: () -> Long = { 0L },
 ) {
+    val context = LocalContext.current
+    var installWarning by remember { mutableStateOf<MemoryGuard.InstallWarning?>(null) }
+    installWarning?.let { warning ->
+        me.rerere.rikkahub.ui.pages.setting.locallm.InstallWarningDialog(
+            warning = warning,
+            onInstallAnyway = {
+                installWarning = null
+                onInstall()
+            },
+            onDismiss = { installWarning = null },
+        )
+    }
     AppCard(
         modifier = Modifier.fillMaxWidth(),
         color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -1647,7 +1698,14 @@ private fun LlamaCppCatalogEntryCard(
                     )
                 } else {
                     AppPrimaryButton(
-                        onClick = onInstall,
+                        // Below the catalog's memory minimum, or bigger than the memory free now:
+                        // the owner is asked first, and may install anyway.
+                        onClick = {
+                            installWarning = me.rerere.rikkahub.ui.pages.setting.locallm.installWarningNow(
+                                context, entry.sizeBytes, entry.minMemGb, reclaimableBytes(),
+                            )
+                            if (installWarning == null) onInstall()
+                        },
                         enabled = !downloadInProgress,
                     ) {
                         Text(stringResource(R.string.local_llm_catalog_install))
@@ -1837,6 +1895,8 @@ private fun InstalledModelRow(
     onRename: (String) -> Unit,
     onDelete: () -> Unit,
     onRetryVision: () -> Unit,
+    /** What a runtime shows under the model's name about how it runs (llama.cpp's card). */
+    details: (@Composable () -> Unit)? = null,
 ) {
     var renaming by remember { mutableStateOf(false) }
     var renameText by remember(model.id) { mutableStateOf(model.displayName) }
@@ -1917,6 +1977,7 @@ private fun InstalledModelRow(
                         color = LocalContentColor.current.copy(alpha = 0.7f),
                     )
                 }
+                details?.invoke()
             }
             IconButton(onClick = { renaming = true }) {
                 Icon(HugeIcons.Edit01, stringResource(R.string.local_llm_rename))

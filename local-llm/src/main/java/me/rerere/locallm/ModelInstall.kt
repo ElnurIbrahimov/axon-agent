@@ -103,7 +103,8 @@ private fun updateDigestFromFile(file: File, digest: MessageDigest) {
  */
 object ModelInstall {
 
-    private const val LOCAL_MODELS_DIRNAME = "local-models"
+    /** The folder under the app's files both runtimes install their models into ([localModelsDir]). */
+    const val LOCAL_MODELS_DIRNAME = "local-models"
 
     /**
      * Progress events emitted by [download]. Terminal events are [Done] and [Failed].

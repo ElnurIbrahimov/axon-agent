@@ -183,6 +183,8 @@ class DoctorChecks(
     // Agent activity: backs the maint.agent_runs row (ledger in-flight + today counts).
     // Nullable + defaulted same as the others above for legacy test path compatibility.
     private val agentRunRepository: AgentRunRepository? = null,
+    // llama.cpp: its build and the CPU features its backend uses. Nullable + defaulted as above.
+    private val llamaCppRuntime: me.rerere.llamacpp.LlamaCppRuntime? = null,
 ) {
     suspend fun runAll(): List<DoctorCheck> = withContext(Dispatchers.IO) {
         // Aggregate enabled tools across every assistant. A tool is "in use" if at least
@@ -1255,7 +1257,7 @@ class DoctorChecks(
                 val detail = when {
                     status.total == 0 -> context.getString(R.string.doctor_detail_no_llama_models)
                     status.missing.isEmpty() ->
-                        "${status.total} model(s) installed, all present on disk."
+                        context.resources.getQuantityString(R.plurals.doctor_detail_llamacpp_all_present, status.total, status.total)
                     else ->
                         context.getString(R.string.doctor_detail_llamacpp_missing, status.missing.size, status.total, status.missing.joinToString(", "))
                 }
@@ -1278,6 +1280,17 @@ class DoctorChecks(
                 )
             }
         }
+        // llama.cpp itself: its build, the CPU code it picked, the fast cores, what each installed
+        // model was measured at, the ceilings its load guard set, and whether checkpoints are on.
+        localRuntimePreferences?.let { prefs ->
+            try {
+                addAll(llamaCppDoctorChecks(context, llamaCppDoctorFacts(prefs)))
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                android.util.Log.w("DoctorChecks", "llama.cpp rows", e)
+            }
+        }
         // DNS sanity — confirms the OkHttp clients aren't stuck on a stale resolver.
         val dnsOk = withTimeoutOrNull(2_500L) {
             runCatching { InetAddress.getByName("dns.google") != null }.getOrDefault(false)
@@ -1291,6 +1304,41 @@ class DoctorChecks(
                 else context.getString(R.string.doctor_detail_dns_fail),
                 severity = if (dnsOk) Severity.OK else Severity.WARN,
             )
+        )
+    }
+
+    /**
+     * What the llama.cpp rows read. The native library is asked about its build and its CPU code
+     * only when a llama.cpp model is installed: loading it otherwise would cost memory for rows
+     * nobody needs.
+     */
+    private suspend fun llamaCppDoctorFacts(prefs: me.rerere.locallm.LocalRuntimePreferences): LlamaCppDoctorFacts {
+        val runtime = me.rerere.locallm.LocalRuntime.LlamaCpp
+        val installed = prefs.installedModels(runtime)
+        var build: String? = null
+        var features: List<String>? = null
+        val engine = llamaCppRuntime
+        if (engine != null && installed.isNotEmpty()) {
+            try {
+                engine.loadBackends(context.applicationInfo.nativeLibraryDir)
+                build = engine.buildCommit()
+                features = engine.systemInfo()?.let(me.rerere.llamacpp.LlamaCppRuntime::cpuFeatures)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                // A native library that failed to load fails with an Error: its rows are skipped.
+                android.util.Log.w("DoctorChecks", "llama.cpp could not say its build", e)
+            }
+        }
+        return LlamaCppDoctorFacts(
+            installed = installed.keys,
+            buildCommit = build,
+            cpuFeatures = features,
+            fastCores = me.rerere.llamacpp.FastCores.onThisDevice,
+            pinThreads = prefs.pinThreads(runtime),
+            checkpoints = prefs.checkpoints(runtime),
+            speeds = prefs.speedSamplesFlow(runtime).first(),
+            caps = prefs.contextCapsFlow(runtime).first(),
         )
     }
 
@@ -2080,6 +2128,134 @@ class DoctorChecks(
  * check, which rules out constructing it directly in a plain JUnit test.
  */
 internal data class LlamaCppModelStatus(val total: Int, val missing: List<String>)
+
+/** What the Doctor's llama.cpp rows show ([llamaCppDoctorChecks]). */
+internal data class LlamaCppDoctorFacts(
+    /** The installed models' file names. */
+    val installed: Set<String>,
+    /** The llama.cpp commit; null when the library was not asked (no model) or did not load. */
+    val buildCommit: String?,
+    /** The CPU features of the code the backend picked; null when not asked, empty when none named. */
+    val cpuFeatures: List<String>?,
+    val fastCores: List<Int>,
+    val pinThreads: Boolean,
+    val checkpoints: Boolean,
+    /** Every speed learnt, by LocalRuntimePreferences.speedKey. */
+    val speeds: Map<String, me.rerere.locallm.LocalRuntimePreferences.SpeedSample>,
+    /** The live context ceilings by file name. */
+    val caps: Map<String, me.rerere.locallm.LocalRuntimePreferences.ContextCap>,
+)
+
+/**
+ * The Doctor's llama.cpp rows, in plain words: the build and the CPU code (when the library was
+ * asked), the fast cores and whether the threads stay on them, the last speeds of each installed
+ * model, the context ceilings and why they were set, and whether prompt checkpoints are on. None
+ * while no llama.cpp model is installed: the models row says so.
+ */
+internal fun llamaCppDoctorChecks(context: Context, facts: LlamaCppDoctorFacts): List<DoctorCheck> = buildList {
+    if (facts.installed.isEmpty()) return@buildList
+    val res = context.resources
+    val openLlama = FixAction.OpenAppRoute(context.getString(R.string.doctor_fix_open_local_llama), AppRouteKey.SettingProvider)
+    facts.buildCommit?.let { commit ->
+        add(
+            DoctorCheck(
+                id = "net.llamacpp_build",
+                category = DoctorCategory.Network,
+                label = context.getString(R.string.doctor_check_llamacpp_build),
+                detail = if (commit == "unknown" || commit.isBlank()) {
+                    context.getString(R.string.doctor_detail_llamacpp_build_unknown)
+                } else {
+                    context.getString(R.string.doctor_detail_llamacpp_build, commit)
+                },
+                severity = Severity.INFO,
+            )
+        )
+    }
+    facts.cpuFeatures?.takeIf { it.isNotEmpty() }?.let { features ->
+        add(
+            DoctorCheck(
+                id = "net.llamacpp_cpu",
+                category = DoctorCategory.Network,
+                label = context.getString(R.string.doctor_check_llamacpp_cpu),
+                detail = context.getString(R.string.doctor_detail_llamacpp_cpu, features.joinToString(", ")),
+                severity = Severity.INFO,
+            )
+        )
+    }
+    val cores = facts.fastCores
+    add(
+        DoctorCheck(
+            id = "net.llamacpp_cores",
+            category = DoctorCategory.Network,
+            label = context.getString(R.string.doctor_check_llamacpp_cores),
+            detail = when {
+                cores.isEmpty() -> context.getString(R.string.doctor_detail_llamacpp_cores_none)
+                facts.pinThreads -> res.getQuantityString(R.plurals.doctor_detail_llamacpp_cores_pinned, cores.size, cores.size, cores.joinToString(", "))
+                else -> res.getQuantityString(R.plurals.doctor_detail_llamacpp_cores_unpinned, cores.size, cores.size, cores.joinToString(", "))
+            },
+            severity = Severity.INFO,
+        )
+    )
+    run {
+        val rows = facts.speeds.mapNotNull { (key, sample) ->
+            val parts = me.rerere.locallm.LocalRuntimePreferences.parseSpeedKey(key)
+            parts?.takeIf { it.modelId in facts.installed }?.let { it to sample }
+        }.sortedWith(compareBy({ it.first.modelId }, { it.first.accelerator }, { it.first.threads }))
+        add(
+            DoctorCheck(
+                id = "net.llamacpp_speeds",
+                category = DoctorCategory.Network,
+                label = context.getString(R.string.doctor_check_llamacpp_speeds),
+                detail = if (rows.isEmpty()) {
+                    context.getString(R.string.doctor_detail_llamacpp_speeds_none)
+                } else {
+                    rows.joinToString("\n") { (parts, sample) ->
+                        res.getQuantityString(
+                            R.plurals.doctor_detail_llamacpp_speed_row, parts.threads,
+                            parts.modelId, sample.prefillTokensPerSecond, sample.decodeTokensPerSecond,
+                            parts.accelerator, parts.threads,
+                        )
+                    }
+                },
+                severity = Severity.INFO,
+            )
+        )
+    }
+    if (facts.caps.isNotEmpty()) {
+        add(
+            DoctorCheck(
+                id = "net.llamacpp_ceilings",
+                category = DoctorCategory.Network,
+                label = context.getString(R.string.doctor_check_llamacpp_ceilings),
+                detail = facts.caps.entries.sortedBy { it.key }.joinToString("\n") { (file, cap) ->
+                    val reason = when (cap.cause) {
+                        me.rerere.locallm.LocalRuntimePreferences.ContextCap.Cause.MEMORY -> R.plurals.local_llm_llamacpp_ceiling_memory
+                        me.rerere.locallm.LocalRuntimePreferences.ContextCap.Cause.CRASH -> R.plurals.local_llm_llamacpp_ceiling_crash
+                        null -> R.plurals.local_llm_llamacpp_ceiling_unknown
+                    }
+                    context.getString(
+                        R.string.doctor_detail_llamacpp_model_row,
+                        file,
+                        res.getQuantityString(reason, cap.maxContext, java.text.NumberFormat.getIntegerInstance().format(cap.maxContext)),
+                    )
+                },
+                severity = Severity.WARN,
+                fix = openLlama,
+            )
+        )
+    }
+    add(
+        DoctorCheck(
+            id = "net.llamacpp_checkpoints",
+            category = DoctorCategory.Network,
+            label = context.getString(R.string.doctor_check_llamacpp_checkpoints),
+            detail = context.getString(
+                if (facts.checkpoints) R.string.doctor_detail_llamacpp_checkpoints_on else R.string.doctor_detail_llamacpp_checkpoints_off,
+            ),
+            severity = Severity.INFO,
+        )
+    )
+}
 
 internal fun llamaCppModelStatus(installed: Map<String, String>): LlamaCppModelStatus =
     LlamaCppModelStatus(

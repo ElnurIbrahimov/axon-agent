@@ -75,6 +75,14 @@ class LocalPromptBudget(
             .coerceAtLeast(0L)
             .toInt()
 
+    /** Milliseconds to the first word of a follow-up that reads a new message with the most
+     *  memories that ride it ([RECALL_MAX_CHARS]), the rest of the chat cached. */
+    val followUpFirstWordMs: Long get() = firstWordMs(RECALL_MAX_CHARS / CHARS_PER_TOKEN)
+
+    /** Milliseconds to the first word of a new chat: its prefix as big as [coldPrefixTokens] lets
+     *  it be, and the same message. */
+    val newChatFirstWordMs: Long get() = firstWordMs(coldPrefixTokens + RECALL_MAX_CHARS / CHARS_PER_TOKEN)
+
     /** Characters of memories that may ride a newest message of [messageChars] on a warm turn. */
     fun recallChars(messageChars: Int): Int =
         (warmTokens.toLong() * CHARS_PER_TOKEN - messageChars.coerceAtLeast(0)).coerceIn(0L, RECALL_MAX_CHARS.toLong()).toInt()

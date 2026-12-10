@@ -81,4 +81,44 @@ class MemoryGuardTest {
             kotlin.math.abs(decision.requiredFreeBytes - expected) <= tolerance,
         )
     }
+
+    private val gib = 1024L * 1024 * 1024
+
+    @Test fun `a phone reads as the memory it is sold with, not its total floored to whole GiB`() {
+        // The system keeps part of the memory for itself: an "8 GB" phone reports 7.3 to 7.6 GiB
+        // and a "12 GB" one about 11.2. Floored, those read 7 and 11 and a gate sized for 8 GB
+        // refused the phones it was sized for.
+        assertEquals(8, MemoryGuard.marketedMemoryGb((7.3 * gib).toLong()))
+        assertEquals(8, MemoryGuard.marketedMemoryGb((7.6 * gib).toLong()))
+        assertEquals(12, MemoryGuard.marketedMemoryGb((11.2 * gib).toLong()))
+        assertEquals("a size reported whole stays itself", 8, MemoryGuard.marketedMemoryGb(8 * gib))
+        assertEquals(6, MemoryGuard.marketedMemoryGb((5.5 * gib).toLong()))
+        assertEquals("past the sizes phones are sold with it rounds up", 65, MemoryGuard.marketedMemoryGb((64.2 * gib).toLong()))
+    }
+
+    @Test fun `an 8 GB phone passes a catalog minimum of 8 GB, however little is free now`() {
+        val deviceGb = MemoryGuard.marketedMemoryGb((7.3 * gib).toLong())
+        assertEquals(null, MemoryGuard.installWarning(fileBytes = 2_410_000_000L, minMemGb = 8, deviceGb = deviceGb, availMemBytes = 6 * gib))
+        // 3 GB free would hold 2.1 GB of file by the free-memory rule: the catalog's minimum decides.
+        assertEquals(null, MemoryGuard.installWarning(fileBytes = 2_410_000_000L, minMemGb = 8, deviceGb = deviceGb, availMemBytes = 3 * gib))
+    }
+
+    @Test fun `the model loaded now counts as free, since a load gives it back first`() {
+        val busy = MemoryGuard.installWarning(fileBytes = 2_800_000_000L, minMemGb = null, deviceGb = 8, availMemBytes = 2 * gib)
+        assertTrue(busy is MemoryGuard.InstallWarning.TooLargeNow)
+        assertEquals(
+            null,
+            MemoryGuard.installWarning(fileBytes = 2_800_000_000L, minMemGb = null, deviceGb = 8, availMemBytes = 2 * gib, reclaimableBytes = 2 * gib),
+        )
+    }
+
+    @Test fun `a model above the phone's size or its free memory asks before it is downloaded`() {
+        assertEquals(
+            MemoryGuard.InstallWarning.BelowMinimum(minGb = 8, deviceGb = 6),
+            MemoryGuard.installWarning(fileBytes = 2_410_000_000L, minMemGb = 8, deviceGb = 6, availMemBytes = 6 * gib),
+        )
+        val tooBig = MemoryGuard.installWarning(fileBytes = 4_900_000_000L, minMemGb = null, deviceGb = 8, availMemBytes = 3 * gib)
+        assertTrue("a file with no minimum is judged by the memory free now: $tooBig", tooBig is MemoryGuard.InstallWarning.TooLargeNow)
+        assertEquals(null, MemoryGuard.installWarning(fileBytes = 1_050_000_000L, minMemGb = null, deviceGb = 8, availMemBytes = 3 * gib))
+    }
 }

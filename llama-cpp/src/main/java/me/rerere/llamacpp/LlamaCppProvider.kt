@@ -5,8 +5,10 @@ import android.content.Context
 import android.util.Log
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.ProducerScope
 import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.channelFlow
@@ -76,13 +78,45 @@ private class ChannelWatermark {
 
 /**
  * What one generation cost: native code's [stats], [fixedCostMs] of the turn that was neither
- * reading the prompt nor writing the reply (templating, counting, setting up the sampler), and
- * the [threads] it ran with.
+ * reading the prompt nor writing the reply (templating, counting, setting up the sampler), the
+ * [threads] it ran with and the processor its speeds are kept under ([accelerator]).
  */
 internal data class GenerationCost(
     val stats: GenerationStats,
     val fixedCostMs: Long,
     val threads: Int?,
+    val accelerator: String = LlamaCppRuntime.ACCELERATOR,
+)
+
+/** What one speed test measured ([LlamaCppProvider.testSpeed]): the prompt tokens read (none the
+ *  cache served) and the reply tokens written, each with its speed. */
+data class SpeedTestResult(
+    val promptTokens: Int,
+    val promptTokensPerSecond: Double,
+    val replyTokens: Int,
+    val replyTokensPerSecond: Double,
+)
+
+/** A speed test was asked for while a chat was generating on the model's runtime. */
+class ChatInProgressException : IllegalStateException("a chat is generating on this model")
+
+/**
+ * What a model's card in Settings shows about its load: the one it has now when it is the model
+ * loaded with the current switches, otherwise the one it would get if it loaded now.
+ */
+data class LlamaCppLoadFacts(
+    /** The context in tokens; null when the dry runs of the load could not be made. */
+    val contextTokens: Int?,
+    /** What that load holds in memory, as the dry runs measured it; null with [contextTokens]. */
+    val residentBytes: Long?,
+    /** The model is loaded now, with the current switches. */
+    val loaded: Boolean,
+    /** The threads it computes with. */
+    val threads: Int,
+    /** The threads stay on the fast cores (pinned there, and the phone's fast cores are known). */
+    val onFastCores: Boolean,
+    /** The processor its speeds are kept under ([LlamaCppRuntime.speedAccelerator]). */
+    val accelerator: String,
 )
 
 /**
@@ -237,10 +271,11 @@ class LlamaCppProvider(
         val chat = isChatTurn(params)
         if (chat) runtime.chatStarted()
         var cost: GenerationCost? = null
-        val result = try {
-            loadMutex.withLock {
-                ensureModelReady(messages, params)
-                try {
+        return try {
+            val result = loadMutex.withLock {
+                // However the load or the first generation after it ended (done, error, Stop, a
+                // cancel that showed only once the blocking load returned), the process survived.
+                loadThenRun(load = { ensureModelReady(messages, params) }, disarm = ::disarmLoadGuard) {
                     generateFromLoadedModel(
                         runtime,
                         messages,
@@ -251,15 +286,14 @@ class LlamaCppProvider(
                         lastFit = historyFits[params.sessionId],
                         onFit = { historyFits.put(params.sessionId, it) },
                     )
-                } finally {
-                    disarmLoadGuard()
                 }
             }
+            // Learnt while the chat still counts as running, so a delete of the model waits for it.
+            cost?.let { learnSpeed(params.model.modelId, it) }
+            result
         } finally {
             if (chat) runtime.chatEnded()
         }
-        cost?.let { learnSpeed(params.model.modelId, it) }
-        return result
     }
 
     override suspend fun streamText(
@@ -275,8 +309,12 @@ class LlamaCppProvider(
             // loadMutex is held across the whole load-then-generate sequence, not just the load -
             // see the mutex's doc comment for why the generation itself must stay inside the lock.
             loadMutex.withLock {
-                ensureModelReady(messages, params, onLoadProgress = { onActivity() })
-                try {
+                // However the load or the first generation after it ended (done, error, Stop, a
+                // cancel that showed only once the blocking load returned), the process survived.
+                loadThenRun(
+                    load = { ensureModelReady(messages, params, onLoadProgress = { onActivity() }) },
+                    disarm = ::disarmLoadGuard,
+                ) {
                     streamFromLoadedModel(
                         runtime,
                         messages,
@@ -288,16 +326,13 @@ class LlamaCppProvider(
                         lastFit = historyFits[params.sessionId],
                         onFit = { historyFits.put(params.sessionId, it) },
                     ).collect { send(it) }
-                } finally {
-                    // However the first generation after a load ended (done, error, Stop), the
-                    // process survived reading its prompt.
-                    disarmLoadGuard()
                 }
             }
+            // Learnt while the chat still counts as running, so a delete of the model waits for it.
+            cost?.let { learnSpeed(params.model.modelId, it) }
         } finally {
             runtime.chatEnded()
         }
-        cost?.let { learnSpeed(params.model.modelId, it) }
     }
 
     /**
@@ -308,6 +343,7 @@ class LlamaCppProvider(
     override suspend fun contextTokens(providerSetting: ProviderSetting.LlamaCppLocal, model: Model): Int? {
         val path = prefs.installedModels(LocalRuntime.LlamaCpp)[model.modelId] ?: return null
         val maxContext = prefs.contextCap(LocalRuntime.LlamaCpp, model.modelId)?.maxContext
+        val settings = loadSettings()
         return withContext(Dispatchers.IO) {
             // Asked before a turn's speeds are read: they must be this build's.
             forgetSpeedsOfOtherBuilds()
@@ -315,7 +351,7 @@ class LlamaCppProvider(
                 // A model that is not loaded is sized by dry runs of its load, which need the CPU
                 // backend registered like a load does.
                 runtime.loadBackends(context.applicationInfo.nativeLibraryDir)
-                contextTokensFor(runtime, loadedPath, path, { readAvailableRamBytes() }, maxContext)
+                contextTokensFor(runtime, loadedPath, path, { readAvailableRamBytes() }, maxContext, settings)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
@@ -336,10 +372,12 @@ class LlamaCppProvider(
         forgetSpeedsOfOtherBuilds()
         val stats = cost.stats
         try {
+            // A model deleted meanwhile keeps no speed.
+            if (modelId !in prefs.installedModels(LocalRuntime.LlamaCpp)) return
             prefs.recordSpeed(
                 runtime = LocalRuntime.LlamaCpp,
                 modelId = modelId,
-                accelerator = LlamaCppRuntime.ACCELERATOR,
+                accelerator = cost.accelerator,
                 threads = cost.threads ?: LlamaCppRuntime.defaultThreads(),
                 newTokens = stats.promptTokens - stats.reusedTokens,
                 promptMs = stats.promptMs,
@@ -368,6 +406,7 @@ class LlamaCppProvider(
         // A ceiling the launch sweep set after Android stopped this model for memory while it
         // loaded: the planner skips every larger size.
         val maxContext = prefs.contextCap(LocalRuntime.LlamaCpp, params.model.modelId)?.maxContext
+        val settings = loadSettings()
         // The load blocks the calling thread on a multi-gigabyte mmap, metadata parse and
         // context allocation, so it runs on Dispatchers.IO rather than whatever dispatcher the
         // caller used - mirrors LiteRtRuntime's engine init (LiteRtRuntime.kt:758). Without this,
@@ -388,6 +427,7 @@ class LlamaCppProvider(
                     availableRamBytes = ::readAvailableRamBytes,
                     maxContext = maxContext,
                     replyTokens = params.maxTokens,
+                    settings = settings,
                     onPlanned = { plan ->
                         loadGuard.arm(params.model.modelId, plan.nCtx)
                         loadGuardArmed = true
@@ -399,6 +439,112 @@ class LlamaCppProvider(
                 // nothing for the next launch to judge.
                 disarmLoadGuard()
                 throw t
+            }
+        }
+    }
+
+    /** The owner's switches for llama.cpp (Settings → Local), which every load is made with. */
+    private suspend fun loadSettings(): LlamaCppLoadSettings =
+        LlamaCppLoadSettings(
+            pinToFastCores = prefs.pinThreads(LocalRuntime.LlamaCpp),
+            checkpoints = prefs.checkpoints(LocalRuntime.LlamaCpp),
+        )
+
+    /**
+     * Measures how fast [modelId] reads and writes here, with no chat: it loads the model if it is
+     * not loaded (with the current switches), reads a fixed prompt of about
+     * [SPEED_TEST_PROMPT_TOKENS] tokens with a fresh opening line so the cache serves none of it,
+     * and writes [SPEED_TEST_REPLY_TOKENS] tokens greedily ([runSpeedTest]). The speeds are kept as
+     * a sample of the model on its processor and threads, which the model's card and the prompt
+     * budget read. Throws [ChatInProgressException] while a chat is generating on this runtime;
+     * cancelling the caller stops the test.
+     */
+    suspend fun testSpeed(modelId: String): SpeedTestResult {
+        if (runtime.chatInFlight()) throw ChatInProgressException()
+        val path = resolveModelPath(prefs.installedModels(LocalRuntime.LlamaCpp), modelId)
+        val maxContext = prefs.contextCap(LocalRuntime.LlamaCpp, modelId)?.maxContext
+        val settings = loadSettings()
+        val (stats, fixedCostMs) = speedTestUnder(
+            runtime = runtime,
+            loadMutex = loadMutex,
+            load = {
+                withContext(Dispatchers.IO) {
+                    runtime.loadBackends(context.applicationInfo.nativeLibraryDir)
+                    if (loadedPath.get() != path) historyFits.clear()
+                    ensureLoaded(
+                        runtime = runtime,
+                        loadedPath = loadedPath,
+                        path = path,
+                        tools = emptyList(),
+                        systemPromptBytes = 0,
+                        availableRamBytes = ::readAvailableRamBytes,
+                        maxContext = maxContext,
+                        replyTokens = SPEED_TEST_REPLY_TOKENS,
+                        settings = settings,
+                        onPlanned = { plan ->
+                            loadGuard.arm(modelId, plan.nCtx)
+                            loadGuardArmed = true
+                        },
+                    )
+                }
+            },
+            opening = "Speed test ${System.nanoTime()}.",
+            onFirstPiece = { disarmLoadGuard() },
+            onEnd = { disarmLoadGuard() },
+        )
+        forgetSpeedsOfOtherBuilds()
+        val result = speedOf(stats)
+        try {
+            prefs.recordSpeed(
+                runtime = LocalRuntime.LlamaCpp,
+                modelId = modelId,
+                accelerator = runtime.acceleratorFor(settings),
+                threads = runtime.loadedThreads ?: LlamaCppRuntime.defaultThreads(),
+                newTokens = result.promptTokens,
+                promptMs = stats.promptMs,
+                decodedTokens = stats.decodedTokens,
+                decodeMs = stats.decodeMs,
+                fixedCostMs = fixedCostMs,
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "recording the speed test of $modelId failed", e)
+        }
+        return result
+    }
+
+    /**
+     * Deletes [modelId] through [delete] (its file and every flag kept for it) under the load lock,
+     * so no chat or speed test is using it meanwhile ([deleteUnder]). Throws
+     * [ChatInProgressException] while a chat runs on llama.cpp.
+     */
+    suspend fun deleteModel(modelId: String, delete: suspend () -> Unit) {
+        deleteUnder(runtime, loadedPath, loadMutex, prefs.installedModels(LocalRuntime.LlamaCpp)[modelId], delete)
+    }
+
+    /**
+     * What [modelId]'s card shows about its load ([LlamaCppLoadFacts]), with the current switches.
+     * A model that is not loaded is sized by dry runs of its load, on [Dispatchers.IO]; when they
+     * cannot be made the context and memory are unknown. Null when the model is not installed.
+     */
+    suspend fun loadFacts(modelId: String): LlamaCppLoadFacts? {
+        val path = prefs.installedModels(LocalRuntime.LlamaCpp)[modelId] ?: return null
+        val maxContext = prefs.contextCap(LocalRuntime.LlamaCpp, modelId)?.maxContext
+        val settings = loadSettings()
+        return withContext(Dispatchers.IO) {
+            loadFactsFor(runtime, path, settings) {
+                try {
+                    runtime.loadBackends(context.applicationInfo.nativeLibraryDir)
+                    runtime.plannedLoad(path, readAvailableRamBytes(), maxContext, settings)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    // A native library that failed to load fails with an Error: the card shows
+                    // the load as not measured either way.
+                    Log.w(TAG, "could not plan a load of $modelId", e)
+                    null
+                }
             }
         }
     }
@@ -513,7 +659,8 @@ class LlamaCppProvider(
          * effect for every request after the first against a given model.
          *
          * [maxContext], [onPlanned] and [onLoadProgress] reach [LlamaCppRuntime.load] only on a
-         * real load.
+         * real load. [settings] are the owner's switches: a model loaded with others loads again
+         * with these, so a switch changed in Settings applies at the next turn.
          */
         internal suspend fun ensureLoaded(
             runtime: LlamaCppRuntime,
@@ -524,10 +671,11 @@ class LlamaCppProvider(
             availableRamBytes: () -> Long,
             maxContext: Int? = null,
             replyTokens: Int? = null,
+            settings: LlamaCppLoadSettings = LlamaCppLoadSettings(),
             onPlanned: (ContextPlan) -> Unit = {},
             onLoadProgress: (Float) -> Unit = {},
         ) {
-            if (loadedPath.get() == path) {
+            if (loadedPath.get() == path && runtime.loadedSettings == settings) {
                 runtime.replan(tools, systemPromptBytes, replyTokens)
                 return
             }
@@ -539,10 +687,205 @@ class LlamaCppProvider(
                 availableRamBytes = availableRamBytes,
                 maxContext = maxContext,
                 replyTokens = replyTokens,
+                settings = settings,
                 onPlanned = onPlanned,
                 onLoadProgress = onLoadProgress,
             )
             loadedPath.set(path)
+        }
+
+        /**
+         * [load], then [run], and [disarm] however either ended. A load cancelled after the native
+         * load armed the load guard shows its cancel only once the blocking load has returned, so
+         * a disarm that wrapped only [run] left the marker armed, and a later death of the process
+         * read as a crash while loading.
+         */
+        internal suspend fun <T> loadThenRun(load: suspend () -> Unit, disarm: () -> Unit, run: suspend () -> T): T =
+            try {
+                load()
+                run()
+            } finally {
+                disarm()
+            }
+
+        /**
+         * Deletes the model at [path] (null: not installed) through [delete], under [loadMutex]:
+         * refused with [ChatInProgressException] while a chat runs on [runtime], since it may be
+         * using the model or waiting to load it. The model is unloaded first when it is the one
+         * loaded: a file installed again under its name would otherwise go on serving the old
+         * weights, and its speeds and flags are forgotten with no generation left to write them back.
+         */
+        internal suspend fun deleteUnder(
+            runtime: LlamaCppRuntime,
+            loadedPath: AtomicReference<String?>,
+            loadMutex: Mutex,
+            path: String?,
+            delete: suspend () -> Unit,
+        ) {
+            if (runtime.chatInFlight()) throw ChatInProgressException()
+            loadMutex.withLock {
+                if (runtime.chatInFlight()) throw ChatInProgressException()
+                if (path != null && (loadedPath.get() == path || runtime.loadedModelPath == path)) {
+                    loadedPath.set(null)
+                    runtime.unload()
+                }
+                delete()
+            }
+        }
+
+        /** The prompt a speed test reads, in tokens, about: enough that the fixed costs of a read
+         *  are a small part of its time. */
+        internal const val SPEED_TEST_PROMPT_TOKENS = 512
+
+        /** The reply a speed test writes, in tokens. */
+        internal const val SPEED_TEST_REPLY_TOKENS = 64
+
+        /** The text a speed test's prompt repeats until it is [SPEED_TEST_PROMPT_TOKENS] long. */
+        private const val SPEED_TEST_PASSAGE =
+            "A lighthouse keeper writes down the weather every morning: the wind, the height of the " +
+                "waves, the ships that passed in the night and the colour of the sky at dawn. Over the " +
+                "years the notebooks fill a whole shelf, and a visitor who reads them can follow the " +
+                "seasons as they turn, the storms that came early and the calm weeks of late summer."
+
+        /** A speed test's request with [copies] of the passage after [opening]: no tools, and greedy
+         *  sampling for [SPEED_TEST_REPLY_TOKENS]. */
+        private fun speedTestRequest(opening: String, copies: Int): String =
+            ChatRequestMapper.toRequestJson(
+                messages = listOf(
+                    UIMessage.user(
+                        opening + "\n\n" + List(copies) { SPEED_TEST_PASSAGE }.joinToString("\n\n") +
+                            "\n\nRetell these notes in your own words.",
+                    ),
+                ),
+                tools = emptyList(),
+                temperature = 0f,
+                topK = 1,
+                replyTokens = SPEED_TEST_REPLY_TOKENS,
+            )
+
+        /**
+         * The applied template a speed test reads: [opening], then as many copies of the passage as
+         * bring the prompt to about [SPEED_TEST_PROMPT_TOKENS] tokens in the loaded model's own
+         * tokens, found from the counts of one copy and of two.
+         */
+        internal fun speedTestPrompt(runtime: LlamaCppRuntime, opening: String): String {
+            val one = runtime.applyTemplate(speedTestRequest(opening, 1))
+            val two = runtime.applyTemplate(speedTestRequest(opening, 2))
+            val oneTokens = promptTokensOf(one) ?: return two
+            val twoTokens = promptTokensOf(two) ?: return two
+            val perCopy = (twoTokens - oneTokens).coerceAtLeast(1)
+            val fixed = oneTokens - perCopy
+            val copies = ((SPEED_TEST_PROMPT_TOKENS - fixed + perCopy / 2) / perCopy).coerceIn(1, MAX_SPEED_TEST_COPIES)
+            return when (copies) {
+                1 -> one
+                2 -> two
+                else -> runtime.applyTemplate(speedTestRequest(opening, copies))
+            }
+        }
+
+        /** No speed test repeats the passage more often, whatever a model's tokens. */
+        private const val MAX_SPEED_TEST_COPIES = 32
+
+        /**
+         * Runs a speed test on the model [runtime] has loaded ([speedTestPrompt]) as a helper's
+         * generation, not a chat's, and returns what it cost. [onFirstPiece] runs at its first token.
+         * Cancelling the caller stops the generation; one a Stop kept from starting throws
+         * [CancellationException].
+         */
+        internal suspend fun runSpeedTest(
+            runtime: LlamaCppRuntime,
+            opening: String,
+            onFirstPiece: () -> Unit = {},
+        ): GenerationStats {
+            // Templating renders and tokenizes the prompt up to three times: off the caller's thread.
+            val applied = withContext(Dispatchers.IO) { speedTestPrompt(runtime, opening) }
+            val generation = runtime.newGeneration()
+            var stats: GenerationStats? = null
+            coroutineScope {
+                val work = async(Dispatchers.IO) {
+                    var first = true
+                    runtime.generate(applied, SPEED_TEST_REPLY_TOKENS, generation, chat = false, onStats = { stats = it }) {
+                        if (first) {
+                            first = false
+                            onFirstPiece()
+                        }
+                        true
+                    }
+                }
+                try {
+                    work.await()
+                } catch (e: CancellationException) {
+                    // The generation blocks its thread: only a Stop ends it early.
+                    runtime.cancelGeneration(generation)
+                    throw e
+                }
+            }
+            return stats ?: throw CancellationException("the speed test was stopped before it started")
+        }
+
+        /**
+         * A speed test under the provider's [loadMutex], so it never runs beside a chat's load and
+         * generation: refused with [ChatInProgressException] while a chat runs on [runtime], also
+         * when one came while the lock was waited for or while the model loaded. [load] makes sure
+         * the model is loaded, then [runSpeedTest] runs; [onEnd] runs however either ended
+         * ([loadThenRun]). Returns what it cost and the milliseconds of it that were neither
+         * reading nor writing.
+         */
+        internal suspend fun speedTestUnder(
+            runtime: LlamaCppRuntime,
+            loadMutex: Mutex,
+            load: suspend () -> Unit,
+            opening: String,
+            onFirstPiece: () -> Unit = {},
+            onEnd: () -> Unit = {},
+        ): Pair<GenerationStats, Long> {
+            if (runtime.chatInFlight()) throw ChatInProgressException()
+            return loadMutex.withLock {
+                if (runtime.chatInFlight()) throw ChatInProgressException()
+                loadThenRun(load, onEnd) {
+                    // A chat that started during the load waits for this lock: it goes first.
+                    if (runtime.chatInFlight()) throw ChatInProgressException()
+                    val startedNs = System.nanoTime()
+                    val spent = runSpeedTest(runtime, opening, onFirstPiece)
+                    val wallMs = (System.nanoTime() - startedNs) / 1_000_000
+                    spent to (wallMs - spent.promptMs - spent.decodeMs).coerceAtLeast(0L)
+                }
+            }
+        }
+
+        /** [stats] as a speed test's result: the tokens read and written, and how fast. */
+        internal fun speedOf(stats: GenerationStats): SpeedTestResult {
+            val read = (stats.promptTokens - stats.reusedTokens).coerceAtLeast(0)
+            return SpeedTestResult(
+                promptTokens = read,
+                promptTokensPerSecond = perSecond(read, stats.promptMs),
+                replyTokens = stats.decodedTokens,
+                replyTokensPerSecond = perSecond(stats.decodedTokens, stats.decodeMs),
+            )
+        }
+
+        private fun perSecond(tokens: Int, ms: Long): Double = if (ms > 0) tokens * 1_000.0 / ms else 0.0
+
+        /**
+         * [LlamaCppLoadFacts] for the GGUF at [path] with [settings]: the loaded plan when [runtime]
+         * has that file loaded with those switches, otherwise [plan], the plan a load would make now.
+         */
+        internal fun loadFactsFor(
+            runtime: LlamaCppRuntime,
+            path: String,
+            settings: LlamaCppLoadSettings,
+            plan: () -> ContextPlan?,
+        ): LlamaCppLoadFacts {
+            val loaded = runtime.loadedModelPath == path && runtime.loadedSettings == settings
+            val chosen = if (loaded) runtime.loadedPlan() else plan()
+            return LlamaCppLoadFacts(
+                contextTokens = chosen?.nCtx,
+                residentBytes = chosen?.residentBytes,
+                loaded = loaded,
+                threads = (if (loaded) runtime.loadedThreads else null) ?: LlamaCppRuntime.defaultThreads(),
+                onFastCores = runtime.onFastCores(settings),
+                accelerator = runtime.acceleratorFor(settings),
+            )
         }
 
         /**
@@ -778,6 +1121,7 @@ class LlamaCppProvider(
                                 stats = spent,
                                 fixedCostMs = (wallMs - spent.promptMs - spent.decodeMs).coerceAtLeast(0L),
                                 threads = runtime.loadedThreads,
+                                accelerator = runtime.loadedSettings?.let(runtime::acceleratorFor) ?: LlamaCppRuntime.ACCELERATOR,
                             )
                         )
                     }
@@ -945,7 +1289,7 @@ class LlamaCppProvider(
 
         /**
          * [contextTokens]' answer for the GGUF at [path]: the loaded context when [loadedPath]
-         * says [path] is loaded, otherwise the plan a load would make now
+         * says [path] is loaded with [settings], otherwise the plan a load with them would make now
          * ([LlamaCppRuntime.plannedContextTokens]); [availableRamBytes] is read only for that.
          */
         internal fun contextTokensFor(
@@ -954,9 +1298,12 @@ class LlamaCppProvider(
             path: String,
             availableRamBytes: () -> Long,
             maxContext: Int?,
+            settings: LlamaCppLoadSettings = LlamaCppLoadSettings(),
         ): Int? {
-            if (loadedPath.get() == path) runtime.loadedContextTokens()?.let { return it }
-            return runtime.plannedContextTokens(path, availableRamBytes(), maxContext)
+            if (loadedPath.get() == path && runtime.loadedSettings == settings) {
+                runtime.loadedContextTokens()?.let { return it }
+            }
+            return runtime.plannedContextTokens(path, availableRamBytes(), maxContext, settings)
         }
     }
 }

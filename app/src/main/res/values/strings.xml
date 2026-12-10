@@ -2777,16 +2777,7 @@
   <string name="browser_ai_stripe_active">AI: %1$s</string>
   <string name="browser_ai_stripe_expand">Show recent</string>
   <string name="browser_ai_stripe_collapse">Hide</string>
-  <string name="local_llm_litert_name">Local · LiteRT</string>
-  <string name="local_llm_default_disabled">Run open models on this device. ~1.5 GB download required (Qwen2.5 1.5B Q8).</string>
-  <string name="local_llm_download_title">Download default model</string>
-  <string name="local_llm_download_message">Axon Agent needs to download a starter model for this provider. The download is ~1.5 GB (Qwen2.5 1.5B Q8). Continue?</string>
-  <string name="local_llm_download_continue">Download</string>
-  <string name="local_llm_download_cancel">Cancel</string>
-  <string name="local_llm_downloading_format">Downloading… %1$d%% (%2$s / %3$s)</string>
-  <string name="local_llm_status_ready_format">%1$s · %2$s</string>
   <string name="local_llm_status_error_format">Last error: %1$s</string>
-  <string name="local_llm_retry">Retry</string>
   <string name="local_llm_try_gpu_label">Use the GPU</string>
   <string name="local_llm_try_gpu_desc">On by default, except on Google Tensor chips, where this runtime\'s GPU path is known to crash. Turn it off if the GPU misbehaves; the CPU is slower but reliable.</string>
   <string name="local_llm_runs_on_gpu">Runs on: GPU</string>
@@ -2805,12 +2796,9 @@
   <string name="local_llm_insufficient_memory_format">Need about %1$d MB of free RAM (model is %2$d MB plus runtime headroom) but only %3$d MB is available. Close other apps or pick a smaller model.</string>
   <string name="local_llm_install_url_label">Or paste a HuggingFace URL (/blob/ or /resolve/ both work)</string>
   <string name="local_llm_install_url_action">Install</string>
-  <string name="local_llm_tool_calling_litert">Tool calling: prompt-engineered. Accuracy varies per model.</string>
-  <string name="local_llm_enable_label">Enable</string>
   <string name="local_llm_install_url_hint">HuggingFace /blob/ or /resolve/ URLs both work.</string>
   <string name="local_llm_download_default">Download default model</string>
   <string name="local_llm_installed_models_count">%1$d model(s) installed. Manage them in the Models tab.</string>
-  <string name="local_llm_test_model">Test</string>
   <string name="local_llm_manage_files_title">Installed model files</string>
   <string name="local_llm_rename">Rename</string>
   <string name="local_llm_rename_label">Display name</string>
@@ -2906,10 +2894,79 @@
   <string name="local_llm_llamacpp_catalog_subtitle">Curated GGUF models with a tool-calling chat template. Pick one for one-tap install.</string>
   <string name="local_llm_catalog_languages_format">Languages: %1$s</string>
   <string name="local_llm_llamacpp_import_action">Install a GGUF you already have</string>
-  <plurals name="local_llm_llamacpp_context_cap_note">
-    <item quantity="one">%1$s: Android stopped it for lack of memory while it loaded, so its context is capped at %2$d token for a week after that.</item>
-    <item quantity="other">%1$s: Android stopped it for lack of memory while it loaded, so its context is capped at %2$d tokens for a week after that.</item>
+  <string name="local_llm_llamacpp_not_measured">Not measured yet</string>
+  <string name="local_llm_llamacpp_processor_label">Processor</string>
+  <plurals name="local_llm_llamacpp_processor_fast">
+    <item quantity="one">CPU · %1$d thread on the fast cores</item>
+    <item quantity="other">CPU · %1$d threads on the fast cores</item>
   </plurals>
+  <plurals name="local_llm_llamacpp_processor_all">
+    <item quantity="one">CPU · %1$d thread on all cores</item>
+    <item quantity="other">CPU · %1$d threads on all cores</item>
+  </plurals>
+  <string name="local_llm_llamacpp_context_label">Context</string>
+  <plurals name="local_llm_llamacpp_context_planned">
+    <item quantity="one">%1$s token</item>
+    <item quantity="other">%1$s tokens</item>
+  </plurals>
+  <plurals name="local_llm_llamacpp_context_loaded">
+    <item quantity="one">%1$s token, loaded now</item>
+    <item quantity="other">%1$s tokens, loaded now</item>
+  </plurals>
+  <string name="local_llm_llamacpp_ceiling_label">Ceiling</string>
+  <plurals name="local_llm_llamacpp_ceiling_memory">
+    <item quantity="one">%1$s token, since Android stopped the app for memory while it loaded</item>
+    <item quantity="other">%1$s tokens, since Android stopped the app for memory while it loaded</item>
+  </plurals>
+  <plurals name="local_llm_llamacpp_ceiling_crash">
+    <item quantity="one">%1$s token, since the app crashed while it loaded</item>
+    <item quantity="other">%1$s tokens, since the app crashed while it loaded</item>
+  </plurals>
+  <plurals name="local_llm_llamacpp_ceiling_unknown">
+    <item quantity="one">%1$s token, since the app stopped while it loaded</item>
+    <item quantity="other">%1$s tokens, since the app stopped while it loaded</item>
+  </plurals>
+  <string name="local_llm_llamacpp_memory_label">Memory</string>
+  <string name="local_llm_llamacpp_memory_value">%1$s of the phone\'s %2$s</string>
+  <string name="local_llm_llamacpp_speed_label">Speed</string>
+  <string name="local_llm_llamacpp_speed_value">reads %1$.1f tokens/s · writes %2$.1f tokens/s</string>
+  <string name="local_llm_llamacpp_first_word_label">First word</string>
+  <string name="local_llm_llamacpp_first_word_value">about %1$s in a chat · about %2$s in a new chat</string>
+  <plurals name="local_llm_llamacpp_seconds">
+    <item quantity="one">%1$d s</item>
+    <item quantity="other">%1$d s</item>
+  </plurals>
+  <string name="local_llm_llamacpp_speed_test">Test speed</string>
+  <string name="local_llm_llamacpp_speed_test_running">Testing the speed…</string>
+  <string name="local_llm_llamacpp_speed_test_done">Test: reads %1$.1f tokens/s · writes %2$.1f tokens/s</string>
+  <string name="local_llm_llamacpp_speed_test_busy">A chat is replying on this model. Try again when it is done.</string>
+  <string name="local_llm_llamacpp_speed_test_failed">Speed test failed: %1$s</string>
+  <string name="local_llm_llamacpp_speed_test_note">Reads a fixed prompt and writes a short reply, with no chat. A chat left open on llama.cpp reads its history again at its next message.</string>
+  <string name="local_llm_llamacpp_delete_busy">A chat is replying on llama.cpp. Delete the model when the reply is done.</string>
+  <plurals name="local_llm_llamacpp_cap_banner_memory">
+    <item quantity="one">Android stopped the app for memory while %1$s was loading with %2$s tokens of context. It now loads with at most %3$s token.</item>
+    <item quantity="other">Android stopped the app for memory while %1$s was loading with %2$s tokens of context. It now loads with at most %3$s tokens.</item>
+  </plurals>
+  <plurals name="local_llm_llamacpp_cap_banner_crash">
+    <item quantity="one">The app crashed while %1$s was loading with %2$s tokens of context. It now loads with at most %3$s token.</item>
+    <item quantity="other">The app crashed while %1$s was loading with %2$s tokens of context. It now loads with at most %3$s tokens.</item>
+  </plurals>
+  <plurals name="local_llm_llamacpp_cap_banner_unknown">
+    <item quantity="one">The app stopped while %1$s was loading with %2$s tokens of context. It now loads with at most %3$s token.</item>
+    <item quantity="other">The app stopped while %1$s was loading with %2$s tokens of context. It now loads with at most %3$s tokens.</item>
+  </plurals>
+  <string name="local_llm_llamacpp_cap_clear">Clear the limit</string>
+  <string name="local_llm_llamacpp_advanced_title">Advanced</string>
+  <string name="local_llm_llamacpp_pin_title">Keep threads on the fast cores</string>
+  <string name="local_llm_llamacpp_pin_desc">Off lets Android place llama.cpp\'s threads on any core. Applies at the next load: a model loaded now reloads at its next message.</string>
+  <plurals name="local_llm_llamacpp_fast_cores_found">
+    <item quantity="one">Fast core found: %1$s</item>
+    <item quantity="other">Fast cores found: %1$s</item>
+  </plurals>
+  <string name="local_llm_llamacpp_fast_cores_none">This phone\'s core speeds can\'t be read, so the threads go on all cores either way.</string>
+  <string name="local_llm_llamacpp_checkpoints_title">Prompt checkpoints</string>
+  <string name="local_llm_llamacpp_checkpoints_desc">Saves points in long prompts, so an edited or trimmed chat is not read again from the start, and keeps a sliding window\'s cache small. Off works as before checkpoints. Applies at the next load: a model loaded now reloads at its next message.</string>
+  <string name="local_llm_install_anyway">Install anyway</string>
   <string name="local_llm_hf_search_title">Search HuggingFace</string>
   <string name="local_llm_hf_search_placeholder">Model name, e.g. Qwen3</string>
   <string name="local_llm_hf_search_action">Search</string>
@@ -3693,6 +3750,36 @@
 %1$s</string>
   <string name="doctor_detail_vision_unavailable_full">Vision encoder unavailable on this device for: %1$s. These multimodal models run in text-only mode — chat works, image inputs don\'t. Often fixed by a future LiteRT-LM SDK update.</string>
   <string name="doctor_detail_no_llama_models">No llama.cpp models installed.</string>
+  <plurals name="doctor_detail_llamacpp_all_present">
+    <item quantity="one">%1$d model installed, present on disk.</item>
+    <item quantity="other">%1$d models installed, all present on disk.</item>
+  </plurals>
+  <string name="doctor_check_llamacpp_build">llama.cpp build</string>
+  <string name="doctor_detail_llamacpp_build">llama.cpp commit %1$s.</string>
+  <string name="doctor_detail_llamacpp_build_unknown">This llama.cpp was built without its commit name.</string>
+  <string name="doctor_check_llamacpp_cpu">llama.cpp CPU features</string>
+  <string name="doctor_detail_llamacpp_cpu">The CPU code llama.cpp picked for this processor uses %1$s.</string>
+  <string name="doctor_check_llamacpp_cores">llama.cpp fast cores</string>
+  <plurals name="doctor_detail_llamacpp_cores_pinned">
+    <item quantity="one">%1$d fast core found (%2$s); llama.cpp\'s threads stay on it.</item>
+    <item quantity="other">%1$d fast cores found (%2$s); llama.cpp\'s threads stay on them.</item>
+  </plurals>
+  <plurals name="doctor_detail_llamacpp_cores_unpinned">
+    <item quantity="one">%1$d fast core found (%2$s), but keeping the threads on it is switched off, so Android places them.</item>
+    <item quantity="other">%1$d fast cores found (%2$s), but keeping the threads on them is switched off, so Android places them.</item>
+  </plurals>
+  <string name="doctor_detail_llamacpp_cores_none">No core speeds could be read here, so llama.cpp\'s threads go on all cores.</string>
+  <string name="doctor_check_llamacpp_speeds">llama.cpp speeds</string>
+  <plurals name="doctor_detail_llamacpp_speed_row">
+    <item quantity="one">%1$s: reads %2$.1f tokens/s, writes %3$.1f tokens/s (%4$s, %5$d thread)</item>
+    <item quantity="other">%1$s: reads %2$.1f tokens/s, writes %3$.1f tokens/s (%4$s, %5$d threads)</item>
+  </plurals>
+  <string name="doctor_detail_llamacpp_speeds_none">No speeds measured yet. A chat, or Test speed in Local llama.cpp, measures them.</string>
+  <string name="doctor_check_llamacpp_ceilings">llama.cpp context ceilings</string>
+  <string name="doctor_detail_llamacpp_model_row">%1$s: %2$s</string>
+  <string name="doctor_check_llamacpp_checkpoints">llama.cpp prompt checkpoints</string>
+  <string name="doctor_detail_llamacpp_checkpoints_on">On: long prompts keep checkpoints, so an edited or trimmed chat is not read again from the start.</string>
+  <string name="doctor_detail_llamacpp_checkpoints_off">Off: an edited or trimmed chat is read again from the start, and a sliding window\'s cache stays full-size.</string>
   <string name="doctor_fix_open_local_llama">Open Local llama.cpp</string>
   <string name="doctor_detail_termux_not_installed_2">Termux not installed. Required by: %1$s.</string>
   <string name="doctor_detail_termux_run_command_granted">Granted — Axon Agent can dispatch shell commands to Termux.</string>
@@ -4495,6 +4582,7 @@
     <string name="storage_media">Generated media</string>
     <string name="storage_files">Files (uploads, skills, fonts)</string>
     <string name="storage_workspaces">Workspaces</string>
+    <string name="storage_local_models">Local models</string>
     <string name="storage_cache">Cache</string>
     <string name="storage_last_safe_backup">Last safe backup</string>
     <string name="storage_free">Free space on device: %1$s</string>
