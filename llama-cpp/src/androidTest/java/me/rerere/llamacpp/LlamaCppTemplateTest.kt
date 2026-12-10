@@ -56,6 +56,9 @@ class LlamaCppTemplateTest {
                 "the generation prompt the parser matches on must be carried across",
                 result.getString("generation_prompt").isNotBlank(),
             )
+            // Where messages start, which generation checkpoints the last user message by: an
+            // array, empty for a template llama.cpp knows no delimiters for.
+            assertTrue("the message delimiters must be carried across", result.optJSONArray("message_delimiters") != null)
         } finally {
             LlamaCppJni.nativeFreeModel(handle)
         }

@@ -16,7 +16,7 @@ import org.junit.Test
  */
 class LlamaCppReasoningMarksTest {
 
-    private val catalogThinker = "Qwen3-4B-Q4_K_M.gguf"
+    private val catalogThinker = "LFM3-1.7B-QAD-Q4_0.gguf"
 
     @Test
     fun `the template decides over the catalog tag when it could be read`() {

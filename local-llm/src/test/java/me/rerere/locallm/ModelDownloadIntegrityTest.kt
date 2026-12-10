@@ -3,6 +3,15 @@ package me.rerere.locallm
 import me.rerere.common.crypto.sha256Hex
 
 import java.io.File
+import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.runBlocking
+import okhttp3.Interceptor
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -150,5 +159,106 @@ class ModelDownloadIntegrityTest {
             2,
             Regex("startManualDownload\\(entry\\.resolveUrl\\(\\), entry\\.sha256\\)").findAll(ui).count(),
         )
+    }
+
+    /** The URL shape the llama.cpp catalog builds: a repo file at a full commit. */
+    private val pinnedUrl =
+        "https://huggingface.co/LiquidAI/LFM3-1.7B-GGUF/resolve/cd0c74c575b5c416f3011b5b4c298077f26ca8c2/LFM3-1.7B-QAD-Q4_0.gguf"
+
+    /** A GGUF magic header followed by [payloadSize] arbitrary bytes. */
+    private fun ggufBytes(payloadSize: Int): ByteArray =
+        byteArrayOf(0x47, 0x47, 0x55, 0x46) + ByteArray(payloadSize) { (it % 251).toByte() }
+
+    /**
+     * A server holding [content] that answers a Range request the way HuggingFace's resolve
+     * endpoint does (206 and a Content-Range), recording each request's URL and Range header.
+     */
+    private fun rangeServer(content: ByteArray, requests: MutableList<Pair<String, String?>>): OkHttpClient =
+        OkHttpClient.Builder()
+            .addInterceptor(Interceptor { chain ->
+                val request = chain.request()
+                val range = request.header("Range")
+                requests += request.url.toString() to range
+                val from = range?.removePrefix("bytes=")?.removeSuffix("-")?.toIntOrNull()
+                val type = "application/octet-stream".toMediaType()
+                val builder = Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
+                if (from != null) {
+                    val rest = content.copyOfRange(from, content.size)
+                    builder.code(206).message("Partial Content")
+                        .header("Content-Range", "bytes $from-${content.size - 1}/${content.size}")
+                        .header("Content-Length", rest.size.toString())
+                        .body(rest.toResponseBody(type))
+                } else {
+                    builder.code(200).message("OK")
+                        .header("Content-Length", content.size.toString())
+                        .body(content.toResponseBody(type))
+                }
+                builder.build()
+            })
+            .build()
+
+    @Test
+    fun `a commit-pinned resolve url installs as it is and may resume`() {
+        assertEquals(pinnedUrl, ModelInstall.normalizeHuggingFaceUrl(pinnedUrl))
+        assertTrue(ModelInstall.isValidDownloadUrl(pinnedUrl))
+        assertTrue(isImmutableHuggingFaceResolveUrl(pinnedUrl))
+        assertEquals(
+            "the viewer link of the same commit becomes the same download",
+            pinnedUrl,
+            ModelInstall.normalizeHuggingFaceUrl(pinnedUrl.replace("/resolve/", "/blob/")),
+        )
+    }
+
+    @Test
+    fun `an interrupted download of a commit-pinned url resumes where it stopped`() {
+        val content = ggufBytes(200_000)
+        val stoppedAt = 70_000
+        val dir = java.nio.file.Files.createTempDirectory("resume-pinned").toFile()
+        try {
+            val target = File(dir, "LFM3-1.7B-QAD-Q4_0.gguf")
+            File(target.absolutePath + ".partial").writeBytes(content.copyOf(stoppedAt))
+            val requests = mutableListOf<Pair<String, String?>>()
+
+            // The whole file's digest: it only matches if the prefix already on disk is hashed too.
+            val events = runBlocking {
+                ModelInstall.download(rangeServer(content, requests), pinnedUrl, target, sha256Hex(content)).toList()
+            }
+
+            assertEquals("one request, for the rest of the file", listOf(pinnedUrl to "bytes=$stoppedAt-"), requests)
+            assertTrue("expected Done, got ${events.last()}", events.last() is ModelInstall.Progress.Done)
+            assertEquals(
+                "progress starts where the partial ended",
+                stoppedAt.toLong(),
+                events.filterIsInstance<ModelInstall.Progress.Tick>().first().bytesRead,
+            )
+            assertArrayEquals("the resumed file is the whole file", content, target.readBytes())
+            assertFalse(File(target.absolutePath + ".partial").exists())
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `a partial download of a main url starts again instead of resuming`() {
+        // The contrast that shows the commit is what allows the resume above: main may have
+        // moved to another upload since the partial was written.
+        val content = ggufBytes(200_000)
+        val mainUrl = pinnedUrl.replace("cd0c74c575b5c416f3011b5b4c298077f26ca8c2", "main")
+        val dir = java.nio.file.Files.createTempDirectory("resume-main").toFile()
+        try {
+            val target = File(dir, "LFM3-1.7B-QAD-Q4_0.gguf")
+            File(target.absolutePath + ".partial").writeBytes(content.copyOf(70_000))
+            val requests = mutableListOf<Pair<String, String?>>()
+
+            val events = runBlocking {
+                ModelInstall.download(rangeServer(content, requests), mainUrl, target, sha256Hex(content)).toList()
+            }
+
+            assertEquals("no Range for a mutable ref", listOf(mainUrl to null), requests)
+            assertTrue("expected Done, got ${events.last()}", events.last() is ModelInstall.Progress.Done)
+            assertArrayEquals(content, target.readBytes())
+        } finally {
+            dir.deleteRecursively()
+        }
     }
 }

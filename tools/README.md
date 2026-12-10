@@ -16,6 +16,7 @@ Gate lanes and CI mapping: [`docs/references/gates.md`](../docs/references/gates
 | `classify-source-pins.mjs` | guard | source-pin budget (`--write` to re-baseline deliberately, `--check` in the gate) | fast + `verify.sh` |
 | `coverage-check.mjs` | guard | JaCoCo line/branch ratchet for `:ai` and `:app` (`--write` only after a reviewed change) | via `verify.sh` |
 | `check-skipped-tests.mjs` | guard | platform-aware skipped-test regression (`--write` per platform) | via `verify.sh` |
+| `check-model-catalog.mjs` | check | after changing the llama.cpp catalog: each pinned entry's repo, revision, file, size and LFS SHA-256 against the HuggingFace API (needs the network; `--self-test` runs offline) | — (manual) |
 | `test-distribution.mjs` | report | refresh the per-layer test-count proxy after a full suite run | — |
 | `dsh-harness-gate.mjs` | ops | read-only health check of the maintainer's DSH profile (`--profile web [--strict] [--json]`) | — |
 | `prune-agent-artifacts.mjs` | ops | retention for disposable agent artifacts (dry-run by default; `--apply` to delete) | — |

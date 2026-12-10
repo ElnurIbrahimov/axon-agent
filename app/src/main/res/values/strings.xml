@@ -2904,6 +2904,7 @@
   <string name="local_llm_catalog_tag_tools">Tools</string>
   <string name="local_llm_llamacpp_catalog_title">Available models</string>
   <string name="local_llm_llamacpp_catalog_subtitle">Curated GGUF models with a tool-calling chat template. Pick one for one-tap install.</string>
+  <string name="local_llm_catalog_languages_format">Languages: %1$s</string>
   <string name="local_llm_llamacpp_import_action">Install a GGUF you already have</string>
   <plurals name="local_llm_llamacpp_context_cap_note">
     <item quantity="one">%1$s: Android stopped it for lack of memory while it loaded, so its context is capped at %2$d token for a week after that.</item>

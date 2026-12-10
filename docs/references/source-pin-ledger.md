@@ -209,7 +209,7 @@ They pin calls inside `ChatService` or `service/chat/`. A `ChatService` can now 
 
 They pin wiring in a screen or component (a callback passed through, a state key, a toast). Converting needs a Robolectric Compose test that renders the screen; most screens take Koin ViewModels, so each needs a fake-ViewModel seam first.
 
-- `locallm/ModelDownloadIntegrityTest.kt`: 3 of 8 tests; reads ProviderConfigure.kt, SettingLocalLlmViewModel.kt, LlamaCppCatalog.kt, ModelInstall.kt and 1 more
+- `locallm/ModelDownloadIntegrityTest.kt`: 3 of 11 tests; reads ProviderConfigure.kt, SettingLocalLlmViewModel.kt, LlamaCppCatalog.kt, ModelInstall.kt and 1 more
 - `locallm/OversizedModelGateTest.kt`: 4 of 5 tests; reads ProviderConfigure.kt, strings.xml, LocalRuntimePreferences.kt, LiteRtProvider.kt and 1 more
 - `rikkahub/SearchStackWiringTest.kt`: 4 of 4 tests; reads AxonApp.kt, PreferencesStore.kt, SettingSearchPage.kt
 - `rikkahub/assist/AssistManifestContractTest.kt`: 5 of 5 tests; reads AndroidManifest.xml, RikkaAssistService.kt, AssistActivity.kt, interaction_service.xml and 1 more

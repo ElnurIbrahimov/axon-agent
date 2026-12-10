@@ -101,6 +101,19 @@ class LlamaCppPromptCountTest {
     }
 
     @Test
+    fun aWindowCacheHoldsItsWindowNotTheWholeContext() {
+        val file = File("/data/local/tmp/axon-fixtures/swa.gguf")
+        assumeTrue("sliding-window fixture GGUF not present", file.exists())
+        val small = LlamaCppJni.measureMemory(file.absolutePath, 4096, 512, 512, "f16", "f16")!!
+        val large = LlamaCppJni.measureMemory(file.absolutePath, 8192, 512, 512, "f16", "f16")!!
+        assertTrue("the fixture has a window: $small", small.slidingWindow > 0)
+        // A full-size window cache doubles with the context. One kept to its window and a batch
+        // is the same at both sizes, so only the full-attention layers double: the dry run uses the
+        // setting the context is made with.
+        assertTrue("window cache sized to the window: $small, $large", large.cacheBytes < 2 * small.cacheBytes)
+    }
+
+    @Test
     fun theLibraryNamesTheLlamaCppCommitItWasBuiltFrom() {
         // Speeds learnt on one build are dropped on another; "unknown" is a build made without git.
         val commit = LlamaCppJni.nativeBuildCommit()

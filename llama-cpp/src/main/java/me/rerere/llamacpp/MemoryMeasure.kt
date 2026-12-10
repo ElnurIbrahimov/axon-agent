@@ -14,7 +14,9 @@ data class MemoryMeasure(
     val nCtx: Int,
     /** The weights as loaded, repacked copies included. */
     val weightsBytes: Long,
-    /** The KV cache, and the recurrent state of a model that has one. */
+    /** The KV cache, and the recurrent state of a model that has one. A sliding window's cache
+     *  holds its window and one batch, not the whole context, unless one window's state would not
+     *  fit the checkpoints' cap ([PromptCheckpoints.keepsWindowWhole]). */
     val cacheBytes: Long,
     /** The compute buffers. */
     val computeBytes: Long,

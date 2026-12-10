@@ -21,7 +21,8 @@ data class ContextPlan(
     val nUBatch: Int,
     val droppedToolNames: List<String>,
     /** What the load holds in memory at [nCtx] with this cache: the weights, the cache and the
-     *  compute buffers, as dry runs of the load measured them. The figure MemoryGuard judges. */
+     *  compute buffers, as dry runs of the load measured them, and the room its checkpoints may
+     *  take ([ContextPlanner.MemoryLine.checkpointBytes]). The figure MemoryGuard judges. */
     val residentBytes: Long,
     /** Bytes of the input part of [nCtx] already spoken for by the system prompt and the
      *  tools that survived [ContextPlanner.replanForRequest]'s fit - what

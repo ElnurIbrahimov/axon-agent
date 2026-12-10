@@ -248,8 +248,8 @@ class LlamaCppGenerateTest {
         assumeTrue("fixture GGUF not present", fixture.exists())
         // Batch 8, so the prompt is read in many slices. A Stop after the third leaves those 24
         // tokens in the cache, and the same prompt sent again carries on from there instead of
-        // reading it all again. This fixture's cache can be cut at any position and has no sliding
-        // window; a cache that cannot is still read again whole.
+        // reading it all again. This fixture's cache can be cut at any position; the caches that
+        // cannot are checked in LlamaCppCheckpointTest.
         val model = LlamaCppJni.nativeLoadModel(fixture.absolutePath)
         val ctx = LlamaCppJni.nativeCreateContext(model, 256, 8, 8, "f16", "f16", 4)
         try {
