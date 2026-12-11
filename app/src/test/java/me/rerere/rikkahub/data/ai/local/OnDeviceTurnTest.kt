@@ -41,6 +41,7 @@ import me.rerere.ai.ui.ImageGenerationItem
 import me.rerere.ai.ui.StreamChunk
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.llamacpp.ChatRequestMapper
 import me.rerere.rikkahub.data.ai.GenerationChunk
 import me.rerere.rikkahub.data.ai.GenerationLoop
 import me.rerere.rikkahub.data.ai.SystemPromptBuilder
@@ -55,6 +56,7 @@ import me.rerere.rikkahub.testsupport.chat.scriptedChunks
 import me.rerere.rikkahub.ui.pages.chat.ContextUsage
 import me.rerere.rikkahub.ui.pages.chat.lastAssistantInputTokens
 import okhttp3.OkHttpClient
+import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -75,6 +77,8 @@ import org.robolectric.annotation.Config
  *    message carries the memories new to the chat and keeps them on later turns, and the block is
  *    built again when it no longer says what it should (memory off, someone else's turn, a memory
  *    edited);
+ *  - llama.cpp's request carries the block at the head of the first user message, so the system text
+ *    it renders is the same for every chat of the assistant;
  *  - no tool search on llama.cpp: one tool set, ranked once, again when the first speed is measured
  *    or the tools the chat can use change; the block gives way to a long system prompt first;
  *  - LiteRT keeps the per-turn context on the newest message (its 0.13.1 runtime cuts system text);
@@ -155,6 +159,34 @@ class OnDeviceTurnTest {
         val newest = contextOf(third.last { it.role == MessageRole.USER })!!
         assertTrue(newest.contains("Recalled: Arif prefers trains to buses."))
         assertFalse("each memory rides one message only", newest.contains("knee"))
+    }
+
+    @Test
+    fun `llama cpp's request leads the first user message with the block, and two chats of one assistant share the system text`() = runTest {
+        val engine = noted()
+        val loop = loopOn(engine)
+        val tools = listOf(tool("get_time_info", 100))
+
+        val chat = loop.turn(emptyList(), "Morning!", listOf(memory(1, "Sevda is allergic to peanuts.")), tools = tools).first
+        loop.turn(chat, "Plan a walk for Saturday.", listOf(memory(1, "Sevda is allergic to peanuts.")), tools = tools)
+        loop.turn(emptyList(), "Hello there.", listOf(memory(4, "Arif prefers trains to buses.")), tools = tools, conversationId = Uuid.random())
+
+        // As llama.cpp renders each request (ChatRequestMapper).
+        val rendered = engine.requests.map { request ->
+            val messages = JSONObject(ChatRequestMapper.toRequestJson(request.messages, request.params.tools)).getJSONArray("messages")
+            (0 until messages.length()).map(messages::getJSONObject)
+        }
+        val systems = rendered.map { messages -> messages.first { it.getString("role") == "system" }.getString("content") }
+        assertEquals("one system text for both chats and every turn", 1, systems.distinct().size)
+        assertFalse("the block is not in it: ${systems.first()}", systems.first().contains("<context>"))
+        assertEquals("and both chats were shown the same tools", engine.requests[0].params.tools.map(Tool::name), engine.requests[2].params.tools.map(Tool::name))
+
+        val firstUser = rendered.map { messages -> messages.first { it.getString("role") == "user" }.getString("content") }
+        val block = systemBlock(engine.requests[0].messages)!!.trim('\n')
+        assertTrue("the block leads the first user message: ${firstUser[0]}", firstUser[0].startsWith("$block\n\nMorning!"))
+        assertEquals("byte for byte on the next turn", firstUser[0], firstUser[1])
+        assertTrue("the other chat leads with its own block: ${firstUser[2]}", firstUser[2].startsWith("<context>\n") && firstUser[2].contains("trains"))
+        assertFalse(firstUser[2].contains("peanuts"))
     }
 
     @Test
@@ -534,6 +566,7 @@ class OnDeviceTurnTest {
         othersTurn: Boolean = false,
         onSettings: Settings = settings,
         onModel: Model = model,
+        conversationId: Uuid = chatId,
     ): Pair<List<UIMessage>, Throwable?> {
         val messages = history + UIMessage.user(text)
         var last = messages
@@ -546,7 +579,7 @@ class OnDeviceTurnTest {
                 memories = memories,
                 tools = tools,
                 processingStatus = status,
-                conversationId = chatId,
+                conversationId = conversationId,
                 othersTurn = othersTurn,
             ).collect { chunk -> if (chunk is GenerationChunk.Messages) last = chunk.messages }
             null

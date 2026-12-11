@@ -108,8 +108,9 @@
 # streams a token. -dontobfuscate above does not help here: nothing is renamed, this is R8's
 # optimizer (inlining, class merging, member removal) erasing the method outright, so only a
 # -keep closes it. Keep the whole JNI-facing surface: LlamaCppJni itself and its native
-# methods, the TokenSink interface (onToken, and onProgress / onStats, which are default
-# methods some implementors inherit), and every class implementing it. The model load's
+# methods, the TokenSink interface (onToken, and onProgress / onStats / onPromptStart /
+# promptStartAllowed, which are default methods some implementors inherit), and every class
+# implementing it. The model load's
 # LoadProgressSink is resolved the same way (GetMethodID "onLoadProgress", "(F)V") and kept
 # for the same reason.
 -keep class me.rerere.llamacpp.LlamaCppJni { *; }

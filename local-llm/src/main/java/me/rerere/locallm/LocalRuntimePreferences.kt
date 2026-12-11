@@ -28,7 +28,7 @@ private val Context.localRuntimeDataStore by preferencesDataStore(name = "local_
  *    not start, both for display only;
  *  - the installed-models index per runtime (filename -> absolute path on disk);
  *  - per-model flags (vision unavailable, "load anyway", llama.cpp context ceilings, speeds);
- *  - llama.cpp's own switches (threads on the fast cores, prompt checkpoints).
+ *  - llama.cpp's own switches (threads on the fast cores, prompt checkpoints, saved prompt starts).
  *
  * One DataStore instance, keyed on the [LocalRuntime]'s displayName so a future third runtime
  * doesn't need a schema migration. [store] is the app's own file; a test hands in another.
@@ -498,6 +498,9 @@ class LocalRuntimePreferences(
         /** llama.cpp saves prompt checkpoints, with a window cache cut to its window. Absent: on. */
         fun checkpoints(runtime: LocalRuntime) = booleanPreferencesKey("checkpoints_${runtime.displayName}")
 
+        /** llama.cpp saves the start every chat of an assistant shares, and loads it. Absent: on. */
+        fun savedStarts(runtime: LocalRuntime) = booleanPreferencesKey("saved_starts_${runtime.displayName}")
+
         /** The newest process exit the launch sweep has handled. */
         val exitSweepWatermark = longPreferencesKey("exit_sweep_watermark")
     }
@@ -642,6 +645,16 @@ class LocalRuntimePreferences(
 
     suspend fun setCheckpoints(runtime: LocalRuntime, on: Boolean) {
         store.edit { it[Keys.checkpoints(runtime)] = on }
+    }
+
+    /** Whether [runtime] saves and loads the start chats share (llama.cpp's saved prompt starts). On
+     *  unless the owner turned it off. */
+    fun savedStartsFlow(runtime: LocalRuntime): Flow<Boolean> = store.data.map { it[Keys.savedStarts(runtime)] ?: true }
+
+    suspend fun savedStarts(runtime: LocalRuntime): Boolean = savedStartsFlow(runtime).first()
+
+    suspend fun setSavedStarts(runtime: LocalRuntime, on: Boolean) {
+        store.edit { it[Keys.savedStarts(runtime)] = on }
     }
 
     /** Non-null while a GPU crash the launch sweep inferred has not been dismissed. Holds the

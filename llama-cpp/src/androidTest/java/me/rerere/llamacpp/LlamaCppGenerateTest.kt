@@ -118,6 +118,9 @@ class LlamaCppGenerateTest {
                     return pieces.size < stopAfter
                 }
             },
+            startPath = null,
+            startMode = 0,
+            startMaxBytes = 0L,
         )
         return pieces
     }
@@ -426,6 +429,9 @@ class LlamaCppGenerateTest {
                             return count < 5 // stop after five
                         }
                     },
+                    startPath = null,
+                    startMode = 0,
+                    startMaxBytes = 0L,
                 )
             }
             // Exactly five, not a range: the sink is not called again after it returns false,
@@ -471,6 +477,9 @@ class LlamaCppGenerateTest {
                             return true // never stops on its own
                         }
                     },
+                    startPath = null,
+                    startMode = 0,
+                    startMaxBytes = 0L,
                 )
             } catch (t: Throwable) {
                 failure.set(t)

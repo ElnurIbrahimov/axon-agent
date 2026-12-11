@@ -20,7 +20,7 @@ import org.junit.Test
  */
 class LlamaCppUsageTest {
 
-    /** Writes [pieces], then reports [stats] (none: a Stop kept it from starting). */
+    /** Takes [busyMs], writes [pieces], then reports [stats] (none: a Stop kept it from starting). */
     private class CostingNative(
         private val stats: GenerationStats?,
         private val stop: GenerationStop = GenerationStop.END,
@@ -28,12 +28,14 @@ class LlamaCppUsageTest {
         private val parsed: (String) -> String = { text ->
             """{"role":"assistant","content":"$text","reasoning_content":"","tool_calls":[]}"""
         },
+        private val busyMs: Long = 0,
     ) : LlamaCppNative by NoopNative(nCtxTrain = 8192) {
         override fun generate(
             ctxHandle: Long, modelHandle: Long, appliedTemplateJson: String, maxTokens: Int,
             onProgress: (done: Int, total: Int) -> Unit, onStats: (GenerationStats) -> Unit,
             onPiece: (String) -> Boolean,
         ): GenerationStop {
+            if (busyMs > 0) Thread.sleep(busyMs)
             pieces.forEach { onPiece(it) }
             stats?.let(onStats)
             return stop
@@ -132,6 +134,19 @@ class LlamaCppUsageTest {
         assertEquals(4, cost?.threads)
         // The fake reads and writes in no time, so the time outside them cannot be negative.
         assertEquals(0L, cost?.fixedCostMs)
+    }
+
+    @Test
+    fun `the time a saved start took is not a turn's fixed cost`() = runBlocking {
+        // 400 ms went on loading a saved start: no reading, no writing, and no fixed cost either.
+        val loading = GenerationStats(promptTokens = 900, reusedTokens = 600, promptMs = 0, decodedTokens = 1, decodeMs = 0, startMs = 400)
+        var cost: GenerationCost? = null
+        chunksFrom(CostingNative(loading, busyMs = 400), onCost = { cost = it })
+        assertTrue("left out: ${cost?.fixedCostMs}", cost!!.fixedCostMs < 300)
+
+        // The same 400 ms not said to be a start's counts as the turn's own.
+        chunksFrom(CostingNative(loading.copy(startMs = 0), busyMs = 400), onCost = { cost = it })
+        assertTrue("counted: ${cost?.fixedCostMs}", cost!!.fixedCostMs >= 400)
     }
 
     @Test

@@ -6,6 +6,7 @@ import android.content.Context
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.isToggleable
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
@@ -174,19 +175,25 @@ class LlamaCppSettingsPartsTest {
                     fastCores = listOf(4, 5, 6, 7),
                     onPinThreads = { changes += "pin $it" },
                     onCheckpoints = { changes += "checkpoints $it" },
+                    savedStarts = false,
+                    onSavedStarts = { changes += "starts $it" },
                 )
             }
         }
         compose.onNodeWithText("Fast cores found: 4, 5, 6, 7").assertExists()
         compose.onNodeWithText("Keep threads on the fast cores").assertExists()
         compose.onNodeWithText("Prompt checkpoints").assertExists()
+        compose.onNodeWithText("Saved prompt starts").assertExists()
         compose.onAllNodesWithText("a model loaded now reloads at its next message", substring = true).assertCountEquals(2)
+        compose.onNodeWithText("Takes up to 1 GB of storage. Off deletes them.", substring = true).assertExists()
+        compose.onAllNodes(isToggleable())[2].performClick()
+        assertEquals(listOf("starts true"), changes)
     }
 
     @Test
     fun `a phone whose core speeds cannot be read says the threads go on all cores`() {
         compose.setContent {
-            MaterialTheme { LlamaCppAdvancedSection(true, true, emptyList(), {}, {}) }
+            MaterialTheme { LlamaCppAdvancedSection(true, true, emptyList(), {}, {}, true, {}) }
         }
         compose.onNodeWithText("This phone's core speeds can't be read, so the threads go on all cores either way.").assertExists()
     }

@@ -1260,6 +1260,7 @@ private fun ColumnScope.ProviderConfigureLlamaCpp(
     val contextCaps by vm.contextCaps.collectAsStateWithLifecycle()
     val pinThreads by vm.pinThreads.collectAsStateWithLifecycle()
     val checkpoints by vm.checkpoints.collectAsStateWithLifecycle()
+    val savedStarts by vm.savedStarts.collectAsStateWithLifecycle()
     val speedSamples by vm.speedSamples.collectAsStateWithLifecycle()
     val loadFacts by vm.llamaCppLoadFactsByModel.collectAsStateWithLifecycle()
     val speedTest by vm.speedTest.collectAsStateWithLifecycle()
@@ -1363,6 +1364,8 @@ private fun ColumnScope.ProviderConfigureLlamaCpp(
         fastCores = me.rerere.llamacpp.FastCores.onThisDevice,
         onPinThreads = vm::setPinThreads,
         onCheckpoints = vm::setCheckpoints,
+        savedStarts = savedStarts,
+        onSavedStarts = vm::setSavedStarts,
     )
 
     // Curated GGUF picker (LlamaCppCatalog.ENTRIES). Per-entry Install button calls the

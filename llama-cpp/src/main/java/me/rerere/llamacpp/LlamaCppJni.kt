@@ -187,6 +187,16 @@ object LlamaCppJni {
     external fun nativeFreeContext(handle: Long)
 
     /**
+     * The settings the context at [handle] was made with that shape what its cache holds for each
+     * token: the side of the model's original context its size is on (a long-context RoPE rotates
+     * the keys with other factors past it), the K and V cache types, whether a window's cache is
+     * full-size, the flash-attention mode asked for and the sequences. Not the size itself: saved
+     * cells load into any cache with room for them. A saved prompt start ([PromptStarts]) is keyed
+     * by them, so a state saved under others is never loaded into it.
+     */
+    external fun nativeStateSettings(handle: Long): String
+
+    /**
      * Makes a ggml threadpool of [nThreads] for a context to compute with ([nativeAttachThreadpool]),
      * or returns 0 when the CPU backend offers none. Without one, ggml starts and joins a set of
      * threads for every graph, which is every token. With [cores], each thread is pinned to one of
@@ -260,6 +270,19 @@ object LlamaCppJni {
          * generated and the time that took. A failure's exception still reaches the caller.
          */
         fun onStats(promptTokens: Int, reusedTokens: Int, promptMs: Long, decodedTokens: Int, decodeMs: Long) {}
+
+        /**
+         * What the generation did with the saved prompt start it was given ([nativeGenerate]'s
+         * startPath): a [PromptStartOutcome] number, the file's size in bytes when it was saved
+         * (what it would have taken when it was not), and the milliseconds it took, which
+         * [onStats]' prompt time leaves out. At most twice: a start that did not load is dropped,
+         * then saved anew.
+         */
+        fun onPromptStart(outcome: Int, bytes: Long, ms: Long) {}
+
+        /** Asked right before a saved start is loaded or saved: false when the owner turned saved
+         *  starts off meanwhile, and nothing is loaded or saved then. */
+        fun promptStartAllowed(): Boolean = true
     }
 
     /**
@@ -274,6 +297,14 @@ object LlamaCppJni {
      * checkpoint saved while an earlier prompt was read, for a cache with a sliding window or a
      * recurrent state that cannot be cut back at any position ([PromptCheckpoints]). The rest is
      * read. [TokenSink.onStats]' reusedTokens is what was kept.
+     *
+     * [startPath] names the file for the prompt's shared start (the blob's "shared_start_tokens",
+     * see [PromptStarts]); null for none. [startMode] 1 loads it when the cache, a checkpoint
+     * included, serves at least 64 fewer of its tokens, checked whole first
+     * (a file that fails is deleted and, with [startMaxBytes] above 0, saved anew); 2 saves it when
+     * the prompt is read through the start, unless it would take more than [startMaxBytes]. Either
+     * waits for a Stop and for [TokenSink.promptStartAllowed]; [TokenSink.onPromptStart] hears what
+     * was done. The prompt is checkpointed where the start ends ([PromptCheckpoints]).
      *
      * [appliedTemplateJson] is the bytes that call returned, passed through unchanged. It
      * carries the prompt, the grammar and the grammar's triggers and preserved tokens
@@ -294,6 +325,9 @@ object LlamaCppJni {
         appliedTemplateJson: ByteArray,
         maxTokens: Int,
         sink: TokenSink,
+        startPath: String?,
+        startMode: Int,
+        startMaxBytes: Long,
     ): Int
 
     /**
@@ -333,7 +367,9 @@ object LlamaCppJni {
 
     /**
      * [nativeGenerate] with String in and out. Decoding each piece separately is safe because
-     * native only ever emits whole characters.
+     * native only ever emits whole characters. [start] is the saved prompt start to load or save on
+     * the way (null for none), [startAllowed] is asked right before either, and [onStart] hears
+     * what was done with it. The stats' [GenerationStats.startMs] is the time that took.
      */
     fun generate(
         ctxHandle: Long,
@@ -342,12 +378,19 @@ object LlamaCppJni {
         maxTokens: Int,
         onProgress: (done: Int, total: Int) -> Unit = { _, _ -> },
         onStats: (GenerationStats) -> Unit = {},
+        start: PromptStartRequest? = null,
+        startAllowed: () -> Boolean = { true },
+        onStart: (PromptStartOutcome, Long) -> Unit = { _, _ -> },
         onPiece: (String) -> Boolean,
     ): GenerationStop {
         // Renamed for the sink below: inside it, onProgress and onStats would name the sink's
         // own methods and call themselves.
         val reportProgress = onProgress
         val reportStats = onStats
+        val reportStart = onStart
+        val askAllowed = startAllowed
+        // Every onPromptStart comes before onStats, the last call.
+        var startMs = 0L
         val stop = nativeGenerate(
             ctxHandle,
             modelHandle,
@@ -365,8 +408,18 @@ object LlamaCppJni {
                     promptMs: Long,
                     decodedTokens: Int,
                     decodeMs: Long,
-                ) = reportStats(GenerationStats(promptTokens, reusedTokens, promptMs, decodedTokens, decodeMs))
+                ) = reportStats(GenerationStats(promptTokens, reusedTokens, promptMs, decodedTokens, decodeMs, startMs))
+
+                override fun onPromptStart(outcome: Int, bytes: Long, ms: Long) {
+                    startMs += ms
+                    PromptStartOutcome.fromNative(outcome)?.let { reportStart(it, bytes) }
+                }
+
+                override fun promptStartAllowed(): Boolean = askAllowed()
             },
+            start?.path,
+            start?.mode ?: 0,
+            start?.saveMaxBytes ?: 0L,
         )
         return GenerationStop.fromNative(stop)
     }
@@ -409,7 +462,8 @@ enum class GenerationStop {
  * What one generation cost, as native code reported it at its end
  * ([LlamaCppJni.TokenSink.onStats]): [promptTokens] is the whole rendered prompt and
  * [reusedTokens] the part of it the cache already held, so only the rest was read, in
- * [promptMs]; [decodedTokens] were generated in [decodeMs].
+ * [promptMs]; [decodedTokens] were generated in [decodeMs]. [startMs] went on loading or saving
+ * the prompt's saved start ([PromptStarts]), and is in neither.
  */
 data class GenerationStats(
     val promptTokens: Int,
@@ -417,4 +471,5 @@ data class GenerationStats(
     val promptMs: Long,
     val decodedTokens: Int,
     val decodeMs: Long,
+    val startMs: Long = 0,
 )

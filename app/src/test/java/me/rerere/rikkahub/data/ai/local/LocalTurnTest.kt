@@ -7,8 +7,11 @@ import kotlinx.serialization.json.Json
 import me.rerere.ai.agent.ports.AgentMemory
 import me.rerere.ai.agent.ports.MemoryPromptBlock
 import me.rerere.ai.agent.ports.MemorySnapshot
+import me.rerere.ai.core.MessageRole
 import me.rerere.ai.core.Tool
 import me.rerere.ai.ui.UIMessage
+import me.rerere.ai.ui.UIMessagePart
+import me.rerere.llamacpp.ChatRequestMapper
 import me.rerere.rikkahub.data.model.Assistant
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -217,5 +220,19 @@ class LocalTurnTest {
         val resent = request.first { it.id == question.id }.toText()
         assertTrue(resent, resent.startsWith("<context>\nRecalled: 5\nbattery: 40%\n</context>\n\n"))
         assertFalse("the newest gets its own through the wire builder", request.last().toText().contains("<context>"))
+    }
+
+    @Test
+    fun `the block's part is marked to lead llama cpp's first user message, except in a room`() {
+        val system = UIMessage(role = MessageRole.SYSTEM, parts = listOf(UIMessagePart.Text("Be kind.")))
+        val history = listOf(system, UIMessage.user("Plan the trip."))
+        fun blockPart(request: List<UIMessage>) = request.first().parts.last() as UIMessagePart.Text
+        fun marked(part: UIMessagePart.Text) = part.metadata?.containsKey(ChatRequestMapper.LEADS_FIRST_USER_MESSAGE) == true
+
+        val chat = blockPart(turn().attach(history, block = "block", earlierContext = true, leadsFirstUser = true))
+        assertEquals("the same text in the system message", "\n\n<context>\nblock\n</context>", chat.text)
+        assertTrue(marked(chat))
+        assertTrue(marked(blockPart(turn().attach(history.drop(1), block = "block", earlierContext = true, leadsFirstUser = true))))
+        assertFalse("a room member's stays in the system text", marked(blockPart(turn().attach(history, block = "block", earlierContext = false))))
     }
 }

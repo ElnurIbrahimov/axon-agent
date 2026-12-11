@@ -9,7 +9,8 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import java.io.File
 
-/** The on-device models, llama.cpp's and LiteRT's, are their own line on the Storage page and count in the total. */
+/** The on-device models, llama.cpp's and LiteRT's, with llama.cpp's saved prompt starts, are their own line on the
+ *  Storage page and count in the total. */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], application = Application::class)
 class LocalModelsStorageTest {
@@ -30,5 +31,19 @@ class LocalModelsStorageTest {
             stats.usedBytes,
         )
         models.deleteRecursively()
+    }
+
+    @Test
+    fun `llama cpp's saved prompt starts count with the local models`() {
+        val app = RuntimeEnvironment.getApplication()
+        val models = File(app.filesDir, "local-models").apply { deleteRecursively() }
+        File(models, "llamacpp").mkdirs()
+        File(models, "llamacpp/spark.gguf").writeBytes(ByteArray(3_000))
+        val starts = File(app.filesDir, "llama-prompt-starts").apply { deleteRecursively(); mkdirs() }
+        File(starts, "a1.state").writeBytes(ByteArray(1_500))
+
+        assertEquals(4_500L, computeStorageStats(app).localModelsBytes)
+        models.deleteRecursively()
+        starts.deleteRecursively()
     }
 }

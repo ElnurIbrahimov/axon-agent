@@ -64,8 +64,10 @@ import org.robolectric.annotation.Config
  *  - the system text is byte-identical across the three turns (the engine reads it from its cache
  *    after the first turn);
  *  - llama.cpp: the chat's context block rides the system message, byte-identical across the turns
- *    and within its share of [LocalPromptBudget]; with memory on, the request keeps history beyond
- *    the newest message on a 16K context, and the last turns at 8K with a measured speed;
+ *    and within its share of [LocalPromptBudget], and the request llama.cpp renders carries it at
+ *    the head of the first user message, leaving the system text the same for every chat; with
+ *    memory on, the request keeps history beyond the newest message on a 16K context, and the last
+ *    turns at 8K with a measured speed;
  *  - LiteRT (0.13.1 cuts its system text) keeps its context on the newest message.
  *
  * The real ChatService builds every request (the chat-engine rig). Each local provider is a
@@ -143,6 +145,23 @@ class LocalRequestReportTest {
             "$label: the context block is ${block.length} chars, over its budget of ${budget.contextBlockChars}",
             block.length <= budget.contextBlockChars,
         )
+        // As llama.cpp renders the request: the block leads the first user message, so the system
+        // text holds none of it.
+        val rendered = scenario.turns.map { turn ->
+            val messages = org.json.JSONObject(ChatRequestMapper.toRequestJson(turn.request.messages, turn.request.params.tools))
+                .getJSONArray("messages")
+            (0 until messages.length()).map(messages::getJSONObject)
+        }
+        val renderedSystems = rendered.map { messages -> messages.first { it.getString("role") == "system" }.getString("content") }
+        assertEquals("$label: llama.cpp's system text changed between turns", 1, renderedSystems.distinct().size)
+        assertTrue("$label: the block is still in llama.cpp's system text", renderedSystems.none { "<context>" in it })
+        rendered.forEach { messages ->
+            val firstUser = messages.first { it.getString("role") == "user" }.getString("content")
+            assertTrue(
+                "$label: the first user message does not lead with the block: ${firstUser.take(200)}",
+                firstUser.startsWith("<context>\n$block\n</context>\n\n"),
+            )
+        }
         val last = scenario.turns.last()
         val fit = llamaFit(last.request.messages, last.request.params.tools, setup.contextTokens)
         assertTrue(

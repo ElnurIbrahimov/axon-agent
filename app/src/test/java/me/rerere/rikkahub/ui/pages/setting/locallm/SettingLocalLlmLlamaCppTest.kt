@@ -52,7 +52,7 @@ import java.io.File
 import javax.crypto.KeyGenerator
 
 /**
- * The llama.cpp settings tile's model: its two switches, the speed test, a delete that forgets
+ * The llama.cpp settings tile's model: its switches, the speed test, a delete that forgets
  * every flag of the file, an import that shows progress at once, and a search that says "nothing
  * found" only after one ran.
  */
@@ -104,6 +104,7 @@ class SettingLocalLlmLlamaCppTest {
         speedTest: suspend (String) -> SpeedTestResult = { error("not asked") },
         delete: suspend (String, suspend () -> Unit) -> Unit = { _, removeFileAndFlags -> removeFileAndFlags() },
         facts: suspend (String) -> me.rerere.llamacpp.LlamaCppLoadFacts? = { null },
+        savedStarts: suspend (Boolean) -> Unit = {},
     ) =
         SettingLocalLlmViewModel(
             runtime = LocalRuntime.LlamaCpp,
@@ -118,6 +119,7 @@ class SettingLocalLlmLlamaCppTest {
             llamaCppSpeedTest = speedTest,
             llamaCppLoadedModel = { loaded },
             llamaCppDelete = delete,
+            llamaCppSavedStarts = savedStarts,
         ).also { vms += it }
 
     private fun waitUntil(condition: suspend () -> Boolean) = runBlocking {
@@ -142,6 +144,20 @@ class SettingLocalLlmLlamaCppTest {
         vm.setCheckpoints(true)
         waitUntil { prefs.checkpoints(LocalRuntime.LlamaCpp) }
         assertFalse("the other switch is left as it was", prefs.pinThreads(LocalRuntime.LlamaCpp))
+    }
+
+    @Test
+    fun `saved prompt starts start on, and the switch is stored, then told to llama cpp`() = runBlocking {
+        val told = java.util.concurrent.CopyOnWriteArrayList<Pair<Boolean, Boolean>>()
+        val vm = vm(savedStarts = { on -> told += on to prefs.savedStarts(LocalRuntime.LlamaCpp) })
+        assertTrue(prefs.savedStarts(LocalRuntime.LlamaCpp))
+
+        vm.setSavedStarts(false)
+        waitUntil { told.size == 1 }
+        vm.setSavedStarts(true)
+        waitUntil { told.size == 2 }
+        assertEquals("each told after it was stored", listOf(false to false, true to true), told.toList())
+        assertTrue("the other switches are left as they were", prefs.pinThreads(LocalRuntime.LlamaCpp) && prefs.checkpoints(LocalRuntime.LlamaCpp))
     }
 
     @Test

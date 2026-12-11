@@ -272,6 +272,7 @@ class LlamaCppProvider(
         if (chat) runtime.chatStarted()
         var cost: GenerationCost? = null
         return try {
+            val savedStarts = chat && prefs.savedStarts(LocalRuntime.LlamaCpp)
             val result = loadMutex.withLock {
                 // However the load or the first generation after it ended (done, error, Stop, a
                 // cancel that showed only once the blocking load returned), the process survived.
@@ -282,6 +283,7 @@ class LlamaCppProvider(
                         params,
                         onFirstPiece = { disarmLoadGuard() },
                         chat = chat,
+                        savedStarts = savedStarts,
                         onCost = { cost = it },
                         lastFit = historyFits[params.sessionId],
                         onFit = { historyFits.put(params.sessionId, it) },
@@ -306,6 +308,7 @@ class LlamaCppProvider(
         runtime.chatStarted()
         var cost: GenerationCost? = null
         try {
+            val savedStarts = prefs.savedStarts(LocalRuntime.LlamaCpp)
             // loadMutex is held across the whole load-then-generate sequence, not just the load -
             // see the mutex's doc comment for why the generation itself must stay inside the lock.
             loadMutex.withLock {
@@ -322,6 +325,7 @@ class LlamaCppProvider(
                         onFirstPiece = { disarmLoadGuard() },
                         onActivity = onActivity,
                         chat = true,
+                        savedStarts = savedStarts,
                         onCost = { cost = it },
                         lastFit = historyFits[params.sessionId],
                         onFit = { historyFits.put(params.sessionId, it) },
@@ -522,6 +526,12 @@ class LlamaCppProvider(
     suspend fun deleteModel(modelId: String, delete: suspend () -> Unit) {
         deleteUnder(runtime, loadedPath, loadMutex, prefs.installedModels(LocalRuntime.LlamaCpp)[modelId], delete)
     }
+
+    /**
+     * The owner turned saved prompt starts [on] or off (Settings → Local → llama.cpp), after the
+     * switch was stored: see [switchSavedStarts].
+     */
+    suspend fun setSavedStarts(on: Boolean) = switchSavedStarts(runtime, loadMutex, on)
 
     /**
      * What [modelId]'s card shows about its load ([LlamaCppLoadFacts]), with the current switches.
@@ -733,6 +743,19 @@ class LlamaCppProvider(
             }
         }
 
+        /**
+         * Saved prompt starts turned [on] or off on [runtime]. At once for a generation under way,
+         * which asks right before it loads or saves one ([LlamaCppRuntime.savedStartsAllowed]). Off,
+         * the saved ones are deleted under [loadMutex], once no chat, helper or speed test runs: one
+         * that was writing a start as the switch went off has finished by then, and its file goes too.
+         */
+        internal suspend fun switchSavedStarts(runtime: LlamaCppRuntime, loadMutex: Mutex, on: Boolean) {
+            runtime.savedStartsAllowed = on
+            if (!on) {
+                loadMutex.withLock { withContext(Dispatchers.IO) { runtime.clearSavedStarts() } }
+            }
+        }
+
         /** The prompt a speed test reads, in tokens, about: enough that the fixed costs of a read
          *  are a small part of its time. */
         internal const val SPEED_TEST_PROMPT_TOKENS = 512
@@ -894,7 +917,8 @@ class LlamaCppProvider(
          * incremental delta, not the full message, so the pieces are summed here rather than
          * just keeping the last one - mirrors LiteRtProvider.generateText. Kept as a function
          * of an explicit [runtime] parameter for the same testability reason as
-         * [streamFromLoadedModel]. [chat] is false for a helper's call (see [isChatTurn]).
+         * [streamFromLoadedModel]. [chat] is false for a helper's call (see [isChatTurn]), and
+         * [savedStarts] is the owner's switch for a chat's saved prompt starts.
          */
         internal suspend fun generateFromLoadedModel(
             runtime: LlamaCppRuntime,
@@ -902,6 +926,7 @@ class LlamaCppProvider(
             params: TextGenerationParams,
             onFirstPiece: () -> Unit = {},
             chat: Boolean = false,
+            savedStarts: Boolean = false,
             onCost: (GenerationCost) -> Unit = {},
             lastFit: HistoryFit? = null,
             onFit: (HistoryFit?) -> Unit = {},
@@ -914,6 +939,7 @@ class LlamaCppProvider(
                 params,
                 onFirstPiece,
                 chat = chat,
+                savedStarts = savedStarts,
                 onCost = onCost,
                 lastFit = lastFit,
                 onFit = onFit,
@@ -942,7 +968,9 @@ class LlamaCppProvider(
          * [onFirstPiece] runs once, on the generation thread, when the first token arrives: the
          * prompt has been read by then, which ends the load guard's window. [onActivity] runs on
          * the generation thread after each prompt slice and on every token, a tool call's held
-         * back tokens included. [chat] marks a chat's generation (see [LlamaCppRuntime.holdsChat]).
+         * back tokens included. [chat] marks a chat's generation (see [LlamaCppRuntime.holdsChat]),
+         * which starts from its prompt's saved start, or saves it, while [savedStarts] is on
+         * ([PromptStarts]).
          *
          * The request carries [TextGenerationParams.reasoningLevel] as the template's thinking
          * settings (see [ChatRequestMapper.toRequestJson]), unless the loaded model's template is
@@ -969,6 +997,7 @@ class LlamaCppProvider(
             onFirstPiece: () -> Unit = {},
             onActivity: () -> Unit = {},
             chat: Boolean = false,
+            savedStarts: Boolean = false,
             onCost: (GenerationCost) -> Unit = {},
             lastFit: HistoryFit? = null,
             onFit: (HistoryFit?) -> Unit = {},
@@ -1013,6 +1042,9 @@ class LlamaCppProvider(
                         replyTokens = replyTokens,
                         topK = sampling?.topK,
                         repeatPenalty = sampling?.repeatPenalty,
+                        // Where the start every chat shares ends: a chat's prompt is checkpointed
+                        // there and its start saved. A helper pays nothing for finding it.
+                        sharedStart = chat,
                     )
                 )
             }
@@ -1076,6 +1108,7 @@ class LlamaCppProvider(
                         replyTokens,
                         generation,
                         chat = chat,
+                        savedStarts = savedStarts,
                         onProgress = { _, _ -> onActivity() },
                         onStats = { stats = it },
                         // The final parse is authoritative: it flushes any tool call whose
@@ -1119,7 +1152,8 @@ class LlamaCppProvider(
                         onCost(
                             GenerationCost(
                                 stats = spent,
-                                fixedCostMs = (wallMs - spent.promptMs - spent.decodeMs).coerceAtLeast(0L),
+                                // A saved start's load or save is not a turn's usual cost.
+                                fixedCostMs = (wallMs - spent.promptMs - spent.decodeMs - spent.startMs).coerceAtLeast(0L),
                                 threads = runtime.loadedThreads,
                                 accelerator = runtime.loadedSettings?.let(runtime::acceleratorFor) ?: LlamaCppRuntime.ACCELERATOR,
                             )
