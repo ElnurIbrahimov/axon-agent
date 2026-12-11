@@ -80,6 +80,10 @@ interface LlamaCppNative {
 
     fun freeContext(handle: Long)
 
+    /** Mirrors [LlamaCppJni.nativeStateSettings]. Null when unknown: no start is then saved or
+     *  loaded for that context ([PromptStarts]). */
+    fun stateSettings(ctxHandle: Long): String? = null
+
     /** Mirrors [LlamaCppJni.nativeCreateThreadpool]: a paused pool of [nThreads] on [cores], or 0
      *  when the CPU backend offers none. */
     fun createThreadpool(nThreads: Int, cores: IntArray): Long = 0L
@@ -131,6 +135,25 @@ interface LlamaCppNative {
     ): GenerationStop
 
     /**
+     * [generate] that also loads or saves the prompt's shared start as [start] asks, once
+     * [startAllowed] says so right before, and tells [onStart] what it did, as [LlamaCppJni.generate]
+     * with a start does. Only called with a start; a seam that does not override it leaves the start
+     * alone.
+     */
+    fun generateWithStart(
+        ctxHandle: Long,
+        modelHandle: Long,
+        appliedTemplateJson: String,
+        maxTokens: Int,
+        start: PromptStartRequest,
+        onProgress: (done: Int, total: Int) -> Unit,
+        onStats: (GenerationStats) -> Unit,
+        startAllowed: () -> Boolean,
+        onStart: (PromptStartOutcome, Long) -> Unit,
+        onPiece: (String) -> Boolean,
+    ): GenerationStop = generate(ctxHandle, modelHandle, appliedTemplateJson, maxTokens, onProgress, onStats, onPiece)
+
+    /**
      * Mirrors [LlamaCppJni.parseReply]: parses generated text with [parser], which is what
      * [parserOf] read out of the applied-template blob for this generation.
      */
@@ -177,6 +200,7 @@ object RealLlamaCppNative : LlamaCppNative {
     )
 
     override fun freeContext(handle: Long) = LlamaCppJni.nativeFreeContext(handle)
+    override fun stateSettings(ctxHandle: Long): String? = LlamaCppJni.nativeStateSettings(ctxHandle)
     override fun createThreadpool(nThreads: Int, cores: IntArray) = LlamaCppJni.nativeCreateThreadpool(nThreads, cores)
     override fun attachThreadpool(ctxHandle: Long, pool: Long) = LlamaCppJni.nativeAttachThreadpool(ctxHandle, pool)
     override fun pauseThreadpool(pool: Long) = LlamaCppJni.nativePauseThreadpool(pool)
@@ -201,7 +225,23 @@ object RealLlamaCppNative : LlamaCppNative {
         onProgress: (done: Int, total: Int) -> Unit,
         onStats: (GenerationStats) -> Unit,
         onPiece: (String) -> Boolean,
-    ) = LlamaCppJni.generate(ctxHandle, modelHandle, appliedTemplateJson, maxTokens, onProgress, onStats, onPiece)
+    ) = LlamaCppJni.generate(ctxHandle, modelHandle, appliedTemplateJson, maxTokens, onProgress, onStats, onPiece = onPiece)
+
+    override fun generateWithStart(
+        ctxHandle: Long,
+        modelHandle: Long,
+        appliedTemplateJson: String,
+        maxTokens: Int,
+        start: PromptStartRequest,
+        onProgress: (done: Int, total: Int) -> Unit,
+        onStats: (GenerationStats) -> Unit,
+        startAllowed: () -> Boolean,
+        onStart: (PromptStartOutcome, Long) -> Unit,
+        onPiece: (String) -> Boolean,
+    ) = LlamaCppJni.generate(
+        ctxHandle, modelHandle, appliedTemplateJson, maxTokens, onProgress, onStats,
+        start = start, startAllowed = startAllowed, onStart = onStart, onPiece = onPiece,
+    )
 
     override fun parseChat(text: String, isPartial: Boolean, parser: String) =
         LlamaCppJni.parseReply(text, isPartial, parser)
@@ -240,6 +280,9 @@ internal const val CHAT_HOLD_IDLE_MS: Long = 15 * 60 * 1000L
  * computes as well, so a caller's thread, often one of a shared pool, would leave pinned to one
  * core. ggml never unpins it, so a load with the threads left to Android replaces a thread a
  * pinned pool ran on.
+ *
+ * A chat's generation may start from a saved prompt start, or save one ([PromptStarts]): what the
+ * model made of the part of the prompt every chat of an assistant shares.
  */
 class LlamaCppRuntime(
     private val native: LlamaCppNative = RealLlamaCppNative,
@@ -247,6 +290,8 @@ class LlamaCppRuntime(
     private val clockMs: () -> Long = { System.nanoTime() / 1_000_000 },
     /** The cores the threadpool runs on ([FastCores]); empty leaves the placement to the system. */
     private val fastCores: List<Int> = FastCores.onThisDevice,
+    /** Where saved prompt starts are kept; null keeps none. */
+    private val promptStarts: PromptStarts? = null,
 ) {
 
     @Volatile
@@ -343,6 +388,26 @@ class LlamaCppRuntime(
     @Volatile
     var loadedModelPath: String? = null
         private set
+
+    /** What the loaded context's saved starts are keyed by besides the start ([PromptStarts.Owner]);
+     *  null while nothing is loaded, without [promptStarts], or when the context did not say its
+     *  settings. */
+    @Volatile
+    private var startOwner: PromptStarts.Owner? = null
+
+    /**
+     * The owner's switch for saved prompt starts as it is now, which a generation already under way
+     * asks again right before it loads or saves one: the switch a request read at its start may have
+     * been turned off since. Set by [LlamaCppProvider.setSavedStarts].
+     */
+    @Volatile
+    internal var savedStartsAllowed: Boolean = true
+
+    /** Deletes every saved prompt start. Call it where no generation runs (under the provider's load
+     *  lock), so none is being written meanwhile. */
+    internal fun clearSavedStarts() {
+        promptStarts?.clear()
+    }
 
     /** Chat requests between [chatStarted] and [chatEnded]. */
     private val chatsInFlight = java.util.concurrent.atomic.AtomicInteger(0)
@@ -463,9 +528,11 @@ class LlamaCppRuntime(
             MemoryGuard.Decision.Ok -> Unit
         }
 
+        // Announced before the weights load: that is the biggest allocation, and a memory kill there
+        // must leave the load guard's marker for the next launch to judge.
+        onPlanned(plan)
         val model = native.loadModel(path, onLoadProgress)
         val ctx = try {
-            onPlanned(plan)
             native.createContext(
                 model, plan.nCtx, plan.nBatch, plan.nUBatch,
                 plan.cacheTypeK.id, plan.cacheTypeV.id, threads, settings.checkpoints,
@@ -497,6 +564,12 @@ class LlamaCppRuntime(
         loadedThreads = threads
         loadedSettings = settings
         loadedModelPath = path
+        startOwner = promptStarts?.let {
+            native.stateSettings(ctx)?.let { state ->
+                val file = File(path)
+                PromptStarts.Owner(path, file.length(), file.lastModified(), buildCommit() ?: "unknown", state)
+            }
+        }
         _loadedModel.value = LoadedModel(path, settings, plan.residentBytes)
         architecture = measureOf(path, settings.checkpoints)(ContextPlanner.MEASURED_SIZES.first, KvCacheType.F16)?.architecture
         plan
@@ -540,6 +613,7 @@ class LlamaCppRuntime(
         loadedThreads = null
         loadedSettings = null
         loadedModelPath = null
+        startOwner = null
         _loadedModel.value = null
         templateThinks = null
         architecture = null
@@ -682,14 +756,17 @@ class LlamaCppRuntime(
      * failure (a Stop that kept it from starting included), while the model is still held: an
      * unload, or a load of another model, waits for it, so a reply's final parse belongs there
      * ([replyParser]). [chat] marks a chat's generation, whose prompt stays warm for its next turn
-     * (see [holdsChat]); a helper's generation passes false. Throws [IllegalStateException] if no
-     * model is loaded, or if another generation is already running.
+     * (see [holdsChat]); a helper's generation passes false. A chat's generation starts from the
+     * saved start of its prompt, or saves it, while [savedStarts] is on ([startRequestFor]); off,
+     * the saved starts are deleted. Throws [IllegalStateException] if no model is loaded, or if
+     * another generation is already running.
      */
     fun generate(
         appliedTemplateJson: String,
         maxTokens: Int,
         generation: Long = newGeneration(),
         chat: Boolean = false,
+        savedStarts: Boolean = false,
         onProgress: (done: Int, total: Int) -> Unit = { _, _ -> },
         onStats: (GenerationStats) -> Unit = {},
         onEnd: (GenerationStop) -> Unit = {},
@@ -722,16 +799,22 @@ class LlamaCppRuntime(
                         chatResident = chat
                         if (chat) chatUsedAtMs = clockMs()
                         val reportStats = onStats
+                        val start = if (chat) startRequestFor(appliedTemplateJson, savedStarts) else null
+                        val keepStats: (GenerationStats) -> Unit = { stats ->
+                            lastStats = stats
+                            reportStats(stats)
+                        }
                         try {
-                            native.generate(
-                                ctx, model, appliedTemplateJson, maxTokens,
-                                onProgress = onProgress,
-                                onStats = { stats ->
-                                    lastStats = stats
-                                    reportStats(stats)
-                                },
-                                onPiece = onPiece,
-                            )
+                            if (start == null) {
+                                native.generate(ctx, model, appliedTemplateJson, maxTokens, onProgress, keepStats, onPiece)
+                            } else {
+                                native.generateWithStart(
+                                    ctx, model, appliedTemplateJson, maxTokens, start, onProgress, keepStats,
+                                    startAllowed = { savedStartsAllowed },
+                                    onStart = { outcome, _ -> promptStarts?.record(start, outcome) },
+                                    onPiece = onPiece,
+                                )
+                            }
                         } finally {
                             // Its threads sleep until the next generation's first graph wakes them.
                             if (pool != 0L) native.pauseThreadpool(pool)
@@ -746,6 +829,24 @@ class LlamaCppRuntime(
         } finally {
             mutex.unlock()
         }
+    }
+
+    /**
+     * What a chat's generation of [appliedTemplateJson] does with its prompt's shared start
+     * ([PromptStarts.requestFor]): nothing without a folder for them, with [savedStarts] or the switch
+     * as it is now ([savedStartsAllowed]) off (the folder is emptied then: on this thread, which no
+     * save shares), when the context could not say its settings, or for a start under
+     * [PromptStarts.MIN_TOKENS], which reads in a few seconds anyway.
+     */
+    private fun startRequestFor(appliedTemplateJson: String, savedStarts: Boolean): PromptStartRequest? {
+        val starts = promptStarts ?: return null
+        if (!savedStarts || !savedStartsAllowed) {
+            if (!starts.isEmpty()) starts.clear()
+            return null
+        }
+        val owner = startOwner ?: return null
+        val start = PromptStarts.startOf(appliedTemplateJson)?.takeIf { it.tokens >= PromptStarts.MIN_TOKENS } ?: return null
+        return starts.requestFor(PromptStarts.key(owner, start))
     }
 
     /**

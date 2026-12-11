@@ -354,7 +354,11 @@ val appModule = module {
     // Phase 22A: Local-LLM on-device providers
     single { me.rerere.locallm.LocalRuntimePreferences(get()) }
     single { me.rerere.locallm.litert.LiteRtRuntime(get()) }
-    single { me.rerere.llamacpp.LlamaCppRuntime() }
+    single {
+        me.rerere.llamacpp.LlamaCppRuntime(
+            promptStarts = me.rerere.llamacpp.PromptStarts(me.rerere.llamacpp.PromptStarts.folderIn(get<android.content.Context>().filesDir)),
+        )
+    }
     // One provider: chats reach it through ProviderManager, and the llama.cpp settings tile's
     // speed test and model cards call it directly, so both go through its one load lock.
     single { me.rerere.llamacpp.LlamaCppProvider(context = get(), runtime = get(), prefs = get()) }

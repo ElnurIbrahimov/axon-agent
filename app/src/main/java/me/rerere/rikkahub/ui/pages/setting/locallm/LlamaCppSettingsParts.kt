@@ -246,8 +246,8 @@ private fun SwitchRow(title: String, description: String, checked: Boolean, onCh
 
 /**
  * llama.cpp's safety switches: the threads on the fast cores ([fastCores], the ones found here),
- * and prompt checkpoints. Each applies at the next load, which a loaded model makes at its next
- * message.
+ * and prompt checkpoints, each applied at the next load, which a loaded model makes at its next
+ * message; and saved prompt starts, from the next message.
  */
 @Composable
 internal fun LlamaCppAdvancedSection(
@@ -256,6 +256,8 @@ internal fun LlamaCppAdvancedSection(
     fastCores: List<Int>,
     onPinThreads: (Boolean) -> Unit,
     onCheckpoints: (Boolean) -> Unit,
+    savedStarts: Boolean,
+    onSavedStarts: (Boolean) -> Unit,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 8.dp)) {
         Text(stringResource(R.string.local_llm_llamacpp_advanced_title), style = MaterialTheme.typography.titleSmall)
@@ -279,6 +281,12 @@ internal fun LlamaCppAdvancedSection(
             description = stringResource(R.string.local_llm_llamacpp_checkpoints_desc),
             checked = checkpoints,
             onChange = onCheckpoints,
+        )
+        SwitchRow(
+            title = stringResource(R.string.local_llm_llamacpp_starts_title),
+            description = stringResource(R.string.local_llm_llamacpp_starts_desc),
+            checked = savedStarts,
+            onChange = onSavedStarts,
         )
     }
 }

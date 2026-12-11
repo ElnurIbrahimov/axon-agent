@@ -52,7 +52,7 @@ import java.io.File
 import javax.crypto.KeyGenerator
 
 /**
- * The llama.cpp settings tile's model: its two switches, the speed test, a delete that forgets
+ * The llama.cpp settings tile's model: its switches, the speed test, a delete that forgets
  * every flag of the file, an import that shows progress at once, and a search that says "nothing
  * found" only after one ran.
  */
@@ -104,6 +104,7 @@ class SettingLocalLlmLlamaCppTest {
         speedTest: suspend (String) -> SpeedTestResult = { error("not asked") },
         delete: suspend (String, suspend () -> Unit) -> Unit = { _, removeFileAndFlags -> removeFileAndFlags() },
         facts: suspend (String) -> me.rerere.llamacpp.LlamaCppLoadFacts? = { null },
+        savedStarts: suspend (Boolean) -> Unit = {},
     ) =
         SettingLocalLlmViewModel(
             runtime = LocalRuntime.LlamaCpp,
@@ -118,6 +119,7 @@ class SettingLocalLlmLlamaCppTest {
             llamaCppSpeedTest = speedTest,
             llamaCppLoadedModel = { loaded },
             llamaCppDelete = delete,
+            llamaCppSavedStarts = savedStarts,
         ).also { vms += it }
 
     private fun waitUntil(condition: suspend () -> Boolean) = runBlocking {
@@ -142,6 +144,20 @@ class SettingLocalLlmLlamaCppTest {
         vm.setCheckpoints(true)
         waitUntil { prefs.checkpoints(LocalRuntime.LlamaCpp) }
         assertFalse("the other switch is left as it was", prefs.pinThreads(LocalRuntime.LlamaCpp))
+    }
+
+    @Test
+    fun `saved prompt starts start on, and the switch is stored, then told to llama cpp`() = runBlocking {
+        val told = java.util.concurrent.CopyOnWriteArrayList<Pair<Boolean, Boolean>>()
+        val vm = vm(savedStarts = { on -> told += on to prefs.savedStarts(LocalRuntime.LlamaCpp) })
+        assertTrue(prefs.savedStarts(LocalRuntime.LlamaCpp))
+
+        vm.setSavedStarts(false)
+        waitUntil { told.size == 1 }
+        vm.setSavedStarts(true)
+        waitUntil { told.size == 2 }
+        assertEquals("each told after it was stored", listOf(false to false, true to true), told.toList())
+        assertTrue("the other switches are left as they were", prefs.pinThreads(LocalRuntime.LlamaCpp) && prefs.checkpoints(LocalRuntime.LlamaCpp))
     }
 
     @Test
@@ -223,7 +239,16 @@ class SettingLocalLlmLlamaCppTest {
     @Test
     fun `an import shows its progress at once and a second one waits`() {
         val vm = vm()
-        vm.installPickedFile(ByteArrayInputStream(ByteArray(0)), "picked.gguf")
+        // The copy runs on IO; held there, it cannot finish (and clear the progress) before the checks.
+        val copying = java.util.concurrent.CountDownLatch(1)
+        val first = object : java.io.InputStream() {
+            override fun read(): Int = read(ByteArray(1), 0, 1)
+            override fun read(b: ByteArray, off: Int, len: Int): Int {
+                copying.await(10, java.util.concurrent.TimeUnit.SECONDS)
+                return -1
+            }
+        }
+        vm.installPickedFile(first, "picked.gguf")
         assertNotNull("progress before the copy reports anything", vm.downloadProgress.value)
 
         val second = object : ByteArrayInputStream(ByteArray(0)) {
@@ -234,6 +259,7 @@ class SettingLocalLlmLlamaCppTest {
         }
         vm.installPickedFile(second, "other.gguf")
         assertTrue("a refused import closes its stream", second.closed)
+        copying.countDown()
     }
 
     @Test

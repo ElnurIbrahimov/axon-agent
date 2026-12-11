@@ -1,6 +1,10 @@
 package me.rerere.llamacpp
 
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import me.rerere.ai.core.InputSchema
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.core.ReasoningLevel
@@ -33,6 +37,10 @@ object ChatRequestMapper {
      * "reasoning_effort" template variable and a "reasoning_budget_tokens" cap on the thinking,
      * sized to leave room for the answer in a reply of [replyTokens] (see [thinkingBudget]).
      * Null sends none of them, for a model whose template cannot think.
+     *
+     * [sharedStart] asks native code where the prompt stops being the same for every chat of the
+     * assistant ("shared_start_tokens", [PromptStarts]): a chat's request asks, a helper's or a
+     * speed test's does not, and pays nothing for it.
      */
     fun toRequestJson(
         messages: List<UIMessage>,
@@ -43,9 +51,13 @@ object ChatRequestMapper {
         replyTokens: Int? = null,
         topK: Int? = null,
         repeatPenalty: Float? = null,
+        sharedStart: Boolean = false,
     ): String {
         val root = JSONObject()
         root.put("messages", messagesArray(messages))
+        if (sharedStart) {
+            root.put("shared_start", true)
+        }
         // Absent rather than empty: an empty array makes some templates emit a tool
         // preamble describing no tools at all.
         if (tools.isNotEmpty()) {
@@ -232,6 +244,29 @@ object ChatRequestMapper {
     internal fun indexOfMessage(messages: List<UIMessage>, id: String?): Int =
         if (id == null) -1 else messages.indexOfFirst { it.id.toString() == id }
 
+    /** The metadata key that marks a system message's text part as one that leads the first user
+     *  message instead ([leadsFirstUserMessage]). */
+    const val LEADS_FIRST_USER_MESSAGE = "llamacpp_leads_first_user_message"
+
+    /**
+     * [text] as a part of the system message that the request carries at the head of its first user
+     * message instead, as "<context>…</context>" and a blank line, before any context that message
+     * carries itself: a chat's own context (its memories, today's date). The templates put the tools
+     * after the system text, or before it (Spark-X2.6), so only what comes after the system text and
+     * the tools can differ from chat to chat and still leave everything before it shared by every
+     * chat of the assistant: the start a chat loads instead of reading it ([PromptStarts]). It moves
+     * with the history the request keeps: the first user message the trim left gets it. [text] is
+     * the text as it would end the system message, "\n\n<context>…</context>", and stays there when
+     * the request has no user message, when the system message holds nothing else, and for every
+     * other provider (a failover's).
+     */
+    fun leadsFirstUserMessage(text: String): UIMessagePart.Text =
+        UIMessagePart.Text(text, buildJsonObject { put(LEADS_FIRST_USER_MESSAGE, true) })
+
+    /** Whether [part] is one [leadsFirstUserMessage] made. */
+    private fun leadsFirstUser(part: UIMessagePart.Text): Boolean =
+        (part.metadata?.get(LEADS_FIRST_USER_MESSAGE) as? JsonPrimitive)?.booleanOrNull == true
+
     fun toolDeclarations(tools: List<Tool>): List<ToolDeclaration> {
         val array = toolsArray(tools)
         return tools.mapIndexed { index, tool ->
@@ -242,28 +277,55 @@ object ChatRequestMapper {
         }
     }
 
+    /** Whether [message] is a system message with text of its own besides the parts that would lead
+     *  the first user message. One holding nothing else keeps them: with no system message a
+     *  template may write a persona of its own instead (Nanbeige's does). */
+    private fun hasOwnSystemText(message: UIMessage): Boolean =
+        message.role == MessageRole.SYSTEM &&
+            message.parts.any { it is UIMessagePart.Text && !leadsFirstUser(it) && it.text.isNotBlank() }
+
     private fun messagesArray(messages: List<UIMessage>): JSONArray {
+        // The system parts that lead the first user message instead, when there is one.
+        val firstUser = messages.indexOfFirst { it.role == MessageRole.USER }
+        val leading = if (firstUser < 0) {
+            emptyList()
+        } else {
+            messages.filter(::hasOwnSystemText)
+                .flatMap { it.parts.filterIsInstance<UIMessagePart.Text>().filter(::leadsFirstUser) }
+        }
         val array = JSONArray()
-        for (message in messages) {
-            if (message.role == MessageRole.ASSISTANT) {
-                addAssistantMessages(array, message)
-            } else {
-                addPlainMessage(array, message)
+        messages.forEachIndexed { index, message ->
+            when {
+                message.role == MessageRole.ASSISTANT -> addAssistantMessages(array, message)
+                leading.isNotEmpty() && hasOwnSystemText(message) -> addPlainMessage(
+                    array,
+                    message,
+                    message.parts.filterIsInstance<UIMessagePart.Text>().filterNot(::leadsFirstUser),
+                )
+                index == firstUser && leading.isNotEmpty() -> addPlainMessage(
+                    array,
+                    message,
+                    leading.map { UIMessagePart.Text(it.text.trim('\n') + "\n\n") } +
+                        message.parts.filterIsInstance<UIMessagePart.Text>(),
+                )
+                else -> addPlainMessage(array, message)
             }
         }
         return array
     }
 
-    private fun addPlainMessage(array: JSONArray, message: UIMessage) {
+    private fun addPlainMessage(
+        array: JSONArray,
+        message: UIMessage,
+        parts: List<UIMessagePart.Text> = message.parts.filterIsInstance<UIMessagePart.Text>(),
+    ) {
         val role = when (message.role) {
             MessageRole.USER -> "user"
             MessageRole.SYSTEM -> "system"
             MessageRole.TOOL -> "tool"
             MessageRole.ASSISTANT -> "assistant" // handled by addAssistantMessages
         }
-        val text = message.parts
-            .filterIsInstance<UIMessagePart.Text>()
-            .joinToString("") { it.text }
+        val text = parts.joinToString("") { it.text }
         array.put(JSONObject().put("role", role).put("content", text))
     }
 

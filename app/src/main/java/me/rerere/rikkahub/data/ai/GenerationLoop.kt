@@ -3973,8 +3973,15 @@ class GenerationLoop(
         }.let { request ->
             // On the phone the chat's block rides the system message, and each earlier message
             // carries the context it was sent with, so the prompt reads as the engine cached it.
-            // A room member's view is rebuilt on every wake, so there only the block rides.
-            if (local == null || localBlock == null) request else local.attach(request, localBlock.first, earlierContext = room == null)
+            // llama.cpp's request carries the block at the head of the first user message instead,
+            // after the system text and the tools every chat of the assistant shares.
+            // A room member's view is rebuilt on every wake, so there only the block rides, in the
+            // system text.
+            if (local == null || localBlock == null) {
+                request
+            } else {
+                local.attach(request, localBlock.first, earlierContext = room == null, leadsFirstUser = room == null)
+            }
         }
 
         // On the phone the newest message carries its own context instead of the block below: the

@@ -1339,6 +1339,8 @@ class DoctorChecks(
             checkpoints = prefs.checkpoints(runtime),
             speeds = prefs.speedSamplesFlow(runtime).first(),
             caps = prefs.contextCapsFlow(runtime).first(),
+            savedStarts = prefs.savedStarts(runtime),
+            starts = me.rerere.llamacpp.PromptStarts(me.rerere.llamacpp.PromptStarts.folderIn(context.filesDir)).summary(),
         )
     }
 
@@ -2144,13 +2146,18 @@ internal data class LlamaCppDoctorFacts(
     val speeds: Map<String, me.rerere.locallm.LocalRuntimePreferences.SpeedSample>,
     /** The live context ceilings by file name. */
     val caps: Map<String, me.rerere.locallm.LocalRuntimePreferences.ContextCap>,
+    /** Saved prompt starts are on. */
+    val savedStarts: Boolean = true,
+    /** The saved prompt starts there are. */
+    val starts: me.rerere.llamacpp.PromptStarts.Summary = me.rerere.llamacpp.PromptStarts.Summary(0, 0L),
 )
 
 /**
  * The Doctor's llama.cpp rows, in plain words: the build and the CPU code (when the library was
  * asked), the fast cores and whether the threads stay on them, the last speeds of each installed
- * model, the context ceilings and why they were set, and whether prompt checkpoints are on. None
- * while no llama.cpp model is installed: the models row says so.
+ * model, the context ceilings and why they were set, whether prompt checkpoints are on, and the
+ * saved prompt starts (how many, and their size). None while no llama.cpp model is installed: the
+ * models row says so.
  */
 internal fun llamaCppDoctorChecks(context: Context, facts: LlamaCppDoctorFacts): List<DoctorCheck> = buildList {
     if (facts.installed.isEmpty()) return@buildList
@@ -2252,6 +2259,24 @@ internal fun llamaCppDoctorChecks(context: Context, facts: LlamaCppDoctorFacts):
             detail = context.getString(
                 if (facts.checkpoints) R.string.doctor_detail_llamacpp_checkpoints_on else R.string.doctor_detail_llamacpp_checkpoints_off,
             ),
+            severity = Severity.INFO,
+        )
+    )
+    add(
+        DoctorCheck(
+            id = "net.llamacpp_starts",
+            category = DoctorCategory.Network,
+            label = context.getString(R.string.doctor_check_llamacpp_starts),
+            detail = when {
+                !facts.savedStarts -> context.getString(R.string.doctor_detail_llamacpp_starts_off)
+                facts.starts.count == 0 -> context.getString(R.string.doctor_detail_llamacpp_starts_none)
+                else -> res.getQuantityString(
+                    R.plurals.doctor_detail_llamacpp_starts_on,
+                    facts.starts.count,
+                    facts.starts.count,
+                    android.text.format.Formatter.formatShortFileSize(context, facts.starts.bytes),
+                )
+            },
             severity = Severity.INFO,
         )
     )

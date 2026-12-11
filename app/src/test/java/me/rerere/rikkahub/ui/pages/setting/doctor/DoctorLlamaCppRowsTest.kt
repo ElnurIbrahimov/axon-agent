@@ -1,6 +1,7 @@
 package me.rerere.rikkahub.ui.pages.setting.doctor
 
 import android.app.Application
+import me.rerere.llamacpp.PromptStarts
 import me.rerere.locallm.LocalRuntimePreferences
 import me.rerere.locallm.LocalRuntimePreferences.ContextCap
 import org.junit.Assert.assertEquals
@@ -102,6 +103,22 @@ class DoctorLlamaCppRowsTest {
             "lfm3.gguf: 4,096 tokens, since the app crashed while it loaded\n" +
                 "spark.gguf: 8,192 tokens, since Android stopped the app for memory while it loaded",
             row.detail,
+        )
+    }
+
+    @Test
+    fun `saved prompt starts say how many there are and their size, or that they are off`() {
+        assertEquals(
+            "On: none saved yet. The first chat with an assistant saves its start.",
+            rows(facts()).getValue("net.llamacpp_starts").detail,
+        )
+        val two = rows(facts().copy(starts = PromptStarts.Summary(2, 300_000_000L))).getValue("net.llamacpp_starts").detail
+        assertTrue(two, two.startsWith("On: 2 starts saved, 300") && two.endsWith(" in all."))
+        val one = rows(facts().copy(starts = PromptStarts.Summary(1, 40_000_000L))).getValue("net.llamacpp_starts").detail
+        assertTrue(one, one.startsWith("On: 1 start saved, 40"))
+        assertEquals(
+            "Off: every new chat reads its assistant's instructions and tools from the start.",
+            rows(facts().copy(savedStarts = false)).getValue("net.llamacpp_starts").detail,
         )
     }
 }

@@ -2966,6 +2966,8 @@
   <string name="local_llm_llamacpp_fast_cores_none">This phone\'s core speeds can\'t be read, so the threads go on all cores either way.</string>
   <string name="local_llm_llamacpp_checkpoints_title">Prompt checkpoints</string>
   <string name="local_llm_llamacpp_checkpoints_desc">Saves points in long prompts, so an edited or trimmed chat is not read again from the start, and keeps a sliding window\'s cache small. Off works as before checkpoints. Applies at the next load: a model loaded now reloads at its next message.</string>
+  <string name="local_llm_llamacpp_starts_title">Saved prompt starts</string>
+  <string name="local_llm_llamacpp_starts_desc">Saves what the model made of an assistant\'s instructions and tools, so a new chat with that assistant starts in a moment instead of reading them all again. Takes up to 1 GB of storage. Off deletes them. Applies from the next message.</string>
   <string name="local_llm_install_anyway">Install anyway</string>
   <string name="local_llm_hf_search_title">Search HuggingFace</string>
   <string name="local_llm_hf_search_placeholder">Model name, e.g. Qwen3</string>
@@ -3780,6 +3782,13 @@
   <string name="doctor_check_llamacpp_checkpoints">llama.cpp prompt checkpoints</string>
   <string name="doctor_detail_llamacpp_checkpoints_on">On: long prompts keep checkpoints, so an edited or trimmed chat is not read again from the start.</string>
   <string name="doctor_detail_llamacpp_checkpoints_off">Off: an edited or trimmed chat is read again from the start, and a sliding window\'s cache stays full-size.</string>
+  <string name="doctor_check_llamacpp_starts">llama.cpp saved prompt starts</string>
+  <plurals name="doctor_detail_llamacpp_starts_on">
+    <item quantity="one">On: %1$d start saved, %2$s.</item>
+    <item quantity="other">On: %1$d starts saved, %2$s in all.</item>
+  </plurals>
+  <string name="doctor_detail_llamacpp_starts_none">On: none saved yet. The first chat with an assistant saves its start.</string>
+  <string name="doctor_detail_llamacpp_starts_off">Off: every new chat reads its assistant\'s instructions and tools from the start.</string>
   <string name="doctor_fix_open_local_llama">Open Local llama.cpp</string>
   <string name="doctor_detail_termux_not_installed_2">Termux not installed. Required by: %1$s.</string>
   <string name="doctor_detail_termux_run_command_granted">Granted — Axon Agent can dispatch shell commands to Termux.</string>

@@ -29,7 +29,7 @@ import javax.crypto.KeyGenerator
 
 /**
  * Calm messages: an install that had the model name and the floating jumper on is moved to the
- * calm defaults once, with its faces left as they were; a switch turned back on afterwards stays on.
+ * calm defaults once, and its faces come on once; a switch changed afterwards keeps its value.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], application = Application::class)
@@ -91,12 +91,29 @@ class CalmChromeMigrationTest {
     }
 
     @Test
-    fun `the move leaves faces that were turned off as they are`() {
-        val moved = DisplaySetting(showUserAvatar = false, showModelIcon = false).withCalmChrome()
+    fun `faces an earlier calm move turned off come back once`() {
+        val earlier = DisplaySetting(showUserAvatar = false, showModelIcon = false, calmChromeApplied = true)
 
-        assertFalse(moved.showUserAvatar)
-        assertFalse(moved.showModelIcon)
-        assertTrue(moved.calmChromeApplied)
+        val read = earlier.withCalmChrome()
+
+        assertTrue(read.showUserAvatar)
+        assertTrue(read.showModelIcon)
+        assertTrue(read.facesRestored)
+    }
+
+    @Test
+    fun `faces turned off after they came back stay off`() {
+        val chosen = DisplaySetting(
+            showUserAvatar = false,
+            showModelIcon = false,
+            calmChromeApplied = true,
+            facesRestored = true,
+        )
+
+        val read = chosen.withCalmChrome()
+
+        assertFalse(read.showUserAvatar)
+        assertFalse(read.showModelIcon)
     }
 
     @Test
@@ -120,5 +137,13 @@ class CalmChromeMigrationTest {
 
         val after = displayStored("""{"showModelName":true,"calmChromeApplied":true}""")
         assertTrue(after.showModelName)
+
+        val calmedFacesOff = displayStored("""{"showUserAvatar":false,"showModelIcon":false,"calmChromeApplied":true}""")
+        assertTrue(calmedFacesOff.showUserAvatar)
+        assertTrue(calmedFacesOff.showModelIcon)
+
+        val chosenOff = displayStored("""{"showUserAvatar":false,"showModelIcon":false,"calmChromeApplied":true,"facesRestored":true}""")
+        assertFalse(chosenOff.showUserAvatar)
+        assertFalse(chosenOff.showModelIcon)
     }
 }

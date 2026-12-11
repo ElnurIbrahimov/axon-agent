@@ -267,4 +267,69 @@ class ChatRequestMapperTest {
         assertFalse("pending tool call must not appear in the wire format", json.contains("tool_calls"))
         assertFalse("pending tool call must not appear as a tool result", json.contains("\"role\":\"tool\""))
     }
+
+    private fun rendered(messages: List<UIMessage>) =
+        JSONObject(ChatRequestMapper.toRequestJson(messages, emptyList())).getJSONArray("messages").let { array ->
+            (0 until array.length()).map { array.getJSONObject(it).getString("role") to array.getJSONObject(it).getString("content") }
+        }
+
+    private fun systemWith(vararg parts: UIMessagePart.Text) = UIMessage(role = MessageRole.SYSTEM, parts = parts.toList())
+
+    private val block = ChatRequestMapper.leadsFirstUserMessage("\n\n<context>\nToday is Monday.\n</context>")
+
+    @Test
+    fun `a chat's block leads the first user message, before the context that message carries`() {
+        val first = UIMessage.user("Plan the trip.").copy(
+            parts = listOf(UIMessagePart.Text("<context>\nRecalled: maps\n</context>\n\n"), UIMessagePart.Text("Plan the trip.")),
+        )
+        val messages = listOf(systemWith(UIMessagePart.Text("Be kind."), block), first, UIMessage.assistant("Day one..."), UIMessage.user("And?"))
+
+        assertEquals(
+            listOf(
+                "system" to "Be kind.",
+                "user" to "<context>\nToday is Monday.\n</context>\n\n<context>\nRecalled: maps\n</context>\n\nPlan the trip.",
+                "assistant" to "Day one...",
+                "user" to "And?",
+            ),
+            rendered(messages),
+        )
+        // The history trimmed of its first turn: the first user message kept gets it.
+        assertEquals(
+            listOf("system" to "Be kind.", "user" to "<context>\nToday is Monday.\n</context>\n\nAnd?"),
+            rendered(listOf(messages[0], messages[3])),
+        )
+    }
+
+    @Test
+    fun `a system message holding only the block keeps it, and so does a request with no user message`() {
+        // Sent without a system message, a template may write a persona of its own (Nanbeige's does):
+        // the request stays as it was before the block could move.
+        val alone = ChatRequestMapper.leadsFirstUserMessage("<context>\nToday is Monday.\n</context>")
+        assertEquals(
+            listOf("system" to "<context>\nToday is Monday.\n</context>", "user" to "Hi."),
+            rendered(listOf(systemWith(alone), UIMessage.user("Hi."))),
+        )
+        assertEquals(
+            "blank text of its own is nothing",
+            listOf("system" to " <context>\nToday is Monday.\n</context>", "user" to "Hi."),
+            rendered(listOf(systemWith(UIMessagePart.Text(" "), alone), UIMessage.user("Hi."))),
+        )
+        assertEquals(
+            listOf("system" to "Be kind.\n\n<context>\nToday is Monday.\n</context>"),
+            rendered(listOf(systemWith(UIMessagePart.Text("Be kind."), block))),
+        )
+        // Unmarked, it is system text as before.
+        assertEquals(
+            listOf("system" to "Be kind.\n\n<context>\nToday is Monday.\n</context>", "user" to "Hi."),
+            rendered(listOf(systemWith(UIMessagePart.Text("Be kind."), UIMessagePart.Text(block.text)), UIMessage.user("Hi."))),
+        )
+    }
+
+    @Test
+    fun `only a request that asks has its shared start found`() {
+        val chat = JSONObject(ChatRequestMapper.toRequestJson(listOf(UIMessage.user("Hi.")), emptyList(), sharedStart = true))
+        val helper = JSONObject(ChatRequestMapper.toRequestJson(listOf(UIMessage.user("Hi.")), emptyList()))
+        assertTrue(chat.getBoolean("shared_start"))
+        assertFalse(helper.has("shared_start"))
+    }
 }

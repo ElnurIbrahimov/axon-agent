@@ -1,7 +1,9 @@
 #include <jni.h>
 #include <algorithm>
 #include <atomic>
+#include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <limits>
 #include <list>
 #include <memory>
@@ -16,6 +18,7 @@
 #include "ggml-cpu.h"
 #include "build-info.h"
 #include "jni_util.h"
+#include "prompt_start.h"
 #include "json.h"
 #include "common.h"
 #include "chat.h"
@@ -397,6 +400,7 @@ Java_me_rerere_llamacpp_LlamaCppJni_nativeFreeModel(JNIEnv *env, jobject, jlong 
         }
         auto *model = reinterpret_cast<llama_model *>(handle);
         dropParsersOf(model);
+        prompt_start::probeMemo().forget(llama_model_get_vocab(model));
         llama_model_free(model);
     })
 }
@@ -539,20 +543,19 @@ static int32_t requestedReasoningBudget(const common_json &request) {
     return static_cast<int32_t>(std::min<long long>(budget, std::numeric_limits<int32_t>::max()));
 }
 
-// How many tokens prompt is, tokenized exactly as runGeneration tokenizes it (special tokens
-// added and parsed), so its real size can be checked against the context before a long read.
-// Given no buffer, llama_tokenize only counts: it returns minus the count. -1 when it cannot be
-// counted.
-static int32_t countPromptTokens(const llama_vocab *vocab, const std::string &prompt) {
-    if (prompt.size() > static_cast<size_t>(std::numeric_limits<int32_t>::max())) {
-        return -1;
+// prompt in tokens, tokenized exactly as runGeneration tokenizes it (special tokens added and
+// parsed), so its real size can be checked against the context before a long read. Empty when it
+// cannot be tokenized.
+static std::vector<llama_token> promptTokensOf(const llama_vocab *vocab, const std::string &prompt) {
+    if (prompt.size() > static_cast<size_t>(std::numeric_limits<int32_t>::max() / 2)) {
+        return {};
     }
-    const int32_t n = llama_tokenize(vocab, prompt.c_str(), static_cast<int32_t>(prompt.size()),
-                                     nullptr, 0, /*add_special*/ true, /*parse_special*/ true);
-    if (n == std::numeric_limits<int32_t>::min()) {
-        return -1;
+    try {
+        return common_tokenize(vocab, prompt, /*add_special*/ true, /*parse_special*/ true);
+    } catch (const std::exception &e) {
+        JNI_LOG("APPLY_TEMPLATE: the prompt could not be tokenized: %s", e.what());
+        return {};
     }
-    return n < 0 ? -n : n;
 }
 
 extern "C" JNIEXPORT jbyteArray JNICALL
@@ -632,10 +635,32 @@ Java_me_rerere_llamacpp_LlamaCppJni_nativeApplyTemplate(
         out["prompt"]             = prompt;
         // The prompt's real size in tokens, so the provider can trim the history to the context
         // by count rather than by a bytes-per-token guess. Left out when it cannot be counted.
-        const int32_t promptTokens = countPromptTokens(llama_model_get_vocab(model), prompt);
+        const llama_vocab *vocab = llama_model_get_vocab(model);
+        const std::vector<llama_token> promptIds = promptTokensOf(vocab, prompt);
+        const int32_t promptTokens = promptIds.empty() ? -1 : static_cast<int32_t>(promptIds.size());
         if (promptTokens >= 0) {
             out["prompt_tokens"] = promptTokens;
         }
+        // Where the part every chat of this assistant shares ends (sharedStartOf), and a checksum of
+        // its tokens: the saved start a chat loads is keyed by them (PromptStarts), and the prompt is
+        // checkpointed there. Only for a request that asks ("shared_start", a chat's): a helper's or
+        // a speed test's pays no probe. 0 and no checksum otherwise, and for a prompt with no user
+        // message.
+        const double probeT0 = nowMs();
+        std::string probeFailure;
+        const bool wantsStart = request.contains("shared_start") && request.at("shared_start").is_boolean() &&
+                                request.at("shared_start").get<bool>();
+        const int32_t sharedStart = wantsStart
+                ? prompt_start::sharedStartOf(tmpls.get(), inputs, vocab, promptIds, probeFailure)
+                : 0;
+        if (!probeFailure.empty()) {
+            JNI_LOG("SHARED START: %s", probeFailure.c_str());
+        }
+        out["shared_start_tokens"] = sharedStart;
+        if (sharedStart > 0) {
+            out["shared_start_hash"] = prompt_start::startHashOf(promptIds, static_cast<size_t>(sharedStart));
+        }
+        const double probeMs = nowMs() - probeT0;
         out["grammar"]            = params.grammar;
         out["grammar_lazy"]       = params.grammar_lazy;
         out["additional_stops"]   = params.additional_stops;
@@ -708,7 +733,8 @@ Java_me_rerere_llamacpp_LlamaCppJni_nativeApplyTemplate(
         // requires Modified UTF-8, which does not allow the four-byte sequences a
         // supplementary-plane character in the rendered prompt would produce.
         jbyteArray rendered = utf8ToByteArray(env, out.dump());
-        JNI_LOG("APPLY_TEMPLATE: %.1f ms (prompt=%zu bytes, %d tokens)", nowMs() - t0, prompt.size(), (int) promptTokens);
+        JNI_LOG("APPLY_TEMPLATE: %.1f ms (prompt=%zu bytes, %d tokens, shared start %d found in %.1f ms)",
+                nowMs() - t0, prompt.size(), (int) promptTokens, (int) sharedStart, probeMs);
         return rendered;
     })
 }
@@ -850,6 +876,10 @@ struct GenerationContext {
     // cache is cleared.
     std::vector<common_prompt_checkpoint> checkpoints;
 
+    // The settings that shape what the cache holds for each token, as nativeStateSettings reports
+    // them: a saved prompt start is keyed by them, so a state saved under others is never loaded.
+    std::string stateSettings;
+
     ~GenerationContext() {
         if (ctx != nullptr) {
             llama_free(ctx);
@@ -908,6 +938,23 @@ Java_me_rerere_llamacpp_LlamaCppJni_nativeCreateContext(
                                 seqRm == COMMON_CONTEXT_SEQ_RM_TYPE_RS ||
                                 (seqRm == COMMON_CONTEXT_SEQ_RM_TYPE_PART && window > 0 && !fullWindow));
         gen->nSwaReuse = llama_model_is_recurrent(model) || llama_model_is_hybrid(model) ? 0 : window;
+        // The context's size is left out: a sequence's saved cells load into any cache that has room
+        // for them (llama_kv_cache::state_read_data places them by the cache's own size and refuses
+        // more than it holds), so a start saved at one planned size serves the others. What the
+        // size does decide is the side of the trained context a long-context RoPE's factors come from
+        // (llama_model::get_rope_factors: n_ctx_seq above rope.scaling.original_context_length takes
+        // the long ones), which the cached keys were rotated with: that side is kept. The
+        // flash-attention mode is the one asked for: llama.cpp resolves it from the model, the
+        // backend and these same settings, and exposes no way to read the result back; one that came
+        // out otherwise lays V out otherwise, which a load refuses cleanly.
+        const int32_t ropeOriginal = metaInt(model, "rope.scaling.original_context_length", llama_model_n_ctx_train(model));
+        std::ostringstream settings;
+        settings << "rope_ctx=" << (static_cast<int64_t>(llama_n_ctx_seq(gen->ctx)) > ropeOriginal ? "long" : "short")
+                 << ";type_k=" << ggml_type_name(params.type_k)
+                 << ";type_v=" << ggml_type_name(params.type_v) << ";swa_full=" << (params.swa_full ? 1 : 0)
+                 << ";flash_attn=" << llama_flash_attn_type_name(params.flash_attn_type)
+                 << ";n_seq=" << llama_n_seq_max(gen->ctx);
+        gen->stateSettings = settings.str();
         // Installed once for the context's whole life rather than around each generation:
         // there is then no window in which the callback holds a pointer to something already
         // gone, and no set/clear pair for a throwing path to leave half done.
@@ -915,6 +962,20 @@ Java_me_rerere_llamacpp_LlamaCppJni_nativeCreateContext(
         JNI_LOG("CTX done: n_ctx=%d n_batch=%d n_ubatch=%d threads=%d window=%d fullWindow=%d checkpoints=%d",
                 nCtx, nBatch, nUBatch, nThreads, (int) window, fullWindow ? 1 : 0, gen->usesCheckpoints ? 1 : 0);
         return reinterpret_cast<jlong>(gen.release());
+    })
+}
+
+// The settings the context at handle was made with that shape its cache's contents (GenerationContext
+// .stateSettings), for a saved prompt start's key.
+extern "C" JNIEXPORT jstring JNICALL
+Java_me_rerere_llamacpp_LlamaCppJni_nativeStateSettings(JNIEnv *env, jobject, jlong handle) {
+    JNI_GUARD(env, nullptr, {
+        auto *gen = reinterpret_cast<GenerationContext *>(handle);
+        if (gen == nullptr) {
+            throwJava(env, "context handle is null");
+            return nullptr;
+        }
+        return env->NewStringUTF(gen->stateSettings.c_str());
     })
 }
 
@@ -1254,7 +1315,8 @@ static constexpr jint STOP_STOPPED      = 2;  // the sink refused a token, a can
 // exception already pending at that point (the sink's own, or the one a failure raised) is set
 // aside for the call and raised again after it, since no other JNI call is legal while one is
 // pending. Prompt time runs from the start of the prefill to its end, or to now if it never
-// finished; decode time runs from the end of the prefill to now.
+// finished, less the time a saved start took to write meanwhile (TokenSink.onPromptStart reports
+// that, and a load before the prefill, apart); decode time runs from the end of the prefill to now.
 struct GenerationReport {
     JNIEnv   *env;
     jobject   sink;
@@ -1264,6 +1326,7 @@ struct GenerationReport {
     int32_t   decodedTokens  = 0;
     double    prefillStartMs = -1.0;
     double    decodeStartMs  = -1.0;
+    double    savingMs       = 0.0;
 
     GenerationReport(JNIEnv *env, jobject sink, jmethodID onStats)
         : env(env), sink(sink), onStats(onStats) {}
@@ -1274,7 +1337,7 @@ struct GenerationReport {
         const double endMs    = nowMs();
         const double promptMs = prefillStartMs < 0
                 ? 0.0
-                : (decodeStartMs < 0 ? endMs : decodeStartMs) - prefillStartMs;
+                : std::max(0.0, (decodeStartMs < 0 ? endMs : decodeStartMs) - prefillStartMs - savingMs);
         const double decodeMs = decodeStartMs < 0 ? 0.0 : endMs - decodeStartMs;
 
         jthrowable pending = env->ExceptionOccurred();
@@ -1605,11 +1668,87 @@ static bool saveCheckpoint(const CheckpointPolicy &policy, GenerationContext &ge
     return true;
 }
 
+// ---------------------------------------------------------------------------
+// Saved prompt starts
+// ---------------------------------------------------------------------------
+
+// What a generation is asked to do with its prompt's shared start (nativeApplyTemplate's
+// "shared_start_tokens"), as Kotlin's PromptStarts decided it: the file is the start's, by its key.
+static constexpr jint START_NONE = 0;  // nothing
+static constexpr jint START_LOAD = 1;  // load it when the cache serves less; one that fails is deleted and saved again
+static constexpr jint START_SAVE = 2;  // save it when the prompt is read through the start
+
+// What was done, as TokenSink.onPromptStart hears it. Kotlin's PromptStartOutcome reads these
+// numbers, so the two lists change together.
+static constexpr jint START_LOADED    = 1;
+static constexpr jint START_SAVED     = 2;
+static constexpr jint START_DROPPED   = 3;  // the file failed its checks or its load, and was deleted
+static constexpr jint START_NOT_SAVED = 4;  // over the room it was given, or it could not be written
+
+// A load must spare at least this many tokens of reading over what the cache serves already: a
+// phone reads about that many in the second or so a start of a few hundred megabytes takes to load
+// (it is read twice: checked, then loaded). So a checkpoint restored from memory a few tokens short
+// of the start, the one at the first user message's delimiter, is used as it is.
+static constexpr int32_t START_MIN_GAIN = 64;
+
+// What runGeneration was asked to do with the start, and where the sink hears what it did and
+// whether the owner still allows it.
+struct StartRequest {
+    std::string path;
+    jint        mode     = START_NONE;
+    int64_t     maxBytes = 0;
+    jmethodID   onStart  = nullptr;
+    jmethodID   allowed  = nullptr;
+};
+
+// Tells the sink what was done with the start and how long it took. False with the sink's
+// exception pending.
+static bool reportStart(JNIEnv *env, jobject sink, const StartRequest &start, jint outcome, int64_t bytes, double ms) {
+    env->CallVoidMethod(sink, start.onStart, outcome, static_cast<jlong>(bytes), static_cast<jlong>(ms));
+    return !env->ExceptionCheck();
+}
+
+// Asks the sink, right before a load or a save, whether the owner still allows saved starts: the
+// switch may have been turned off while the prompt was read. False with the sink's exception
+// pending when it threw.
+static bool askStartAllowed(JNIEnv *env, jobject sink, const StartRequest &start, bool &allowed) {
+    allowed = env->CallBooleanMethod(sink, start.allowed) == JNI_TRUE;
+    return !env->ExceptionCheck();
+}
+
+// Loads the start at path into the context's cleared cache (prompt_start::loadState) once the file
+// passed its checks, which leave the cache alone when they fail. The checkpoints and cachedTokens
+// go with what the cache held. False, with why saying why, when it was not loaded.
+static bool loadStart(GenerationContext &gen, const std::string &path, const std::vector<llama_token> &tokens,
+                      int32_t n, std::string &why) {
+    if (!prompt_start::fileIntact(path, why)) {
+        return false;
+    }
+    gen.checkpoints.clear();
+    gen.cachedTokens.clear();
+    return prompt_start::loadState(gen.ctx, path, tokens, n, why);
+}
+
+// Saves what the context holds now, the first n of tokens read, as the start at start.path
+// (prompt_start::saveState). Returns START_SAVED or START_NOT_SAVED; bytes is the file's size, or
+// what it would have taken.
+static jint saveStart(GenerationContext &gen, const StartRequest &start, const std::vector<llama_token> &tokens,
+                      int32_t n, int64_t &bytes) {
+    const double t0 = nowMs();
+    std::string why;
+    if (!prompt_start::saveState(gen.ctx, start.path, tokens, n, start.maxBytes, bytes, why)) {
+        JNI_LOG("START not saved: %s", why.c_str());
+        return START_NOT_SAVED;
+    }
+    JNI_LOG("START saved: %d tokens, %.1f MiB in %.0f ms", (int) n, bytes / 1048576.0, nowMs() - t0);
+    return START_SAVED;
+}
+
 // nativeGenerate's body, kept out of the JNI_GUARD macro so it can use any C++ syntax. Returns
 // one of the STOP_ values; a failure raises a Java exception, and then the return value is never
 // read.
 static jint runGeneration(JNIEnv *env, jlong ctxHandle, jlong modelHandle, jbyteArray appliedIn,
-                          jint maxTokens, jobject sink) {
+                          jint maxTokens, jobject sink, StartRequest startFile) {
     auto *gen   = reinterpret_cast<GenerationContext *>(ctxHandle);
     auto *model = reinterpret_cast<llama_model *>(modelHandle);
     if (gen == nullptr || gen->ctx == nullptr || model == nullptr) {
@@ -1636,8 +1775,10 @@ static jint runGeneration(JNIEnv *env, jlong ctxHandle, jlong modelHandle, jbyte
     jmethodID onToken    = env->GetMethodID(sinkCls, "onToken", "([B)Z");
     jmethodID onProgress = onToken == nullptr ? nullptr : env->GetMethodID(sinkCls, "onProgress", "(II)V");
     jmethodID onStats    = onProgress == nullptr ? nullptr : env->GetMethodID(sinkCls, "onStats", "(IIJIJ)V");
+    startFile.onStart    = onStats == nullptr ? nullptr : env->GetMethodID(sinkCls, "onPromptStart", "(IJJ)V");
+    startFile.allowed    = startFile.onStart == nullptr ? nullptr : env->GetMethodID(sinkCls, "promptStartAllowed", "()Z");
     env->DeleteLocalRef(sinkCls);
-    if (onStats == nullptr) {
+    if (startFile.allowed == nullptr) {
         return STOP_STOPPED;
     }
     CheckpointPolicy policy;
@@ -1710,12 +1851,78 @@ static jint runGeneration(JNIEnv *env, jlong ctxHandle, jlong modelHandle, jbyte
             ++nPrefix;
         }
     }
-    int32_t common = 0;
+    // The start every chat of this assistant shares (nativeApplyTemplate), when the caller named a
+    // file for it. The prompt always goes on past it.
+    const int32_t sharedStart = applied.value("shared_start_tokens", 0);
+    if (startFile.mode != START_NONE && (sharedStart <= 0 || sharedStart >= nPrompt || startFile.path.empty())) {
+        startFile.mode = START_NONE;
+    }
+    ReusePlan plan;
+    bool planned = false;
     if (nPrefix > 0) {
-        ReusePlan plan;
         if (!askReuse(policy, *gen, nPrefix, nPrompt, llama_memory_seq_pos_min(mem, 0), plan)) {
             return STOP_STOPPED;
         }
+        planned = true;
+    }
+    int32_t common = 0;
+    bool startLoaded = false;
+    // The cache serves less of the start than a load spares reading (a checkpoint a few tokens short
+    // of it serves the rest from memory): the start replaces it, a Stop and the owner allowing.
+    if (startFile.mode == START_LOAD && sharedStart - (planned ? plan.nPast : 0) >= START_MIN_GAIN) {
+        if (gen->cancelled.load(std::memory_order_relaxed)) {
+            return STOP_STOPPED;
+        }
+        bool allowed = false;
+        if (!askStartAllowed(env, sink, startFile, allowed)) {
+            return STOP_STOPPED;
+        }
+        if (!allowed) {
+            startFile.mode = START_NONE;
+        }
+    }
+    if (startFile.mode == START_LOAD && sharedStart - (planned ? plan.nPast : 0) >= START_MIN_GAIN) {
+        const double loadT0 = nowMs();
+        std::string why;
+        if (loadStart(*gen, startFile.path, tokens, sharedStart, why)) {
+            gen->cachedTokens.assign(tokens.begin(), tokens.begin() + sharedStart);
+            // Held to what a cache left by that prompt would have to serve: the whole start.
+            ReusePlan loaded;
+            if (!askReuse(policy, *gen, sharedStart, nPrompt, llama_memory_seq_pos_min(mem, 0), loaded)) {
+                return STOP_STOPPED;
+            }
+            if (loaded.nPast == sharedStart) {
+                startLoaded = true;
+                common = sharedStart;
+                JNI_LOG("START loaded: %d tokens in %.0f ms, the cache served %d", (int) sharedStart,
+                        nowMs() - loadT0, planned ? (int) plan.nPast : 0);
+                if (!reportStart(env, sink, startFile, START_LOADED, 0, nowMs() - loadT0)) {
+                    return STOP_STOPPED;
+                }
+            } else {
+                why = "the loaded state serves only " + std::to_string(loaded.nPast) + " of its tokens";
+                llama_memory_clear(mem, /*data*/ true);
+                gen->cachedTokens.clear();
+            }
+        }
+        if (!startLoaded) {
+            // Whatever is wrong with it, the next chat must not find it again: it is saved anew below
+            // when there is room.
+            std::remove(startFile.path.c_str());
+            JNI_LOG("START dropped: %s", why.c_str());
+            if (!reportStart(env, sink, startFile, START_DROPPED, 0, nowMs() - loadT0)) {
+                return STOP_STOPPED;
+            }
+            startFile.mode = startFile.maxBytes > 0 ? START_SAVE : START_NONE;
+            // A file that failed its checks left the cache alone; one llama.cpp read cleared it.
+            if (gen->cachedTokens.empty()) {
+                planned = false;
+            }
+        }
+    }
+    if (startLoaded) {
+        // The cache holds the start alone now: every checkpoint went with what it held before.
+    } else if (planned) {
         common = plan.nPast;
         if (plan.restore >= 0) {
             const common_prompt_checkpoint &checkpoint = gen->checkpoints[static_cast<size_t>(plan.restore)];
@@ -1766,11 +1973,25 @@ static jint runGeneration(JNIEnv *env, jlong ctxHandle, jlong modelHandle, jbyte
         int32_t firstUserStart = -1;
         int32_t lastUserStart  = -1;
         userMessageStarts(applied, vocab, tokens, firstUserStart, lastUserStart);
+        // The checkpoint a trimmed or new chat starts from goes where the shared start ends, past the
+        // first user message's delimiter, which every chat shares too: a checkpoint there serves all
+        // a saved start would, from memory. A template without delimiters gets one there as well.
+        if (sharedStart > 0) {
+            // The first user message's opening is the last one's too when there is one user message:
+            // the start serves an edit of it as well.
+            if (lastUserStart == firstUserStart) {
+                lastUserStart = std::max(lastUserStart, sharedStart);
+            }
+            firstUserStart = std::max(firstUserStart, sharedStart);
+        }
         if (!askPositions(policy, *gen, nPrompt, common, firstUserStart, lastUserStart, marks)) {
             return STOP_STOPPED;
         }
     }
     size_t nextMark = 0;
+    // Where the shared start is saved, when this prompt reads through it: right there, before the
+    // rest of the prompt is read. Synchronously, on this thread, once per distinct start.
+    int32_t saveAt = startFile.mode == START_SAVE && common < sharedStart ? sharedStart : -1;
 
     // Prefill in n_batch-sized slices. Handing llama_decode more tokens than n_batch is not
     // an error return, it is GGML_ASSERT(n_tokens_all <= cparams.n_batch) in
@@ -1778,7 +1999,8 @@ static jint runGeneration(JNIEnv *env, jlong ctxHandle, jlong modelHandle, jbyte
     // system prompt and tool schemas is longer than the planner's batch. llama_batch_get_one
     // tracks positions itself, so consecutive calls continue the same sequence, and with a
     // null logits array only the final token of each slice is an output. A slice also ends at
-    // each checkpoint, which is saved before the next slice is read.
+    // each checkpoint, which is saved before the next slice is read, and at the shared start
+    // when it is saved.
     const int32_t batchSize = static_cast<int32_t>(llama_n_batch(ctx));
     const double prefillT0 = nowMs();
     report.prefillStartMs = prefillT0;
@@ -1795,9 +2017,35 @@ static jint runGeneration(JNIEnv *env, jlong ctxHandle, jlong modelHandle, jbyte
             }
             ++nextMark;
         }
+        if (start == saveAt) {
+            saveAt = -1;
+            // A Stop, or the owner turning saved starts off while the prompt was read, writes nothing.
+            if (gen->cancelled.load(std::memory_order_relaxed)) {
+                return STOP_STOPPED;
+            }
+            bool allowed = false;
+            if (!askStartAllowed(env, sink, startFile, allowed)) {
+                return STOP_STOPPED;
+            }
+            if (allowed) {
+                const double saveT0 = nowMs();
+                int64_t bytes = 0;
+                const jint outcome = saveStart(*gen, startFile, tokens, start, bytes);
+                // The write is no part of reading the prompt: the speeds learnt from this read
+                // would come out slow.
+                const double savingMs = nowMs() - saveT0;
+                report.savingMs += savingMs;
+                if (!reportStart(env, sink, startFile, outcome, bytes, savingMs)) {
+                    return STOP_STOPPED;
+                }
+            }
+        }
         int32_t end = std::min(start + batchSize, nPrompt);
         if (nextMark < marks.size()) {
             end = std::min(end, marks[nextMark]);
+        }
+        if (saveAt > start) {
+            end = std::min(end, saveAt);
         }
         const int32_t count = end - start;
         const int32_t rc = llama_decode(ctx, llama_batch_get_one(tokens.data() + start, count));
@@ -1924,9 +2172,15 @@ static jint runGeneration(JNIEnv *env, jlong ctxHandle, jlong modelHandle, jbyte
 extern "C" JNIEXPORT jint JNICALL
 Java_me_rerere_llamacpp_LlamaCppJni_nativeGenerate(
         JNIEnv *env, jobject, jlong ctxHandle, jlong modelHandle, jbyteArray appliedIn,
-        jint maxTokens, jobject sink) {
+        jint maxTokens, jobject sink, jstring startPathIn, jint startMode, jlong startMaxBytes) {
     JNI_GUARD(env, STOP_STOPPED, {
-        return runGeneration(env, ctxHandle, modelHandle, appliedIn, maxTokens, sink);
+        StartRequest start;
+        if (startPathIn != nullptr && (startMode == START_LOAD || startMode == START_SAVE)) {
+            start.path     = jstringToUtf8(env, startPathIn);
+            start.mode     = startMode;
+            start.maxBytes = startMaxBytes;
+        }
+        return runGeneration(env, ctxHandle, modelHandle, appliedIn, maxTokens, sink, start);
     })
 }
 

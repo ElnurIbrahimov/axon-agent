@@ -1578,6 +1578,8 @@ data class DisplaySetting(
     val messageJumperOnLeft: Boolean = false,
     /** One-time marker - the calm message defaults above were applied to this install once. */
     val calmChromeApplied: Boolean = false,
+    /** One-time marker - the faces an earlier calm move turned off were turned back on once. */
+    val facesRestored: Boolean = false,
     /** Premium batch 2 - the paper colour follows the time of day (Theme page switch). */
     val livingPaper: Boolean = true,
     val fontSizeRatio: Float = 1.0f,
@@ -1623,12 +1625,12 @@ data class DisplaySetting(
 
 /**
  * Calm messages, once per install: the per-message model name and the floating jumper go off the
- * first time these settings are read. The faces (your avatar, the assistant's picture) are left as
- * they are. The marker travels with the next save, so a switch the owner turns back on afterwards
- * stays on.
+ * first time these settings are read. The faces (your avatar, the assistant's picture) come on once
+ * as well, since an earlier version of this move turned them off. Each marker travels with the next
+ * save, so a switch the owner changes afterwards keeps its new value.
  */
-internal fun DisplaySetting.withCalmChrome(): DisplaySetting =
-    if (calmChromeApplied) {
+internal fun DisplaySetting.withCalmChrome(): DisplaySetting {
+    val calm = if (calmChromeApplied) {
         this
     } else {
         copy(
@@ -1637,6 +1639,8 @@ internal fun DisplaySetting.withCalmChrome(): DisplaySetting =
             calmChromeApplied = true,
         )
     }
+    return if (calm.facesRestored) calm else calm.copy(showUserAvatar = true, showModelIcon = true, facesRestored = true)
+}
 
 @Serializable
 data class WebDavConfig(

@@ -44,7 +44,8 @@ internal data class StorageStats(
     val mediaBytes: Long = 0,
     val filesBytes: Long = 0,
     val workspaceBytes: Long = 0,
-    /** The on-device models, llama.cpp's and LiteRT's (filesDir/local-models). */
+    /** The on-device models, llama.cpp's and LiteRT's (filesDir/local-models), and llama.cpp's saved
+     *  prompt starts (filesDir/llama-prompt-starts). */
     val localModelsBytes: Long = 0,
     val cacheBytes: Long = 0,
     val freeBytes: Long = 0,
@@ -81,8 +82,10 @@ internal fun computeStorageStats(context: Context): StorageStats {
     val files = listOf(FileFolders.UPLOAD, FileFolders.SKILLS, FileFolders.FONTS)
         .sumOf { directorySizeBytes(File(context.filesDir, it)) }
     val workspaces = directorySizeBytes(File(context.filesDir, FileFolders.WORKSPACES))
-    // Both runtimes install under one folder, a subfolder each (ModelInstall.targetFile).
-    val localModels = directorySizeBytes(File(context.filesDir, me.rerere.locallm.ModelInstall.LOCAL_MODELS_DIRNAME))
+    // Both runtimes install under one folder, a subfolder each (ModelInstall.targetFile); llama.cpp
+    // keeps its saved prompt starts beside it.
+    val localModels = directorySizeBytes(File(context.filesDir, me.rerere.locallm.ModelInstall.LOCAL_MODELS_DIRNAME)) +
+        directorySizeBytes(me.rerere.llamacpp.PromptStarts.folderIn(context.filesDir))
     val cache = directorySizeBytes(context.cacheDir)
     val free = runCatching { StatFs(context.filesDir.path).availableBytes }.getOrDefault(0L)
     return StorageStats(

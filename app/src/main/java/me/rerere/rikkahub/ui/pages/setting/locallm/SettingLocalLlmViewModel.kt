@@ -91,6 +91,10 @@ class SettingLocalLlmViewModel(
     private val llamaCppDelete: suspend (String, suspend () -> Unit) -> Unit = { modelId, delete ->
         org.koin.core.context.GlobalContext.get().get<LlamaCppProvider>().deleteModel(modelId, delete)
     },
+    /** Tells llama.cpp saved prompt starts are on or off ([LlamaCppProvider.setSavedStarts]). */
+    private val llamaCppSavedStarts: suspend (Boolean) -> Unit = { on ->
+        org.koin.core.context.GlobalContext.get().get<LlamaCppProvider>().setSavedStarts(on)
+    },
 ) : ViewModel() {
 
     data class Progress(val percent: Int, val bytesRead: Long, val totalBytes: Long?)
@@ -173,6 +177,10 @@ class SettingLocalLlmViewModel(
 
     /** llama.cpp checkpoints prompts (the Advanced switch); a change applies at the next load. */
     val checkpoints: StateFlow<Boolean> = prefs.checkpointsFlow(runtime)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), true)
+
+    /** llama.cpp saves and loads the start chats share (the Advanced switch); from the next message. */
+    val savedStarts: StateFlow<Boolean> = prefs.savedStartsFlow(runtime)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), true)
 
     /** Every speed learnt for this runtime, by [LocalRuntimePreferences.speedKey]: each model on
@@ -512,6 +520,17 @@ class SettingLocalLlmViewModel(
     /** The Advanced switch: prompt checkpoints on or off. */
     fun setCheckpoints(on: Boolean) {
         viewModelScope.launch { prefs.setCheckpoints(runtime, on) }
+    }
+
+    /**
+     * The Advanced switch: saved prompt starts on or off. Off stops a generation under way from
+     * loading or saving one, and deletes the ones saved once no generation runs.
+     */
+    fun setSavedStarts(on: Boolean) {
+        viewModelScope.launch {
+            prefs.setSavedStarts(runtime, on)
+            llamaCppSavedStarts(on)
+        }
     }
 
     /**

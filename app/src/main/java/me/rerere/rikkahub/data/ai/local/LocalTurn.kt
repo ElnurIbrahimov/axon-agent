@@ -5,6 +5,7 @@ import me.rerere.ai.agent.ports.MemorySnapshot
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.llamacpp.ChatRequestMapper
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.utils.toLocalString
 import kotlin.uuid.Uuid
@@ -229,19 +230,29 @@ internal class LocalTurn(
     }
 
     /**
-     * [request] with the chat's [block] at the end of its system message (a system message of its own
-     * when there is none), and, when [earlierContext], each earlier message with the context it
-     * was last sent with. The newest message gets its own through the wire builder.
+     * [request] with the chat's [block] as the last part of its system message (a system message of
+     * its own when there is none), and, when [earlierContext], each earlier message with the context
+     * it was last sent with. The newest message gets its own through the wire builder.
+     *
+     * With [leadsFirstUser] the block's part is marked so that llama.cpp's request carries it at the
+     * head of the first user message it keeps instead, before the context that message carries
+     * ([ChatRequestMapper.leadsFirstUserMessage]): the system text and the tools are then the same
+     * for every chat of the assistant, and so is the start a chat loads instead of reading it. It is
+     * marked here rather than put on that message, because the provider trims whole turns from the
+     * oldest and would take the block with the first one, and the wire builder replaces a leading
+     * context on the newest message, which a chat's first message is. A room member's view is rebuilt
+     * on every wake and keeps it in the system text.
      */
-    fun attach(request: List<UIMessage>, block: String, earlierContext: Boolean): List<UIMessage> {
+    fun attach(request: List<UIMessage>, block: String, earlierContext: Boolean, leadsFirstUser: Boolean = false): List<UIMessage> {
+        fun part(text: String) = if (leadsFirstUser) ChatRequestMapper.leadsFirstUserMessage(text) else UIMessagePart.Text(text)
         val withBlock = if (request.firstOrNull()?.role == MessageRole.SYSTEM) {
             val system = request.first()
-            listOf(system.copy(parts = system.parts + UIMessagePart.Text("\n\n<context>\n$block\n</context>"))) + request.drop(1)
+            listOf(system.copy(parts = system.parts + part("\n\n<context>\n$block\n</context>"))) + request.drop(1)
         } else {
             listOf(
                 UIMessage(
                     role = MessageRole.SYSTEM,
-                    parts = listOf(UIMessagePart.Text("<context>\n$block\n</context>")),
+                    parts = listOf(part("<context>\n$block\n</context>")),
                     isSynthetic = true,
                 ),
             ) + request
