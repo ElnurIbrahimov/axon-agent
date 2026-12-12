@@ -39,6 +39,26 @@ snippet are summaries of this file.
 | `tools/release-smoke.sh [--upgrade-from OLD.apk]` | the release APK's merged manifest still declares the vendor GPU libraries LiteRT opens (`tools/check-apk-native-libs.sh`, aapt2); the minified release build installs and launches on the emulator with no FATAL; `--upgrade-from` first installs and launches the old build, so every schema migration runs through the real production open path. Emulator only (refuses any other serial). Run before every phone install | — (local only) |
 | `tools/verify-instrumented.sh [--boot <avd>] [--extended]` | reconciler + migration suite on a device/emulator (6 classes); `--extended` adds the other 14, so all 20 `:app` instrumented classes run (66 `@Test` methods), including `MessageRedoQueryTest` (the only check of the redo-count SQL) and `DocEngineDeviceTest` | nightly (emulator job) |
 
+## Gate discipline: the installed branch is never red
+
+`my-agent` is what the phone is built from, so nothing lands on it that a gate has not graded.
+Each batch is committed on its own branch. Every `tools/verify.sh` log starts with
+`verify.sh: lane=<lane> log=<path>` and then `verify.sh: head=<full sha> tree=clean|dirty`
+(dirty: `git status --porcelain` lists something other than untracked files under `.hermes/` or
+`build/`). `tools/ff-my-agent.sh <branch> [--log <path>]` fast-forwards `my-agent` in
+the main checkout (the first entry of `git worktree list`) only when a log under `.hermes/verify/` (or the one `--log` names) is a fast
+or full lane, recorded `head=` the branch tip and `tree=clean`, and ends with
+`verify.sh: all gates green`; that checkout must have `my-agent` checked out with no tracked
+change. Otherwise it prints why and exits 1. `tools/ff-my-agent.sh --self-test` runs it against
+fake logs in a temporary repository.
+
+CI counts too: a batch published to the public repo with `.hermes/fix-everything/publish-batch.sh`
+is a commit whose tree is exactly the branch tip's tree, so
+`tools/ff-my-agent.sh <branch> --ci <verify-fast run id> [--ci <verify-nightly run id>]` accepts
+those runs instead of a local log: every named run must have concluded `success`, its head commit
+must carry the same tree hash as the branch tip (checked with `gh`), and one of them must be
+verify-fast. This keeps the laptop free while the runners grade the full suite.
+
 ## Checks inside the lanes
 
 | Check | Wired into `verify.sh` | CI |

@@ -119,7 +119,7 @@ fun SettingAboutPage() {
                         ),
                         leadingContent = { AppRowIcon(icon = HugeIcons.Code, tint = 7) },
                         supportingContent = {
-                            Text("${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
+                            Text("${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) · ${BuildConfig.GIT_SHA}")
                         },
                         headlineContent = { Text(stringResource(R.string.about_page_version)) },
                     )

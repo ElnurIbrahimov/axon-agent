@@ -64,7 +64,7 @@ class BugReportBuilder(private val context: Context) {
 
     private fun buildMeta(): String = buildString {
         append("App: rikkahub-agent\n")
-        append("Version: ${BuildConfig.VERSION_NAME} (versionCode ${BuildConfig.VERSION_CODE})\n")
+        append("Version: ${BuildConfig.VERSION_NAME} (versionCode ${BuildConfig.VERSION_CODE}, commit ${BuildConfig.GIT_SHA})\n")
         append("Build type: ${BuildConfig.BUILD_TYPE}\n")
         append("Application ID: ${BuildConfig.APPLICATION_ID}\n")
         append("Device: ${Build.MANUFACTURER} ${Build.MODEL} (${Build.DEVICE})\n")

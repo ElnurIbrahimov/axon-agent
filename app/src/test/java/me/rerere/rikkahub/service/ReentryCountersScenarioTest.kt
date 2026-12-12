@@ -168,6 +168,57 @@ class ReentryCountersScenarioTest {
     }
 
     @Test
+    fun `a regenerate that fails over after a tool step carries on in the same new version`() {
+        val runs = mutableListOf<String>()
+        val rig = ChatEngineRig(listOf(timeLookup(runs))) { s -> withFallback(s) }.also { rig = it }
+        rig.provider.script(MODEL_ID, toolCall("call-1", "get_time_info", "{}"), GatedScriptedProvider.Step.Fail(down))
+        rig.provider.script(fallback.modelId, reply("It is 12:00."))
+        val id = rig.newChat(listOf(question, answer, ask, oldAnswer, later, laterAnswer))
+        // Held open as the chat screen holds it: an idle session is dropped from memory, and a
+        // read after that would see a fresh, empty one.
+        rig.service.getOrCreateSession(id).acquire()
+
+        rig.service.regenerateAtMessage(id, oldAnswer)
+        rig.awaitState(id, timeoutMs = 10_000) { c -> c.currentMessages.lastOrNull()?.toText()?.endsWith("It is 12:00.") == true }
+        val live = rig.awaitIdle(id, timeoutMs = 20_000)
+
+        assertEquals(listOf(MODEL_ID, MODEL_ID, fallback.modelId), rig.provider.requests.map { it.modelId })
+        assertTrue(
+            "the backup's request holds the attempt's tool result",
+            rig.provider.requests.last().messages.any { m ->
+                m.parts.any { it is UIMessagePart.Tool && it.toolCallId == "call-1" }
+            },
+        )
+        assertEquals("the tool ran once", 1, runs.size)
+        assertEquals("the chat ends at the new reply", 4, live.messageNodes.size)
+        assertEquals("one new version, not two", 2, live.messageNodes[3].messages.size)
+        assertEquals("the old answer", live.messageNodes[3].messages.first().toText())
+        assertTrue(rig.uncaught.toString(), rig.uncaught.isEmpty())
+    }
+
+    @Test
+    fun `a stop while the backup writes a regenerate's new version marks it stopped`() {
+        val runs = mutableListOf<String>()
+        val rig = ChatEngineRig(listOf(timeLookup(runs))) { s -> withFallback(s) }.also { rig = it }
+        rig.provider.script(MODEL_ID, toolCall("call-1", "get_time_info", "{}"), GatedScriptedProvider.Step.Fail(down))
+        rig.provider.script(fallback.modelId, reply("It is 12:00.", pauseAfterChunk = 1))
+        val id = rig.newChat(listOf(question, answer, ask, oldAnswer, later, laterAnswer))
+        rig.service.getOrCreateSession(id).acquire()
+
+        rig.service.regenerateAtMessage(id, oldAnswer)
+        rig.awaitGate(rig.provider.gate(fallback.modelId, 1), timeoutMs = 20_000)
+        rig.drive { rig.service.stopGeneration(id) }
+        val live = rig.awaitIdle(id, timeoutMs = 20_000)
+
+        assertEquals(
+            "a stopped reply keeps its Continue chip",
+            me.rerere.rikkahub.data.ai.STOP_REASON_CANCELLED,
+            live.currentMessages.last().stopReason,
+        )
+        assertTrue(rig.uncaught.toString(), rig.uncaught.isEmpty())
+    }
+
+    @Test
     fun `a regenerate stopped at the step limit retries in the same new version`() {
         ToolRuntimeLimits.maxToolSteps = 1
         val runs = mutableListOf<String>()

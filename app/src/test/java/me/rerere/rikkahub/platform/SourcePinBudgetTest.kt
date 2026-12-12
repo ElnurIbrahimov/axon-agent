@@ -82,6 +82,18 @@ class SourcePinBudgetTest {
     // RoomWireViewScenarioTest).
     private val pinFileCeiling = 253
 
+    /**
+     * Text assertions in those files, frozen 2026-12-12. A text assertion is every `contains(` or
+     * `containsMatchIn(` token not preceded by a letter, digit or underscore: the rule
+     * tools/classify-source-pins.mjs applies (its header says what it catches and misses). The file
+     * count alone let new assertions pile into the files that stayed. This ceiling, like the file
+     * one, may only go DOWN: lower it in the change that converts a pin to a behaviour test, and
+     * never raise it to make room for a new text assertion.
+     */
+    private val pinAssertionCeiling = 2672
+
+    private val assertionToken = Regex("""(?<![A-Za-z0-9_])(?:contains|containsMatchIn)\(""")
+
     private fun repoRoot(): File {
         var dir: File? = File(System.getProperty("user.dir") ?: ".").absoluteFile
         while (dir != null) {
@@ -98,19 +110,31 @@ class SourcePinBudgetTest {
         "oauth/src/test", "llama-cpp/src/test",
     ).map { File(repoRoot(), it) }.filter { it.isDirectory }
 
+    /** Every test file that reads a file as text (this one aside), with its text. */
+    private fun pinFiles(): List<Pair<File, String>> = testRoots()
+        .flatMap { root -> root.walkTopDown().filter { it.isFile && it.extension == "kt" }.toList() }
+        .filter { it.name != "SourcePinBudgetTest.kt" }
+        .map { file -> file to file.readText().replace("\r\n", "\n") }
+        .filter { (_, text) -> text.contains("readText()") && text.contains("File(") }
+
     @Test
     fun `source-pin tests stay within the frozen budget`() {
-        val pinFiles = testRoots()
-            .flatMap { root -> root.walkTopDown().filter { it.isFile && it.extension == "kt" }.toList() }
-            .filter { file ->
-                if (file.name == "SourcePinBudgetTest.kt") return@filter false
-                val text = file.readText().replace("\r\n", "\n")
-                text.contains("readText()") && text.contains("File(")
-            }
+        val pinFiles = pinFiles()
         assertTrue(
             "source-pin files grew to ${pinFiles.size} (ceiling $pinFileCeiling). " +
                 "Pin only wiring that cannot run on the JVM; behavior claims become behavior tests.",
             pinFiles.size <= pinFileCeiling,
+        )
+    }
+
+    @Test
+    fun `text assertions in source-pin tests stay within the frozen budget`() {
+        val perFile = pinFiles().map { (file, text) -> file.name to assertionToken.findAll(text).count() }
+        val total = perFile.sumOf { it.second }
+        assertTrue(
+            "text assertions in source-pin files grew to $total (ceiling $pinAssertionCeiling); the most: " +
+                "${perFile.sortedByDescending { it.second }.take(5)}. A new claim about behaviour is a behaviour test.",
+            total <= pinAssertionCeiling,
         )
     }
 

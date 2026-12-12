@@ -96,4 +96,49 @@ class RegenerateContextRetryScenarioTest {
         assertTrue(rig.service.errors.value.none { it.conversationId == id })
         assertTrue(rig.uncaught.toString(), rig.uncaught.isEmpty())
     }
+
+    @Test
+    fun `a regenerate refused as too long after a tool step is summarised and carries on in the same reply`() {
+        val runs = mutableListOf<String>()
+        val lookup = Tool(
+            name = "get_time_info",
+            description = "time",
+            parameters = { InputSchema.Obj(buildJsonObject {}) },
+            execute = {
+                runs += "get_time_info"
+                listOf(UIMessagePart.Text("""{"time":"12:00"}"""))
+            },
+        )
+        val rig = summarisingRig(listOf(lookup))
+        rig.provider.script(
+            MODEL_ID,
+            toolCall("call-1", "get_time_info", "{}"),
+            GatedScriptedProvider.Step.Fail(tooLong),
+            reply("It is 12:00."),
+        )
+        rig.provider.script(compressModel.modelId, reply(summary))
+        val id = rig.newChat(listOf(question, answer, ask, oldAnswer, later, laterAnswer))
+
+        rig.service.regenerateAtMessage(id, oldAnswer)
+        rig.awaitState(id, timeoutMs = 10_000) { c -> c.currentMessages.lastOrNull()?.toText()?.endsWith("It is 12:00.") == true }
+        val live = rig.awaitIdle(id, timeoutMs = 10_000)
+
+        assertEquals(
+            "the tool step, the refused step, one summary, one retry",
+            listOf(MODEL_ID, MODEL_ID, compressModel.modelId, MODEL_ID),
+            rig.provider.requests.map { it.modelId },
+        )
+        assertTrue(
+            "the retry carries on from the tool's result",
+            rig.provider.requests.last().messages.any { m ->
+                m.parts.any { it is UIMessagePart.Tool && it.toolCallId == "call-1" }
+            },
+        )
+        assertEquals("the tool ran once", listOf("get_time_info"), runs)
+        assertEquals("the chat ends at the new reply", 4, live.messageNodes.size)
+        assertEquals("one new version, the old one kept", 2, live.messageNodes[3].messages.size)
+        assertEquals("the old answer", live.messageNodes[3].messages.first().toText())
+        assertTrue(rig.service.errors.value.none { it.conversationId == id })
+        assertTrue(rig.uncaught.toString(), rig.uncaught.isEmpty())
+    }
 }
