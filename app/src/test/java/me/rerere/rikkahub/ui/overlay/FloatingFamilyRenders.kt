@@ -51,8 +51,10 @@ import java.io.File
 
 /**
  * Draws the floating family to PNGs for a look by eye: the assistant bar and answer, the orb in
- * every state, the agent pill. Draws only when AXON_RENDERS names a folder to write to; without
- * it each test passes at once (not a skip, so the skipped-test baseline stays put).
+ * every state, the agent pill. It asserts nothing, so it is not part of the suite: the test task
+ * leaves it out unless Gradle runs with -Prenders (app/build.gradle.kts), e.g.
+ * `./gradlew :app:testFullDebugUnitTest -Prenders --tests '*FloatingFamilyRenders*'`. The PNGs go
+ * to the folder AXON_RENDERS names, else to app/build/reports/floating-renders.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], application = Application::class, qualifiers = "w411dp-h891dp-xxhdpi")
@@ -62,17 +64,15 @@ class FloatingFamilyRenders {
     @get:Rule
     val compose = createComposeRule()
 
-    private val out: File? = System.getenv("AXON_RENDERS")?.let(::File)
+    private val out: File = File(System.getenv("AXON_RENDERS") ?: "build/reports/floating-renders")
 
 
     private fun save(name: String, bitmap: Bitmap) {
-        val dir = out ?: return
-        dir.mkdirs()
-        File(dir, "$name.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        out.mkdirs()
+        File(out, "$name.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
     }
 
     private fun panel(dark: Boolean, name: String) {
-        if (out == null) return
         compose.setContent {
             MaterialTheme(colorScheme = if (dark) ClayDarkScheme else ClayLightScheme) {
                 CompositionLocalProvider(LocalAppSurfaces provides if (dark) ClaySurfacesDark else ClaySurfacesLight) {
@@ -134,7 +134,6 @@ class FloatingFamilyRenders {
 
     @Test
     fun `orb in every state`() {
-        if (out == null) return
         compose.setContent {
             Box(Modifier.background(Color(0xFF8A7A66)).padding(12.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -147,7 +146,6 @@ class FloatingFamilyRenders {
 
     @Test
     fun `agent pill`() {
-        if (out == null) return
         val app: Application = ApplicationProvider.getApplicationContext()
         val views = buildAgentPill(app) {}
         val status = agentOverlayStatus("Open WhatsApp and send the photo to Mum", "tap", 8, 32)
@@ -170,7 +168,6 @@ class FloatingFamilyRenders {
 
     @Test
     fun `floating orbs over a light and a dark app`() {
-        if (out == null) return
         val app: Application = ApplicationProvider.getApplicationContext()
         val d = app.resources.displayMetrics.density
         val size = (56 * d).toInt()
@@ -199,7 +196,6 @@ class FloatingFamilyRenders {
 
     @Test
     fun `appearance preview, light and dark`() {
-        if (out == null) return
         compose.setContent {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 listOf(false, true).forEach { dark ->

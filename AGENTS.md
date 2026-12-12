@@ -21,6 +21,11 @@ This file is for coding agents working in this repository. Human contribution ru
    code; re-run once cleanly, then treat it as a real failure.
 8. **Batch verification is allowed only when the human authorizes batching.** Group low-risk
    items, run the full suite once per batch, and report each item's evidence.
+9. **The installed branch is never red.** Work lands on a batch branch, never straight on
+   `my-agent`. `my-agent` moves only through `tools/ff-my-agent.sh <branch>`, which refuses
+   unless a `tools/verify.sh` fast or full log graded exactly that branch tip on a clean tree
+   and ended "all gates green", or (`--ci <run id>`) a green verify-fast run on the public repo
+   graded exactly that tip's tree (see `docs/references/gates.md`, "Gate discipline").
 
 ## Useful entry points
 

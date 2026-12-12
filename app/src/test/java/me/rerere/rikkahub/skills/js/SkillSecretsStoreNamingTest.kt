@@ -1,100 +1,101 @@
 package me.rerere.rikkahub.skills.js
 
+import android.app.Application
+import android.content.Context
+import android.content.SharedPreferences
+import javax.crypto.KeyGenerator
+import me.rerere.rikkahub.data.datastore.secure.KeystoreAesGcm
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
 
 /**
- * The store's pref-key shape encodes (skillName, secretName) into a single string and
- * decodes back via `__` separator. Encryption needs the Android keystore (instrumented
- * only), so the naming contract is pinned here against the exact key shapes and the exact
- * filtering predicate [SkillSecretsStore.list] applies, so a regression in either is caught
- * without a device.
+ * How [SkillSecretsStore] names what it stores: one pref key per (skill, secret) with a `__`
+ * separator, the IV under its own top-level prefix, and [SkillSecretsStore.list] decoding the keys
+ * back, including data written by older builds (the IV under `skill_secret_iv_`). The real store
+ * runs over real SharedPreferences, sealed with an in-memory key (unit tests have no
+ * AndroidKeyStore). The old-format rows are written by hand, as an older build left them.
  */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], application = Application::class)
 class SkillSecretsStoreNamingTest {
 
-    // Mirror of the production key shapes (see SkillSecretsStore.prefKey / ivKey / legacyIvKey).
-    private val secretPrefix = "skill_secret_"
-    private val ivPrefix = "skill_iv_"
-    private val legacyIvPrefix = "skill_secret_iv_"
+    private lateinit var prefs: SharedPreferences
+    private lateinit var crypto: KeystoreAesGcm
+    private lateinit var store: SkillSecretsStore
 
-    private fun secretKey(skill: String, name: String) = "$secretPrefix${skill}__${name}"
-    private fun ivKey(skill: String, name: String) = "$ivPrefix${skill}__${name}"
-    private fun legacyIvKey(skill: String, name: String) = "$legacyIvPrefix${skill}__${name}"
-
-    /** Mirror of [SkillSecretsStore.list]'s filter+decode over a set of stored pref keys. */
-    private fun listPairs(keys: Set<String>): List<Pair<String, String>> =
-        keys.mapNotNull { k ->
-            if (!k.startsWith(secretPrefix)) return@mapNotNull null
-            val rest = k.removePrefix(secretPrefix)
-            val sep = rest.indexOf("__")
-            if (sep <= 0) return@mapNotNull null
-            if (k.startsWith(legacyIvPrefix)) {
-                val ivRest = k.removePrefix(legacyIvPrefix)
-                if (keys.contains(secretPrefix + ivRest)) return@mapNotNull null
-            }
-            rest.substring(0, sep) to rest.substring(sep + 2)
-        }
-
-    @Test fun `key shape uses double-underscore separator`() {
-        assertEquals("skill_secret_my-skill__api_key", secretKey("my-skill", "api_key"))
+    @Before
+    fun setUp() {
+        prefs = RuntimeEnvironment.getApplication().getSharedPreferences("skill_secrets_naming", Context.MODE_PRIVATE)
+        prefs.edit().clear().commit()
+        val key = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
+        crypto = KeystoreAesGcm("rikkahub_skill_secrets_v1") { key }
+        store = SkillSecretsStore(prefs, crypto)
     }
 
-    @Test fun `single-underscore in skill name does not collide with separator`() {
-        // skillName="api_key"+"x" vs skillName="api"+"key_x" stay distinct because the
-        // separator is `__`, not `_`.
-        assertFalse(secretKey("api_key", "x") == secretKey("api", "key_x"))
+    /** As a build before the IV namespace split stored it: the IV under `skill_secret_iv_`. */
+    private fun storeOldFormat(skill: String, name: String, value: String) {
+        val sealed = crypto.encrypt(value)!!
+        prefs.edit()
+            .putString("skill_secret_${skill}__$name", sealed.ciphertext)
+            .putString("skill_secret_iv_${skill}__$name", sealed.iv)
+            .commit()
     }
 
-    @Test fun `secret and iv keys live under disjoint top-level prefixes`() {
-        // The bug: the old IV prefix `skill_secret_iv_` was a superset of the secret
-        // prefix, so list() had to exclude it and wrongly dropped `iv_`-named skills.
-        // New IV keys must NOT start with the secret prefix.
-        assertFalse(ivKey("foo", "bar").startsWith(secretPrefix))
-        assertTrue(secretKey("foo", "bar").startsWith(secretPrefix))
+    @Test fun `a secret is stored under the skill and its name with a double-underscore separator`() {
+        store.set("my-skill", "api_key", "k-1")
+        assertEquals(setOf("skill_secret_my-skill__api_key", "skill_iv_my-skill__api_key"), prefs.all.keys)
+        assertEquals(listOf("my-skill" to "api_key"), store.list())
+        assertEquals("k-1", store.get("my-skill", "api_key"))
     }
 
-    @Test fun `secret for a skill named iv_foo is listed and round-trips its name`() {
-        // Regression: skill "iv_foo" stores secret key `skill_secret_iv_foo__apikey`,
-        // which under the new (current-format) write has its IV at `skill_iv_iv_foo__apikey`.
-        // list() must surface (iv_foo, apikey) and must NOT drop it.
-        val stored = setOf(
-            secretKey("iv_foo", "apikey"),
-            ivKey("iv_foo", "apikey"),
-        )
-        val pairs = listPairs(stored)
-        assertEquals(listOf("iv_foo" to "apikey"), pairs)
+    @Test fun `a single underscore in a name does not collide with the separator`() {
+        store.set("api_key", "x", "first")
+        store.set("api", "key_x", "second")
+        assertEquals(setOf("api_key" to "x", "api" to "key_x"), store.list().toSet())
+        assertEquals("first", store.get("api_key", "x"))
+        assertEquals("second", store.get("api", "key_x"))
     }
 
-    @Test fun `normal skill secret still lists with current-format iv key`() {
-        val stored = setOf(
-            secretKey("weather", "owm_key"),
-            ivKey("weather", "owm_key"),
-        )
-        assertEquals(listOf("weather" to "owm_key"), listPairs(stored))
+    @Test fun `the iv is never stored under the secret prefix`() {
+        store.set("foo", "bar", "v")
+        val ivKeys = prefs.all.keys - "skill_secret_foo__bar"
+        assertEquals(setOf("skill_iv_foo__bar"), ivKeys)
+        assertFalse(ivKeys.single().startsWith("skill_secret_"))
     }
 
-    @Test fun `legacy iv key is excluded so it never becomes a phantom secret entry`() {
-        // Old-format storage: secret + legacy IV (both under skill_secret_). list() must
-        // return only the real secret, not a phantom `iv_weather` from the legacy IV key.
-        val stored = setOf(
-            secretKey("weather", "owm_key"),
-            legacyIvKey("weather", "owm_key"),
-        )
-        assertEquals(listOf("weather" to "owm_key"), listPairs(stored))
+    @Test fun `a secret for a skill named iv_foo is listed and round-trips its name`() {
+        // Its secret key, skill_secret_iv_foo__apikey, is shaped like an old-format IV.
+        store.set("iv_foo", "apikey", "secret-1")
+        assertEquals(listOf("iv_foo" to "apikey"), store.list())
+        assertEquals("secret-1", store.get("iv_foo", "apikey"))
     }
 
-    @Test fun `legacy-format secret for iv_foo survives because its iv has no sibling secret`() {
-        // The hardest case: an `iv_foo` skill stored entirely in the OLD format. Its
-        // secret key collides verbatim with how a legacy IV is shaped, but disambiguation
-        // is by sibling: the legacy IV `skill_secret_iv_iv_foo__apikey` HAS a sibling
-        // secret (`skill_secret_iv_foo__apikey`) and is skipped, while that secret has NO
-        // sibling (`skill_secret_foo__apikey` absent) and is kept.
-        val stored = setOf(
-            secretKey("iv_foo", "apikey"),      // skill_secret_iv_foo__apikey
-            legacyIvKey("iv_foo", "apikey"),    // skill_secret_iv_iv_foo__apikey
-        )
-        assertEquals(listOf("iv_foo" to "apikey"), listPairs(stored))
+    @Test fun `an old-format iv is not listed as a phantom secret and still opens its secret`() {
+        storeOldFormat("weather", "owm_key", "owm-123")
+        assertEquals(listOf("weather" to "owm_key"), store.list())
+        assertEquals("owm-123", store.get("weather", "owm_key"))
+    }
+
+    @Test fun `an old-format secret for a skill named iv_foo survives next to its old-format iv`() {
+        // skill_secret_iv_foo__apikey (the secret) and skill_secret_iv_iv_foo__apikey (its IV): the
+        // IV is told apart by its sibling secret; the secret has no sibling and is kept.
+        storeOldFormat("iv_foo", "apikey", "old-secret")
+        assertEquals(listOf("iv_foo" to "apikey"), store.list())
+        assertEquals("old-secret", store.get("iv_foo", "apikey"))
+    }
+
+    @Test fun `removing a skill's secrets takes every key shape with it and leaves the others`() {
+        store.set("weather", "owm_key", "a")
+        storeOldFormat("weather", "old_key", "b")
+        store.set("notes", "token", "c")
+        store.removeAllForSkill("weather")
+        assertEquals(listOf("notes" to "token"), store.list())
+        assertEquals(setOf("skill_secret_notes__token", "skill_iv_notes__token"), prefs.all.keys)
     }
 }

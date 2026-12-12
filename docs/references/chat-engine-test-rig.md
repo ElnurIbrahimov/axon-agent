@@ -11,9 +11,34 @@
 | Foreground service | a no-op `ChatForegroundGate` | Robolectric never confirms `startForeground`, so every model round would wait out the 5 s startup timeout |
 
 The app's own Koin modules (`appModule`, `dataSourceModule`, `repositoryModule`) supply the
-rest, overridden only for those four plus an in-memory `AppDatabase`. The real `message_fts` is an
-FTS5 table whose `simple` tokenizer is native code the JVM can't load, so the rig creates a plain
-table with the same columns in its place.
+rest, overridden only for those four plus an in-memory `AppDatabase` and the loop's dispatcher
+(below). The real `message_fts` is an FTS5 table whose `simple` tokenizer is native code the JVM
+can't load, so the rig creates a plain table with the same columns in its place.
+
+## Threads and time (2026-12-12)
+Scenarios built on the first version of the rig flaked on CI and under load, and three of them were
+deleted instead of fixed (`c0e929505`, `f57f8f1c3`, `1ad3314b9`). The rig now keeps as much as the
+code allows on the test thread, in one order:
+- **Main.** Robolectric's main looper is the test thread; the rig idles it while it waits.
+- **The database.** Room's query and transaction executor posts to the main looper, so every read
+  and write runs on the test thread in the order it was asked for (it used to be a pool of four
+  threads). Room runs a transaction inside `runBlocking` on that executor, so a transaction body
+  must not wait for Main; the app's bodies are DAO calls only.
+- **The turn.** `GenerationLoop`'s `dispatcher` seam is `Dispatchers.Main` in the rig (production:
+  `Dispatchers.IO`), so a reply is produced and collected on the test thread with no `flowOn`
+  buffer between them: its chunks, pauses and failures reach the engine in one order.
+- **Time.** The looper's clock follows the wall clock (it used to jump 10 ms per 5 ms sleep, about
+  twice real time), so delayed Main work (the stream coalescer's trailing flush, a timeout) runs
+  when it would on the phone, in step with the delays on real threads.
+- **Waiting.** No sleep: with nothing due, the test thread waits on the looper's queue and wakes at
+  the next post or the next scheduled task, capped at 5 ms.
+
+What still runs on real threads, and why: `ChatService`, its controllers, `GenerationLoop` and
+`ConversationRepository` name `Dispatchers.Default` and `Dispatchers.IO` directly at over 30 call
+sites (the session scope, tool bodies, parallel tools, the streaming-persistence writer, memory and
+side jobs), and DataStore keeps its own threads. There is no seam for them short of a production
+change across those files; their work interleaves with the test thread as it does on the phone,
+which is why the wait is capped (they can change what a wait reads without posting to Main).
 
 ## Seams in production code
 None of these change behaviour; production uses the defaults.
@@ -23,6 +48,7 @@ None of these change behaviour; production uses the defaults.
   `LocalTools` to it.
 - `AppScope(dispatcher = Dispatchers.Main, onUncaught = log)`. The rig records uncaught failures
   in `rig.uncaught`.
+- `GenerationLoop(..., dispatcher = Dispatchers.IO)`. The rig passes `Dispatchers.Main`.
 
 ## Writing a test
 ```kotlin
@@ -49,9 +75,11 @@ class MyScenarioTest {
 - The test runs on the main looper, and ChatService posts to `Dispatchers.Main`. Never call a
   ChatService suspend function with `runBlocking`, because the looper would stall. Use
   `rig.drive { ... }`, which runs the block on the app scope and idles the looper until it ends.
-- `awaitState`, `awaitIdle` and `awaitGate` idle the looper and move its clock forward (10 ms per
-  pass), so delayed work on Main, such as the stream coalescer's trailing flush, runs as it would
+- `awaitState`, `awaitIdle` and `awaitGate` idle the looper with its clock following the wall
+  clock, so delayed work on Main, such as the stream coalescer's trailing flush, runs as it would
   in real time.
+- Never block the test thread on database work (`runBlocking { dao.x() }`): the database runs on
+  that thread. Use `rig.drive { ... }`.
 - A tool that is not in the policy tables asks for approval. Approve it with
   `rig.service.handleToolApproval(id, toolCallId, approved = true)`.
 - `GatedScriptedProvider.requests` records every request (model id, messages, streamed or not,

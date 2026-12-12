@@ -60,6 +60,14 @@ import org.robolectric.Shadows.shadowOf
  * Robolectric runs the test on the main looper, and ChatService posts to Dispatchers.Main, so the
  * rig never blocks that thread: [drive] and [awaitState] idle the looper while they wait.
  * One rig per test; [close] stops Koin and the database.
+ *
+ * What runs on the test thread, in one order: everything posted to Main, every database task
+ * (Room's query and transaction executor is the main looper) and the turn itself (the loop's
+ * dispatcher seam is Main here, so a reply streams and is collected without a second thread).
+ * What still runs on real threads, because the engine names Dispatchers.Default and IO directly
+ * at over 30 call sites on this path (the session scope, tool bodies, parallel tools, the
+ * persistence writer, memory and side jobs) and DataStore keeps its own: their work interleaves
+ * with the test thread as it does on the phone. [waitUntil] wakes on their next post to Main.
  */
 internal class ChatEngineRig(
     tools: List<Tool> = emptyList(),
@@ -70,18 +78,26 @@ internal class ChatEngineRig(
 
     val app: Application = RuntimeEnvironment.getApplication()
 
+    /** Wall time already moved onto the looper's clock (see [waitUntil]); first, as init waits. */
+    private var clockSyncedAtNs = System.nanoTime()
+
     /** Failures that escaped to the app scope. A test asserts it stays empty. */
     val uncaught = CopyOnWriteArrayList<Throwable>()
     val scope = AppScope(onUncaught = { uncaught += it })
 
-    // The rig's own database threads: Room's shared default executor serves every test in the
-    // JVM, and one an earlier test left busy stalled a scenario's writes on CI.
-    private val dbThreads = java.util.concurrent.Executors.newFixedThreadPool(4)
+    // Room's work runs on the main looper, as tasks the rig runs in turn with everything else
+    // posted there: one database thread (the test's), in the order the work was asked for. Room's
+    // shared default executor served every test in the JVM (one an earlier test left busy stalled
+    // a scenario's writes on CI), and the rig's own pool of four let reads and writes race. Room
+    // runs a transaction inside runBlocking on this executor, so a transaction body must not wait
+    // for Main; the app's are DAO calls only.
+    private val mainHandler = android.os.Handler(Looper.getMainLooper())
+    private val dbOnMain = java.util.concurrent.Executor { task -> mainHandler.post(task) }
 
     val db: AppDatabase = Room.inMemoryDatabaseBuilder(app, AppDatabase::class.java)
         .allowMainThreadQueries()
-        .setQueryExecutor(dbThreads)
-        .setTransactionExecutor(dbThreads)
+        .setQueryExecutor(dbOnMain)
+        .setTransactionExecutor(dbOnMain)
         .addCallback(object : RoomDatabase.Callback() {
             // The real message_fts is an FTS5 table with the native "simple" tokenizer, which
             // the JVM cannot load. A plain table with the same columns takes the writes.
@@ -181,6 +197,24 @@ internal class ChatEngineRig(
             single { SettingsStore(app, scope, dataStore) }
             single { ProviderManager(http, app).apply { registerProvider("openai", provider) } }
             single<LocalToolSource> { toolSource }
+            // The loop's dispatcher seam (production: Dispatchers.IO). On Main the turn's stream is
+            // produced and collected on the test thread, so its chunks, pauses and failures reach
+            // the engine in one order instead of across a flowOn buffer.
+            single {
+                me.rerere.rikkahub.data.ai.GenerationLoop(
+                    context = get(),
+                    agentStrings = get(),
+                    providerManager = get(),
+                    json = get(),
+                    agentMemory = get(),
+                    conversationHistory = get(),
+                    agentLogSink = get(),
+                    systemPromptBuilder = get(),
+                    turnTelemetry = get(),
+                    toolTrace = get(),
+                    dispatcher = kotlinx.coroutines.Dispatchers.Main,
+                )
+            }
             single {
                 ChatService(
                     context = app,
@@ -326,16 +360,29 @@ internal class ChatEngineRig(
     private fun waitUntil(timeoutMs: Long, what: String, done: () -> Boolean) =
         waitUntil(timeoutMs, { what }, done)
 
+    /**
+     * Runs the main looper until [done] holds: the engine's Main work, the database and the turn
+     * all run here, on the test thread. The looper's clock follows the wall clock, so delayed
+     * Main work (the stream coalescer's trailing flush, a timeout) runs when it would on the
+     * phone, in step with the real threads' delays. With nothing due, the thread waits on the
+     * looper's queue and wakes at the next post or the next scheduled task. The wait is capped
+     * at [POLL_MS] only because work on the engine's real threads (see the class comment) can
+     * change what [done] reads without posting anything to Main.
+     */
     private fun waitUntil(timeoutMs: Long, what: () -> String, done: () -> Boolean) {
-        val deadline = System.currentTimeMillis() + timeoutMs
+        // The paused looper (Robolectric's default mode) is the one that can wait for a post.
+        val looper = shadowOf(Looper.getMainLooper()) as org.robolectric.shadows.ShadowPausedLooper
+        val deadline = System.nanoTime() + timeoutMs * 1_000_000
         while (true) {
-            // idleFor also moves the looper's clock, so delayed work on Main (the stream
-            // coalescer's trailing flush) runs as it would in real time.
-            shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(10))
+            val elapsedMs = (System.nanoTime() - clockSyncedAtNs) / 1_000_000
+            clockSyncedAtNs += elapsedMs * 1_000_000
+            // Runs every task due by then in time order, the ones they post included.
+            looper.idleFor(java.time.Duration.ofMillis(elapsedMs))
             if (done()) return
-            check(System.currentTimeMillis() < deadline) { what() }
-            // Background work (database, tool bodies on IO) needs wall time to post back.
-            Thread.sleep(5)
+            check(System.nanoTime() < deadline) { what() }
+            val next = looper.nextScheduledTaskTime.toMillis()
+            val untilNext = if (next == 0L) POLL_MS else (next - android.os.SystemClock.uptimeMillis()).coerceIn(1, POLL_MS)
+            looper.poll(untilNext)
         }
     }
 
@@ -343,7 +390,6 @@ internal class ChatEngineRig(
         runCatching { service.cleanup() }
         stopKoin()
         db.close()
-        dbThreads.shutdownNow()
         runCatching {
             http.dispatcher.executorService.shutdown()
             http.connectionPool.evictAll()
@@ -352,5 +398,8 @@ internal class ChatEngineRig(
 
     companion object {
         const val MODEL_ID = "rig-model"
+
+        /** The longest [waitUntil] waits for a post before it reads its condition again. */
+        private const val POLL_MS = 5L
     }
 }

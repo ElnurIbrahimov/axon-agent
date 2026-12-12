@@ -199,6 +199,16 @@ if [ "$SELF_TEST" -eq 0 ]; then
     # it took every later line - the summary included - and failed the script's next write.
     exec > >(trap '' INT; exec tee "$LOG") 2>&1
     echo "verify.sh: lane=$LANE log=$LOG"
+    # Which tree this log grades: tools/ff-my-agent.sh fast-forwards my-agent only to a branch
+    # tip that a green fast/full log recorded here with tree=clean. Untracked scratch under
+    # .hermes/ and build/ does not make a tree dirty.
+    GATE_HEAD=$(git rev-parse HEAD 2>/dev/null || echo unknown)
+    if [ -n "$(git status --porcelain --untracked-files=all 2>/dev/null | grep -Ev '^\?\? (\.hermes/|(.*/)?build/)' || true)" ]; then
+        GATE_TREE=dirty
+    else
+        GATE_TREE=clean
+    fi
+    echo "verify.sh: head=$GATE_HEAD tree=$GATE_TREE"
 fi
 
 # Audit 2026-10-21 - the v2.8.89 from-scratch gate died with "Gradle build daemon disappeared

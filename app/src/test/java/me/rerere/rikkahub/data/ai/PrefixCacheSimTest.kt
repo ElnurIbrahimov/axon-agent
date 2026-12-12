@@ -142,7 +142,7 @@ class PrefixCacheSimTest {
         // Same chat, the tools array changing at [changes] request indexes (a tool_search
         // activation landing mid-array, an eviction, a restart that forgets activations).
         val requests = script(12_000, 6_000)
-        listOf(emptyList(), listOf(4), listOf(4, 9), listOf(2, 4, 7, 9, 12)).forEach { changes ->
+        val costs = listOf(emptyList(), listOf(4), listOf(4, 9), listOf(2, 4, 7, 9, 12)).map { changes ->
             var version = 0
             val wires = requests.mapIndexed { i, r ->
                 if (i in changes) version++
@@ -150,7 +150,11 @@ class PrefixCacheSimTest {
             }
             val share = measureWire(wires)
             println("TOOLS-CHURN-SIM changes=${changes.size} cached=%.1f%% cost=%.1f%%".format(share.share * 100, share.relativeCost * 100))
+            share.relativeCost
         }
+        // What F5 rests on: the array leads every request, so each change makes the next request
+        // a full miss and every further change costs more (measured 2026-11-19: about +2.5 points).
+        assertTrue("each tools-array change must cost more input: $costs", costs.zipWithNext().all { (fewer, more) -> more > fewer })
     }
 
     @Test
@@ -168,13 +172,18 @@ class PrefixCacheSimTest {
                 "TOOLS:$TOOLS\nSYSTEM:${text(8_000, "system")}\nUSER:open settings\nASSISTANT:$parts"
             }
         }
-        listOf("rolling keep 2" to (2 to 1), "batched keep 2 per 4" to (2 to 4), "never elide" to (steps to 1)).forEach { (name, rule) ->
+        val bills = listOf("rolling keep 2" to (2 to 1), "batched keep 2 per 4" to (2 to 4), "never elide" to (steps to 1)).associate { (name, rule) ->
             val all = wires(rule.first, rule.second)
             val share = measureWire(all)
             // Strategies send different totals, so compare the absolute bill too (cached chars at 0.1).
             val bill = (share.totalChars - share.cachedChars) + share.cachedChars * 0.1
             println("SCREENSHOT-AGEING-SIM $name cached=%.1f%% cost=%.1f%% bill=%.0fk".format(share.share * 100, share.relativeCost * 100, bill / 1000))
+            name to bill
         }
+        // What E3 rests on: ageing in batches bills less than ageing every step and less than never
+        // ageing (measured 2026-11-19: 165k against 208k and 192k).
+        val batched = bills.getValue("batched keep 2 per 4")
+        assertTrue("batched ageing must bill least: $bills", bills.all { (name, bill) -> name == "batched keep 2 per 4" || batched < bill })
     }
 
     /**

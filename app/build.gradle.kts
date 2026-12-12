@@ -30,7 +30,14 @@ android {
         // -myagent suffix + bumped code keep this fork's installs distinguishable and
         // updatable without touching the upstream version line.
         versionCode = 284
+        // The name moves with every phone install, in the release commit itself (docs/releases.md
+        // "How a release is cut"); versionCode stays 284 so reinstalling the previous APK remains a
+        // rollback that keeps data.
         versionName = "2.8.93-myagent"
+        // The commit a build came from: tools/release.sh passes -Prikkahub.gitSha (a Gradle
+        // property rather than a git call here, so a new commit does not invalidate the
+        // configuration cache). Local builds say "dev".
+        buildConfigField("String", "GIT_SHA", "\"${providers.gradleProperty("rikkahub.gitSha").getOrElse("dev")}\"")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
@@ -580,6 +587,11 @@ tasks.withType<Test>().configureEach {
         extensions.configure<JacocoTaskExtension> {
             isEnabled = true
             destinationFile = layout.buildDirectory.file("jacoco/${name}.exec").get().asFile
+            // Robolectric loads app classes through its own class loader, with no code-source
+            // location; JaCoCo skips such classes by default, so every Robolectric test (Room
+            // DAOs, the ChatEngineRig scenarios, ~418 classes) counted for nothing.
+            isIncludeNoLocationClasses = true
+            excludes = listOf("jdk.internal.*")
         }
     }
 }
@@ -595,7 +607,11 @@ val researchEval = providers.gradleProperty("researchEval").isPresent
 val memoryEval = providers.gradleProperty("memoryEval").isPresent
 // The live room quality bench (RoomBenchEval, docs/references/rooms-evals.md): opt-in, -ProomEval.
 val roomEval = providers.gradleProperty("roomEval").isPresent
+// The floating-family renders (FloatingFamilyRenders) draw PNGs for a look by eye and assert
+// nothing, so they are not part of the suite: opt-in, -Prenders.
+val renders = providers.gradleProperty("renders").isPresent
 tasks.withType<Test>().configureEach {
+    if (!renders) exclude("**/ui/overlay/FloatingFamilyRenders*")
     if (!roomEval) exclude("**/eval/room/RoomBenchEval*")
     if (!memoryEval) {
         exclude("**/eval/memory/MemoryLifeEval*")

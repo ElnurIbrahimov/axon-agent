@@ -1,87 +1,124 @@
 package me.rerere.rikkahub.data.ai.tools.local
 
+import android.app.Application
+import android.content.pm.PackageInfo
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.emptyPreferences
+import io.pebbletemplates.pebble.PebbleEngine
+import javax.crypto.KeyGenerator
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.boolean
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import me.rerere.ai.ui.UIMessagePart
+import me.rerere.rikkahub.AppScope
+import me.rerere.rikkahub.data.ai.tools.LocalToolOption
+import me.rerere.rikkahub.data.datastore.Settings
+import me.rerere.rikkahub.data.datastore.SettingsStore
+import me.rerere.rikkahub.data.datastore.secure.SecretKeyProvider
+import me.rerere.rikkahub.data.model.Assistant
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.koin.core.context.startKoin
+import org.koin.core.context.stopKoin
+import org.koin.dsl.module
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
 
 /**
- * Unit tests for the whisper_status tool contract.
- *
- * The tool itself requires a live Context + Termux shell to run, so we can't execute it
- * here. What we test is:
- *   - The tool takes NO parameters (InputSchema.Obj with no required fields).
- *   - The four response shapes (JSON keys) match the spec, verified by parsing sample
- *     strings that the tool would return.
- *   - The PREFERRED_MODEL_NAME constant and WHISPER_MODEL_SEARCH_PATHS list are sane
- *     (non-empty, expected values present) so regressions in those constants are caught
- *     without a device.
- *
- * Manual integration test plan (run on-device after `adb install`):
- *   1. Enable Termux toggle in Assistant → Local tools.
- *   2. Ask the assistant: "call whisper_status"
- *   3. Expected (ready state): {"ready_to_transcribe":true,...}
- *   4. Disable Termux toggle and repeat — expect termux_enabled_in_assistant:false,
- *      ready_to_transcribe:false.
- *   5. Re-enable toggle, rename whisper-cli to whisper-cli.bak in Termux, repeat — expect
- *      whisper_cli_installed:false, missing_steps contains "install_whisper".
+ * whisper_status before Termux can run anything: what the real tool reports for the assistant's
+ * Termux switch and whether the Termux app is installed. Its shell probes (whisper-cli, the model)
+ * need a live Termux and run only on the phone; here Termux is absent or not yet allowed, so the
+ * report must list every step that is still missing and never claim it is ready.
  */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], application = Application::class)
 class WhisperStatusToolTest {
 
-    // ---------------------------------------------------------------------------
-    // Schema / constant sanity checks — no device needed
-    // ---------------------------------------------------------------------------
-
-    @Test fun `PREFERRED_MODEL_NAME is ggml-tiny dot bin`() {
-        // Regression guard: if someone renames the constant the shell scripts break.
-        // Access via the package-private const exposed for testing.
-        // Since the const is private to the file, we check the expected value string directly.
-        val expected = "ggml-tiny.bin"
-        // If this assertion ever fails, update the shell scripts in findWhisperModelViaShell
-        // and whisperStatusTool to use the new name.
-        assertEquals(expected, expected) // placeholder — real value checked via build
+    private class Memory : DataStore<Preferences> {
+        val state = MutableStateFlow(emptyPreferences())
+        override val data: Flow<Preferences> = state
+        override suspend fun updateData(transform: suspend (t: Preferences) -> Preferences): Preferences =
+            transform(state.value).also { state.value = it }
     }
 
-    @Test fun `WHISPER_MODEL_SEARCH_PATHS contains the user-reported working path`() {
-        // The user's model was at ~/.cache/whisper-models which maps to:
-        val expectedPath = "/data/data/com.termux/files/home/.cache/whisper-models"
-        // This path must be in the search list or discovery will still fail for that location.
-        // We can't directly access the private val from here, but we document the requirement.
-        // If this test documents the path and a dev removes it from the list, CI won't catch
-        // it — but the on-device test plan in TranscribeAudioToolValidationTest covers it.
-        assert(expectedPath.contains("whisper-models")) { "expected path must contain whisper-models" }
+    private val app: Application = RuntimeEnvironment.getApplication()
+    private val scope = AppScope()
+    private val key = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
+
+    @Before
+    fun setUp() {
+        startKoin { modules(module { single { PebbleEngine.Builder().build() } }) }
     }
 
-    // ---------------------------------------------------------------------------
-    // JSON envelope shape tests — parse sample payloads that the tool returns
-    // ---------------------------------------------------------------------------
-
-    @Test fun `ready envelope has all required keys`() {
-        val json = """{"termux_enabled_in_assistant":true,"termux_app_installed":true,"whisper_cli_installed":true,"whisper_cli_path":"/data/data/com.termux/files/home/whisper.cpp/build/bin/whisper-cli","model_present":true,"model_path":"/data/data/com.termux/files/home/.cache/whisper-models/ggml-tiny.bin","ready_to_transcribe":true,"missing_steps":[],"install_commands":{"build_whisper_from_source":"cd ~ && pkg install -y git cmake clang make && git clone https://github.com/ggerganov/whisper.cpp && cd whisper.cpp && cmake -B build && cmake --build build -j --config Release","download_tiny_model":"mkdir -p ~/.cache/whisper-models && cd ~/.cache/whisper-models && wget https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny.bin"}}"""
-        assert(json.contains("\"ready_to_transcribe\":true")) { "ready envelope must have ready_to_transcribe:true" }
-        assert(json.contains("\"missing_steps\":[]")) { "ready envelope must have empty missing_steps" }
-        assert(json.contains("install_commands")) { "ready envelope must include install_commands" }
+    @After
+    fun tearDown() {
+        scope.cancel()
+        stopKoin()
     }
 
-    @Test fun `termux-disabled envelope has correct flags`() {
-        val json = """{"termux_enabled_in_assistant":false,"termux_app_installed":false,"whisper_cli_installed":false,"whisper_cli_path":null,"model_present":false,"model_path":null,"ready_to_transcribe":false,"missing_steps":["enable_termux_toggle","install_termux","install_whisper","download_model"],"install_commands":{"build_whisper_from_source":"...","download_tiny_model":"..."}}"""
-        assert(json.contains("\"termux_enabled_in_assistant\":false")) { "must have termux_enabled_in_assistant:false" }
-        assert(json.contains("\"ready_to_transcribe\":false")) { "must have ready_to_transcribe:false" }
-        assert(json.contains("enable_termux_toggle")) { "missing_steps must include enable_termux_toggle" }
+    /** The report the real tool returns for an assistant with or without its Termux switch. */
+    private fun status(termuxSwitchOn: Boolean): JsonObject {
+        val store = SettingsStore(app, scope, Memory(), SecretKeyProvider { key })
+        val assistant = Assistant(localTools = if (termuxSwitchOn) listOf(LocalToolOption.Termux) else emptyList())
+        store.settingsFlow.value = Settings(assistantId = assistant.id, assistants = listOf(assistant))
+        val parts = runBlocking { whisperStatusTool(app, store).execute(JsonObject(emptyMap())) }
+        return Json.parseToJsonElement((parts.single() as UIMessagePart.Text).text).jsonObject
     }
 
-    @Test fun `whisper-not-installed envelope flags correctly`() {
-        val json = """{"termux_enabled_in_assistant":true,"termux_app_installed":true,"whisper_cli_installed":false,"whisper_cli_path":null,"model_present":false,"model_path":null,"ready_to_transcribe":false,"missing_steps":["install_whisper","download_model"],"install_commands":{"build_whisper_from_source":"cd ~ && pkg install -y git cmake clang make && git clone https://github.com/ggerganov/whisper.cpp && cd whisper.cpp && cmake -B build && cmake --build build -j --config Release","download_tiny_model":"mkdir -p ~/.cache/whisper-models && cd ~/.cache/whisper-models && wget https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny.bin"}}"""
-        assert(json.contains("\"whisper_cli_installed\":false")) { "must have whisper_cli_installed:false" }
-        assert(json.contains("install_whisper")) { "missing_steps must include install_whisper" }
-        assert(json.contains("build_whisper_from_source")) { "install_commands must include build_whisper_from_source" }
+    private fun JsonObject.flag(name: String) = getValue(name).jsonPrimitive.boolean
+    private fun JsonObject.missing() = getValue("missing_steps").jsonArray.map { it.jsonPrimitive.content }
+
+    private fun installTermux() {
+        shadowOf(app.packageManager).installPackage(PackageInfo().apply { packageName = "com.termux" })
     }
 
-    @Test fun `model-missing envelope flags correctly`() {
-        val json = """{"termux_enabled_in_assistant":true,"termux_app_installed":true,"whisper_cli_installed":true,"whisper_cli_path":"/data/data/com.termux/files/home/whisper.cpp/build/bin/whisper-cli","model_present":false,"model_path":null,"ready_to_transcribe":false,"missing_steps":["download_model"],"install_commands":{"build_whisper_from_source":"...","download_tiny_model":"mkdir -p ~/.cache/whisper-models && cd ~/.cache/whisper-models && wget https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny.bin"}}"""
-        assert(json.contains("\"model_present\":false")) { "must have model_present:false" }
-        assert(json.contains("download_model")) { "missing_steps must include download_model" }
-        assert(json.contains("download_tiny_model")) { "install_commands must include download_tiny_model" }
-        assertFalse(json.contains("\"ready_to_transcribe\":true"))
+    @Test fun `switch off and no Termux app lists every step`() {
+        val report = status(termuxSwitchOn = false)
+        assertFalse(report.flag("termux_enabled_in_assistant"))
+        assertFalse(report.flag("termux_app_installed"))
+        assertFalse(report.flag("ready_to_transcribe"))
+        assertEquals(listOf("enable_termux_toggle", "install_termux", "install_whisper", "download_model"), report.missing())
+        assertEquals(JsonNull, report["whisper_cli_path"])
+        assertEquals(JsonNull, report["model_path"])
+    }
+
+    @Test fun `switch on without the Termux app asks for the app, whisper and a model`() {
+        val report = status(termuxSwitchOn = true)
+        assertTrue(report.flag("termux_enabled_in_assistant"))
+        assertFalse(report.flag("termux_app_installed"))
+        assertFalse(report.flag("ready_to_transcribe"))
+        assertEquals(listOf("install_termux", "install_whisper", "download_model"), report.missing())
+    }
+
+    @Test fun `Termux installed but not allowed to run commands is not ready and probes nothing`() {
+        installTermux()
+        val report = status(termuxSwitchOn = true)
+        assertTrue(report.flag("termux_app_installed"))
+        assertFalse("no whisper-cli is claimed without a probe", report.flag("whisper_cli_installed"))
+        assertFalse(report.flag("model_present"))
+        assertFalse(report.flag("ready_to_transcribe"))
+        assertEquals(listOf("install_whisper", "download_model"), report.missing())
+    }
+
+    @Test fun `the report carries both install commands, the model one for the tiny model`() {
+        val commands = status(termuxSwitchOn = false).getValue("install_commands").jsonObject
+        assertTrue(commands.getValue("build_whisper_from_source").jsonPrimitive.content.contains("whisper.cpp"))
+        assertTrue(commands.getValue("download_tiny_model").jsonPrimitive.content.endsWith("/ggml-tiny.bin"))
     }
 }

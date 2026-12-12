@@ -172,7 +172,7 @@ else
 fi
 
 # --- APK ---
-./gradlew :app:assembleFullRelease --console=plain
+./gradlew :app:assembleFullRelease --console=plain -Prikkahub.gitSha="$(git rev-parse --short=9 HEAD)"
 META="app/build/outputs/apk/full/release/output-metadata.json"
 grep -q "\"versionCode\": $NEXT_CODE" "$META"
 grep -q "\"versionName\": \"$NEXT_NAME\"" "$META"

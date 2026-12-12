@@ -31,6 +31,28 @@ diff:
 node tools/classify-source-pins.mjs --check docs/references/source-pin-ledger.json
 ```
 
+### Text assertions (2026-12-12)
+
+Counting files alone let the habit grow where nobody looked: between 2026-11-16 and 2026-12-11
+the pin files went from 261 to 251 while about 337 text assertions were added inside the files
+that stayed. So the ledger also counts each pin file's **text assertions**:
+`assertions` per file and `totalAssertions` for all of them.
+
+The rule (also in the script header): every `contains(` or `containsMatchIn(` token in a pin
+file that is not preceded by a letter, digit or underscore. That catches `src.contains("...")`,
+the negative `assertFalse(src.contains(...))` pins, `contains(Regex(...))` and
+`Regex(...).containsMatchIn(src)`. It is a syntactic proxy: it also counts a `contains(` on a
+collection or in a comment inside a pin file, and it misses `"x" in src` and a loop over many
+literals. It is a budget, not a measurement of intent.
+
+`--check` fails when the total grows **or** when any single file's count grows (a pin file that
+is not in the ledger counts as 0), so moving assertions from one file into another fails too.
+`--write` regenerates the ledger after a reviewed change; a count may only go down.
+`SourcePinBudgetTest` applies the same token rule to its own pin-file scan (its file rule
+differs slightly, so its total does too) and has its own assertion ceiling, which may also only
+go down. First count (2026-12-12): 2,674 assertions in the ledger's 251 pin files; the test's own
+scan counts 2,672 in 253 files (it leaves itself out).
+
 Current classification (2026-10-19, 790 test files):
 
 | Category | Files |
