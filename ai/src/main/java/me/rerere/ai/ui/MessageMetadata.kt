@@ -88,6 +88,14 @@ data class ServerToolMetadata(
 data class OpenRouterReasoningMetadata(
     @SerialName("openrouter_reasoning_details")
     val reasoningDetails: JsonArray? = null,
+    /**
+     * Set on a reasoning part that arrived after this many tool calls of the same response had
+     * started (OpenRouter's Gemini 3 sends a reasoning detail with each parallel call). The part
+     * stays where it arrived; replay puts it back ahead of those calls, so the batch goes out as
+     * the one assistant turn it was.
+     */
+    @SerialName("after_tool_calls")
+    val afterToolCalls: Int? = null,
 ) : PartMetadata
 
 /**

@@ -709,30 +709,27 @@ class ChatVM(
         chatService.regenerateAtMessage(_conversationId, message, regenerateAssistantMsg, modelOverrideId)
     }
 
-    fun handleToolApproval(
+    /** His decision on a card, applied when the call still waits; false: it was already handled. */
+    suspend fun answerToolApproval(
         toolCallId: String,
         approved: Boolean,
-        reason: String = "",
-        scope: me.rerere.rikkahub.service.ChatService.ApprovalScope =
-            me.rerere.rikkahub.service.ChatService.ApprovalScope.Once,
-        toolName: String? = null,
-    ) {
-        chatService.handleToolApproval(
-            conversationId = _conversationId,
-            toolCallId = toolCallId,
-            approved = approved,
-            reason = reason,
-            scope = scope,
-            toolName = toolName,
-        )
-    }
+        reason: String,
+        scope: me.rerere.rikkahub.service.ChatService.ApprovalScope,
+        toolName: String?,
+    ): Boolean = chatService.answerToolApproval(
+        conversationId = _conversationId,
+        toolCallId = toolCallId,
+        approved = approved,
+        reason = reason,
+        scope = scope,
+        toolName = toolName,
+    )
 
-    fun handleToolAnswer(
+    /** His ask_user answer when the question still waits; false: it was already answered. */
+    suspend fun answerToolQuestion(
         toolCallId: String,
         answer: String,
-    ) {
-        chatService.handleToolApproval(_conversationId, toolCallId, approved = true, answer = answer)
-    }
+    ): Boolean = chatService.answerToolApproval(_conversationId, toolCallId, approved = true, answer = answer)
 
     suspend fun rerunTool(toolCallId: String): me.rerere.rikkahub.service.ChatService.RerunToolResult =
         chatService.rerunTool(_conversationId, toolCallId)

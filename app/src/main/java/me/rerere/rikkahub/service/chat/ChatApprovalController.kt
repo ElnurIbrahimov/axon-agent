@@ -15,7 +15,6 @@ import me.rerere.rikkahub.service.findToolCallPart
 import me.rerere.rikkahub.service.replaceToolCallPart
 import me.rerere.rikkahub.service.rerunTimeoutMsFor
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -248,10 +247,12 @@ internal class ChatApprovalController(private val service: ChatService) {
                     // it a room answers an approval in the host's voice: the tool result lands in
                     // one member's turn and the generation that follows speaks as someone else.
                     // Null outside a room (or for an untagged legacy turn), so 1:1 is unchanged.
+                    // The message holding the call that WAITS: a provider can reuse a call id, and
+                    // an older reply with an executed call of that id is not the one to resume.
                     val parkedMessage = session.state.value.messageNodes
                         .firstOrNull { node ->
                             node.currentMessage.parts.any { part ->
-                                part is UIMessagePart.Tool && part.toolCallId == toolCallId
+                                part is UIMessagePart.Tool && part.toolCallId == toolCallId && part.isPending
                             }
                         }
                         ?.currentMessage
@@ -267,7 +268,11 @@ internal class ChatApprovalController(private val service: ChatService) {
                         val pendingPart = pendingToolForGrant(
                             conversation.currentMessages.flatMap { it.getTools() },
                             toolCallId,
-                        ) ?: return@withLock
+                        ) ?: run {
+                            // The surfaces ask isPending first and say "already handled".
+                            Log.i(TAG, "approval tap on $toolCallId: no longer pending, nothing to apply")
+                            return@withLock
+                        }
                         resumeNotPresent = me.rerere.rikkahub.data.ai.tools.parkedTurnNotPresent(
                             me.rerere.rikkahub.data.ai.tools.turnPresence(pendingPart),
                         ) { me.rerere.rikkahub.data.ai.tools.boundToOthersTelegramChat(conversationId) }
@@ -310,7 +315,10 @@ internal class ChatApprovalController(private val service: ChatService) {
                                     .onFailure { Log.w(TAG, "approval grant write failed", it) }
                             }
                         }
-                        service.appScope.launch(NonCancellable) {
+                        // Off Main: the store runs the update on the caller's dispatcher while it holds
+                        // its lock, so from Main every other write waited for Main (for good in tests,
+                        // whose Main queue is cleared between tests).
+                        service.appScope.launch(NonCancellable + Dispatchers.IO) {
                             val decisionScope = if (approved) scope.name else null
                             runCatching {
                                 service.toolApprovalStats.record(pendingPart.toolName, approved, decisionScope)
@@ -334,25 +342,31 @@ internal class ChatApprovalController(private val service: ChatService) {
                 }
                 val notPresent = resumeNotPresent && decisionApplied && !pendingNow
                 if (notPresent) me.rerere.rikkahub.data.ai.tools.HeadlessConversations.beginAppTurn(conversationId)
+                var resumed = false
                 try {
                     if (decisionApplied && !pendingNow && roomMember) {
                         service.roomParallel.resume(conversationId, parkedSpeaker!!, parkedMessageId!!)
+                        resumed = true
                     } else if (decisionApplied && !pendingNow) {
-                        service.handleMessageComplete(
-                            conversationId = conversationId,
-                            attempt = me.rerere.rikkahub.service.TurnAttempt(
+                        // The parked reply is written into again: what it cost before the park stays
+                        // on it, and a Stop or a failure marks it (see reenterReply).
+                        service.reenterReply(
+                            conversationId,
+                            parkedMessageId,
+                            me.rerere.rikkahub.service.TurnAttempt(
                                 speakerAssistantId = parkedSpeaker,
                                 turnDeadlineMs = service.longTaskDeadline(conversationId),
                             ),
                         )
                         service.continueLongTask(conversationId)
+                        resumed = true
                     }
                 } finally {
                     if (notPresent) me.rerere.rikkahub.data.ai.tools.HeadlessConversations.endAppTurn(conversationId)
                 }
-                if (decisionApplied) {
-                    // No event for a duplicate tap: consumers (Telegram pump,
-                    // TTS autoplay) must see one event per actual resume, not per tap.
+                if (resumed) {
+                    // One event per real resume: consumers (Telegram pump, TTS autoplay) relay the
+                    // reply, so a duplicate tap or a tap that leaves other calls waiting sends none.
                     service._generationDoneFlow.emit(conversationId)
                 }
             } catch (e: Exception) {
@@ -374,6 +388,36 @@ internal class ChatApprovalController(private val service: ChatService) {
 
         service.beginMainGeneration(conversationId)
         session.setJob(job, cancelPrevious = false)
+    }
+
+    /**
+     * Whether [toolCallId] still waits for an answer. A tap on a card answered elsewhere (the app,
+     * the shade, Telegram, before or after a restart) says "already handled" instead of doing
+     * nothing. Reads the live chat, else the saved one, without opening a session.
+     */
+    suspend fun isPending(conversationId: Uuid, toolCallId: String): Boolean {
+        val conversation = service.sessions[conversationId]?.state?.value?.takeIf { it.messageNodes.isNotEmpty() }
+            ?: service.conversationRepo.getConversationById(conversationId)
+            ?: return false
+        return pendingToolForGrant(conversation.currentMessages.flatMap { it.getTools() }, toolCallId) != null
+    }
+
+    /**
+     * A tap on a card (an approval or an ask_user answer): [handleToolApproval] when the call still
+     * waits; false, with nothing applied, when it was already handled, so the surface says so.
+     */
+    suspend fun answerIfPending(
+        conversationId: Uuid,
+        toolCallId: String,
+        approved: Boolean,
+        reason: String = "",
+        answer: String? = null,
+        scope: ChatService.ApprovalScope = ChatService.ApprovalScope.Once,
+        toolName: String? = null,
+    ): Boolean {
+        if (!isPending(conversationId, toolCallId)) return false
+        handleToolApproval(conversationId, toolCallId, approved, reason, answer, scope, toolName)
+        return true
     }
 
     /** The approval write for [scope], keyed on the PENDING part (never the
@@ -449,28 +493,42 @@ internal class ChatApprovalController(private val service: ChatService) {
      * outside-the-generation-loop precedents: tryFastPathRoute's tool lookup + execute
      * above, and DirectModeActionRunner's guard + 60s timeout wrapping.
      *
-     * Refuses while a generation job is active for the conversation so this can't race the
-     * normal loop's own read-modify-write of the same message (same class of race
-     * handleToolApproval's priorGenerationJob comment documents).
+     * Refuses while a generation job is active for the conversation, and holds the chat's job
+     * slot itself while it runs, as a turn does: a message sent meanwhile queues behind it. A turn
+     * started meanwhile used to write its older copy of the call back over the new result at its
+     * next chunk (ContextCompactionView.mergeGeneratedMessages). Stop ends it like a turn.
      *
      * Runs on [appScope] rather than the caller's coroutine - like sendMessage,
      * handleToolApproval, and regenerateAtMessage - so the up-to-60s tool.execute() and the
      * persist step below survive the caller (the sheet's button scope) being cancelled by a
      * dismiss/navigate-away instead of losing the result silently.
      */
-    suspend fun rerunTool(conversationId: Uuid, toolCallId: String): ChatService.RerunToolResult =
-        service.appScope.async { rerunToolInternal(conversationId, toolCallId) }.await()
+    suspend fun rerunTool(conversationId: Uuid, toolCallId: String): ChatService.RerunToolResult {
+        val session = service.getOrCreateSession(conversationId)
+        val result = kotlinx.coroutines.CompletableDeferred<ChatService.RerunToolResult>()
+        synchronized(session) {
+            if (session.isGenerating) {
+                return ChatService.RerunToolResult.Failure("a generation is already running for this conversation")
+            }
+            val job = service.appScope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
+                try {
+                    result.complete(rerunToolInternal(conversationId, toolCallId))
+                } catch (e: Exception) {
+                    if (e is CancellationException) throw e
+                    result.completeExceptionally(e)
+                }
+            }
+            // Stopped, or cancelled before it ran: the caller still gets an answer.
+            job.invokeOnCompletion { result.complete(ChatService.RerunToolResult.Failure("stopped before it finished")) }
+            session.setJob(job, cancelPrevious = false)
+        }
+        return result.await()
+    }
 
     private suspend fun rerunToolInternal(conversationId: Uuid, toolCallId: String): ChatService.RerunToolResult {
         val session = service.getOrCreateSession(conversationId)
-        if (session.isGenerating) {
-            return ChatService.RerunToolResult.Failure("a generation is already running for this conversation")
-        }
-        // Pin the session for the rest of this function. handleToolApproval keeps its
-        // session alive across its own async work by setting the generation job
-        // (isGenerating implies isInUse); rerunTool must NOT do that - setting a job would
-        // flip `loading`/`isGenerating` for the whole conversation just because a tool is
-        // being re-run, hiding regenerate buttons and other rerun buttons for no reason.
+        // Pin the session for the rest of this function. The job slot rerunTool holds keeps it
+        // in use too; the pin is kept for the write-back below.
         // acquire()/release() pins the same way addConversationReference does (refCount),
         // without touching isGenerating. Without this, the 5s idle-eviction timer
         // (ConversationSession.IDLE_TIMEOUT_MS) can remove the session out from under the
@@ -493,7 +551,8 @@ internal class ChatApprovalController(private val service: ChatService) {
                 // waited for this lock. Checking/reading through the stale object would
                 // miss a generation that started on the replacement session.
                 val liveSession = service.getOrCreateSession(conversationId)
-                if (liveSession.isGenerating) {
+                // This session's job is this re-run itself.
+                if (liveSession !== session && liveSession.isGenerating) {
                     return ChatService.RerunToolResult.Failure("a generation is already running for this conversation")
                 }
 
@@ -603,8 +662,9 @@ internal class ChatApprovalController(private val service: ChatService) {
                 // update to whatever session is CURRENTLY in the map, which can be a
                 // different object than `session` if dropSession() replaced it
                 // mid-execute. Saving the old object's state here would silently revert
-                // the update just made.
-                service.saveLiveState(conversationId)
+                // the update just made. Saved as settled: while this re-run holds the job slot a
+                // live save would mark the chat's last reply "interrupted" on disk.
+                service.saveSettledState(conversationId)
             } else {
                 // The session is gone despite the pin above (e.g. an explicit
                 // dropSession() elsewhere ignores refcount). updateConversationState
@@ -685,14 +745,12 @@ internal class ChatApprovalController(private val service: ChatService) {
         cancelledToolByUser(tool)
 
     /**
-     * Phase 8.3 - boot sweep: repair conversations whose newest message still carries a
-     * Pending tool part. Previously the repair ran only when the conversation was next
-     * touched (next send / Stop); until then dispatchNextQueuedMessage refused every
-     * queued send (the Pending-part check) - a wedge the user could neither see nor
-     * clear from the UI. The sweep now finds its targets by query
-     * (newest node + pending marker) rather than the newest 20 per assistant, so older
-     * wedged conversations are covered too. Best-effort: a slow sweep must never block
-     * app start.
+     * Phase 8.3 - boot sweep over conversations whose newest node carries a Pending tool part
+     * (found by query: newest node + pending marker). A newest reply still waiting for his
+     * answer is left as it is: the card stays until his tap answers it or Stop closes it, and in
+     * a 1:1 chat later messages queue behind it meanwhile. Otherwise the never-started calls left
+     * by a killed process are closed.
+     * Best-effort: a slow sweep must never block app start.
      */
     suspend fun repairOrphanedPendingToolsOnBoot() {
         runCatching {
@@ -707,7 +765,14 @@ internal class ChatApprovalController(private val service: ChatService) {
                 if (service.sessions.containsKey(conversationId)) continue
                 service.getOrCreateSession(conversationId)
                 service.ensureHydrated(conversationId)
-                finishInterruptedPendingTools(conversationId)
+                // A call waiting for his answer survives the restart, with the rest of its reply:
+                // his tap (app, shade, Telegram) answers it and the turn goes on, or Stop closes it.
+                // Until then, in a 1:1 chat, every later message (his, Telegram's, a scheduled
+                // job's) waits in the queue behind the card. It used to be cancelled here in his
+                // name, and a later tap did nothing.
+                val waits = service.getConversationFlow(conversationId).value.currentMessages.lastOrNull()
+                    ?.parts?.any { it is UIMessagePart.Tool && it.isPending } == true
+                if (!waits) finishInterruptedPendingTools(conversationId)
                 // Do not pin every repaired conversation for the process lifetime: the session
                 // this sweep created is evicted again right after.
                 service.removeSession(conversationId)

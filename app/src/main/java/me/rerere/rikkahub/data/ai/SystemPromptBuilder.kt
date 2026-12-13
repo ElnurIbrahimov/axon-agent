@@ -19,9 +19,12 @@ package me.rerere.rikkahub.data.ai
  * the volatile half, wrapped in a <context> block, to the LAST user message via
  * `injectVolatileTail`. Prefix-caching providers match the longest identical token
  * prefix, so with the volatile block before the history every memory/chat/addendum
- * change invalidated the cache for the entire conversation behind it; on the last user
- * message the churn costs exactly one message. That block is also where "Today is ..."
- * now lives (it used to sit in two tool descriptions, churning the tools payload).
+ * change invalidated the cache for the entire conversation behind it. Each user message
+ * keeps the block it was sent with (UIMessage.sentContext, re-attached by
+ * `withSentContexts`): the chat's full block once, then on each newer message only what is new
+ * to the chat. So a new turn only appends to the request before it. That block is
+ * also where "Today is ..." now lives (it used to sit in two tool descriptions, churning
+ * the tools payload).
  * This is NOT the mid-history system-block design that was previously rejected -
  * nothing is inserted as a system-role message mid-conversation; the context rides the
  * user turn. Pinned by MemoryInjectionPositionTest.

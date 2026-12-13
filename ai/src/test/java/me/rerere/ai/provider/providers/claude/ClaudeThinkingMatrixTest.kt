@@ -76,10 +76,13 @@ class ClaudeThinkingMatrixTest {
 
     @Test
     fun `opus 5_5 with reasoning off sends no disabled thinking, just low effort`() {
+        // Left out, thinking runs adaptive on this model anyway. Anthropic's own API gets it spelled
+        // out so the request can carry block_binding (ClaudeThinkingBindingTest); a gateway gets none.
         val body = request("claude-opus-5-5", ReasoningLevel.OFF)
-        assertNull(body.thinkingType())
+        assertEquals("adaptive", body.thinkingType())
         assertEquals("low", body.effort())
         assertFalse("sampling is rejected", body.containsKey("temperature") || body.containsKey("top_p"))
+        assertNull(request("claude-opus-5-5", ReasoningLevel.OFF, baseUrl = "https://gw.example/v1").thinkingType())
     }
 
     @Test

@@ -61,7 +61,8 @@ internal class ChatRoomOrchestrator(private val service: ChatService) {
             val day = LocalDate.now().toString()
             updateConversationState(conversationId) { RoomHelperSpend.apply(it, day, cost) }
             if (session.getJob() != null || !helperSpendSaves.add(conversationId)) return
-            addConversationReference(conversationId)
+            // Let go of this session only: a delete meanwhile may have put a newer one in its place.
+            val held = addConversationReference(conversationId)
             appScope.launch(Dispatchers.IO) {
                 try {
                     kotlinx.coroutines.delay(HELPER_SPEND_SAVE_DELAY_MS)
@@ -73,7 +74,7 @@ internal class ChatRoomOrchestrator(private val service: ChatService) {
                     Log.w(TAG, "room helper spend save failed", e)
                 } finally {
                     helperSpendSaves.remove(conversationId)
-                    removeConversationReference(conversationId)
+                    releaseConversationReference(held)
                 }
             }
         }
@@ -188,8 +189,16 @@ internal class ChatRoomOrchestrator(private val service: ChatService) {
         roomTeam.cancel(conversationId)
     }
 
-    private val roomPresences =
+    internal val roomPresences =
         java.util.concurrent.ConcurrentHashMap<Uuid, MutableStateFlow<me.rerere.rikkahub.room.RoomPresence>>()
+
+    /**
+     * The chat's session ended: its presence goes too, unless a screen still watches it (a new
+     * one is made on the next read). It was kept for every room ever opened.
+     */
+    fun forgetRoomPresence(conversationId: Uuid) {
+        roomPresences.computeIfPresent(conversationId) { _, presence -> presence.takeIf { it.subscriptionCount.value > 0 } }
+    }
 
     /** System animations are off: a reply then appears whole, so nothing waits for it to type in. */
     fun reducedMotion(): Boolean = me.rerere.rikkahub.ui.hooks.isReducedMotion(service.context.contentResolver)

@@ -48,6 +48,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.jsonObject
 import me.rerere.ai.core.MessageRole
+import me.rerere.ai.core.plus
 import me.rerere.ai.core.ReasoningLevel
 import me.rerere.ai.core.Tool
 import me.rerere.ai.provider.Model
@@ -321,6 +322,9 @@ private const val ROOM_SHARED_MEMORIES = 6
 // E4 - it runs before the first word of every recalled turn: 3 s was a long wait for a
 // 200-token answer, and a check that has not answered by now keeps everything anyway.
 private const val MEMORY_RELEVANCE_TIMEOUT_MS = 1_500L
+
+/** The longest a call with side effects waits for its "started" mark to be saved (one Room write, normally). */
+private const val TOOL_START_SAVE_WAIT_MS = 5_000L
 
 /** E1 - a mid-task note is a redirect, not a document. */
 private const val MAX_STEER_CHARS = 2_000
@@ -688,6 +692,7 @@ class ChatService(
             lastLiveUpdateAtMs.remove(conversationId)
             // Evict the notification id sequence with the session.
             notifications.dropConversationSequence(conversationId)
+            rooms.forgetRoomPresence(conversationId)
             if (streamingPersistence.forgetIfIdle(conversationId)) {
                 persistenceMutexes.remove(conversationId)
             }
@@ -712,6 +717,7 @@ class ChatService(
         lastLiveUpdateAtMs.remove(conversationId)
         // Evict the notification id sequence with the session.
         notifications.dropConversationSequence(conversationId)
+        rooms.forgetRoomPresence(conversationId)
         _sessionsVersion.value++
         Log.i(TAG, "dropSession: $conversationId (remaining: ${sessions.size})")
     }
@@ -725,8 +731,11 @@ class ChatService(
     internal suspend fun takesLateResults(conversationId: Uuid): Boolean =
         !deletedConversations.isDeleted(conversationId) && conversationRepo.existsConversationById(conversationId)
 
-    /** A deleted chat's stopped turn, which can take a while to finish (a command's grace period). */
-    private val stoppedTurns = ConcurrentHashMap<Uuid, List<Job>>()
+    /**
+     * A deleted chat's stopped turn, which can take a while to finish (a command's grace period).
+     * Held until an Undo waits for it, or until it has finished.
+     */
+    internal val stoppedTurns = ConcurrentHashMap<Uuid, List<Job>>()
 
     /** An Undo waits (bounded) for the deleted chat's stopped turn while the mark still holds its writes back. */
     private suspend fun awaitStoppedTurn(conversationId: Uuid) {
@@ -741,7 +750,13 @@ class ChatService(
         runCatching {
             // Cancelled here, so "not completed" (a cancelling job is no longer active).
             sessions[conversationId]?.cancelJobs()?.filterNot { it.isCompleted }?.takeIf { it.isNotEmpty() }
-                ?.let { stoppedTurns[conversationId] = it }
+                ?.let { jobs ->
+                    stoppedTurns[conversationId] = jobs
+                    // Let go once they have ended: a delete that is never undone kept them for good.
+                    jobs.forEach { job ->
+                        job.invokeOnCompletion { if (jobs.all { it.isCompleted }) stoppedTurns.remove(conversationId, jobs) }
+                    }
+                }
             dropSession(conversationId)
             runCatching { auxJobs.cancelAll(conversationId) }
             runCatching { subAgentRegistry.cancelAllForParent(conversationId.toString()) }
@@ -2198,27 +2213,58 @@ class ChatService(
                 )
                 finished = true
             } finally {
-                restoreContinuedUsage(conversationId, reply.id, prepared.priorUsage, finished)
+                restoreContinuedUsage(conversationId, reply.id, prepared, finished)
             }
         }
     }
 
     /**
-     * Puts back the usage a Continue set aside, even when the turn was stopped or failed:
-     * otherwise every earlier round's cost on the reply would be lost. A continuation that
-     * [finished] is saved as settled; one that threw is saved as a live reply, so a reply it never
-     * wrote to (its stop mark already cleared for the continuation) is saved "interrupted".
+     * Puts back the usage and steps a Continue or a re-entry set aside, even when the turn was
+     * stopped or failed: otherwise every earlier round's cost on the reply would be lost. A
+     * continuation that [finished] is saved as settled; one that threw is saved as a live reply, so
+     * a reply it never wrote to (its stop mark already cleared for the continuation) is saved
+     * "interrupted".
      */
     private suspend fun restoreContinuedUsage(
         conversationId: Uuid,
         replyId: Uuid,
-        priorUsage: me.rerere.ai.core.TokenUsage?,
+        prepared: Continuation,
         finished: Boolean,
     ) = kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
         // Deleted mid-turn: writing here would open a new, empty session for the gone chat.
         if (deletedConversations.isDeleted(conversationId)) return@withContext
-        updateConversationState(conversationId) { it.withContinuedUsage(replyId, priorUsage) }
+        updateConversationState(conversationId) { it.withContinuedUsage(replyId, prepared.priorUsage, prepared.priorSteps) }
         if (finished) saveSettledState(conversationId) else saveLiveState(conversationId)
+    }
+
+    /**
+     * Writes into [replyId] again, a reply this turn already wrote: the approval resume, the
+     * reflection retry, the context-limit retry, a failover and the resume after a dropped
+     * connection. As Continue does, its usage and steps are set aside and added back after the run
+     * however it ends (the run's totals would replace them), and a stop the app forced on it is
+     * cleared (a retry that finishes must not read "Stopped early"). The attempt owns the reply, so
+     * a Stop marks it cancelled and a failure marks it failed. A room member's turn, or no reply
+     * ([replyId] null or no longer shown), runs [attempt] as it is.
+     */
+    internal suspend fun reenterReply(conversationId: Uuid, replyId: Uuid?, attempt: TurnAttempt) {
+        if (replyId == null || attempt.roomTurn != null) {
+            handleMessageComplete(conversationId, attempt)
+            return
+        }
+        var prepared: Continuation? = null
+        updateConversationState(conversationId) { current ->
+            prepareReentry(current, replyId).also { prepared = it }?.conversation ?: current
+        }
+        val setAside = prepared ?: return handleMessageComplete(conversationId, attempt)
+        var finished = false
+        try {
+            // An outer re-entry's set-aside cost stays counted in this one too.
+            val reentered = listOfNotNull(attempt.reenteredUsage, setAside.priorUsage).reduceOrNull { a, b -> a + b }
+            handleMessageComplete(conversationId, attempt.copy(ownReplyId = replyId, reenteredUsage = reentered))
+            finished = true
+        } finally {
+            restoreContinuedUsage(conversationId, replyId, setAside, finished)
+        }
     }
 
     private fun formatUsd(usd: Double): String = "$" + java.math.BigDecimal(usd).setScale(2, java.math.RoundingMode.HALF_UP).toPlainString()
@@ -2285,7 +2331,7 @@ class ChatService(
                     )
                     finished = true
                 } finally {
-                    restoreContinuedUsage(conversationId, message.id, prepared.priorUsage, finished)
+                    restoreContinuedUsage(conversationId, message.id, prepared, finished)
                 }
                 continueLongTask(conversationId)
                 _generationDoneFlow.emit(conversationId)
@@ -2477,8 +2523,8 @@ class ChatService(
 
     /**
      * D5: one fast-model call keeps the recalled memories that would help with [message]. Pinned
-     * memories always stay; fewer than [MemoryRelevance.MIN_CANDIDATES] others, no fast model, a
-     * timeout or an unreadable answer: everything recall found stays.
+     * memories always stay; fewer than [MemoryRelevance.MIN_CANDIDATES] others, only stand-ins, no
+     * fast model, a timeout or an unreadable answer: everything recall found stays.
      */
     private suspend fun checkMemoryRelevance(
         conversationId: Uuid,
@@ -2497,10 +2543,21 @@ class ChatService(
         ) {
             return recalled
         }
+        val counts = me.rerere.rikkahub.data.ai.memory.MemoryRelevance.Counts
+        // Recall had nothing to rank by and served its newest rows as stand-ins: none of them was
+        // matched to the message, so a call to sort them out costs more than they do.
+        if (candidates.all { memory ->
+                signals.signalFor(conversationId.toString(), memory.id)?.detail == me.rerere.rikkahub.data.ai.memory.STAND_IN_DETAIL
+            }
+        ) {
+            counts.skippedStandIns.incrementAndGet()
+            return recalled
+        }
         val startedMs = android.os.SystemClock.elapsedRealtime()
         val model = settings.findModelById(settings.fastModelId) ?: return recalled
         val provider = model.findProvider(settings.providers)?.takeIf { it.enabled } ?: return recalled
         val prompt = me.rerere.rikkahub.data.ai.memory.MemoryRelevance.prompt(message, candidates.map { it.id to it.content })
+        var timedOut = false
         val ask: suspend () -> String? = {
             kotlinx.coroutines.withTimeoutOrNull(MEMORY_RELEVANCE_TIMEOUT_MS) {
                 providerManager.getProviderByType(provider).generateBackgroundText(
@@ -2508,9 +2565,10 @@ class ChatService(
                     conversationId = conversationId.toString(),
                     providerSetting = provider,
                     messages = listOf(UIMessage.user(prompt)),
-                    params = backgroundTextGenerationParams(model, settings.fastModelReasoningLevel).copy(maxTokens = 200),
+                    // No thinking: a thinking fast model spent the 200 tokens or the time on it.
+                    params = backgroundTextGenerationParams(model).copy(maxTokens = 200),
                 ).message.toText()
-            }
+            }.also { if (it == null) timedOut = true }
         }
         val raw = try {
             ask()
@@ -2519,9 +2577,18 @@ class ChatService(
         } catch (failed: Exception) {
             Log.w(TAG, "memory relevance check failed; recall kept as it was", failed)
             null
-        } ?: return recalled
+        }
+        if (raw == null) {
+            if (timedOut) {
+                counts.timeouts.incrementAndGet()
+                Log.w(TAG, "memory relevance check timed out after $MEMORY_RELEVANCE_TIMEOUT_MS ms; recall kept as it was (${counts.line()})")
+            }
+            return recalled
+        }
         val keep = me.rerere.rikkahub.data.ai.memory.MemoryRelevance.parse(raw, candidates.mapTo(HashSet()) { it.id })
             ?: return recalled
+        counts.kept.addAndGet(keep.size)
+        counts.dropped.addAndGet(candidates.size - keep.size)
         Logging.log(
             TAG,
             "memory relevance: kept ${keep.size} of ${candidates.size} in ${android.os.SystemClock.elapsedRealtime() - startedMs} ms",
@@ -2552,6 +2619,22 @@ class ChatService(
         toolName: String? = null,
     )
         = approval.handleToolApproval(conversationId, toolCallId, approved, reason, answer, scope, toolName)
+
+    /** Whether [toolCallId] still waits for his answer (after a restart too); false: already handled. */
+    suspend fun isToolApprovalPending(conversationId: Uuid, toolCallId: String): Boolean
+        = approval.isPending(conversationId, toolCallId)
+
+    /** A tap on a card: applied when the call still waits; false (nothing applied): already handled. */
+    suspend fun answerToolApproval(
+        conversationId: Uuid,
+        toolCallId: String,
+        approved: Boolean,
+        reason: String = "",
+        answer: String? = null,
+        scope: ApprovalScope = ApprovalScope.Once,
+        toolName: String? = null,
+    ): Boolean
+        = approval.answerIfPending(conversationId, toolCallId, approved, reason, answer, scope, toolName)
 
     suspend fun rerunTool(conversationId: Uuid, toolCallId: String) : RerunToolResult
         = approval.rerunTool(conversationId, toolCallId)
@@ -3053,6 +3136,23 @@ class ChatService(
             // chunk. The trailer is force-flushed for tool breadcrumbs and at completion.
             val streamCoalescer = StreamStateCoalescer()
             var pendingStreamedMessages: List<UIMessage>? = null
+            // The "started" marks (call id @ start time: a provider can reuse an id across steps) the
+            // collector below has saved; the loop waits for its call's here before running a call
+            // with side effects (awaitToolStartSaved).
+            val savedToolStarts = MutableStateFlow<Set<String>>(emptySet())
+            // The older steps a mid-turn compaction folded out of the loop's copy of the reply
+            // (ContextCompactionView.foldInFlightReply): the chat keeps them in front.
+            var foldedReply: me.rerere.rikkahub.data.ai.FoldedReplyParts? = null
+            fun List<UIMessage>.withFoldedSteps(): List<UIMessage> {
+                val folded = foldedReply ?: return this
+                return map { message ->
+                    if (message.id != folded.replyId) return@map message
+                    // A copy emitted before the fold (still in the stream's buffer) holds them already.
+                    val whole = message.parts.size >= folded.parts.size &&
+                        message.parts.subList(0, folded.parts.size) == folded.parts
+                    if (whole) message else message.copy(parts = folded.parts + message.parts)
+                }
+            }
             // A chunk held back by the coalescer is applied once the interval passes even if
             // no further chunk arrives (a model pausing to think, a tool starting): it used to
             // wait for the next chunk. The lock keeps the delayed apply and the collector from
@@ -3068,7 +3168,7 @@ class ChatService(
             // "from Rex's memory" chip.
             var roomPrivateIds: List<Int> = emptyList()
             fun applyStreamedMessages(): Unit = synchronized(streamApplyLock) {
-                val raw = pendingStreamedMessages ?: return
+                val raw = (pendingStreamedMessages ?: return).withFoldedSteps()
                 pendingStreamedMessages = null
                 // A chunk landing after a delete would open a new session for the gone chat.
                 if (deletedConversations.isDeleted(conversationId)) return
@@ -3347,7 +3447,9 @@ withContext(Dispatchers.IO) {
                     ) {
                         null
                     } else {
-                        val actualPromptTokens = generatedMessages.lastOrNull()?.usage
+                        // A re-entered reply's own usage is set aside until this run's first request
+                        // reports (reenterReply): the set-aside figure is the last one reported.
+                        val actualPromptTokens = (generatedMessages.lastOrNull()?.usage ?: attempt.reenteredUsage)
                             ?.promptTokens
                             ?.takeIf { it > 0 }
                         // The provider reports usage before tool execution. Estimate only the
@@ -3371,16 +3473,26 @@ withContext(Dispatchers.IO) {
                                     "$actualPromptTokens reported, $nextRequestTokens including tool results " +
                                     ">= $triggerTokens",
                             )
-                            // The coalescer may still hold this step's tool results; the
-                            // summary was written from a conversation that lacked them.
+                            // The coalescer may still hold this step's tool results.
                             applyStreamedMessages()
-                            val compacted = compactionController.prepareMessagesForGeneration(
+                            // The summary and the tail are read from the loop's own copy of the
+                            // turn: the chat can still lack the step that just ran (the stream's
+                            // buffer), and a view built from it dropped those results from the
+                            // loop's history. The reply being written is never summarised; only
+                            // its older steps can be left out of the request (foldInFlightReply).
+                            val loopCopy = ContextCompactionView.mergeGeneratedMessages(
                                 conversation = getConversationFlow(conversationId).value,
+                                generatedMessages = generatedMessages.withFoldedSteps(),
+                                inputSize = (compactedMessageView?.messages ?: messagesForGeneration).size,
+                            )
+                            val compacted = compactionController.prepareMessagesForGeneration(
+                                conversation = loopCopy,
                                 settings = settings,
                                 assistant = assistant,
                                 model = model,
                                 processingStatus = session.processingStatus,
                                 force = true,
+                                midTurnReplyId = generatedMessages.lastOrNull()?.takeIf { it.role == MessageRole.ASSISTANT }?.id,
                             )
                             compacted.newlyCreatedAutoCompaction?.let { compaction ->
                                 generatedMessages.lastOrNull()
@@ -3406,6 +3518,8 @@ withContext(Dispatchers.IO) {
                                 }
                             }
                             compactedMessageView = compacted
+                            // The new view starts from the whole reply: what it folds, if anything, is all of it.
+                            foldedReply = compacted.foldedReply
                             compacted.messages
                         }
                     }
@@ -3413,7 +3527,17 @@ withContext(Dispatchers.IO) {
                 onBeforeModelRequest = {
                     awaitForegroundWorkReady()
                 },
-                onModelStepStart = { lastStepStart = it },
+                onModelStepStart = { mark ->
+                    // Counted on the chat's copy of the reply, which keeps the folded steps in front.
+                    val folded = foldedReply?.takeIf { it.replyId == mark.tailId }?.parts?.size ?: 0
+                    lastStepStart = mark.copy(partCount = mark.partCount + folded)
+                },
+                awaitToolStartSaved = { toolCallId, startedAt ->
+                    // Bounded: a save that cannot happen must not hold the call for good.
+                    kotlinx.coroutines.withTimeoutOrNull(TOOL_START_SAVE_WAIT_MS) {
+                        savedToolStarts.first { "$toolCallId@$startedAt" in it }
+                    } ?: Log.w(TAG, "the started mark of $toolCallId was not saved in time; running it anyway")
+                },
                 messages = messagesForGeneration,
                 tokenBudgetBaseline = if (assistant.tokenBudgetHardCap != null) {
                     // Only the history the turn builds on: a regenerate leaves the replaced
@@ -3426,7 +3550,9 @@ withContext(Dispatchers.IO) {
                         },
                     ).totalTokens -
                         me.rerere.rikkahub.costguards.TokenBudgetTracker.aggregate(messagesForGeneration).totalTokens)
-                        .coerceAtLeast(0L)
+                        .coerceAtLeast(0L) +
+                        // A re-entered reply's earlier cost is set aside off it while this run writes.
+                        (attempt.reenteredUsage?.let { (it.totalTokens.takeIf { t -> t > 0 } ?: (it.promptTokens + it.completionTokens)).toLong() } ?: 0L)
                 } else {
                     0L
                 },
@@ -3653,6 +3779,10 @@ withContext(Dispatchers.IO) {
                         streamingPersistence.mark(conversationId)
                         if (needsImmediatePersist) {
                             streamingPersistence.persistNow(conversationId)
+                            val started = chunk.messages.lastOrNull()?.getTools().orEmpty()
+                                .filter { it.executionStartedAt != null && it.output.isEmpty() }
+                                .map { "${it.toolCallId}@${it.executionStartedAt}" }
+                            savedToolStarts.update { it + started }
                         }
 
                         // 如果应用不在前台，发送 Live Update 通知
@@ -3719,7 +3849,7 @@ withContext(Dispatchers.IO) {
                 // retry must still mark it as cancelled.
                 val own = lastMessage?.takeIf { reply ->
                     reply.role == MessageRole.ASSISTANT &&
-                        (reply.id !in turnStartIds || regenerate == true || reply.id == attempt.ownReplyId)
+                        (reply.id !in turnStartIds || regenerate == true || reply.id == attempt.ownReplyId || reply.id == continueReplyId)
                 }?.id
                 base.copy(ownReplyId = own)
             }
@@ -3793,7 +3923,7 @@ withContext(Dispatchers.IO) {
                 // Everything rides along: the one-shot overrides, the member and its wake, a
                 // Continue of the same reply, and the failover, reflection and resume state. An
                 // untouched regenerate keeps its range and picks the new summary up from it.
-                handleMessageComplete(conversationId, carried)
+                reenterReply(conversationId, carried.ownReplyId, carried)
                 return
             }
         }
@@ -3821,7 +3951,7 @@ withContext(Dispatchers.IO) {
                 Logging.log(TAG, "failover ($reason): switching to $nextName (chain index $nextIndex)")
                 // The same member, wake, range (until a regenerate's new version is written), step
                 // limit, reflection state and resume count: a new model restarts none of them.
-                handleMessageComplete(conversationId, carried.onFallback(nextIndex))
+                reenterReply(conversationId, carried.ownReplyId, carried.onFallback(nextIndex))
                 return
             }
         }
@@ -3856,7 +3986,7 @@ withContext(Dispatchers.IO) {
                     )
                     // Stays on the model that got this far, spends from the same budget and keeps
                     // the resume count.
-                    handleMessageComplete(conversationId, carried.afterReflection(outcome.note))
+                    reenterReply(conversationId, carried.ownReplyId, carried.afterReflection(outcome.note))
                     return
                 }
                 is ReflectionPolicy.Outcome.GiveUp -> attachReflectionAnnotation(
@@ -3877,19 +4007,16 @@ withContext(Dispatchers.IO) {
         // A connection that dropped after the reply started is picked up where it stopped.
         val dropped = generationResult.exceptionOrNull()
         if (roomTurn == null && dropped != null && dropped !is CancellationException) {
-            val resumeId = replyToResume(dropped, getConversationFlow(conversationId).value, turnStartIds, resumeAttempt, continueReplyId)
-            val prepared = resumeId?.let { prepareContinuation(getConversationFlow(conversationId).value, it) }
-            if (resumeId != null && prepared != null) {
+            // A reply an approval resume or a retry re-entered is this turn's too.
+            val resumeId = replyToResume(dropped, getConversationFlow(conversationId).value, turnStartIds, resumeAttempt, continueReplyId ?: attempt.ownReplyId)
+            if (resumeId != null) {
                 Log.w(TAG, "handleMessageComplete: connection dropped; resuming reply $resumeId (try ${resumeAttempt + 1})", dropped)
                 getOrCreateSession(conversationId).processingStatus.value =
                     context.getString(R.string.chat_resume_after_drop)
-                updateConversationState(conversationId) { prepared.conversation }
                 // The resume stays on the model that dropped (not the chain's first) and keeps
                 // the reflection state, so it cannot restart the failover or reflection budget.
-                handleMessageComplete(conversationId, carried.resumeReply(resumeId))
-                updateConversationState(conversationId) { it.withContinuedUsage(resumeId, prepared.priorUsage) }
-                runCatching { saveSettledState(conversationId) }
-                    .onFailure { saveErr -> Log.w(TAG, "handleMessageComplete: resume save failed", saveErr) }
+                // What the reply already cost stays on it, a Stop during the resume included.
+                reenterReply(conversationId, resumeId, carried.resumeReply(resumeId))
                 return
             }
         }
@@ -3929,7 +4056,7 @@ withContext(Dispatchers.IO) {
 
             // The reply this turn left half-written says it failed, with Continue and Retry.
             updateConversationState(conversationId) { current ->
-                stampFailedReply(current, if (continueReplyId != null) turnStartIds - continueReplyId else turnStartIds)
+                stampFailedReply(current, turnStartIds - setOfNotNull(continueReplyId, attempt.ownReplyId))
             }
 
             // Persist the in-memory snapshot so the Auto/Pending → Denied transitions
@@ -3968,7 +4095,7 @@ withContext(Dispatchers.IO) {
                         )
                         finished = true
                     } finally {
-                        restoreContinuedUsage(conversationId, halfWritten.id, prepared.priorUsage, finished)
+                        restoreContinuedUsage(conversationId, halfWritten.id, prepared, finished)
                     }
                     return
                 }
@@ -4053,8 +4180,12 @@ withContext(Dispatchers.IO) {
                 }
             }
 
-            // Ops round - token-budget alert (announced once per crossing; best effort).
-            maybeAnnounceBudgetAlert(conversationId, assistant, finalConversation)
+            // Ops round - token-budget alert (announced once per crossing; best effort). A re-entered
+            // reply's earlier cost is set aside until reenterReply adds it back: it is counted here.
+            val budgetView = attempt.ownReplyId
+                ?.let { reply -> finalConversation.withContinuedUsage(reply, attempt.reenteredUsage) }
+                ?: finalConversation
+            maybeAnnounceBudgetAlert(conversationId, assistant, budgetView)
         }
     }
 

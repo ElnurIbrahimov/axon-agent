@@ -445,6 +445,15 @@ private fun AssistPanel(
 
     // Tapping outside the bar (or its logo) shrinks it to the bubble; without the overlay
     // permission the bar asks for it once instead. On the lock screen there is no bubble.
+    // A card answered elsewhere meanwhile (the chat, the shade, Telegram) says so.
+    fun assistAnswer(conversation: Uuid, tool: me.rerere.ai.ui.UIMessagePart.Tool, approved: Boolean) {
+        scope.launch {
+            if (!chatService.answerToolApproval(conversation, tool.toolCallId, approved = approved, toolName = tool.toolName)) {
+                android.widget.Toast.makeText(context, R.string.tool_approval_already_handled, android.widget.Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
     fun shrink() {
         when {
             fromKeyguard -> onClose()
@@ -603,17 +612,13 @@ private fun AssistPanel(
                     enabled = !inFlight,
                     onAllow = {
                         inFlight = true
-                        convUuid?.let {
-                            chatService.handleToolApproval(it, tool.toolCallId, approved = true, toolName = tool.toolName)
-                        }
+                        convUuid?.let { assistAnswer(it, tool, approved = true) }
                     },
                     onAllowChat = {},
                     onAlways = {},
                     onDeny = {
                         inFlight = true
-                        convUuid?.let {
-                            chatService.handleToolApproval(it, tool.toolCallId, approved = false, toolName = tool.toolName)
-                        }
+                        convUuid?.let { assistAnswer(it, tool, approved = false) }
                     },
                     // Once only here: grants are given in the app, where the full card is.
                     allowChat = false,

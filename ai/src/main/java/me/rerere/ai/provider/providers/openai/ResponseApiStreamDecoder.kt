@@ -181,7 +181,14 @@ internal class ResponseApiStreamDecoder : StreamChunkDecoder {
                         }
                         addAll(state.endImage(id))
                     }
-                    "function_call" -> state.endTool(state.toolCallIdsByItemId.remove(id) ?: id)
+                    // A server that streams no argument deltas carries the arguments only here.
+                    "function_call" -> state.completeTool(
+                        id = state.toolCallIdsByItemId.remove(id)
+                            ?: item["call_id"]?.jsonPrimitive?.contentOrNull
+                            ?: id,
+                        name = item["name"]?.jsonPrimitive?.contentOrNull ?: "",
+                        arguments = item["arguments"]?.jsonPrimitive?.contentOrNull ?: "",
+                    )
                     else -> if (isOpenAIServerToolCall(type)) {
                         val tool = item.toOpenAIServerTool()
                         state.endServerTool(
@@ -283,6 +290,8 @@ internal class ResponseApiStreamDecoder : StreamChunkDecoder {
     private class ResponseStreamState {
         val toolCallIdsByItemId = mutableMapOf<String, String>()
         val toolIdsWithInput = mutableSetOf<String>()
+        /** Calls already ended (by `function_call_arguments.done` or `output_item.done`). */
+        private val endedToolIds = mutableSetOf<String>()
         val reasoningMetadata = mutableMapOf<String, JsonObject>()
         /** Web-search citations stated as annotation events. */
         private val citations = mutableListOf<UIMessageAnnotation.UrlCitation>()
@@ -348,8 +357,21 @@ internal class ResponseApiStreamDecoder : StreamChunkDecoder {
         }
         fun endTool(id: String) = if (openToolIds.remove(id)) {
             toolIdsWithInput.remove(id)
+            endedToolIds += id
             listOf(StreamChunk.ToolCallEnd(id))
         } else emptyList()
+
+        /**
+         * `output_item.done` for a function call: its [arguments] when none were streamed (a
+         * server that sends no argument deltas puts them only here), then its end. A call that
+         * never had `output_item.added` starts here with its [name]; one already ended is left alone.
+         */
+        fun completeTool(id: String, name: String, arguments: String): List<StreamChunk> = buildList {
+            if (id in endedToolIds) return@buildList
+            if (id !in openToolIds) addAll(startTool(id, name, ""))
+            if (id !in toolIdsWithInput && arguments.isNotEmpty()) addAll(toolDelta(id, arguments))
+            addAll(endTool(id))
+        }
 
         fun startServerTool(tool: me.rerere.ai.ui.UIMessagePart.ServerTool): List<StreamChunk> =
             startServerTool(tool.toolCallId, tool.toolName, tool.input, tool.metadata)

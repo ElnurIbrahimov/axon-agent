@@ -522,6 +522,7 @@ private fun ChatPageContent(
     val context = LocalContext.current
     val resources = LocalResources.current
     val forkFailedLabel = stringResource(R.string.chat_fork_failed)
+    val alreadyHandledLabel = stringResource(R.string.tool_approval_already_handled)
     val scheduleItRequest = stringResource(R.string.chat_schedule_it_request)
     // A sub-agent's own chat is a read-only log of its work: a bar replaces the composer, and
     // nothing here can send into it (that would race the engine and run under its auto-approve).
@@ -1320,11 +1321,20 @@ private fun ChatPageContent(
                         chatListState.requestScrollToItem(groupIndex)
                     }
                 },
-                onToolApproval = { toolCallId, approved, reason, scope, toolName ->
-                    vm.handleToolApproval(toolCallId, approved, reason, scope, toolName)
+                onToolApproval = { toolCallId, approved, reason, approvalScope, toolName ->
+                    // A card answered elsewhere (Telegram, the shade) says so instead of doing nothing.
+                    scope.launch {
+                        if (!vm.answerToolApproval(toolCallId, approved, reason, approvalScope, toolName)) {
+                            toaster.show(alreadyHandledLabel)
+                        }
+                    }
                 },
                 onToolAnswer = { toolCallId, answer ->
-                    vm.handleToolAnswer(toolCallId, answer)
+                    scope.launch {
+                        if (!vm.answerToolQuestion(toolCallId, answer)) {
+                            toaster.show(alreadyHandledLabel)
+                        }
+                    }
                 },
                 onRerunTool = { toolCallId ->
                     vm.rerunTool(toolCallId)

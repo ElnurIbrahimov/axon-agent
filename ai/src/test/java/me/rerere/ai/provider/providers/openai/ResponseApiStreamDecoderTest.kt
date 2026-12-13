@@ -328,6 +328,57 @@ class ResponseApiStreamDecoderTest {
         })
     }
 
+    private fun functionCallItem(type: String, arguments: String) = buildJsonObject {
+        put("type", type)
+        put("item", buildJsonObject {
+            put("type", "function_call")
+            put("id", "fc_1")
+            put("call_id", "call_1")
+            put("name", "get_weather")
+            put("arguments", arguments)
+        })
+    }
+
+    private fun toolOf(chunks: List<StreamChunk>): UIMessagePart.Tool {
+        var messages = listOf(UIMessage.user("Weather in Baku?"))
+        val handler = StreamChunkHandler(Model(modelId = "test-model"))
+        chunks.forEach { messages = handler.handle(messages, it) }
+        return messages.last().parts.filterIsInstance<UIMessagePart.Tool>().single()
+    }
+
+    @Test
+    fun `arguments carried only on output_item done reach the call`() {
+        // A Responses server that streams no argument deltas puts them only on the done item;
+        // they were never read and the call ran with {}.
+        val decoder = ResponseApiStreamDecoder()
+        val chunks = decoder.decode(functionCallItem("response.output_item.added", "")) +
+            decoder.decode(functionCallItem("response.output_item.done", """{"city":"Baku"}"""))
+
+        val tool = toolOf(chunks)
+        assertEquals("call_1", tool.toolCallId)
+        assertEquals("""{"city":"Baku"}""", tool.input)
+    }
+
+    @Test
+    fun `streamed arguments are not repeated by output_item done`() {
+        val decoder = ResponseApiStreamDecoder()
+        val chunks = decoder.decode(functionCallItem("response.output_item.added", "")) +
+            decoder.decode(buildJsonObject {
+                put("type", "response.function_call_arguments.delta")
+                put("item_id", "fc_1")
+                put("delta", """{"city":"Baku"}""")
+            }) +
+            decoder.decode(buildJsonObject {
+                put("type", "response.function_call_arguments.done")
+                put("item_id", "fc_1")
+                put("arguments", """{"city":"Baku"}""")
+            }) +
+            decoder.decode(functionCallItem("response.output_item.done", """{"city":"Baku"}"""))
+
+        assertEquals("""{"city":"Baku"}""", toolOf(chunks).input)
+        assertEquals(1, chunks.count { it is StreamChunk.ToolCallEnd })
+    }
+
     private fun reasoningItemEvent(type: String, encryptedContent: String? = null) = buildJsonObject {
         put("type", type)
         put("item", buildJsonObject {

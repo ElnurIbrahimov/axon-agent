@@ -298,6 +298,12 @@ internal object ContextCompactionPlanner {
      * below the compaction trigger is accepted as-is, so the very next tool result crosses the
      * trigger again and forces a brand-new summary - a new request prefix, and therefore a full
      * cache miss - on almost every turn. `null` reproduces today's behaviour exactly.
+     *
+     * [inFlightIndex] is the reply a turn is still writing (a compaction in the middle of a turn).
+     * One message holds the whole turn, so folding it put the model's own work in progress into a
+     * prose summary (no raw tool results left) and split the reply into two bubbles. The boundary
+     * then never passes it, nor the request it answers, even when that request is already the
+     * first raw message.
      */
     @Suppress("DEPRECATION")
     fun automaticTailStartIndex(
@@ -305,10 +311,16 @@ internal object ContextCompactionPlanner {
         rawTailStartIndex: Int,
         keepRecentToolCalls: Int,
         maxTailTokens: Int? = null,
+        inFlightIndex: Int? = null,
     ): Int {
         require(rawTailStartIndex in 0..messages.size) { "Invalid raw tail start index" }
-        val cap = messages.indexOfLast { it.role == MessageRole.USER }
-            .takeIf { it > rawTailStartIndex } ?: messages.size
+        val lastUser = messages.indexOfLast { it.role == MessageRole.USER }
+        val cap = if (inFlightIndex == null) {
+            lastUser.takeIf { it > rawTailStartIndex } ?: messages.size
+        } else {
+            minOf(lastUser.takeIf { it >= rawTailStartIndex } ?: inFlightIndex, inFlightIndex)
+                .coerceAtLeast(rawTailStartIndex)
+        }
         val boundary = if (keepRecentToolCalls <= 0) {
             cap
         } else {

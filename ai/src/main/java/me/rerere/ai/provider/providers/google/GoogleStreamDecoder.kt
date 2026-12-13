@@ -15,6 +15,7 @@ import me.rerere.ai.core.TokenUsage
 import me.rerere.ai.provider.stream.ContentBlockedException
 import me.rerere.ai.provider.stream.DecodeResult
 import me.rerere.ai.provider.stream.PromptBlockedException
+import me.rerere.ai.provider.stream.ProviderInterruptedException
 import me.rerere.ai.provider.stream.SseEvent
 import me.rerere.ai.provider.stream.StreamChunkDecoder
 import me.rerere.ai.ui.GoogleThoughtMetadata
@@ -62,6 +63,18 @@ internal fun parseGoogleUsage(usage: JsonObject?): TokenUsage? {
         totalTokens = totalTokens,
         cachedTokens = cachedTokens,
     )
+}
+
+/**
+ * The step failed when Gemini ends with MALFORMED_FUNCTION_CALL (it wrote a call it could not
+ * parse) or UNEXPECTED_TOOL_CALL (a call to a tool the request did not offer): the call it meant
+ * to make is lost, so this is not an answer. A failed attempt says so honestly; with nothing
+ * streamed yet the step is retried. Null for every other reason.
+ */
+internal fun googleFailedStep(finishReason: String?): ProviderInterruptedException? = when (finishReason) {
+    "MALFORMED_FUNCTION_CALL" -> ProviderInterruptedException("the model wrote a tool call it could not finish (MALFORMED_FUNCTION_CALL)")
+    "UNEXPECTED_TOOL_CALL" -> ProviderInterruptedException("the model called a tool this request does not offer (UNEXPECTED_TOOL_CALL)")
+    else -> null
 }
 
 internal class GoogleStreamDecoder(
@@ -135,6 +148,7 @@ internal class GoogleStreamDecoder(
     private fun finish(): List<StreamChunk> {
         if (finished) return emptyList()
         finished = true
+        googleFailedStep(finishReason)?.let { throw it }
         return streamState.finish(finishReason, responseId, model)
     }
 
@@ -253,6 +267,10 @@ internal class GoogleStreamDecoder(
                             textId = it; add(StreamChunk.TextStart(it, part.metadata))
                         }
                         add(StreamChunk.TextDelta(id, part.text, part.metadata))
+                    } else if (part.metadata != null) {
+                        // Gemini puts a text turn's thoughtSignature on a final part with empty
+                        // text: it joins the open text part, so it is sent back with that text.
+                        textId?.let { add(StreamChunk.TextDelta(it, "", part.metadata)) }
                     }
                     is UIMessagePart.Reasoning -> if (part.reasoning.isNotEmpty() || part.metadata != null) {
                         addAll(closeText()); addAll(closeImage()); addAll(closeTools())

@@ -91,9 +91,13 @@ internal class ClaudeStreamDecoder : StreamChunkDecoder {
         // Anthropic's keep-alive: nothing to show, but proof the server is still working.
         if (type == "ping") return DecodeResult(listOf(StreamChunk.Heartbeat))
 
-        dataJson["message"]?.jsonObject?.let { message ->
+        (dataJson["message"] as? JsonObject)?.let { message ->
             responseId = message["id"]?.jsonPrimitive?.contentOrNull ?: responseId
             responseModel = message["model"]?.jsonPrimitive?.contentOrNull ?: responseModel
+            // message_start: thinking the binding check dropped or let through (first-party only).
+            claudeInputTransformationsSummary(message["input_transformations"])?.let {
+                Log.w(TAG, "input_transformations: $it")
+            }
         }
         dataJson["delta"]?.jsonObject?.get("stop_reason")?.jsonPrimitive?.contentOrNull?.let {
             finishReason = it
@@ -308,9 +312,9 @@ internal class ClaudeStreamDecoder : StreamChunkDecoder {
 internal fun parseClaudeUsage(bodyJson: JsonObject?): TokenUsage? {
     if (bodyJson == null) return null
 
-    // 回退到标准 usage 字段
-    val usageJson = bodyJson["usage"]?.jsonObject
-        ?: bodyJson["message"]?.jsonObject?.get("usage")?.jsonObject
+    // 回退到标准 usage 字段. `"usage": null` (some relays send it on delta events) counts as absent.
+    val usageJson = bodyJson["usage"] as? JsonObject
+        ?: (bodyJson["message"] as? JsonObject)?.get("usage") as? JsonObject
         ?: return null
     val inputTokens = usageJson["input_tokens"]?.jsonPrimitive?.intOrNull ?: 0
     val cachedInputTokens = usageJson["cache_read_input_tokens"]?.jsonPrimitiveOrNull?.intOrNull ?: 0

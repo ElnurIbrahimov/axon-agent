@@ -27,6 +27,8 @@ code allows on the test thread, in one order:
 - **The turn.** `GenerationLoop`'s `dispatcher` seam is `Dispatchers.Main` in the rig (production:
   `Dispatchers.IO`), so a reply is produced and collected on the test thread with no `flowOn`
   buffer between them: its chunks, pauses and failures reach the engine in one order.
+  `ChatEngineRig(tools, loopDispatcher = Dispatchers.IO)` puts the turn back on its own thread,
+  for a scenario about that buffer (`TurnDispatcherBoundaryTest`).
 - **Time.** The looper's clock follows the wall clock (it used to jump 10 ms per 5 ms sleep, about
   twice real time), so delayed Main work (the stream coalescer's trailing flush, a timeout) runs
   when it would on the phone, in step with the delays on real threads.
@@ -80,12 +82,23 @@ class MyScenarioTest {
   in real time.
 - Never block the test thread on database work (`runBlocking { dao.x() }`): the database runs on
   that thread. Use `rig.drive { ... }`.
+- The tool-approval preferences (the YOLO switch) and the approval stats are one DataStore each for
+  the whole test run, not per rig. A test that turns YOLO on turns it off again in its teardown,
+  or every later class's approval scenarios run their tools unasked and wait for a card that
+  never comes. DataStore runs an update on its caller's dispatcher while it holds its lock, and
+  Main's queue is cleared between tests: an update left waiting for Main holds that store for
+  every later test (the approval stats are written off Main for this reason).
 - A tool that is not in the policy tables asks for approval. Approve it with
   `rig.service.handleToolApproval(id, toolCallId, approved = true)`.
 - `GatedScriptedProvider.requests` records every request (model id, messages, streamed or not,
   the reasoning level, and the tools it carried by name in `toolNames`).
+- `rig.provider.maxRequestChars` is the model's window in characters: a longer streamed request is
+  refused as too long and counted in `refusedTooLong` (`MidTurnCompactionScenarioTest`).
 - `rig.toolSourceOverride = rig.koin.get<LocalTools>()` gives the engine the app's real built-in
   tools, picked by the assistant's own switches, instead of the rig's fixed list.
+- A restart: `rig.endProcess()` stops that rig's coroutines (as when the phone kills the app) and
+  returns its database, still open; `ChatEngineRig(tools, database = it)` is the app started again
+  over what was saved (`ApprovalRestartScenarioTest`). Close both rigs; a second close does nothing.
 
 ## Rooms: the router's answers
 A room asks its router (`RoomRouter`) whom an unaddressed message is for, as one background call

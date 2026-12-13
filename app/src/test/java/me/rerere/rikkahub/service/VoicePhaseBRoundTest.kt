@@ -38,7 +38,7 @@ class VoicePhaseBRoundTest {
         val mode = SourcePin.text("app/src/main/java/me/rerere/rikkahub/ui/pages/chat/VoiceMode.kt")
         // The decision itself is behaviour-tested in VoiceDecisionTest.
         assertTrue(mode.contains("parseVoiceDecision("))
-        assertTrue(mode.contains("handleToolApproval("))
+        assertTrue(mode.contains("answerToolApproval("))
         assertTrue(mode.contains("chat_page_voice_approval_ask"))
 
         val strings = SourcePin.text("app/src/main/res/values/strings.xml")

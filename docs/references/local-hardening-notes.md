@@ -116,8 +116,11 @@ rules make that work:
 - **The system message carries only the stable prefix** (assistant prompt + tool
   guidance). Everything volatile - memory, recent chats, per-call addendum, "Today is
   ..." - travels as a `<context>` block prepended to the **last user message**
-  (`injectVolatileTail` in `GenerationLoop`). A memory write or chat-list change now
-  invalidates exactly one message instead of the whole history behind it.
+  (`injectVolatileTail` in `GenerationLoop`). Each user message keeps the block it was
+  sent with (`UIMessage.sentContext`) and a cloud chat sends it there again, so a new
+  turn only appends to the previous request instead of rewriting it. The chat's first
+  block carries everything; each later one only what is new (memories the chat has not
+  seen, the date when the day changed, a section that changed).
 - **Tool descriptions are byte-stable.** "Today is ..." no longer lives in the
   memory/web-search tool descriptions (it churned the tools payload once per day).
 - **Multi-key providers keep one conversation on one account.** `KeyRoulette.next`

@@ -592,18 +592,17 @@ class ChatCompletionsAPI(
         includeOpenRouterReasoningDetails: Boolean,
         supportInputModalities: List<Modality>,
     ) {
-        val groups = groupPartsByToolBoundary(message.parts)
+        val groups = groupPartsByToolBoundary(message.parts.withBatchReasoningAhead())
         val contentBuffer = mutableListOf<UIMessagePart>()
-        var reasoningPart: UIMessagePart.Reasoning? = null
+        // Every reasoning part before the next tool batch: one assistant turn carries them all
+        // (keeping only the first dropped the rest of a step's reasoning_details).
+        val reasoningParts = mutableListOf<UIMessagePart.Reasoning>()
 
         for (group in groups) {
             when (group) {
                 is PartGroup.Content -> {
-                    // 从当前 group 中提取 reasoning（保持顺序）
                     if (includeReasoning) {
-                        group.parts.filterIsInstance<UIMessagePart.Reasoning>().firstOrNull()?.let {
-                            reasoningPart = it
-                        }
+                        reasoningParts += group.parts.filterIsInstance<UIMessagePart.Reasoning>()
                     }
                     group.parts
                         .filter { it is UIMessagePart.Text || it is UIMessagePart.Image }
@@ -615,14 +614,14 @@ class ChatCompletionsAPI(
                     buildAssistantMessageJson(
                         contentParts = contentBuffer,
                         tools = group.tools,
-                        reasoningPart = reasoningPart,
+                        reasoningPart = mergedReasoning(reasoningParts),
                         supportInputModalities = supportInputModalities,
                         includeOpenRouterReasoningDetails = includeOpenRouterReasoningDetails,
                     )?.let { assistantMessage ->
                         add(assistantMessage)
                     }
                     contentBuffer.clear()
-                    reasoningPart = null // 清空，下一个 group 可能有新的 reasoning
+                    reasoningParts.clear() // the next batch has its own reasoning
 
                     // 紧跟 tool 结果消息: 同一批工具调用的结果必须全部连续输出, 中间不能
                     // 插入任何其他消息, 否则部分 provider 会报 "no tool output found for
@@ -677,17 +676,53 @@ class ChatCompletionsAPI(
         }
 
         // 输出剩余内容
-        if (contentBuffer.isNotEmpty() || reasoningPart != null) {
+        if (contentBuffer.isNotEmpty() || reasoningParts.isNotEmpty()) {
             buildAssistantMessageJson(
                 contentParts = contentBuffer,
                 tools = emptyList(),
-                reasoningPart = reasoningPart,
+                reasoningPart = mergedReasoning(reasoningParts),
                 supportInputModalities = supportInputModalities,
                 includeOpenRouterReasoningDetails = includeOpenRouterReasoningDetails,
             )?.let { assistantMessage ->
                 add(assistantMessage)
             }
         }
+    }
+
+    /**
+     * [this] with each reasoning part that arrived between the calls of one parallel batch
+     * ([OpenRouterReasoningMetadata.afterToolCalls]) moved back ahead of those calls, at most as
+     * many as it came after, so the batch replays as the one assistant turn it was. The stored
+     * order (arrival order, as the chat shows it) is untouched.
+     */
+    private fun List<UIMessagePart>.withBatchReasoningAhead(): List<UIMessagePart> {
+        fun afterCalls(part: UIMessagePart): Int =
+            (part as? UIMessagePart.Reasoning)?.metadataAs<OpenRouterReasoningMetadata>()?.afterToolCalls ?: 0
+        if (none { afterCalls(it) > 0 }) return this
+        val out = ArrayList<UIMessagePart>(size)
+        for (part in this) {
+            var at = out.size
+            var calls = afterCalls(part)
+            while (calls > 0 && at > 0 && (out[at - 1] as? UIMessagePart.Tool)?.isExecuted == true) {
+                at--
+                calls--
+            }
+            out.add(at, part)
+        }
+        return out
+    }
+
+    /**
+     * One reasoning for an assistant turn from [parts]: their texts in order and every part's
+     * OpenRouter reasoning_details, each entry once. A single part goes as it is.
+     */
+    private fun mergedReasoning(parts: List<UIMessagePart.Reasoning>): UIMessagePart.Reasoning? {
+        if (parts.size <= 1) return parts.firstOrNull()
+        val details = parts.flatMap { it.metadataAs<OpenRouterReasoningMetadata>()?.reasoningDetails.orEmpty() }.distinct()
+        return UIMessagePart.Reasoning(
+            reasoning = parts.map { it.reasoning }.filter { it.isNotEmpty() }.joinToString("\n"),
+            metadata = if (details.isEmpty()) null else OpenRouterReasoningMetadata(reasoningDetails = JsonArray(details)).toMetadata(),
+        )
     }
 
     private fun buildAssistantMessageJson(
@@ -777,10 +812,8 @@ class ChatCompletionsAPI(
                             put("type", "function")
                             put("function", buildJsonObject {
                                 put("name", tool.toolName)
-                                // 使用 inputAsJson() 归一化，避免流式中断导致的残缺 JSON 被发送
-                                // But a never-executed call whose input is
-                                // not JSON must not be normalized into a fabricated `{}`; send an
-                                // honest marker instead (see wireArguments).
+                                // Normalized; a call whose input is not JSON must not become a
+                                // fabricated `{}`: an honest marker goes instead (see wireArguments).
                                 put("arguments", tool.wireArguments())
                             })
                         })

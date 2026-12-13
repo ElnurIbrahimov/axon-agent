@@ -62,8 +62,8 @@ internal fun parseChatCompletionsUsage(usage: JsonObject?): TokenUsage? {
 
 internal class ChatCompletionsStreamDecoder : StreamChunkDecoder {
     private val streamState = ChatCompletionsStreamState(
-        hasReasoningDetails = { reasoningDetailsByIndex.isNotEmpty() },
-        reasoningDetails = { reasoningDetailsMetadata() },
+        hasReasoningDetails = { pendingDetailIndexes.isNotEmpty() },
+        reasoningDetails = { afterToolCalls -> takeReasoningMetadata(afterToolCalls) },
     )
     private val toolIdsByIndex = mutableMapOf<Int, String>()
     /** The function name seen for each call slot (parallel-merge guard). */
@@ -79,6 +79,14 @@ internal class ChatCompletionsStreamDecoder : StreamChunkDecoder {
         val deltas = LinkedHashMap<String, StringBuilder>()
     }
     private val reasoningDetailsByIndex = java.util.TreeMap<Int, ReasoningDetailAcc>()
+
+    /**
+     * The detail indexes the next closing reasoning part carries: those touched since the last
+     * part closed. Each part carries its own details only; carrying every detail seen so far sent
+     * the earlier ones again with each later part. A late field for a detail an earlier part
+     * already carried goes with the next part, so it is not lost.
+     */
+    private val pendingDetailIndexes = java.util.TreeSet<Int>()
     private var responseId: String? = null
 
     /**
@@ -126,13 +134,7 @@ internal class ChatCompletionsStreamDecoder : StreamChunkDecoder {
         }
 
         val chunks = buildList {
-            event.data.trim().split("\n").filter(String::isNotBlank).forEach { line ->
-                // Per-line salvage: one malformed line used to abort
-                // the whole SSE event (losing its text/reasoning/tool deltas); skip it.
-                val payload = runCatching { json.parseToJsonElement(line).jsonObject }.getOrElse {
-                    Log.w(TAG, "skipping malformed SSE line: ${it.message}")
-                    return@forEach
-                }
+            payloadsOf(event.data).forEach { payload ->
                 // "error": null is a keep-alive on some dialect
                 // streams; only a real error element throws.
                 payload["error"]
@@ -232,6 +234,23 @@ internal class ChatCompletionsStreamDecoder : StreamChunkDecoder {
         // A role-only or empty delta is the host saying "working"; the stall watchdog needs a
         // chunk to see it (SSE comment keep-alives never reach the decoder at all).
         return DecodeResult(chunks.ifEmpty { listOf(StreamChunk.Heartbeat) })
+    }
+
+    /**
+     * The JSON objects an event carries. SSE joins a multi-line `data:` payload with "\n", so a
+     * proxy that pretty-prints its chunks sends one object over several lines: the whole payload
+     * is parsed first. Only when it is not one object is it read line by line, and a line that
+     * fails is skipped (one malformed line used to abort the whole event's deltas).
+     */
+    private fun payloadsOf(data: String): List<JsonObject> {
+        val whole = data.trim()
+        (runCatching { json.parseToJsonElement(whole) }.getOrNull() as? JsonObject)?.let { return listOf(it) }
+        return whole.split("\n").filter(String::isNotBlank).mapNotNull { line ->
+            runCatching { json.parseToJsonElement(line).jsonObject }.getOrElse {
+                Log.w(TAG, "skipping malformed SSE line: ${it.message}")
+                null
+            }
+        }
     }
 
     override fun onClosed(): List<StreamChunk> = finish()
@@ -398,6 +417,7 @@ internal class ChatCompletionsStreamDecoder : StreamChunkDecoder {
         details.forEachIndexed { fallbackIndex, element ->
             val incoming = element.jsonObject
             val index = incoming["index"]?.jsonPrimitive?.intOrNull ?: fallbackIndex
+            pendingDetailIndexes += index
             val acc = reasoningDetailsByIndex.getOrPut(index) { ReasoningDetailAcc() }
             incoming.forEach { (key, value) ->
                 val delta = (value as? JsonPrimitive)?.takeIf { it.isString }?.content
@@ -413,15 +433,23 @@ internal class ChatCompletionsStreamDecoder : StreamChunkDecoder {
         return details.isNotEmpty()
     }
 
-    private fun reasoningDetailsMetadata(): JsonObject? {
-        if (reasoningDetailsByIndex.isEmpty()) return null
-        val entries = reasoningDetailsByIndex.values.map { acc ->
+    /**
+     * The closing reasoning part's metadata: its own details ([pendingDetailIndexes], taken) and,
+     * when it began after [afterToolCalls] calls of this response, that count.
+     */
+    private fun takeReasoningMetadata(afterToolCalls: Int): JsonObject? {
+        val entries = pendingDetailIndexes.mapNotNull { reasoningDetailsByIndex[it] }.map { acc ->
             buildJsonObject {
                 acc.fields.forEach { (key, value) -> put(key, value) }
                 acc.deltas.forEach { (key, text) -> put(key, JsonPrimitive(text.toString())) }
             }
         }
-        return OpenRouterReasoningMetadata(reasoningDetails = JsonArray(entries)).toMetadata()
+        pendingDetailIndexes.clear()
+        if (entries.isEmpty() && afterToolCalls == 0) return null
+        return OpenRouterReasoningMetadata(
+            reasoningDetails = entries.takeIf { it.isNotEmpty() }?.let { JsonArray(it) },
+            afterToolCalls = afterToolCalls.takeIf { it > 0 },
+        ).toMetadata()
     }
 
     private fun parseAnnotations(array: JsonArray): List<UIMessageAnnotation> = array.mapNotNull { element ->
@@ -446,11 +474,14 @@ internal class ChatCompletionsStreamDecoder : StreamChunkDecoder {
 
     private class ChatCompletionsStreamState(
         private val hasReasoningDetails: () -> Boolean,
-        private val reasoningDetails: () -> JsonObject?,
+        /** The closing reasoning part's metadata, given how many of the response's calls came before it. */
+        private val reasoningDetails: (afterToolCalls: Int) -> JsonObject?,
     ) {
         private var sequence = 0
         private var textId: String? = null
         private var reasoningId: String? = null
+        /** How many tool calls of this response had started when the open reasoning part began. */
+        private var reasoningAfterToolCalls = 0
         private var imageId: String? = null
         private val openToolIds = linkedSetOf<String>()
         private var lastToolId: String? = null
@@ -459,20 +490,27 @@ internal class ChatCompletionsStreamDecoder : StreamChunkDecoder {
         /** Tools whose name has already been emitted (per-id name emit). */
         private val namedToolIds = HashSet<String>()
 
+        // Parts follow arrival order: text or reasoning after a tool call is a new part after it.
+        // They never close an open call, though: a call's arguments keep accumulating (and its
+        // replace bookkeeping holds) when text or reasoning arrives between its chunks, as with
+        // OpenRouter's Gemini 3, which sends a reasoning detail with each parallel call. Reasoning
+        // that starts after calls of this response records how many (see afterToolCalls), so
+        // replay can still send the batch as one assistant turn.
         fun append(message: UIMessage, sourceId: String?): List<StreamChunk> = buildList {
             message.parts.forEach { part ->
                 when (part) {
                     is UIMessagePart.Text -> if (part.text.isNotEmpty()) {
-                        addAll(closeReasoning()); addAll(closeImage()); addAll(closeTools())
+                        addAll(closeReasoning()); addAll(closeImage())
                         val id = textId ?: nextId(sourceId, "text").also {
                             textId = it; add(StreamChunk.TextStart(it))
                         }
                         add(StreamChunk.TextDelta(id, part.text))
                     }
                     is UIMessagePart.Reasoning -> if (part.reasoning.isNotEmpty() || part.metadata != null || hasReasoningDetails()) {
-                        addAll(closeText()); addAll(closeImage()); addAll(closeTools())
+                        addAll(closeText()); addAll(closeImage())
                         val id = reasoningId ?: nextId(sourceId, "reasoning").also {
-                            reasoningId = it; add(StreamChunk.ReasoningStart(it, part.metadata))
+                            reasoningId = it; reasoningAfterToolCalls = openToolIds.size
+                            add(StreamChunk.ReasoningStart(it, part.metadata))
                         }
                         add(StreamChunk.ReasoningDelta(id, part.reasoning, part.metadata))
                     }
@@ -549,7 +587,7 @@ internal class ChatCompletionsStreamDecoder : StreamChunkDecoder {
 
         private fun closeText() = textId?.let { textId = null; listOf(StreamChunk.TextEnd(it)) }.orEmpty()
         private fun closeReasoning() = reasoningId?.let {
-            reasoningId = null; listOf(StreamChunk.ReasoningEnd(it, reasoningDetails()))
+            reasoningId = null; listOf(StreamChunk.ReasoningEnd(it, reasoningDetails(reasoningAfterToolCalls)))
         }.orEmpty()
         private fun closeImage() = imageId?.let { imageId = null; listOf(StreamChunk.ImageEnd(it)) }.orEmpty()
         private fun closeTools() = openToolIds.toList().map { StreamChunk.ToolCallEnd(it) }.also {

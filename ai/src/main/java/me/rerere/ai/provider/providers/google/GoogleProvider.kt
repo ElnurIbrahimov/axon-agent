@@ -352,6 +352,8 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
         ContentBlockedException
             .fromFinishReason(candidate["finishReason"]?.jsonPrimitive?.contentOrNull)
             ?.let { throw it }
+        // A malformed or unexpected tool call ends the step as a failure, not an answer.
+        googleFailedStep(candidate["finishReason"]?.jsonPrimitive?.contentOrNull)?.let { throw it }
         TextGenerationResult(
             id = Uuid.random().toString(),
             model = params.model.modelId,
@@ -974,7 +976,8 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
                 put("id", toolCallId)
             }
             put("name", toolName)
-            put("args", inputAsJson())
+            // Arguments that are not JSON go out as an honest marker, not a made-up `{}`.
+            put("args", wireArgumentsJson())
             // The unconditional put(id) here overwrote the blank-guarded one
             // above, making the guard dead; blank ids now truly omit the field.
         })

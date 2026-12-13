@@ -68,4 +68,22 @@ class ClaudeStreamDecoderTest {
         )
         assertTrue(result.chunks.isEmpty())
     }
+
+    @Test
+    fun `a null usage on a delta event is no usage, not a failed stream`() {
+        // Some Anthropic-compatible relays send "usage": null on delta events; reading it as an
+        // object threw and the transport ended the reply as a failure.
+        val decoder = ClaudeStreamDecoder()
+        val chunks = listOf(
+            event("message_start", """{"type":"message_start","message":{"id":"m1","model":"relay","usage":null}}"""),
+            event("content_block_start", """{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}"""),
+            event("content_block_delta", """{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"ok"}}"""),
+            event("content_block_stop", """{"type":"content_block_stop","index":0}"""),
+            event("message_delta", """{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":null}"""),
+        ).flatMap { decoder.accept(it).chunks }
+
+        assertEquals("ok", chunks.filterIsInstance<StreamChunk.TextDelta>().joinToString("") { it.text })
+        assertTrue(chunks.none { it is StreamChunk.Usage })
+        assertTrue(decoder.accept(event("message_stop", """{"type":"message_stop"}""")).completed)
+    }
 }

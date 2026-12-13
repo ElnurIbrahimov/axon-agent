@@ -1,6 +1,6 @@
-# Generation-loop internals: fallbacks, parallel tools, cache hygiene
+# Generation-loop internals: fallbacks, parallel tools, cache hygiene, re-entries
 
-Three reliability upgrades inside the agent loop.
+Reliability rules inside the agent loop.
 
 ## Cross-provider fallback
 
@@ -34,3 +34,28 @@ of the system prompt stays byte-identical, and the volatile lines ride the per-t
 block instead. Turn the toggle off to restore in-place substitution. The stats page shows
 an estimated "Cache saved" figure when the provider reports cache-read usage and prices for
 both cache reads and writes are known.
+
+## Writing into a reply again (re-entries)
+
+A turn writes into a reply it already wrote in five places: the approval resume, the reflection
+retry, the context-limit retry, a failover and the resume after a dropped connection.
+`ChatService.reenterReply` runs all of them the way Continue runs:
+
+- the reply's usage and step list are set aside and added back after the run, however it ends
+  (Stop and failure included), so the run's own totals add to them instead of replacing them;
+- a stop the app forced on the reply is cleared first, so a retry that finishes does not read
+  "Stopped early";
+- the attempt owns the reply, so a Stop marks it cancelled and a failure marks it failed, and a
+  dropped connection after it is picked up again.
+
+A failed request leaves the turn's usage so far on the reply, so a retry adds to it.
+
+An approval resume deliberately starts with a fresh step budget (`maxSteps`), a fresh loop-guard
+trip count and a fresh turn clock: he is present and just answered, so the rest of the task gets
+a full turn. The other re-entries spend from the first attempt's clock and keep its counters
+(`TurnAttempt.forRetries`).
+
+A call with side effects runs only after its "started" mark is saved (`awaitToolStartSaved`):
+killed mid-call, the replay then reads "may have happened", not "never ran". Reads skip the
+wait. A turn's failure reaches the caller behind every chunk emitted before it, so retry decisions
+see the step that just ran.

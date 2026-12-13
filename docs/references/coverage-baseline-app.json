@@ -1,7 +1,7 @@
 {
   "generatedBy": "tools/coverage-check.mjs",
   "module": "app",
-  "notes": "Measured JaCoCo line/branch coverage for :app unit tests. Percentages may only go DOWN via a reviewed baseline bump; a drop fails the gate. 2026-11-22: floors raised to just under the 2026-11-21 measurement (line 19.55%, branch 24.34%); the counters below are the first 2026-10-23 measurement.",
+  "notes": "Measured JaCoCo line/branch coverage for :app unit tests. Percentages may only go DOWN via a reviewed baseline bump; a drop fails the gate. 2026-12-13 (fix-all E7): JaCoCo now counts Robolectric-loaded classes (isIncludeNoLocationClasses), so the real figure is line 43.61% / branch 43.38% (CI run 49019964067, was reported ~21%); floors set 0.5 pt below. The counters below are the first 2026-10-23 measurement.",
   "line": {
     "missed": 111042,
     "covered": 18281
@@ -10,6 +10,6 @@
     "missed": 47011,
     "covered": 10691
   },
-  "linePct": 19.0,
-  "branchPct": 23.8
+  "linePct": 43.1,
+  "branchPct": 42.88
 }

@@ -59,6 +59,19 @@ class GoogleGenerateTextErrorTest {
     }
 
     @Test
+    fun `a malformed function call is a failed step, not an empty answer`() {
+        val body = """{"candidates":[{"content":{"role":"model","parts":[]},"finishReason":"MALFORMED_FUNCTION_CALL"}]}"""
+        val failure = try {
+            runBlocking { provider(200, body).generateText(setting, listOf(UIMessage.user("Hello, Dana here")), params) }
+            null
+        } catch (e: me.rerere.ai.provider.stream.ProviderInterruptedException) {
+            e
+        }
+        assertNotNull("the step fails with an honest error", failure)
+        assertTrue(failure!!.message.orEmpty().contains("MALFORMED_FUNCTION_CALL"))
+    }
+
+    @Test
     fun `a non-JSON error page keeps the status`() {
         val error = failureOf(provider(503, "<html><body>Service Unavailable</body></html>"))
 

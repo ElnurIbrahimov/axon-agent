@@ -9,6 +9,8 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -50,6 +52,7 @@ fun rememberVoiceModeStarter(vm: ChatVM, settings: Settings): () -> Unit {
     val asr = LocalASRState.current
     val tts = LocalTTSState.current
     val toaster = LocalToaster.current
+    val scope = rememberCoroutineScope()
     val navController = me.rerere.rikkahub.ui.context.LocalNavController.current
     val permission = rememberPermissionState(PermissionRecordAudio)
     PermissionManager(permission)
@@ -154,13 +157,15 @@ fun rememberVoiceModeStarter(vm: ChatVM, settings: Settings): () -> Unit {
                     .filterIsInstance<UIMessagePart.Tool>()
                     .firstOrNull { it.isPending }
                     ?: return@cancellation false
+                // Answered elsewhere meanwhile (the card, the shade, Telegram): it says so.
+                fun answer(approved: Boolean, toolName: String?) = scope.launch {
+                    if (!vm.answerToolApproval(pending.toolCallId, approved, "voice", me.rerere.rikkahub.service.ChatService.ApprovalScope.Once, toolName)) {
+                        tts.speak(context.getString(R.string.tool_approval_already_handled), flushCalled = true)
+                    }
+                }
                 when (parseVoiceDecision(utterance)) {
                     VoiceDecision.DENY -> {
-                        vm.handleToolApproval(
-                            toolCallId = pending.toolCallId,
-                            approved = false,
-                            reason = "voice",
-                        )
+                        answer(approved = false, toolName = null)
                     }
                     VoiceDecision.APPROVE -> if (voiceApprovalNeedsTap(pending.toolName)) {
                         tts.speak(
@@ -168,12 +173,7 @@ fun rememberVoiceModeStarter(vm: ChatVM, settings: Settings): () -> Unit {
                             flushCalled = true,
                         )
                     } else {
-                        vm.handleToolApproval(
-                            toolCallId = pending.toolCallId,
-                            approved = true,
-                            reason = "voice",
-                            toolName = pending.toolName,
-                        )
+                        answer(approved = true, toolName = pending.toolName)
                     }
                     VoiceDecision.UNCLEAR ->
                         tts.speak(context.getString(R.string.chat_page_voice_approval_unclear), flushCalled = true)

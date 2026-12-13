@@ -18,7 +18,15 @@ data class CompactedMessageView(
     val rawTailStartIndex: Int,
     /** Present only for the request that created a new automatic compaction. */
     val newlyCreatedAutoCompaction: ConversationCompaction? = null,
+    /**
+     * Mid-turn: the older parts of the reply still being written, left out of [messages] (a note
+     * stands for them). The chat keeps them: the turn's write-back puts them back in front.
+     */
+    val foldedReply: FoldedReplyParts? = null,
 )
+
+/** The parts of reply [replyId] a mid-turn compaction folded out of the request, oldest first. */
+data class FoldedReplyParts(val replyId: Uuid, val parts: List<me.rerere.ai.ui.UIMessagePart>)
 
 object ContextCompactionView {
     /**
@@ -42,6 +50,45 @@ object ContextCompactionView {
             id = compaction.sourceEndNodeId,
             isSynthetic = true,
         )
+
+    /**
+     * Mid-turn, when nothing before the request is left to fold and the request is still over
+     * [triggerTokens]: the reply still being written ([replyId]) keeps its newest [keepToolParts]
+     * tool calls raw (with the thinking and words of their steps), and its older parts are folded
+     * into a note right before it, the deterministic record of every call they hold and its result
+     * (bounded by [noteTokens]). The turn goes on in one reply instead of overflowing the window.
+     * The note counts as outside text when the folded calls read any, as a summary does.
+     */
+    internal fun foldInFlightReply(
+        view: CompactedMessageView,
+        replyId: Uuid,
+        keepToolParts: Int,
+        triggerTokens: Int,
+        noteTokens: Int,
+    ): CompactedMessageView {
+        if (ContextBudgetPlanner.estimateContextTokens(view.messages) < triggerTokens) return view
+        val index = view.messages.indexOfLast { it.id == replyId }
+        if (index < 0) return view
+        val reply = view.messages[index]
+        val calls = reply.parts.indices.filter { reply.parts[it] is me.rerere.ai.ui.UIMessagePart.Tool }
+        if (keepToolParts < 1 || calls.size <= keepToolParts) return view
+        var cut = calls[calls.size - keepToolParts]
+        // The kept steps start with their own thinking and words, never mid-step.
+        while (cut > 0 && reply.parts[cut - 1] !is me.rerere.ai.ui.UIMessagePart.Tool) cut--
+        if (cut == 0) return view
+        val folded = reply.parts.subList(0, cut).toList()
+        val record = ContextCompactionPlanner.mandatoryToolExecutionDigest(listOf(reply.copy(parts = folded)), noteTokens)
+        val outside = me.rerere.rikkahub.data.ai.tools.ShellRisk.untrustedSourceInChat(listOf(reply.copy(parts = folded))) != null
+        val note = UIMessage.user((if (outside) SUMMARY_HEADER else "") + FOLDED_STEPS_INTRO + record).copy(isSynthetic = true)
+        val messages = view.messages.toMutableList()
+        messages[index] = reply.copy(parts = reply.parts.drop(cut))
+        messages.add(index, note)
+        return view.copy(messages = messages, foldedReply = FoldedReplyParts(replyId, folded))
+    }
+
+    /** What the note for a reply's folded steps starts with. */
+    internal const val FOLDED_STEPS_INTRO =
+        "[The earlier steps of this reply, folded by the app to fit the context. What each call returned:]\n\n"
 
     /** Prepended to every summary so the model reads it as the app's notes, not the user's words. */
     internal const val SUMMARY_HEADER =

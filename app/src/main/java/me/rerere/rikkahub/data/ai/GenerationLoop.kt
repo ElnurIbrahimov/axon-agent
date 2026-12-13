@@ -20,6 +20,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.FlowCollector
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
@@ -56,6 +58,7 @@ import me.rerere.ai.provider.providers.openai.ResponseStreamErrorException
 import me.rerere.ai.provider.stream.ContentBlockedException
 import me.rerere.ai.provider.stream.PromptBlockedException
 import me.rerere.ai.registry.ModelRegistry
+import me.rerere.ai.ui.SentContext
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessageAnnotation
 import me.rerere.ai.ui.UIMessagePart
@@ -1288,13 +1291,12 @@ private const val TOOL_TEXT_TRIM_HEAD_CHARS = 400
 /**
  * Attach the volatile context block (memory, recent chats,
  * addendum, today's date) to the LAST user message as a leading `<context>` part. This is
- * the cache-maximal position: the system prefix and the whole history stay byte-identical
- * across turns, and only the newest message - which no provider can cache anyway -
- * carries the churn.
+ * the cache-maximal position: the system prefix and the history before that message stay
+ * byte-identical across turns.
  *
- * WIRE-ONLY by construction: callers must apply this to the copy of the
- * history that goes to the provider, never to the list that is emitted/persisted - a
- * persisted block goes stale on disk and would then be re-sent by every later request.
+ * Not stored in the message's parts: a block in the parts would be shown and re-sent stale.
+ * A cloud chat keeps the text in [UIMessage.sentContext] instead, and [withSentContexts] puts
+ * it back on that message in later requests, so an earlier message goes out as it went out.
  * Attach through [buildWireMessages]; do not call this directly on the emit list.
  *
  * Idempotent: a previously-injected leading `<context>` part (older build that persisted
@@ -1313,20 +1315,200 @@ internal fun injectVolatileTail(
     val lastUserIndex = messages.indexOfLast(isAnchor)
     if (lastUserIndex < 0) return messages
     val target = messages[lastUserIndex]
-    val contextPart = UIMessagePart.Text("<context>\n$volatileBlock\n</context>\n\n")
-    // Drop an earlier injected block (consecutive leading parts) instead of stacking a
-    // second one on top of it.
-    val cleanedParts = target.parts.dropWhile { part ->
-        part is UIMessagePart.Text &&
-            part.text.startsWith("<context>\n") &&
-            // Match the EXACT injected shape (trailing blank sentinel): the
-            // old trim()-based check also ate a real user part that merely happened to start
-            // with "<context>" and end with "</context>".
-            part.text.endsWith("\n</context>\n\n")
-    }
-    val updated = target.copy(parts = listOf(contextPart) + cleanedParts)
+    val updated = target.copy(parts = listOf(contextPart(volatileBlock)) + target.parts.withoutInjectedContext())
     return messages.toMutableList().also { it[lastUserIndex] = updated }
 }
+
+/** The leading part a `<context>` block rides on a user message. */
+private fun contextPart(block: String) = UIMessagePart.Text("<context>\n$block\n</context>\n\n")
+
+/** [this] without an earlier injected block (consecutive leading parts), so blocks never stack. */
+private fun List<UIMessagePart>.withoutInjectedContext(): List<UIMessagePart> = dropWhile { part ->
+    part is UIMessagePart.Text &&
+        part.text.startsWith("<context>\n") &&
+        // Match the EXACT injected shape (trailing blank sentinel): the
+        // old trim()-based check also ate a real user part that merely happened to start
+        // with "<context>" and end with "</context>".
+        part.text.endsWith("\n</context>\n\n")
+}
+
+/**
+ * Each user message before the newest one with the `<context>` block it was sent with
+ * ([UIMessage.sentContext]), in the shape [injectVolatileTail] gave it, so a cloud chat's
+ * history goes out byte for byte as it went out before: the provider's prompt cache holds, and
+ * Claude's signed thinking still matches the conversation it was written in. The newest real user
+ * message is left for its own block. A message without a stored block is sent as it is.
+ */
+internal fun withSentContexts(messages: List<UIMessage>): List<UIMessage> {
+    val newest = messages.indexOfLast { it.isRealUser() }
+    var changed = false
+    val out = messages.mapIndexed { index, message ->
+        val carried = message.sentContext?.text
+        if (index == newest || message.role != MessageRole.USER || carried.isNullOrBlank()) return@mapIndexed message
+        changed = true
+        message.copy(parts = listOf(contextPart(carried)) + message.parts.withoutInjectedContext())
+    }
+    return if (changed) out else messages
+}
+
+/** A message the owner (or someone) sent, not one the app put into the request. */
+private fun UIMessage.isRealUser() = role == MessageRole.USER && !isSynthetic
+
+/**
+ * [messages] with each block of [stamps] stored on its message as the context it was sent with
+ * (see [UIMessage.sentContext]). Only a real user message keeps one.
+ */
+internal fun withSentContextsStored(messages: List<UIMessage>, stamps: Map<Uuid, SentContext>): List<UIMessage> {
+    if (stamps.isEmpty()) return messages
+    var changed = false
+    val out = messages.map { message ->
+        val stamp = stamps[message.id]
+        if (stamp == null || !message.isRealUser() || message.sentContext == stamp) return@map message
+        changed = true
+        message.copy(sentContext = stamp)
+    }
+    return if (changed) out else messages
+}
+
+/**
+ * The block a cloud turn sends again instead of building a new one: the newest user message's
+ * stored block, when the chat already went on after that message (an approval, a Continue, a
+ * failover). What follows the message was written with that block before it, so a new one would
+ * change the history under it. Null when the newest message is the last one (a new turn, a
+ * regenerate) or it has no stored block.
+ */
+internal fun reusableSentContext(messages: List<UIMessage>): SentContext? {
+    val at = messages.indexOfLast { it.role == MessageRole.USER }
+    if (at < 0 || at == messages.lastIndex) return null
+    val anchor = messages[at]
+    if (anchor.isSynthetic) return null
+    return anchor.sentContext
+}
+
+/** The block's date line. */
+internal fun dateLine(day: java.time.LocalDate): String = "Today is ${day.toLocalString(includeYear = true)}."
+
+/**
+ * Today's date for a turn that sends [reused] again on a later day than it was built (an approval
+ * answered the next morning): the block still names its own day, so the turn's first request says
+ * what today is in a line of its own, never stored. Null on the same day.
+ */
+internal fun staleDayLine(reused: SentContext, today: java.time.LocalDate): String? =
+    if (reused.day == null || reused.day == today.toString()) null else dateLine(today)
+
+/**
+ * [request] with [line] as a note only the wire sees, at its end: in the last message when that is
+ * already a request of the wire's own (a Continue, a wrap-up), else in one of its own.
+ */
+internal fun withTrailingNote(request: List<UIMessage>, line: String): List<UIMessage> {
+    val last = request.lastOrNull()
+    if (last != null && last.role == MessageRole.USER && last.isSynthetic) {
+        return request.dropLast(1) + last.copy(parts = listOf(UIMessagePart.Text(line)) + last.parts)
+    }
+    return request + UIMessage.user(line).copy(isSynthetic = true)
+}
+
+/** [request] with [text] as the last part of the message [id], for this request only (never stored). */
+internal fun withTrailingPart(request: List<UIMessage>, id: Uuid?, text: String): List<UIMessage> {
+    val at = request.indexOfFirst { it.id == id }
+    if (id == null || at < 0) return request
+    return request.toMutableList().also { it[at] = it[at].copy(parts = it[at].parts + UIMessagePart.Text("\n\n$text")) }
+}
+
+/** What the blocks a request keeps already carry (see [SentContext]): a newer block sends only what is not here. */
+internal data class CarriedContext(
+    val memoryIds: Set<Int> = emptySet(),
+    val day: String? = null,
+    val sections: Map<String, Int> = emptyMap(),
+) {
+    /** This, with a [base] built now in front of it: the base names today and today's sections. */
+    fun after(base: SentContext) = CarriedContext(memoryIds + base.memoryIds, base.day, base.sections)
+}
+
+/** What [contexts], oldest first, carried between them. */
+internal fun carriedBy(contexts: List<SentContext>): CarriedContext = CarriedContext(
+    memoryIds = contexts.flatMapTo(HashSet()) { it.memoryIds },
+    day = contexts.lastOrNull { it.day != null }?.day,
+    sections = contexts.lastOrNull()?.sections.orEmpty(),
+)
+
+/**
+ * How a cloud 1:1 turn's block goes out, from the stored messages the request sends ([window]):
+ * - [anchorId]: the newest real user message, which carries the turn's block (null: none);
+ * - [carried] null: the anchor carries the chat's base, because no earlier message in the window
+ *   has a block (a new chat, or one from before blocks were kept); else the anchor carries a delta
+ *   over what [carried] holds;
+ * - [rebaseId]: earlier messages still carry deltas but their base left the request (the message
+ *   limit trimmed it, a summary folded it, a fork cut it). The first surviving user message
+ *   carries a new base, a one-time change of the request there; [carried] then holds only the
+ *   deltas after it, and the new base joins it once built ([CarriedContext.after]).
+ */
+internal data class SentContextPlan(
+    val anchorId: Uuid?,
+    val carried: CarriedContext?,
+    val rebaseId: Uuid? = null,
+)
+
+internal fun planSentContext(window: List<UIMessage>): SentContextPlan {
+    val anchorAt = window.indexOfLast { it.isRealUser() }
+    if (anchorAt < 0) return SentContextPlan(anchorId = null, carried = null)
+    val anchorId = window[anchorAt].id
+    val earlier = (0 until anchorAt).filter { window[it].isRealUser() }
+    val kept = earlier.filter { window[it].sentContext != null }
+    if (kept.isEmpty()) return SentContextPlan(anchorId, carried = null)
+    val baseAt = kept.lastOrNull { window[it].sentContext!!.base }
+    if (baseAt != null) {
+        return SentContextPlan(anchorId, carried = carriedBy(kept.filter { it >= baseAt }.map { window[it].sentContext!! }))
+    }
+    val rebaseAt = earlier.first()
+    return SentContextPlan(
+        anchorId = anchorId,
+        carried = carriedBy(kept.filter { it > rebaseAt }.map { window[it].sentContext!! }),
+        rebaseId = window[rebaseAt].id,
+    )
+}
+
+/** The sections a block tracks by hash (see [SentContext.sections]): the style, recent chats, notes and each value. */
+internal fun contextSections(
+    style: String,
+    recentChats: String,
+    notes: String?,
+    values: Map<String, String>,
+): Map<String, Int> = buildMap {
+    if (style.isNotBlank()) put("style", style.hashCode())
+    if (recentChats.isNotBlank()) put("recent", recentChats.hashCode())
+    if (!notes.isNullOrBlank()) put("notes", notes.hashCode())
+    values.forEach { (key, value) -> put("value:$key", value.hashCode()) }
+}
+
+/**
+ * A delta block: what the blocks before it ([carried]) do not hold. [newMemories] are the memories
+ * new to the chat; the date only when the day changed; the style, recent chats, notes and each
+ * value only when they changed. Blank when nothing is new.
+ */
+internal fun contextDelta(
+    carried: CarriedContext,
+    style: String,
+    newMemories: String,
+    recentChats: String,
+    notes: String?,
+    values: Map<String, String>,
+    day: String,
+    dateLine: String,
+): String {
+    fun changed(name: String, text: String) = text.isNotBlank() && carried.sections[name] != text.hashCode()
+    return buildList {
+        if (changed("style", style)) add(style.trim())
+        if (newMemories.isNotBlank()) add(newMemories.trim())
+        if (changed("recent", recentChats)) add(recentChats.trim())
+        if (notes != null && changed("notes", notes)) add(notes.trim())
+        if (carried.day != day) add(dateLine)
+        values.forEach { (key, value) -> if (carried.sections["value:$key"] != value.hashCode()) add("$key: $value") }
+    }.joinToString("\n")
+}
+
+/** Room a delta gives the memories new to the chat (a base sizes its memories to the model's window). */
+private const val CLOUD_DELTA_MEMORY_CHARS = 3_000
 
 /**
  * audit/rooms P3 - the two room-only prompt slots, deliberately separate:
@@ -1404,6 +1586,11 @@ internal fun memoryToolsAllowed(enableMemory: Boolean, ephemeral: Boolean): Bool
  *
  * - Last user message present: the block rides it as a leading `<context>` part (the
  *   cache-maximal position; see [injectVolatileTail]).
+ * - With [carrySentContext] (his own 1:1 chat with a model off the phone), every earlier user
+ *   message gets the block it was sent with ([withSentContexts]), [newContexts] included (a new
+ *   base this turn stores on an earlier message), and the block rides the newest real user
+ *   message, never a note the app put after it. A room's view is rebuilt on every wake and keeps
+ *   its own placement.
  * - No user message to attach to (stripped history): the block is appended as a synthetic
  *   SYSTEM message so the context is never silently dropped.
  */
@@ -1412,6 +1599,8 @@ internal fun buildWireMessages(
     volatileBlock: String,
     roomTurnCue: String? = null,
     projection: RoomProjectionSpec? = null,
+    carrySentContext: Boolean = false,
+    newContexts: Map<Uuid, SentContext> = emptyMap(),
 ): List<UIMessage> {
     // The room view applies to the WIRE copy, before the volatile block
     // and the synthetic trailing user turn. The stored/emitted list stays untouched, so a
@@ -1424,7 +1613,13 @@ internal fun buildWireMessages(
             if (stored.any { it.role == MessageRole.USER }) {
                 // E1 - the block lands on the owner's own message first; the notes he sent mid-task
                 // are split in after, so the block never moves onto a note.
-                injectVolatileTail(stored, volatileBlock).withSteersExpanded()
+                (
+                    if (carrySentContext && stored.any { it.isRealUser() }) {
+                        injectVolatileTail(withSentContexts(withSentContextsStored(stored, newContexts)), volatileBlock) { it.isRealUser() }
+                    } else {
+                        injectVolatileTail(stored, volatileBlock)
+                    }
+                    ).withSteersExpanded()
             } else if (volatileBlock.isBlank()) {
                 // Nothing to carry (a model on the phone keeps its block in the system message).
                 stored
@@ -1533,6 +1728,9 @@ sealed interface GenerationChunk {
     ) : GenerationChunk
 }
 
+/** A turn's failure on its way across the dispatcher boundary, behind its chunks (see generateText). */
+private class TurnFailed(val failure: Throwable)
+
 private const val TAG_GH_LOOP = "GenHandlerLoop"
 
 /**
@@ -1620,15 +1818,11 @@ private val READ_ONLY_OBSERVATION_TOOLS: Set<String> =
  */
 internal fun toolOutputIsError(output: List<UIMessagePart>): Boolean = toolErrorMessage(output) != null
 
-/** The `error` of a tool's error envelope (see [toolOutputIsError]), or null when the output is not one. */
-internal fun toolErrorMessage(output: List<UIMessagePart>): String? {
-    val first = output.filterIsInstance<UIMessagePart.Text>().firstOrNull()?.text ?: return null
-    // An untrusted-content header line may sit in front of the envelope (ToolResultProvenance).
-    val text = if (first.startsWith("[untrusted ")) first.substringAfter('\n', "") else first
-    val envelope = runCatching { Json.parseToJsonElement(text) }.getOrNull() as? kotlinx.serialization.json.JsonObject
-    val error = envelope?.get("error") ?: return null
-    return (error as? JsonPrimitive)?.contentOrNull ?: error.toString()
-}
+/**
+ * The `error` of a tool's error envelope (see [toolOutputIsError]), or null when the output is not
+ * one. The rule lives in :ai, where Claude's replay marks the same results `is_error`.
+ */
+internal fun toolErrorMessage(output: List<UIMessagePart>): String? = me.rerere.ai.ui.toolOutputErrorMessage(output)
 
 /**
  * Retry classification for transient failures: IO/network/timeout problems are
@@ -1960,11 +2154,16 @@ class GenerationLoop(
         // the wider list when [cautious]: the proposal, resume and run-time checks all read it here.
         probeTarget: (toolName: String, input: JsonElement, cautious: Boolean) -> me.rerere.rikkahub.data.ai.tools.SensitiveTargets.Target? =
             { name, input, cautious -> me.rerere.rikkahub.data.ai.tools.local.probeSensitiveTarget(name, input, cautious) },
-    ): Flow<GenerationChunk> = flow {
+        // Returns once the caller has saved the "started" mark ([startedAt]) of [toolCallId], which
+        // the loop has just emitted. A call with side effects runs only after it (see runToolBatch).
+        awaitToolStartSaved: suspend (toolCallId: String, startedAt: Long) -> Unit = { _, _ -> },
+    ): Flow<GenerationChunk> = flow<Any> {
         // The turn's state and its steps live in TurnRun; the flow only runs it, and every emit
         // goes out through this collector.
         TurnRun(
-            collector = this,
+            collector = object : FlowCollector<GenerationChunk> {
+                override suspend fun emit(value: GenerationChunk) = this@flow.emit(value)
+            },
             settings = settings,
             model = model,
             inputMessages = messages,
@@ -2006,6 +2205,7 @@ class GenerationLoop(
             wrapUpStopReasons = wrapUpStopReasons,
             decideWrapUp = decideWrapUp,
             probeTarget = probeTarget,
+            awaitToolStartSaved = awaitToolStartSaved,
         ).runTurn()
     }
         .onStart {
@@ -2023,7 +2223,13 @@ class GenerationLoop(
             AgentTurnTracker.endTurn(conversationId)
             AgentOverlay.hide(context)
         }
+        // A failure travels behind the chunks emitted before it. Thrown across the dispatcher
+        // boundary it cancelled a collector still behind (Main busy for a moment): the chunks in
+        // between were dropped, so the caller decided its retry on a reply without the step that
+        // had just run, and ran that step's tools again.
+        .catch { failure -> emit(TurnFailed(failure)) }
         .flowOn(dispatcher)
+        .map { item -> if (item is TurnFailed) throw item.failure else item as GenerationChunk }
 
     /**
      * One turn of [generateText]. What the turn carries from step to step is kept in properties
@@ -2073,6 +2279,7 @@ class GenerationLoop(
         private val wrapUpStopReasons: Set<String>,
         private val decideWrapUp: (suspend (stopReason: String, messages: List<UIMessage>) -> Boolean)?,
         private val probeTarget: (toolName: String, input: JsonElement, cautious: Boolean) -> me.rerere.rikkahub.data.ai.tools.SensitiveTargets.Target?,
+        private val awaitToolStartSaved: suspend (toolCallId: String, startedAt: Long) -> Unit,
     ) : FlowCollector<GenerationChunk> by collector {
         val provider = model.findProvider(settings.providers) ?: error("Provider not found")
         val providerImpl = providerManager.getProviderByType(provider)
@@ -2189,6 +2396,9 @@ class GenerationLoop(
         // byte-identical by the rest (prefix caching; see generateInternal). On the phone it is
         // the chat's own block, kept from turn to turn while the engine has it cached.
         var turnContextBlock: String? = null
+
+        // Today's date for the first request of a turn that re-sends a block built on an earlier day.
+        var dayNote: String? = null
 
         // A model on the phone: this turn's prompt budget, the chat's block and tool set (see
         // LocalTurn). Null for every other model.
@@ -2626,6 +2836,12 @@ class GenerationLoop(
             // A model on the phone: a follow-up turn re-sends the chat's block the engine has cached.
             local = beginLocalTurn()
             turnContextBlock = local?.keptBlock
+                // A cloud 1:1 turn that carries on after the newest message (an approval, a
+                // Continue, a failover) sends that message's stored block again, so the reply
+                // already written after it stays valid; a reflection note or a plan needs a new one.
+                ?: reusableSentContext(messages)?.takeIf {
+                    room == null && !provider.isOnDevice() && !othersTurn && replanNote == null && planBlockForRequest == null
+                }?.also { reused -> dayNote = staleDayLine(reused, java.time.LocalDate.now()) }?.text
 
             for (stepIndex in 0 until maxSteps) {
                 // ONE output budget per STEP (= one model request). The
@@ -2891,6 +3107,9 @@ class GenerationLoop(
                 // Each request of the extra look starts from here: if it fails, only its own
                 // half-written output goes, and what the look already did and his notes stay.
                 if (verifyActive) preVerifyMessages = messages
+                // The request's usage starts empty on the reply here too, as on the copy it is
+                // sent from: a request that fails then leaves only its own figure on it.
+                messages = messages.withStepUsageCleared(room?.replyOwner)
                 val tail = messages.lastOrNull()?.takeIf { it.role == MessageRole.ASSISTANT }
                 // A continuation's first step writes into the existing last part, so none of
                 // that part counts as "earlier" text.
@@ -2917,6 +3136,7 @@ class GenerationLoop(
                     planBlock = planBlockForRequest,
                     frozenVolatileBlock = turnContextBlock,
                     onVolatileBlockBuilt = { turnContextBlock = it },
+                    dayNote = dayNote.also { dayNote = null },
                     local = local,
                     messages = messages,
                     onUpdateMessages = {
@@ -2968,7 +3188,19 @@ class GenerationLoop(
                                 ))
                             } else part
                         }
-                        messages = messages.dropLast(1) + lastMsg.copy(parts = newParts)
+                        // The requests that finished keep their cost on the reply (only the turn's
+                        // end used to stamp it): a retry re-enters the reply and adds to it.
+                        val ownReply = lastMsg.role == MessageRole.ASSISTANT && room?.replyOwner?.owns(lastMsg) != false
+                        val failed = if (ownReply && turnUsage != null) {
+                            lastMsg.copy(
+                                parts = newParts,
+                                usage = accumulateStepUsage(turnUsage, lastMsg.usage),
+                                stepUsages = stepUsages.toList(),
+                            )
+                        } else {
+                            lastMsg.copy(parts = newParts)
+                        }
+                        messages = messages.dropLast(1) + failed
                         emit(GenerationChunk.Messages(messages))
                     }
                 }
@@ -3420,6 +3652,12 @@ class GenerationLoop(
                         messages = messages.dropLast(1) + lastMsg.copy(parts = lastMsg.parts.map { p -> withStartStamp(p, startedAt) })
                         emit(GenerationChunk.Messages(messages))
                     }
+                    // A call with side effects runs only once its "started" mark is saved: killed
+                    // mid-call, the replay then reads "may have happened", not "never ran" (and
+                    // the emit above only hands the mark to a buffer). Reads skip the wait.
+                    if (!me.rerere.rikkahub.data.ai.tools.ToolApprovalDefaults.isParallelSafeByPolicy(exec.tool.toolName)) {
+                        awaitToolStartSaved(exec.tool.toolCallId, startedAt.getValue(exec.tool.toolCallId))
+                    }
                     // Computed per tool: the earlier tools in this sequential batch used up part
                     // of the turn budget.
                     val remainingMs = remainingTurnMs(deadlineMs, android.os.SystemClock.elapsedRealtime())
@@ -3827,6 +4065,8 @@ class GenerationLoop(
         turnDeadlineElapsedMs: Long? = null,
         /** This step's thinking level when it differs from the assistant's (see [stepReasoningLevel]). */
         reasoningOverride: me.rerere.ai.core.ReasoningLevel? = null,
+        /** Today's date for a re-entry whose kept block names an earlier day (see [staleDayLine]). */
+        dayNote: String? = null,
     ) {
         // The conversation's own prompt or the assistant's, and a room member's group rules.
         val promptWithRoom = turnSystemPrompt(assistant, conversationSystemPrompt, room)
@@ -3844,9 +4084,20 @@ class GenerationLoop(
         // from step 0: selecting them again on every step was wasted work, and the ids stamped on
         // the reply are step 0's (the ones the model actually saw).
         val volatileFrozen = frozenVolatileBlock != null
+        // A 1:1 chat with a model off the phone keeps each user message's block (see SentContext):
+        // the chat's base once, then on each newer message only what is new to the chat. On the
+        // phone LocalTurn does that from its own store. Not in a chat someone else talks in: an
+        // earlier block of his (memories, his continuity note) is his.
+        val carriesSentContext = room == null && !provider.isOnDevice() && !othersTurn
+        // The stored messages this request sends (from the daily brief's start, within the limit).
+        val requestWindow = messages.fromLastDailyBrief().limitContextKeepingSummary(assistant.contextMessageLimit)
+        val sentPlan = if (carriesSentContext && !volatileFrozen) planSentContext(requestWindow) else null
+        val carried = sentPlan?.carried
+        // Only a base carries the full memory section; a delta carries the memories new to the chat.
+        val buildsBase = carried == null || sentPlan?.rebaseId != null
         // On the phone the memories are sized by the prompt budget instead of the window (see
         // LocalTurn): the chat's block carries them, and each newest message the ones new to it.
-        val memoryBlock = if (assistant.enableMemory && !volatileFrozen && local == null) {
+        val memoryBlock = if (assistant.enableMemory && !volatileFrozen && local == null && buildsBase) {
             // The block is volatile and paid every turn; fit it
             // to the window of the model that will actually receive it.
             agentMemory.prompt(
@@ -3859,6 +4110,25 @@ class GenerationLoop(
             MemoryPromptBlock()
         }
         val memoryPrompt = memoryBlock.text
+        // A delta's memories: recalled for this turn and not carried by the blocks the request keeps
+        // (nor by the base this turn builds again).
+        val deltaMemory = if (assistant.enableMemory && carried != null) {
+            val shown = carried.memoryIds + memoryBlock.usedIds
+            val fresh = memories.filterNot { it.id in shown }
+            if (fresh.isEmpty()) {
+                MemoryPromptBlock()
+            } else {
+                agentMemory.sizedPrompt(
+                    assistantId = assistant.id,
+                    useGlobalMemory = assistant.useGlobalMemory,
+                    memories = fresh,
+                    maxChars = CLOUD_DELTA_MEMORY_CHARS,
+                    memoriesOnly = true,
+                )
+            }
+        } else {
+            MemoryPromptBlock()
+        }
         // Style mirroring: locally analyzed user-habit signals become a
         // compact directive; a manual override on the assistant always wins.
         val styleDirective = styleDirectiveFor(assistant, othersTurn, inRoom = room != null)
@@ -3906,10 +4176,11 @@ class GenerationLoop(
         // chats, addendum, today's date) travels as a <context> block on the LAST user
         // message. Prefix-caching providers (DeepSeek, OpenAI, Gemini, ...) match the
         // longest identical token prefix: with the old layout any volatile change sat
-        // BEFORE the whole history and invalidated the cache for all of it; attached to
-        // the last user message, a change invalidates exactly one message. The date used
-        // to live in two tool descriptions, which churned the TOOLS payload (often at the
-        // head of the prompt) - centralized here.
+        // BEFORE the whole history and invalidated the cache for all of it. A cloud 1:1
+        // chat also keeps each block on the message it rode (UIMessage.sentContext) and
+        // sends it again there, so a new turn only appends to what was sent before. The
+        // date used to live in two tool descriptions, which churned the TOOLS payload (often
+        // at the head of the prompt) - centralized here.
         // Wire-up round - cache-friendly placeholders: with the display toggle on, volatile
         // placeholders (battery level, date) are not substituted where they appear; their
         // values land here and join the volatile block below, so the stable prefix never
@@ -3929,9 +4200,7 @@ class GenerationLoop(
             // prompt caching instead of trimming one message at a time).
             // The Daily brief's one shared chat: the request starts at the newest brief turn, so
             // each brief is a fresh request (wire copy only; `messages` is what gets stored).
-            val history = messages.fromLastDailyBrief()
-                .limitContextKeepingSummary(assistant.contextMessageLimit)
-                .ageOldToolImages()
+            val history = requestWindow.ageOldToolImages()
             addAll(if (room != null) history.trimForRoomBudget(settings, model) else history)
         }.transforms(
             transformers = transformers,
@@ -4012,6 +4281,30 @@ class GenerationLoop(
         // the true newest user turn) and now also carries any cache-friendly placeholder
         // values recorded during substitution. It is attached to the WIRE copy only
         // .
+        // The chat's full block as this turn builds it. The planning pass' steps ride it only where
+        // blocks are not kept: a kept block never holds them (they ride the newest message for this
+        // turn only, see the wire below).
+        val today = java.time.LocalDate.now()
+        val fullBlock = buildString {
+            if (volatileSystem.isNotBlank()) {
+                append(volatileSystem)
+                appendLine()
+            }
+            append(dateLine(today))
+            volatilePlaceholderValues.forEach { (key, value) ->
+                appendLine()
+                append("$key: $value")
+            }
+            // SOTA round C - the planning pass' steps ride the volatile tail: fresh each
+            // turn, cache-maximal position, never persisted.
+            if (!carriesSentContext && !planBlock.isNullOrBlank()) {
+                appendLine()
+                append(planBlock)
+            }
+        }
+        // The blocks this turn stores, by message: the newest message's, and a new base when the
+        // old one left the request.
+        val sentStamps = HashMap<Uuid, SentContext>()
         val volatileBlock = buildString {
             // On the phone the newest message carries only its own context (see LocalTurn.tail).
             if (localTail != null) {
@@ -4026,35 +4319,60 @@ class GenerationLoop(
                 append(frozenVolatileBlock)
                 return@buildString
             }
-            if (volatileSystem.isNotBlank()) {
-                append(volatileSystem)
-                appendLine()
+            // Not kept (a room, someone else's chat, a model on the phone without its own store):
+            // the whole block, every turn, as before.
+            val plan = sentPlan
+            val anchorId = plan?.anchorId
+            if (plan == null || anchorId == null) {
+                append(fullBlock)
+                return@buildString
             }
-            append("Today is ${java.time.LocalDate.now().toLocalString(includeYear = true)}.")
-            volatilePlaceholderValues.forEach { (key, value) ->
-                appendLine()
-                append("$key: $value")
+            val day = today.toString()
+            val sections = contextSections(stylePrompt, recentChatsPrompt, systemAddendum, volatilePlaceholderValues)
+            val base = SentContext(text = fullBlock, base = true, memoryIds = memoryBlock.usedIds, day = day, sections = sections)
+            val over = plan.carried
+            if (over == null) {
+                sentStamps[anchorId] = base
+                append(fullBlock)
+                return@buildString
             }
-            // SOTA round C - the planning pass' steps ride the volatile tail: fresh each
-            // turn, cache-maximal position, never persisted.
-            if (!planBlock.isNullOrBlank()) {
-                appendLine()
-                append(planBlock)
-            }
+            plan.rebaseId?.let { sentStamps[it] = base }
+            val delta = contextDelta(
+                carried = if (plan.rebaseId != null) over.after(base) else over,
+                style = stylePrompt,
+                newMemories = deltaMemory.text,
+                recentChats = recentChatsPrompt,
+                notes = systemAddendum,
+                values = volatilePlaceholderValues,
+                day = day,
+                dateLine = dateLine(today),
+            )
+            sentStamps[anchorId] = SentContext(text = delta, memoryIds = deltaMemory.usedIds, day = day, sections = sections)
+            append(delta)
         }
         // The volatile block is attached to the WIRE copy only. It used to
         // be injected into `messages` - the list emitted through onUpdateMessages and
         // persisted by the service - while the provider calls below sent `internalMessages`
         // untouched: the model never saw fresh context, and every turn leaked a stale block
-        // into storage. `wireMessages` is what the provider sees; `emittedMessages` stays
-        // byte-identical to the stored conversation.
+        // into storage. `wireMessages` is what the provider sees; `emittedMessages` keeps the
+        // stored parts as they are (a cloud chat's block is stored apart, see sentMessages).
         // Continue: the partial reply goes out as an assistant turn and a request only the wire
         // sees asks for the rest; the new words join the same message (StreamChunkHandler).
         // On the phone the turn's block is the chat's own (the system message's part).
         if (frozenVolatileBlock == null) onVolatileBlockBuilt(localBlock?.first ?: volatileBlock)
         // The memories this request newly brought in: the stamp and the reply's "memories used".
-        val usedMemoryIds = memoryBlock.usedIds + localBlock?.second.orEmpty() + localTail?.second.orEmpty()
-        val wireMessages = buildWireMessages(internalMessages, volatileBlock, room?.cue, room?.projection)
+        val usedMemoryIds = memoryBlock.usedIds + deltaMemory.usedIds + localBlock?.second.orEmpty() + localTail?.second.orEmpty()
+        val wireMessages = buildWireMessages(internalMessages, volatileBlock, room?.cue, room?.projection, carrySentContext = carriesSentContext, newContexts = sentStamps)
+            // A kept chat's planning steps: on the newest message, after its text, on every request
+            // of the turn, and never stored, so the next turn finds the message as it went out
+            // before them and only what followed it moves (plans run for models without thinking).
+            .let { request ->
+                if (carriesSentContext && !planBlock.isNullOrBlank()) {
+                    withTrailingPart(request, requestWindow.lastOrNull { it.role == MessageRole.USER && !it.isSynthetic }?.id, planBlock)
+                } else {
+                    request
+                }
+            }
             .let { if (continueReply) continuationRequest(it, keepThinking = keepsThinkingOnContinue(provider)) else it }
             .let { request -> tailRequest?.let { request + UIMessage.user(it).copy(isSynthetic = true) } ?: request }
             // A history that ends in the assistant's own words (a retry after a wrap-up, a
@@ -4067,12 +4385,18 @@ class GenerationLoop(
                     request
                 }
             }
+            // A turn that sends its message's stored block again on a later day: today's date, in a
+            // line of its own at the end of its first request, never stored (see staleDayLine).
+            .let { request -> dayNote?.let { withTrailingNote(request, it) } ?: request }
             // Rooms: a continue or wrap-up request after the cue must not make two user turns.
             .let { request -> if (room?.projection != null) request.mergeUserRuns() else request }
+        // The turn's first request stores its blocks on the user messages they ride, through the
+        // emitted list the chat writes back by id; later turns send them again from there.
+        val sentMessages = withSentContextsStored(messages, sentStamps)
         // Each step's usage starts empty: the provider's usage merges into the reply's, and a
         // field the step did not report (thinking, cache) used to carry the previous step's
         // figure into this one, so the turn total counted it twice.
-        val stepStartMessages = messages.withStepUsageCleared(room?.replyOwner)
+        val stepStartMessages = sentMessages.withStepUsageCleared(room?.replyOwner)
         var emittedMessages: List<UIMessage> = stepStartMessages
         // A reply this step starts keeps one id across stream retries: the chat writes replies
         // back by id, so a retry's answer replaces the failed attempt's empty start in place.

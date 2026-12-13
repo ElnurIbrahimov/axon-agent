@@ -19,6 +19,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -38,6 +39,8 @@ import me.rerere.rikkahub.data.ai.tools.TermuxIntentCheck
 import me.rerere.rikkahub.service.ChatService
 import me.rerere.rikkahub.service.chat.WaitingOnOwner
 import me.rerere.rikkahub.service.chat.shadeOffersToolDecision
+import me.rerere.rikkahub.ui.context.LocalToaster
+import kotlinx.coroutines.launch
 import me.rerere.rikkahub.ui.components.message.ApprovalCropImage
 import me.rerere.rikkahub.ui.components.message.ToolApprovalCard
 import me.rerere.rikkahub.ui.components.message.tools.CardSentence
@@ -137,17 +140,24 @@ private fun ApprovalItem(item: WaitingOnOwner, onOpen: (Uuid) -> Unit) {
     val sensitive = remember(tool) { SensitiveTargets.of(tool) }
     val review = remember(tool) { ShellRisk.cardReview(tool) }
     var inFlight by remember(tool.toolCallId) { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    val toaster = LocalToaster.current
+    val alreadyHandled = stringResource(R.string.tool_approval_already_handled)
     val title = stringResource(R.string.tool_approval_sentence, sentence.text)
     val detail = if (item.count > 1) stringResource(R.string.waiting_more_in_chat, item.count - 1) else sentence.keyArgs
     fun answer(approved: Boolean) {
         if (inFlight) return
         inFlight = true
-        chatService.handleToolApproval(
-            conversationId = item.conversationId,
-            toolCallId = tool.toolCallId,
-            approved = approved,
-            toolName = tool.toolName,
-        )
+        // Answered elsewhere meanwhile (the chat, the shade, Telegram): it says so.
+        scope.launch {
+            val applied = chatService.answerToolApproval(
+                conversationId = item.conversationId,
+                toolCallId = tool.toolCallId,
+                approved = approved,
+                toolName = tool.toolName,
+            )
+            if (!applied) toaster.show(alreadyHandled)
+        }
     }
 
     val notes: @Composable () -> Unit = {

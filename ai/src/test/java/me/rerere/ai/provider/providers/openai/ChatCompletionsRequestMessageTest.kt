@@ -618,6 +618,96 @@ class ChatCompletionsRequestMessageTest {
     }
 
     @Test
+    fun `every reasoning part before a tool batch rides that one assistant turn`() {
+        // A step stored as two reasoning parts ahead of its parallel calls (a reply streamed
+        // before the decoder kept one part) used to replay only the first part's details.
+        fun detail(index: Int, data: String) = buildJsonObject {
+            put("type", "reasoning.encrypted")
+            put("data", data)
+            put("format", "google-gemini-v1")
+            put("index", index)
+        }
+        fun reasoning(text: String, vararg details: JsonObject) = UIMessagePart.Reasoning(
+            reasoning = text,
+            metadata = OpenRouterReasoningMetadata(JsonArray(details.toList())).toMetadata(),
+        )
+        val messages = listOf(
+            UIMessage.user("Weather in Baku and Paris?"),
+            UIMessage(
+                role = MessageRole.ASSISTANT,
+                parts = listOf(
+                    reasoning("Two cities.", detail(0, "sig-a")),
+                    reasoning("", detail(1, "sig-b")),
+                    createExecutedTool("tool_a", "get_weather", """{"city":"Baku"}""", "sunny"),
+                    createExecutedTool("tool_b", "get_weather", """{"city":"Paris"}""", "rain"),
+                ),
+            ),
+        )
+
+        val assistant = invokeBuildMessages(messages, includeOpenRouterReasoningDetails = true)
+            .map { it.jsonObject }
+            .single { it["role"]?.jsonPrimitive?.content == "assistant" }
+
+        assertEquals(JsonArray(listOf(detail(0, "sig-a"), detail(1, "sig-b"))), assistant["reasoning_details"])
+        assertEquals(2, assistant["tool_calls"]!!.jsonArray.size)
+    }
+
+    @Test
+    fun `reasoning that arrived between a batch's calls replays ahead of them in one turn`() {
+        // Stored in arrival order [R0, T0, R1, T1]; R1 came after one call of the same response.
+        // Without the count it read as a second step: two turns, the batch split.
+        fun detail(index: Int, data: String) = buildJsonObject {
+            put("type", "reasoning.encrypted")
+            put("data", data)
+            put("index", index)
+        }
+        val messages = listOf(
+            UIMessage.user("Weather in Baku and Paris?"),
+            UIMessage(
+                role = MessageRole.ASSISTANT,
+                parts = listOf(
+                    UIMessagePart.Reasoning(reasoning = "Two cities.", metadata = OpenRouterReasoningMetadata(JsonArray(listOf(detail(0, "sig-a")))).toMetadata()),
+                    createExecutedTool("tool_a", "get_weather", """{"city":"Baku"}""", "sunny"),
+                    UIMessagePart.Reasoning(
+                        reasoning = "",
+                        metadata = OpenRouterReasoningMetadata(JsonArray(listOf(detail(1, "sig-b"))), afterToolCalls = 1).toMetadata(),
+                    ),
+                    createExecutedTool("tool_b", "get_weather", """{"city":"Paris"}""", "rain"),
+                ),
+            ),
+        )
+
+        val wire = invokeBuildMessages(messages, includeOpenRouterReasoningDetails = true).map { it.jsonObject }
+        val assistant = wire.single { it["role"]?.jsonPrimitive?.content == "assistant" }
+        assertEquals(JsonArray(listOf(detail(0, "sig-a"), detail(1, "sig-b"))), assistant["reasoning_details"])
+        assertEquals(listOf("tool_a", "tool_b"), assistant["tool_calls"]!!.jsonArray.map { it.jsonObject["id"]!!.jsonPrimitive.content })
+        assertEquals(listOf("tool", "tool"), wire.drop(2).map { it["role"]!!.jsonPrimitive.content })
+    }
+
+    @Test
+    fun `reasoning after a batch is never moved behind an earlier step's calls`() {
+        // The count bounds the move: a call from the step before stays in its own turn.
+        val messages = listOf(
+            UIMessage.user("Go"),
+            UIMessage(
+                role = MessageRole.ASSISTANT,
+                parts = listOf(
+                    createExecutedTool("step1", "look", "{}", "seen"),
+                    createExecutedTool("step2_a", "look", "{}", "seen"),
+                    UIMessagePart.Reasoning(reasoning = "and the other", metadata = OpenRouterReasoningMetadata(afterToolCalls = 1).toMetadata()),
+                    createExecutedTool("step2_b", "look", "{}", "seen"),
+                ),
+            ),
+        )
+
+        val calls = invokeBuildMessages(messages)
+            .map { it.jsonObject }
+            .filter { it["role"]?.jsonPrimitive?.content == "assistant" }
+            .map { turn -> turn["tool_calls"]!!.jsonArray.map { it.jsonObject["id"]!!.jsonPrimitive.content } }
+        assertEquals(listOf(listOf("step1"), listOf("step2_a", "step2_b")), calls)
+    }
+
+    @Test
     fun `non streaming OpenRouter response should preserve reasoning details for tool continuation`() {
         val reasoningDetails = buildJsonArray {
             add(buildJsonObject {

@@ -4979,6 +4979,7 @@
   <string name="chat_greeting_evening">Good evening, %1$s</string>
   <string name="chat_greeting_night">Still up, %1$s?</string>
   <string name="tool_approval_allow">Allow</string>
+  <string name="tool_approval_already_handled">Already handled</string>
   <string name="tool_approval_allow_chat">Allow in this chat</string>
   <string name="tool_approval_always">Always</string>
   <string name="tool_approval_run">Run %1$s?</string>

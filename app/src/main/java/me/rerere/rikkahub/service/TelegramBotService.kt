@@ -2034,7 +2034,7 @@ class TelegramBotService : Service() {
                 return@withLock
             }
             if (!tool.isPending) {
-                client.answerCallbackQuery(cq.callbackQueryId, "already resolved")
+                client.answerCallbackQuery(cq.callbackQueryId, APPROVAL_ALREADY_HANDLED)
                 return@withLock
             }
 

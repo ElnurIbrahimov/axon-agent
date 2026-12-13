@@ -320,4 +320,47 @@ class GoogleStreamDecoderTest {
             }.statusCode,
         )
     }
+
+    @Test
+    fun `a text turn's signature on a final empty part stays with the text`() {
+        // Gemini puts a text turn's thoughtSignature on a last part whose text is empty; that part
+        // used to be dropped, so the signature was never sent back.
+        val decoder = GoogleStreamDecoder(responseId = "resp-1", model = "gemini-3-pro")
+        val chunks = decoder.accept(partsEvent(buildJsonObject { put("text", "The answer is 4.") })).chunks +
+            decoder.accept(partsEvent(buildJsonObject { put("text", ""); put("thoughtSignature", "sig-text") })).chunks +
+            decoder.onClosed()
+
+        var messages = listOf(UIMessage.user("2+2?"))
+        val handler = StreamChunkHandler(Model(modelId = "gemini-3-pro"))
+        chunks.forEach { messages = handler.handle(messages, it) }
+
+        val text = messages.last().parts.filterIsInstance<UIMessagePart.Text>().single()
+        assertEquals("The answer is 4.", text.text)
+        assertEquals(
+            "sig-text",
+            text.metadata?.let { json.decodeFromJsonElement<GoogleThoughtMetadata>(it) }?.thoughtSignature,
+        )
+    }
+
+    @Test
+    fun `a malformed function call fails the step instead of ending it`() {
+        // MALFORMED_FUNCTION_CALL / UNEXPECTED_TOOL_CALL lose the call the model meant to make:
+        // ending the turn as done (or retrying it as an "empty stream") hid that.
+        for (reason in listOf("MALFORMED_FUNCTION_CALL", "UNEXPECTED_TOOL_CALL")) {
+            val decoder = GoogleStreamDecoder(responseId = "resp-1", model = "gemini-3-pro")
+            decoder.accept(partsEvent(buildJsonObject { put("text", "Let me check.") }))
+            decoder.accept(SseEvent(data = """{"candidates":[{"finishReason":"$reason"}]}"""))
+            val failure = assertThrows(me.rerere.ai.provider.stream.ProviderInterruptedException::class.java) {
+                decoder.onClosed()
+            }
+            assertTrue(failure.message!!, failure.message!!.contains(reason))
+        }
+    }
+
+    @Test
+    fun `a normal stop still ends the step`() {
+        val decoder = GoogleStreamDecoder(responseId = "resp-1", model = "gemini-3-pro")
+        decoder.accept(SseEvent(data = """{"candidates":[{"content":{"parts":[{"text":"done"}]},"finishReason":"STOP"}]}"""))
+        assertEquals("STOP", decoder.onClosed().filterIsInstance<StreamChunk.Finish>().single().finishReason)
+    }
 }

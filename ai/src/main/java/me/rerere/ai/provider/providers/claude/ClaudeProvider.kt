@@ -28,6 +28,7 @@ import me.rerere.ai.core.TokenUsage
 import me.rerere.ai.core.merge
 import me.rerere.ai.provider.BuiltInTools
 import me.rerere.ai.provider.ClaudePromptCacheTtl
+import me.rerere.ai.provider.CustomHeader
 import me.rerere.ai.provider.ImageGenerationParams
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ModelAbility
@@ -64,9 +65,11 @@ import me.rerere.ai.util.httpErrorFromResponse
 import me.rerere.ai.util.redactSecrets
 import me.rerere.ai.util.toHeaders
 import me.rerere.common.android.Logging
+import me.rerere.common.crypto.sha256Hex
 import me.rerere.common.http.await
 import me.rerere.common.http.getByKey
 import me.rerere.common.http.jsonPrimitiveOrNull
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -272,6 +275,29 @@ private const val UNSUPPORTED_ATTACHMENT_PLACEHOLDER =
 class ClaudeProvider(private val client: OkHttpClient, context: Context? = null) : Provider<ProviderSetting.Claude> {
     private val keyRoulette = if (context != null) KeyRoulette.lru(context) else KeyRoulette.default()
 
+    /**
+     * Thinking a Claude-protocol host refused as bound to a different conversation, by
+     * [claudeThinkingKey]. Later requests leave it out, so a chat whose history changed under its
+     * thinking pays the refusal once instead of on every request. Kept for the process (the most
+     * recent [MAX_REFUSED_THINKING]); after a restart one refusal finds them again.
+     */
+    private val refusedThinking = object : LinkedHashMap<String, Unit>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Unit>?): Boolean = size > MAX_REFUSED_THINKING
+    }
+
+    private fun withoutRefusedThinking(messages: List<UIMessage>): List<UIMessage> {
+        val keys = synchronized(refusedThinking) {
+            if (refusedThinking.isEmpty()) return messages
+            refusedThinking.keys.toSet()
+        }
+        return messages.withoutThinking(keys)
+    }
+
+    private fun rememberRefusedThinking(messages: List<UIMessage>) {
+        val keys = messages.flatMap { it.parts }.filterIsInstance<UIMessagePart.Reasoning>().mapNotNull { it.claudeThinkingKey() }
+        synchronized(refusedThinking) { keys.forEach { refusedThinking[it] = Unit } }
+    }
+
     override suspend fun listModels(providerSetting: ProviderSetting.Claude): List<Model> =
         withContext(Dispatchers.IO) {
             val request = Request.Builder()
@@ -386,64 +412,57 @@ class ClaudeProvider(private val client: OkHttpClient, context: Context? = null)
         messages: List<UIMessage>,
         params: TextGenerationParams,
     ): TextGenerationResult {
-        val requestBody = buildMessageRequest(providerSetting, messages, params)
+        // Thinking refused earlier stays out (see refusedThinking).
+        val sentMessages = withoutRefusedThinking(messages)
+        var keepThinkingLevel = sentMessages !== messages
+        val requestBody = buildMessageRequest(providerSetting, sentMessages, params, stream = false, keepThinkingLevel = keepThinkingLevel)
         // Capture the chosen key so a rejecting response can park it in
         // the shared failed-key store (this pool had no marking at all: a dead key kept
         // being handed out while ChatCompletionsAPI's keys were already parked).
         // Full-protocol round - affinity: one conversation stays on one account.
         val key = keyRoulette.next(providerSetting.apiKey, providerSetting.id.toString(), params.sessionId)
-        val request = Request.Builder()
-            .url("${providerSetting.baseUrl}/messages")
-            .headers(params.customHeaders.toHeaders())
-            .post(json.encodeToString(requestBody).toRequestBody("application/json".toMediaType()))
-            .addHeader("x-api-key", key)
-            .addHeader("anthropic-version", ANTHROPIC_VERSION)
-            .configureReferHeaders(providerSetting.baseUrl)
-            .configureSessionHeaders(providerSetting.baseUrl, params.sessionId)
-            .build()
 
         if (Logging.isDebugLoggingEnabled()) {
             Log.i(TAG, "generateText: ${json.encodeToString(redactSecrets(requestBody))}")
         }
 
-        var response = client.newCall(request).await()
-        // Some Anthropic-compatible backends reject the 64k default with a
-        // 400 naming max_tokens; retry once with a conservative ceiling so the provider
-        // stays usable without the user hand-tuning the limit.
+        var response = client.newCall(messagesRequest(providerSetting, params, key, requestBody)).await()
         // readCappedString CLOSES the response, so the capped
         // error body is read exactly ONCE and reused for both the retry predicate and the
         // final throw. The previous second read on the same (already closed) response threw
         // IllegalStateException: closed, losing status/body and the retry+parking classification.
-        var errorBody: String? =
-            if (!response.isSuccessful) {
-                me.rerere.ai.util.HttpBodyLimit.readCappedString(response, me.rerere.ai.util.HttpBodyLimit.ERROR_BYTES)
+        fun errorBodyOf(reply: okhttp3.Response): String? =
+            if (!reply.isSuccessful) {
+                me.rerere.ai.util.HttpBodyLimit.readCappedString(reply, me.rerere.ai.util.HttpBodyLimit.ERROR_BYTES)
             } else {
                 null
             }
+        var errorBody: String? = errorBodyOf(response)
+        // Some Anthropic-compatible backends reject the 64k default with a
+        // 400 naming max_tokens; retry once with a conservative ceiling so the provider
+        // stays usable without the user hand-tuning the limit.
+        var sentParams = params
         if (errorBody != null && shouldRetryClaudeMaxTokens(
                 code = response.code,
                 body = errorBody,
             )
         ) {
-            val retryBody = buildMessageRequest(
-                providerSetting, messages, params.copy(maxTokens = CLAUDE_RETRY_MAX_TOKENS),
+            sentParams = params.copy(maxTokens = CLAUDE_RETRY_MAX_TOKENS)
+            val retryBody = buildMessageRequest(providerSetting, sentMessages, sentParams, stream = false, keepThinkingLevel = keepThinkingLevel)
+            response = client.newCall(messagesRequest(providerSetting, sentParams, key, retryBody)).await()
+            errorBody = errorBodyOf(response)
+        }
+        // A replayed thinking block is bound to an earlier form of this conversation: once more
+        // without the replayed thinking (see isClaudeThinkingBindingError).
+        if (errorBody != null && isClaudeThinkingBindingError(response.code, errorBody)) {
+            Log.w(TAG, "generateText: replayed thinking is bound to a different conversation; retrying without it")
+            rememberRefusedThinking(sentMessages)
+            keepThinkingLevel = true
+            val strippedBody = buildMessageRequest(
+                providerSetting, sentMessages.withoutReplayedThinking(), sentParams, stream = false, keepThinkingLevel = keepThinkingLevel,
             )
-            val retryRequest = Request.Builder()
-                .url("${providerSetting.baseUrl}/messages")
-                .headers(params.customHeaders.toHeaders())
-                .post(json.encodeToString(retryBody).toRequestBody("application/json".toMediaType()))
-                .addHeader("x-api-key", key)
-                .addHeader("anthropic-version", ANTHROPIC_VERSION)
-                .configureReferHeaders(providerSetting.baseUrl)
-                .configureSessionHeaders(providerSetting.baseUrl, params.sessionId)
-                .build()
-            response = client.newCall(retryRequest).await()
-            errorBody =
-                if (!response.isSuccessful) {
-                    me.rerere.ai.util.HttpBodyLimit.readCappedString(response, me.rerere.ai.util.HttpBodyLimit.ERROR_BYTES)
-                } else {
-                    null
-                }
+            response = client.newCall(messagesRequest(providerSetting, sentParams, key, strippedBody)).await()
+            errorBody = errorBodyOf(response)
         }
         if (!response.isSuccessful) {
             keyRoulette.markFailedForHttpStatus(providerSetting.id.toString(), key, response.code)
@@ -464,6 +483,9 @@ class ClaudeProvider(private val client: OkHttpClient, context: Context? = null)
         val stopReason = bodyJson["stop_reason"]?.jsonPrimitive?.contentOrNull ?: "unknown"
         // A refusal is a deterministic block: no in-place retry, failover may take it.
         me.rerere.ai.provider.stream.ContentBlockedException.fromFinishReason(stopReason)?.let { throw it }
+        claudeInputTransformationsSummary(bodyJson["input_transformations"])?.let {
+            Log.w(TAG, "generateText: input_transformations: $it")
+        }
         val usage = parseClaudeUsage(bodyJson)
 
         return TextGenerationResult(
@@ -482,28 +504,44 @@ class ClaudeProvider(private val client: OkHttpClient, context: Context? = null)
     ): Flow<StreamChunk> = flow {
         var emittedAny = false
         var retriedMaxTokens = false
-        suspend fun runOnce(effectiveParams: TextGenerationParams) {
-            streamClaudeWithPauseTurn(messages, effectiveParams.model) { requestMessages ->
-                streamTextOnce(providerSetting, requestMessages, effectiveParams)
-            }.collect { chunk ->
-                emittedAny = true
-                emit(chunk)
-            }
-        }
-        try {
-            runOnce(params)
-        } catch (e: Exception) {
-            // The non-stream path had this first; streaming is the default
-            // chat route, so the same one-shot max_tokens retry applies here. Safe only
-            // before any output was emitted (the 400 lands at stream open).
-            val detail = (e.message ?: "") + " " + (e.cause?.message ?: "")
-            if (!emittedAny && !retriedMaxTokens && e is HttpException &&
-                e.statusCode != null && shouldRetryClaudeMaxTokens(e.statusCode, detail)
-            ) {
-                retriedMaxTokens = true
-                runOnce(params.copy(maxTokens = CLAUDE_RETRY_MAX_TOKENS))
-            } else {
-                throw e
+        var strippedThinking = false
+        // Thinking refused earlier stays out (see refusedThinking).
+        var sentMessages = withoutRefusedThinking(messages)
+        var keepThinkingLevel = sentMessages !== messages
+        var sentParams = params
+        while (true) {
+            try {
+                streamClaudeWithPauseTurn(sentMessages, sentParams.model) { requestMessages ->
+                    streamTextOnce(providerSetting, requestMessages, sentParams, keepThinkingLevel)
+                }.collect { chunk ->
+                    emittedAny = true
+                    emit(chunk)
+                }
+                return@flow
+            } catch (e: Exception) {
+                // Both retries are safe only before any output was emitted (the 400 lands at
+                // stream open), and each runs at most once.
+                val detail = (e.message ?: "") + " " + (e.cause?.message ?: "")
+                val code = (e as? HttpException)?.statusCode
+                if (emittedAny || code == null) throw e
+                when {
+                    // The non-stream path had this first; streaming is the default chat route,
+                    // so the same one-shot max_tokens retry applies here.
+                    !retriedMaxTokens && shouldRetryClaudeMaxTokens(code, detail) -> {
+                        retriedMaxTokens = true
+                        sentParams = sentParams.copy(maxTokens = CLAUDE_RETRY_MAX_TOKENS)
+                    }
+                    // A replayed thinking block is bound to an earlier form of this conversation
+                    // (see isClaudeThinkingBindingError): once more without the replayed thinking.
+                    !strippedThinking && isClaudeThinkingBindingError(code, detail) -> {
+                        strippedThinking = true
+                        Log.w(TAG, "streamText: replayed thinking is bound to a different conversation; retrying without it")
+                        rememberRefusedThinking(sentMessages)
+                        sentMessages = sentMessages.withoutReplayedThinking()
+                        keepThinkingLevel = true
+                    }
+                    else -> throw e
+                }
             }
         }
     }
@@ -512,21 +550,13 @@ class ClaudeProvider(private val client: OkHttpClient, context: Context? = null)
         providerSetting: ProviderSetting.Claude,
         messages: List<UIMessage>,
         params: TextGenerationParams,
+        keepThinkingLevel: Boolean,
     ): Flow<StreamChunk> = sseChunkFlow(client, TAG) {
-        val requestBody = buildMessageRequest(providerSetting, messages, params, stream = true)
+        val requestBody = buildMessageRequest(providerSetting, messages, params, stream = true, keepThinkingLevel = keepThinkingLevel)
         // Same key capture as generateTextOnce, for the stream's failure path.
         // Affinity: one conversation stays on one account.
         val key = keyRoulette.next(providerSetting.apiKey, providerSetting.id.toString(), params.sessionId)
-        val request = Request.Builder()
-            .url("${providerSetting.baseUrl}/messages")
-            .headers(params.customHeaders.toHeaders())
-            .post(json.encodeToString(requestBody).toRequestBody("application/json".toMediaType()))
-            .addHeader("x-api-key", key)
-            .addHeader("anthropic-version", ANTHROPIC_VERSION)
-            .addHeader("Content-Type", "application/json")
-            .configureReferHeaders(providerSetting.baseUrl)
-            .configureSessionHeaders(providerSetting.baseUrl, params.sessionId)
-            .build()
+        val request = messagesRequest(providerSetting, params, key, requestBody, stream = true)
 
         if (Logging.isDebugLoggingEnabled()) {
             Log.i(TAG, "streamText: ${json.encodeToString(redactSecrets(requestBody))}")
@@ -544,11 +574,47 @@ class ClaudeProvider(private val client: OkHttpClient, context: Context? = null)
         )
     }
 
+    /** POST /messages with [body], and the `anthropic-beta` value the body needs (see [claudeBetaHeader]). */
+    private fun messagesRequest(
+        providerSetting: ProviderSetting.Claude,
+        params: TextGenerationParams,
+        key: String,
+        body: JsonObject,
+        stream: Boolean = false,
+    ): Request = Request.Builder()
+        .url("${providerSetting.baseUrl}/messages")
+        .headers(params.customHeaders.toHeaders())
+        .post(json.encodeToString(body).toRequestBody("application/json".toMediaType()))
+        .addHeader("x-api-key", key)
+        .addHeader("anthropic-version", ANTHROPIC_VERSION)
+        .apply {
+            if (stream) addHeader("Content-Type", "application/json")
+            // Replaces any anthropic-beta from the custom headers with the merged value.
+            claudeBetaHeader(params.customHeaders, body)?.let { header("anthropic-beta", it) }
+        }
+        .configureReferHeaders(providerSetting.baseUrl)
+        .configureSessionHeaders(providerSetting.baseUrl, params.sessionId)
+        .build()
+
     private fun buildMessageRequest(
         providerSetting: ProviderSetting.Claude,
         messages: List<UIMessage>,
         params: TextGenerationParams,
         stream: Boolean = false
+    ): JsonObject = buildMessageRequest(providerSetting, messages, params, stream, keepThinkingLevel = false)
+
+    /**
+     * [keepThinkingLevel]: thinking was left out of the history because Claude refused it as bound
+     * to a different conversation. The tool turn then carries no thinking, but that is not a turn
+     * from another provider: the request keeps the thinking it asked for (the API leaves out what it
+     * cannot read instead of failing).
+     */
+    private fun buildMessageRequest(
+        providerSetting: ProviderSetting.Claude,
+        messages: List<UIMessage>,
+        params: TextGenerationParams,
+        stream: Boolean,
+        keepThinkingLevel: Boolean,
     ): JsonObject {
         return buildJsonObject {
             put("model", params.model.modelId)
@@ -623,7 +689,7 @@ class ClaudeProvider(private val client: OkHttpClient, context: Context? = null)
             // A tool turn whose thinking Claude would reject (another provider's, or one cut off
             // before its signature) goes out with thinking off for this request, as Anthropic's
             // rules require; with thinking on, the request was refused with 400 every time.
-            val thinkingLevel = if (claudeToolTurnLacksThinking(messages)) ReasoningLevel.OFF else params.reasoningLevel
+            val thinkingLevel = if (!keepThinkingLevel && claudeToolTurnLacksThinking(messages)) ReasoningLevel.OFF else params.reasoningLevel
             if (params.model.abilities.contains(ModelAbility.REASONING)) {
                 when (resolveClaudeThinkingDialect(providerSetting, caps)) {
                     ClaudeThinkingDialect.ADAPTIVE -> {
@@ -735,6 +801,8 @@ class ClaudeProvider(private val client: OkHttpClient, context: Context? = null)
                 }
             }
         }.mergeCustomBody(params.customBody)
+            // After the custom body: the binding goes only where the final thinking is adaptive.
+            .withClaudeBlockBinding(providerSetting.baseUrl, claudeCapsFor(params.model.modelId))
     }
 
     private fun cacheControlEphemeral(ttl: String?) = buildJsonObject {
@@ -991,7 +1059,8 @@ class ClaudeProvider(private val client: OkHttpClient, context: Context? = null)
         put("type", "tool_use")
         put("id", claudeToolId(toolCallId))
         put("name", toolName)
-        put("input", inputAsJson())
+        // Arguments that are not JSON go out as an honest marker, not a made-up `{}`.
+        put("input", wireArgumentsJson())
     }
 
     private fun UIMessagePart.Tool.toToolResultBlock() = buildJsonObject {
@@ -1000,6 +1069,9 @@ class ClaudeProvider(private val client: OkHttpClient, context: Context? = null)
         putJsonArray("content") {
             output.mapNotNull { it.toContentBlock() }.forEach { add(it) }
         }
+        // A call that failed, was refused or was blocked: Claude reads the flag to retry or
+        // change approach.
+        if (resultIsError) put("is_error", true)
     }
 
     internal fun parseMessage(content: JsonArray): UIMessage {
@@ -1222,4 +1294,105 @@ internal fun claudeToolId(id: String): String {
         .joinToString("").take(48)
     val hash = Integer.toHexString(id.hashCode())
     return "${cleaned}_$hash".trimStart('_').ifEmpty { "tool_$hash" }
+}
+
+/** The beta that lets a request set `thinking.block_binding` (without it the field is a 400). */
+internal const val CLAUDE_THINKING_BINDING_BETA = "thinking-binding-controls-2026-08-01"
+
+/** Anthropic's own API. Gateways, proxies and other Anthropic-shaped hosts do not take the binding field. */
+internal fun isAnthropicFirstParty(baseUrl: String): Boolean =
+    baseUrl.toHttpUrlOrNull()?.host.equals("api.anthropic.com", ignoreCase = true)
+
+/**
+ * [this] request body with `thinking.block_binding.prefix_mismatch_behavior: "drop_block"` on
+ * Anthropic's own API when the request thinks adaptively: a replayed thinking block whose
+ * conversation changed since it was written is then dropped and the request goes on, instead of
+ * failing with a 400. The API takes the field only with `{type: "adaptive"}` (any other type,
+ * Sonnet 5.5's between_tools included, is a 400), so nothing else gets it. A model that always
+ * thinks runs adaptive when `thinking` is left out, so there it is sent as adaptive explicitly.
+ */
+internal fun JsonObject.withClaudeBlockBinding(baseUrl: String, caps: ClaudeCaps?): JsonObject {
+    if (!isAnthropicFirstParty(baseUrl)) return this
+    val adaptive = when (val thinking = this["thinking"]) {
+        null -> if (caps?.off == ClaudeOff.OMIT_LOW_EFFORT) buildJsonObject { put("type", "adaptive") } else return this
+        is JsonObject -> thinking.takeIf { (it["type"] as? JsonPrimitive)?.contentOrNull == "adaptive" } ?: return this
+        else -> return this
+    }
+    val binding = buildJsonObject { put("prefix_mismatch_behavior", "drop_block") }
+    return JsonObject(this + ("thinking" to JsonObject(adaptive + ("block_binding" to binding))))
+}
+
+/**
+ * The `anthropic-beta` value for a request with [body]: the betas the custom headers name, plus
+ * [CLAUDE_THINKING_BINDING_BETA] when the body sets `block_binding`. Null when the body needs no
+ * beta of its own (the custom headers then go out as they are).
+ */
+internal fun claudeBetaHeader(customHeaders: List<CustomHeader>, body: JsonObject): String? {
+    if ((body["thinking"] as? JsonObject)?.get("block_binding") == null) return null
+    val named = customHeaders
+        .filter { it.name.trim().equals("anthropic-beta", ignoreCase = true) }
+        .flatMap { it.value.split(',') }
+        .map { it.trim() }
+        .filter { it.isNotEmpty() }
+    return (named + CLAUDE_THINKING_BINDING_BETA).distinct().joinToString(",")
+}
+
+/**
+ * Anthropic's 400 for a replayed thinking block whose conversation (system, tools or an earlier
+ * message) changed since the block was written: "Invalid `signature` in `thinking` block. The
+ * block is bound to a different conversation. ...". Matched on that phrase. Any Claude-protocol
+ * host can return it; the cure is to send the history again without the replayed thinking.
+ */
+internal fun isClaudeThinkingBindingError(code: Int, body: String): Boolean =
+    code == 400 && body.contains("bound to a different conversation", ignoreCase = true)
+
+/** How many refused thinking blocks a provider remembers (see ClaudeProvider.refusedThinking). */
+private const val MAX_REFUSED_THINKING = 2_000
+
+/** The key a replayed Claude thinking part is remembered by: a hash of its signature or redacted data. */
+internal fun UIMessagePart.Reasoning.claudeThinkingKey(): String? {
+    val meta = metadataAs<ClaudeReasoningMetadata>() ?: return null
+    val raw = meta.signature?.takeIf { it.isNotBlank() } ?: meta.redactedData ?: return null
+    return sha256Hex(raw)
+}
+
+/** [this] without the thinking parts whose [claudeThinkingKey] is in [keys]. */
+internal fun List<UIMessage>.withoutThinking(keys: Set<String>): List<UIMessage> {
+    if (keys.isEmpty()) return this
+    var changed = false
+    val out = map { message ->
+        if (message.role != MessageRole.ASSISTANT) return@map message
+        val kept = message.parts.filterNot { it is UIMessagePart.Reasoning && it.claudeThinkingKey() in keys }
+        if (kept.size == message.parts.size) {
+            message
+        } else {
+            changed = true
+            message.copy(parts = kept)
+        }
+    }
+    return if (changed) out else this
+}
+
+/** [this] with no thinking in the assistant turns it replays (signed, redacted or other). */
+internal fun List<UIMessage>.withoutReplayedThinking(): List<UIMessage> = map { message ->
+    if (message.role != MessageRole.ASSISTANT || message.parts.none { it is UIMessagePart.Reasoning }) {
+        message
+    } else {
+        message.copy(parts = message.parts.filterNot { it is UIMessagePart.Reasoning })
+    }
+}
+
+/**
+ * A one-line count of a response's `input_transformations` (thinking the API dropped or let
+ * through after the binding check) by type and reason, e.g.
+ * "thinking_dropped/prefix_binding_mismatch=2"; null when there are none.
+ */
+internal fun claudeInputTransformationsSummary(transformations: JsonElement?): String? {
+    val entries = (transformations as? JsonArray)?.mapNotNull { it as? JsonObject }.orEmpty()
+    if (entries.isEmpty()) return null
+    return entries.groupingBy { entry ->
+        val type = (entry["type"] as? JsonPrimitive)?.contentOrNull ?: "unknown"
+        val reason = (entry["reason"] as? JsonPrimitive)?.contentOrNull
+        if (reason == null) type else "$type/$reason"
+    }.eachCount().entries.joinToString(", ") { (key, count) -> "$key=$count" }
 }

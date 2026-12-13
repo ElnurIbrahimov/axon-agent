@@ -1,7 +1,7 @@
 {
   "generatedBy": "tools/coverage-check.mjs",
   "module": "ai",
-  "notes": "Measured JaCoCo line/branch coverage for :ai unit tests. Percentages may only go DOWN via a reviewed baseline bump; a drop fails the gate.",
+  "notes": "Measured JaCoCo line/branch coverage for :ai unit tests. Percentages may only go DOWN via a reviewed baseline bump; a drop fails the gate. 2026-12-13 (fix-all E7): floors set 0.5 pt below the CI measurement line 74.59% / branch 58.5% (run 49019964067); they had drifted 10+ pt below what was measured.",
   "line": {
     "missed": 2867,
     "covered": 4316
@@ -10,6 +10,6 @@
     "missed": 2878,
     "covered": 2732
   },
-  "linePct": 60.09,
-  "branchPct": 48.7
+  "linePct": 74.09,
+  "branchPct": 58.0
 }

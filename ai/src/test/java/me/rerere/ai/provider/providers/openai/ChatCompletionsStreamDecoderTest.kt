@@ -1,12 +1,17 @@
 package me.rerere.ai.provider.providers.openai
 
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.stream.SseEvent
+import me.rerere.ai.ui.OpenRouterReasoningMetadata
 import me.rerere.ai.ui.StreamChunk
 import me.rerere.ai.ui.StreamChunkHandler
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessageAnnotation
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.ai.ui.metadataAs
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -278,5 +283,139 @@ class ChatCompletionsStreamDecoderTest {
         val reasoning = messages.last().parts.filterIsInstance<UIMessagePart.Reasoning>().single()
         assertEquals("I need to think.", reasoning.reasoning)
         assertEquals(end.metadata, reasoning.metadata)
+    }
+
+    @Test
+    fun `a pretty-printed payload over several data lines still decodes`() {
+        // SSE joins a multi-line data: payload with "\n"; reading it line by line dropped every
+        // delta a pretty-printing proxy sent.
+        val pretty = """
+            {
+              "id": "c1",
+              "choices": [
+                {"delta": {"content": "hello"}}
+              ]
+            }
+        """.trimIndent()
+        val result = ChatCompletionsStreamDecoder().accept(SseEvent(data = pretty))
+        assertEquals("hello", result.chunks.filterIsInstance<StreamChunk.TextDelta>().joinToString("") { it.text })
+    }
+
+    /** One reasoning_details entry of OpenRouter's Gemini 3 dialect. */
+    private fun detail(index: Int, fields: String) = """{"index":$index,"format":"google-gemini-v1",$fields}"""
+
+    private fun call(index: Int, id: String, city: String) =
+        """{"index":$index,"id":"$id","type":"function","function":{"name":"get_weather","arguments":"{\"city\":\"$city\"}"}}"""
+
+    private fun replayed(chunks: List<StreamChunk>): UIMessage {
+        var messages = listOf(UIMessage.user("Weather in Baku and Paris?"))
+        val handler = StreamChunkHandler(Model(modelId = "google/gemini-3-pro"))
+        chunks.forEach { messages = handler.handle(messages, it) }
+        return messages.last()
+    }
+
+    private fun detailsOf(part: UIMessagePart.Reasoning): List<String> =
+        part.metadataAs<OpenRouterReasoningMetadata>()?.reasoningDetails.orEmpty().map { it.toString() }
+
+    @Test
+    fun `a parallel batch with a reasoning detail per call keeps arrival order and replays as one turn`() {
+        // OpenRouter + Gemini 3: a thought, then each parallel call in the same delta as its
+        // encrypted signature. The parts follow arrival order, [R, T0, R, T1]; the second reasoning
+        // part used to carry every detail again, and replay split the batch into two turns.
+        val decoder = ChatCompletionsStreamDecoder()
+        val events = listOf(
+            """{"reasoning":"Two cities.","reasoning_details":[${detail(0, "\"type\":\"reasoning.text\",\"text\":\"Two cities.\"")}]}""",
+            """{"reasoning_details":[${detail(1, "\"type\":\"reasoning.encrypted\",\"data\":\"sig-a\",\"id\":\"tool_a\"")}],"tool_calls":[${call(0, "tool_a", "Baku")}]}""",
+            """{"reasoning_details":[${detail(2, "\"type\":\"reasoning.encrypted\",\"data\":\"sig-b\",\"id\":\"tool_b\"")}],"tool_calls":[${call(1, "tool_b", "Paris")}]}""",
+        )
+        val chunks = events.flatMap { decoder.accept(deltaEvent(it)).chunks } +
+            decoder.accept(SseEvent(data = """{"id":"c1","choices":[{"delta":{},"finish_reason":"tool_calls"}]}""")).chunks +
+            decoder.accept(SseEvent(data = "[DONE]")).chunks
+
+        val reply = replayed(chunks)
+        assertEquals(
+            "the chat shows the parts in the order they arrived",
+            listOf("reasoning", "tool", "reasoning", "tool"),
+            reply.parts.map { if (it is UIMessagePart.Reasoning) "reasoning" else if (it is UIMessagePart.Tool) "tool" else "other" },
+        )
+        val reasoning = reply.parts.filterIsInstance<UIMessagePart.Reasoning>()
+        assertEquals("the first part: the thought and the first call's detail", 2, detailsOf(reasoning[0]).size)
+        assertEquals("the second part: only its own detail", 1, detailsOf(reasoning[1]).size)
+        assertTrue(detailsOf(reasoning[1]).single().contains("sig-b"))
+        assertEquals(1, reasoning[1].metadataAs<OpenRouterReasoningMetadata>()?.afterToolCalls)
+        assertEquals(
+            listOf("Baku", "Paris"),
+            reply.parts.filterIsInstance<UIMessagePart.Tool>().map { it.input.substringAfter("\"city\":\"").substringBefore("\"") },
+        )
+
+        // Replayed after both calls ran: one assistant turn with both calls and all three details.
+        val ran = reply.copy(parts = reply.parts.map { part ->
+            if (part is UIMessagePart.Tool) part.copy(output = listOf(UIMessagePart.Text("sunny"))) else part
+        })
+        val method = ChatCompletionsAPI::class.java.getDeclaredMethod(
+            "buildMessages",
+            List::class.java,
+            Boolean::class.javaPrimitiveType,
+            Boolean::class.javaPrimitiveType,
+            Boolean::class.javaPrimitiveType,
+            List::class.java,
+        )
+        method.isAccessible = true
+        val wire = method.invoke(
+            ChatCompletionsAPI(okhttp3.OkHttpClient(), me.rerere.ai.util.KeyRoulette.default()),
+            listOf(UIMessage.user("Weather in Baku and Paris?"), ran),
+            true,
+            false,
+            true,
+            listOf(me.rerere.ai.provider.Modality.TEXT),
+        ) as kotlinx.serialization.json.JsonArray
+        val assistants = wire.map { it.jsonObject }.filter { it["role"]?.jsonPrimitive?.content == "assistant" }
+        assertEquals("one assistant turn", 1, assistants.size)
+        assertEquals(2, assistants.single()["tool_calls"]!!.jsonArray.size)
+        val replayedDetails = assistants.single()["reasoning_details"]!!.jsonArray.map { it.toString() }
+        assertEquals("all three details, each once, in arrival order", 3, replayedDetails.distinct().size)
+        assertTrue(replayedDetails[2].contains("sig-b"))
+    }
+
+    @Test
+    fun `text between a call's argument chunks neither closes the call nor joins earlier text`() {
+        // A cumulative dialect re-sends the whole arguments object; text arriving between two
+        // sends used to close the call, so the second send was appended instead of replacing.
+        val decoder = ChatCompletionsStreamDecoder()
+        val chunks = decoder.accept(deltaEvent("""{"content":"Checking."}""")).chunks +
+            decoder.accept(deltaEvent("""{"tool_calls":[${call(0, "call_1", "Bak")}]}""")).chunks +
+            decoder.accept(deltaEvent("""{"content":"Still checking."}""")).chunks +
+            decoder.accept(deltaEvent("""{"tool_calls":[{"index":0,"function":{"arguments":"{\"city\":\"Baku\"}"}}]}""")).chunks +
+            decoder.accept(SseEvent(data = """{"id":"c1","choices":[{"delta":{},"finish_reason":"tool_calls"}]}""")).chunks +
+            decoder.accept(SseEvent(data = "[DONE]")).chunks
+
+        assertEquals("the call is opened once", 1, chunks.count { it is StreamChunk.ToolCallStart })
+        assertEquals("and closed once, at the end", 1, chunks.count { it is StreamChunk.ToolCallEnd })
+        val reply = replayed(chunks)
+        assertEquals("""{"city":"Baku"}""", reply.parts.filterIsInstance<UIMessagePart.Tool>().single().input)
+        assertEquals(
+            "text after the call is a new part after it",
+            listOf("Checking.", "tool", "Still checking."),
+            reply.parts.map { (it as? UIMessagePart.Text)?.text ?: "tool" },
+        )
+    }
+
+    @Test
+    fun `each reasoning part carries only its own details`() {
+        // Reasoning, an answer, then more reasoning: the second part used to carry the first
+        // part's details again.
+        val decoder = ChatCompletionsStreamDecoder()
+        val chunks = decoder.accept(deltaEvent("""{"reasoning":"First.","reasoning_details":[${detail(0, "\"type\":\"reasoning.text\",\"text\":\"First.\"")}]}""")).chunks +
+            decoder.accept(deltaEvent("""{"content":"Partly. "}""")).chunks +
+            decoder.accept(deltaEvent("""{"reasoning":"Second.","reasoning_details":[${detail(1, "\"type\":\"reasoning.text\",\"text\":\"Second.\"")}]}""")).chunks +
+            decoder.accept(SseEvent(data = """{"id":"c1","choices":[{"delta":{},"finish_reason":"stop"}]}""")).chunks +
+            decoder.accept(SseEvent(data = "[DONE]")).chunks
+
+        val parts = replayed(chunks).parts.filterIsInstance<UIMessagePart.Reasoning>()
+        assertEquals(2, parts.size)
+        assertEquals(1, detailsOf(parts[0]).size)
+        assertTrue(detailsOf(parts[0]).single().contains("First."))
+        assertEquals(1, detailsOf(parts[1]).size)
+        assertTrue(detailsOf(parts[1]).single().contains("Second."))
     }
 }

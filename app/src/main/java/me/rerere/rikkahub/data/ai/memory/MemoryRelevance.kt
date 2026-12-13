@@ -32,6 +32,22 @@ object MemoryRelevance {
         append("\nAnswer with JSON only: {\"keep\": [ids]}  (an empty list when none helps)")
     }
 
+    /**
+     * What the check has done since the app started: rows kept and dropped by an answer, checks
+     * whose answer did not come in time (recall then stays as found), and checks skipped because
+     * every candidate was a stand-in. For a debug line; nothing shows them yet.
+     */
+    object Counts {
+        val kept = java.util.concurrent.atomic.AtomicInteger()
+        val dropped = java.util.concurrent.atomic.AtomicInteger()
+        val timeouts = java.util.concurrent.atomic.AtomicInteger()
+        val skippedStandIns = java.util.concurrent.atomic.AtomicInteger()
+
+        fun line(): String =
+            "relevance check: kept ${kept.get()}, dropped ${dropped.get()}, timed out ${timeouts.get()}, " +
+                "skipped (stand-ins) ${skippedStandIns.get()}"
+    }
+
     /** The ids kept, limited to [offered], or null when the answer cannot be read. */
     fun parse(raw: String, offered: Set<Int>): Set<Int>? {
         val start = raw.indexOf('{')

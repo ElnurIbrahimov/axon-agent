@@ -2,8 +2,12 @@ package me.rerere.ai.ui
 
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import me.rerere.ai.util.json
 import kotlin.time.Clock
 import kotlin.time.Instant
@@ -278,20 +282,23 @@ sealed class UIMessagePart {
         /**
          * The arguments to put on the wire for this call.
          *
-         * A call that never executed and whose streamed input is not valid JSON used to be sent as
-         * `{}` because [inputAsJson] degrades silently. That fabricates a call the model never
-         * made - the assistant message claims `{}`, and an empty `role:"tool"` result follows it -
-         * so the history is quietly falsified. Keep the request valid but say what happened.
+         * Input that is not valid JSON used to be sent as `{}` because [inputAsJson] degrades
+         * silently. That fabricates a call the model never made - the assistant message claims
+         * `{}` next to a result (an argument error, often) that does not fit it - so the history
+         * is quietly falsified. Keep the request valid but say what happened, whether or not
+         * the call ran.
          */
         fun wireArguments(): String {
-            if (isExecuted || hasParseableInput) return inputAsJson().toString()
-            val raw = input.take(2_000)
-                .replace("\\", "\\\\")
-                .replace("\"", "\\\"")
-                .replace("\n", "\\n")
-                .replace("\r", "")
-            return "{\"__incomplete_streamed_arguments\":\"$raw\"}"
+            if (hasParseableInput) return inputAsJson().toString()
+            return JsonObject(mapOf("__incomplete_streamed_arguments" to JsonPrimitive(input.take(2_000)))).toString()
         }
+
+        /** [wireArguments] as JSON, for the protocols that carry the arguments as an object. */
+        fun wireArgumentsJson(): JsonElement = json.parseToJsonElement(wireArguments())
+
+        /** True when the call ran and its result is the app's error envelope ([toolOutputErrorMessage]). */
+        val resultIsError: Boolean
+            get() = isExecuted && toolOutputErrorMessage(output) != null
 
         fun merge(other: Tool): Tool {
             return Tool(
@@ -328,4 +335,23 @@ sealed class UIMessagePart {
         val requester: String? = null,
         override var metadata: JsonObject? = null,
     ) : UIMessagePart()
+}
+
+/**
+ * The `error` of a tool result that is the app's error envelope (a JSON object with an "error"
+ * key: failed, blocked, denied, loop-guarded and bad-argument calls all answer with one), or null
+ * when the result is not one. An untrusted-content header line may sit in front of the envelope.
+ * An API's own `"error": null`, `false` or `""` says there was none.
+ */
+fun toolOutputErrorMessage(output: List<UIMessagePart>): String? {
+    val first = output.filterIsInstance<UIMessagePart.Text>().firstOrNull()?.text ?: return null
+    val text = if (first.startsWith("[untrusted ")) first.substringAfter('\n', "") else first
+    val envelope = runCatching { Json.parseToJsonElement(text) }.getOrNull() as? JsonObject
+    val error = envelope?.get("error") ?: return null
+    if (error is JsonNull) return null
+    if (error is JsonPrimitive) {
+        if (!error.isString && error.booleanOrNull == false) return null
+        return error.content.takeIf { it.isNotBlank() }
+    }
+    return error.toString()
 }

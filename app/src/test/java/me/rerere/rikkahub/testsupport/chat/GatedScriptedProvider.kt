@@ -125,6 +125,27 @@ internal class GatedScriptedProvider : Provider<ProviderSetting.OpenAI> {
     /** The usage each router answer reports (null: none), for a scenario that checks what the call costs. */
     @Volatile var routeUsage: TokenUsage? = null
 
+    /**
+     * The model's window, in characters of text, thinking, call arguments and results: a streamed
+     * request longer than this is refused as too long (as a provider refuses one over its window)
+     * before it takes a scripted reply. Null: no limit.
+     */
+    @Volatile var maxRequestChars: Int? = null
+
+    /** Requests refused by [maxRequestChars]. */
+    val refusedTooLong = java.util.concurrent.atomic.AtomicInteger()
+
+    private fun requestChars(messages: List<UIMessage>): Int = messages.sumOf { message ->
+        message.parts.sumOf { part ->
+            when (part) {
+                is UIMessagePart.Text -> part.text.length
+                is UIMessagePart.Reasoning -> part.reasoning.length
+                is UIMessagePart.Tool -> part.input.length + part.output.sumOf { (it as? UIMessagePart.Text)?.text?.length ?: 0 }
+                else -> 0
+            }
+        }
+    }
+
     /** "modelId#replyNo" of every paused reply that was cancelled while it waited. */
     val cancelled = CopyOnWriteArrayList<String>()
 
@@ -208,6 +229,12 @@ internal class GatedScriptedProvider : Provider<ProviderSetting.OpenAI> {
         params: TextGenerationParams,
     ): Flow<StreamChunk> {
         val modelId = params.model.modelId
+        maxRequestChars?.let { limit ->
+            if (requestChars(messages) > limit) {
+                refusedTooLong.incrementAndGet()
+                throw IllegalStateException("This model's maximum context length is $limit characters")
+            }
+        }
         val (step, replyNo) = next(modelId, messages, streamed = true, params.reasoningLevel, params.tools.map { it.name }, params.model.tools)
         val reply = when (step) {
             is Step.Fail -> throw step.error

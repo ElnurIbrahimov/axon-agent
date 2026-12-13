@@ -68,11 +68,22 @@ import org.robolectric.Shadows.shadowOf
  * at over 30 call sites on this path (the session scope, tool bodies, parallel tools, the
  * persistence writer, memory and side jobs) and DataStore keeps its own: their work interleaves
  * with the test thread as it does on the phone. [waitUntil] wakes on their next post to Main.
+ *
+ * A restart: [endProcess] stops one rig's coroutines and keeps its database open, and a second rig
+ * built over that [database] is the app started again with the chat as it was saved.
  */
 internal class ChatEngineRig(
     tools: List<Tool> = emptyList(),
     /** The foreground service the engine holds while it works; a no-op unless a test watches it. */
     foregroundGate: ChatForegroundGate? = null,
+    /** The database an earlier rig's [endProcess] left open; null: a new, empty one. */
+    database: AppDatabase? = null,
+    /**
+     * Where the turn runs. Main (the default) keeps it on the test thread with no buffer between
+     * the loop and the engine; Dispatchers.IO is the phone's arrangement, for the test of what that
+     * buffer changes.
+     */
+    loopDispatcher: kotlinx.coroutines.CoroutineDispatcher = kotlinx.coroutines.Dispatchers.Main,
     configure: (Settings) -> Settings = { it },
 ) : AutoCloseable {
 
@@ -94,7 +105,7 @@ internal class ChatEngineRig(
     private val mainHandler = android.os.Handler(Looper.getMainLooper())
     private val dbOnMain = java.util.concurrent.Executor { task -> mainHandler.post(task) }
 
-    val db: AppDatabase = Room.inMemoryDatabaseBuilder(app, AppDatabase::class.java)
+    val db: AppDatabase = database ?: Room.inMemoryDatabaseBuilder(app, AppDatabase::class.java)
         .allowMainThreadQueries()
         .setQueryExecutor(dbOnMain)
         .setTransactionExecutor(dbOnMain)
@@ -212,7 +223,7 @@ internal class ChatEngineRig(
                     systemPromptBuilder = get(),
                     turnTelemetry = get(),
                     toolTrace = get(),
-                    dispatcher = kotlinx.coroutines.Dispatchers.Main,
+                    dispatcher = loopDispatcher,
                 )
             }
             single {
@@ -386,10 +397,27 @@ internal class ChatEngineRig(
         }
     }
 
-    override fun close() {
+    override fun close() = close(keepDatabase = false)
+
+    /**
+     * The app's process ends, as when the phone kills it: every coroutine of this rig stops, and the
+     * database stays open, holding what was saved, for a rig built over it next.
+     */
+    fun endProcess(): AppDatabase {
+        scope.coroutineContext[kotlinx.coroutines.Job]?.cancel()
+        close(keepDatabase = true)
+        return db
+    }
+
+    /** Closed already ([endProcess] or [close]): a second close does nothing. */
+    private var closed = false
+
+    private fun close(keepDatabase: Boolean) {
+        if (closed) return
+        closed = true
         runCatching { service.cleanup() }
         stopKoin()
-        db.close()
+        if (!keepDatabase) db.close()
         runCatching {
             http.dispatcher.executorService.shutdown()
             http.connectionPool.evictAll()

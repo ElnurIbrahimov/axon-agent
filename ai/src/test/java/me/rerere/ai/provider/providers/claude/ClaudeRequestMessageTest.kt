@@ -478,6 +478,54 @@ class ClaudeRequestMessageTest {
         assertEquals("Hello, how are you?", textBlock?.get("text")?.jsonPrimitive?.content)
     }
 
+    @Test
+    fun `a failed tool's result is flagged is_error and a good one is not`() {
+        // Claude reads is_error to retry or change approach; a failure used to reach it only as an
+        // error envelope in the text.
+        val messages = listOf(
+            UIMessage.user("Read both files"),
+            UIMessage(
+                role = MessageRole.ASSISTANT,
+                parts = listOf(
+                    createExecutedTool("call_ok", "read_file", """{"path":"a.txt"}""", "contents of a"),
+                    createExecutedTool("call_bad", "read_file", """{"path":"b.txt"}""", """{"error":"tool_failed","detail":"not found"}"""),
+                ),
+            ),
+        )
+
+        val results = invokeBuildMessages(messages)
+            .map { it.jsonObject }
+            .filter { it["role"]?.jsonPrimitive?.content == "user" }
+            .flatMap { it["content"]!!.jsonArray }
+            .map { it.jsonObject }
+            .filter { it["type"]?.jsonPrimitive?.content == "tool_result" }
+            .associateBy { it["tool_use_id"]?.jsonPrimitive?.content }
+
+        assertEquals("true", results["call_bad"]?.get("is_error")?.jsonPrimitive?.content)
+        assertEquals(null, results["call_ok"]?.get("is_error"))
+    }
+
+    @Test
+    fun `an executed call whose arguments are not JSON is replayed with the marker, not an empty input`() {
+        val messages = listOf(
+            UIMessage.user("Run it"),
+            UIMessage(
+                role = MessageRole.ASSISTANT,
+                parts = listOf(
+                    createExecutedTool("call_1", "shell_execute", """{"command":"ls -""", """{"error":"invalid_arguments"}"""),
+                ),
+            ),
+        )
+
+        val input = invokeBuildMessages(messages)
+            .map { it.jsonObject }
+            .flatMap { (it["content"] as? JsonArray).orEmpty() }
+            .map { it.jsonObject }
+            .single { it["type"]?.jsonPrimitive?.content == "tool_use" }["input"]!!.jsonObject
+
+        assertEquals("""{"command":"ls -""", input["__incomplete_streamed_arguments"]?.jsonPrimitive?.content)
+    }
+
     // ==================== Helper Functions ====================
 
     private fun createExecutedTool(

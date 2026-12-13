@@ -3,7 +3,6 @@ package me.rerere.rikkahub.service
 import java.io.File
 import org.junit.Assert.assertTrue
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertEquals
 import org.junit.Test
 
 /**
@@ -78,25 +77,6 @@ class ChatServiceSplitPinsTest {
         val mut = File("src/main/java/me/rerere/rikkahub/service/chat/ChatConversationMutationController.kt").readText().replace("\r\n", "\n")
         assertTrue(mut.contains("suspend fun setConversationPinned("))
         assertTrue(mut.contains("service.conversationRepo.updatePinStatus(conversationId, pinned)"))
-    }
-
-    @Test
-    fun `approval resume kick is gated on an applied decision`() {
-        // deep-10 C06 - a duplicate tap must not kick a second resume.
-        val controller = File(
-            "src/main/java/me/rerere/rikkahub/service/chat/ChatApprovalController.kt",
-        ).readText().replace("\r\n", "\n")
-        assertTrue(controller.contains("var decisionApplied = false"))
-        assertTrue(controller.contains("decisionApplied = true"))
-        assertTrue(controller.contains("if (decisionApplied && !pendingNow) {"))
-        assertFalse(controller.contains("if (!pendingNow) {"))
-        // exactly one emit, riding the decisionApplied gate (indent-run substring checks are
-        // unreliable - a longer space run contains a shorter one).
-        assertEquals(
-            1,
-            Regex(Regex.escape("service._generationDoneFlow.emit(conversationId)")).findAll(controller).count(),
-        )
-        assertTrue(controller.contains("if (decisionApplied) {"))
     }
 
     @Test

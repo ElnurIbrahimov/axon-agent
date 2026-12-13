@@ -36,6 +36,11 @@ data class UIMessage(
     // job's task, a sub-agent's brief, a skill draft...): "scheduled_job", "sub_agent", ...
     // The chat does not show it; the model still reads it. Null = something a person sent.
     val appOrigin: String? = null,
+    // Opaque app-level field on a user message: the `<context>` block (memory, recent chats, date)
+    // a cloud turn sent with it, so later turns send the message exactly as it went out. Never
+    // shown, exported or indexed; the provider layer never reads it. Null = sent without one, or
+    // written before it existed.
+    val sentContext: SentContext? = null,
     val usage: TokenUsage? = null,
     // W0.3/E7 - one entry per model request of the turn that wrote this reply: how much of each
     // prompt the provider served from cache, and why a step re-read at full price. Empty on
@@ -112,6 +117,26 @@ data class UIMessage(
         )
     }
 }
+
+/**
+ * The `<context>` block a cloud turn sent with a user message ([UIMessage.sentContext]), and what it
+ * carried. The chat's first such block (the base) carries everything; each later one only what the
+ * blocks before it did not: memories new to the chat, the date when the day changed, a section
+ * that changed. So the model reads each item once and every earlier message is sent as it went out.
+ */
+@Serializable
+data class SentContext(
+    /** The block as it went out, sent again with its message. Blank: the turn had nothing new. */
+    val text: String,
+    /** The chat's full block; false: only what the blocks before it did not carry. */
+    val base: Boolean = false,
+    /** The memories the block carried. */
+    val memoryIds: List<Int> = emptyList(),
+    /** The day the block was built (ISO date); a later block names the date again when it differs. */
+    val day: String? = null,
+    /** A hash of each other section in force when it was built (style, recent chats, notes, values), by name. */
+    val sections: Map<String, Int> = emptyMap(),
+)
 
 /**
  * 判断这个消息是否有有任何用户**可输入内容**

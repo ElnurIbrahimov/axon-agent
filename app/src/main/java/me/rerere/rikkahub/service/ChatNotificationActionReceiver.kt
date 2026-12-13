@@ -105,6 +105,7 @@ class ChatNotificationActionReceiver : BroadcastReceiver(), KoinComponent {
                     try {
                         // Never touch the DB while a staged restore install is pending.
                         bootRestoreGate.await()
+                        if (!stillWaits(context, conversationId, toolCallId)) return@launch
                         chatService.handleToolApproval(
                             conversationId = conversationId,
                             toolCallId = toolCallId,
@@ -127,6 +128,7 @@ class ChatNotificationActionReceiver : BroadcastReceiver(), KoinComponent {
                     try {
                         // Never touch the DB while a staged restore install is pending.
                         bootRestoreGate.await()
+                        if (!stillWaits(context, conversationId, toolCallId)) return@launch
                         chatService.handleToolApproval(
                             conversationId = conversationId,
                             toolCallId = toolCallId,
@@ -141,6 +143,19 @@ class ChatNotificationActionReceiver : BroadcastReceiver(), KoinComponent {
                 }
             }
         }
+    }
+
+    /**
+     * Whether the call still waits for his answer. One answered elsewhere (the app, Telegram, or
+     * before a restart) says so and takes its notice away instead of doing nothing.
+     */
+    private suspend fun stillWaits(context: Context, conversationId: Uuid, toolCallId: String): Boolean {
+        if (chatService.isToolApprovalPending(conversationId, toolCallId)) return true
+        chatService.cancelToolApprovalNotification(conversationId)
+        kotlinx.coroutines.withContext(Dispatchers.Main) {
+            android.widget.Toast.makeText(context.applicationContext, me.rerere.rikkahub.R.string.tool_approval_already_handled, android.widget.Toast.LENGTH_SHORT).show()
+        }
+        return false
     }
 
     /** The automation failure chip's Retry and Pause (handled before the conversation check). */

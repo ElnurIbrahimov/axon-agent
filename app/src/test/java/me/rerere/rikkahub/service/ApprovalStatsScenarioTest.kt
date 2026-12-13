@@ -1,7 +1,6 @@
 package me.rerere.rikkahub.service
 
 import android.app.Application
-import kotlinx.coroutines.runBlocking
 import me.rerere.ai.core.Tool
 import me.rerere.ai.ui.ToolApprovalState
 import me.rerere.ai.ui.UIMessagePart
@@ -43,6 +42,9 @@ class ApprovalStatsScenarioTest {
             execute = { listOf(UIMessagePart.Text("sent")) },
         )
         val rig = ChatEngineRig(listOf(tool)).also { rig = it }
+        // The store is one file for the whole test process: other tests' decisions are cleared first.
+        val stats = rig.koin.get<ToolApprovalStatsStore>()
+        rig.drive { stats.current().entries.keys.forEach { stats.clear(it) } }
         rig.provider.script(MODEL_ID, toolCall("call-1", "send_note", "{}"), reply("done"))
         val id = rig.newChat()
         rig.send(id, "send it")
@@ -53,7 +55,6 @@ class ApprovalStatsScenarioTest {
         rig.drive { rig.service.handleToolApproval(id, "call-1", approved = true, toolName = "workspace_shell") }
         rig.awaitIdle(id)
 
-        val stats = rig.koin.get<ToolApprovalStatsStore>()
         val entries = rig.waitForStats(stats)
         assertEquals(setOf("send_note"), entries.keys)
         assertFalse(entries.containsKey("workspace_shell"))
@@ -62,10 +63,10 @@ class ApprovalStatsScenarioTest {
     /** The count is written off the turn (NonCancellable); poll until it lands. */
     private fun ChatEngineRig.waitForStats(stats: ToolApprovalStatsStore): Map<String, *> {
         repeat(50) {
-            val entries = runBlocking { stats.current() }.entries
+            val entries = drive { stats.current() }.entries
             if (entries.isNotEmpty()) return entries
             drive { kotlinx.coroutines.delay(50) }
         }
-        return runBlocking { stats.current() }.entries
+        return drive { stats.current() }.entries
     }
 }

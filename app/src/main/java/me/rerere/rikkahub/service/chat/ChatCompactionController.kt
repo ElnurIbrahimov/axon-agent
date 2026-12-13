@@ -88,6 +88,9 @@ internal suspend fun <T> withCompactionTimeout(
     throw CompactionTimeoutException("compaction $label timed out after ${timeoutMs}ms", e)
 }
 
+/** The newest calls of a reply still being written that a mid-turn compaction always keeps raw. */
+internal const val MIN_RAW_CALLS_IN_FLIGHT = 5
+
 internal class ChatCompactionController(private val service: ChatService) {
     // ---- 压缩对话历史 ----
 
@@ -106,9 +109,17 @@ internal class ChatCompactionController(private val service: ChatService) {
          * summarised, so the reply it replaces (and what follows) stays out of the summary.
          */
         endExclusive: Int? = null,
+        /**
+         * A compaction in the middle of a turn: the reply still being written. Neither it nor the
+         * message it answers is summarised (only the reply's older steps can be left out of the
+         * request, see foldInFlightReply), and [conversation] is the loop's own copy of the turn,
+         * read instead of the live chat (which can still lack the step that just ran).
+         */
+        midTurnReplyId: Uuid? = null,
     ): CompactedMessageView {
         fun clipped(whole: Conversation): Conversation =
             if (endExclusive == null) whole else whole.copy(messageNodes = whole.messageNodes.take(endExclusive))
+        fun current(): Conversation = clipped(if (midTurnReplyId != null) conversation else service.getConversationFlow(conversation.id).value)
         var view = loadCompactedMessageView(clipped(conversation))
         if (!settings.enableAutoCompaction) {
             return if (view.compaction?.isAuto == true) {
@@ -142,8 +153,11 @@ internal class ChatCompactionController(private val service: ChatService) {
         try {
             var newlyCreatedAutoCompaction: ConversationCompaction? = null
             val compaction = service.compactionMutexFor(conversation.id).withLock {
-                val latestConversation = clipped(service.getConversationFlow(conversation.id).value)
+                val latestConversation = current()
                 view = loadCompactedMessageView(latestConversation)
+                val inFlightIndex = midTurnReplyId
+                    ?.let { id -> latestConversation.currentMessages.indexOfFirst { it.id == id } }
+                    ?.takeIf { it >= 0 }
                 // A previous compaction may already cover every raw message. This can
                 // happen when the provider reports another boundary before a new message
                 // is appended. There is no further source material to summarize, so keep
@@ -185,6 +199,7 @@ internal class ChatCompactionController(private val service: ChatService) {
                                 settings.autoCompactionKeepRecentToolCalls
                             },
                             maxTailTokens = maxTailTokens,
+                            inFlightIndex = inFlightIndex,
                         ),
                     ) { newlyCreatedAutoCompaction = it }
                     val firstView = firstCompaction?.let {
@@ -207,6 +222,7 @@ internal class ChatCompactionController(private val service: ChatService) {
                                 settings = settings,
                                 targetTokens = targetTokens,
                                 keepRecentToolCalls = 0,
+                                inFlightIndex = inFlightIndex,
                             ),
                         ) { newlyCreatedAutoCompaction = it } ?: firstView.compaction
                     } else {
@@ -214,9 +230,20 @@ internal class ChatCompactionController(private val service: ChatService) {
                     }
                 }
             }
-            val latestConversation = clipped(service.getConversationFlow(conversation.id).value)
-            return ContextCompactionView.build(latestConversation, compaction).copy(
+            val latestConversation = current()
+            val built = ContextCompactionView.build(latestConversation, compaction).copy(
                 newlyCreatedAutoCompaction = newlyCreatedAutoCompaction,
+            )
+            // Mid-turn and still over the trigger with nothing left before the request: the
+            // reply's own older steps are folded, its newest calls kept raw (see foldInFlightReply).
+            val trigger = automaticCompactionTriggerTokens(settings, model)
+            if (midTurnReplyId == null || trigger == null) return built
+            return ContextCompactionView.foldInFlightReply(
+                view = built,
+                replyId = midTurnReplyId,
+                keepToolParts = settings.autoCompactionKeepRecentToolCalls.coerceAtLeast(MIN_RAW_CALLS_IN_FLIGHT),
+                triggerTokens = trigger,
+                noteTokens = settings.getContextCompactionTargetTokens(compactionContextLength(settings, model)),
             )
         } finally {
             processingStatus.value = null
@@ -273,6 +300,8 @@ internal class ChatCompactionController(private val service: ChatService) {
         targetTokens: Int,
         keepRecentToolCalls: Int,
         maxTailTokens: Int? = null,
+        /** Mid-turn: the reply still being written (see prepareMessagesForGeneration). */
+        inFlightIndex: Int? = null,
     ): ConversationCompaction? {
         if (conversation.messageNodes.size < 2) {
             throw IllegalStateException(service.context.getString(R.string.chat_page_compress_not_enough_messages))
@@ -284,8 +313,14 @@ internal class ChatCompactionController(private val service: ChatService) {
             rawTailStartIndex = currentView.rawTailStartIndex,
             keepRecentToolCalls = keepRecentToolCalls,
             maxTailTokens = maxTailTokens,
+            inFlightIndex = inFlightIndex,
         )
         val rawTailStartIndex = plan.tailStartIndex
+        // Mid-turn with nothing before the request left to fold: no summary, and no failure.
+        if (inFlightIndex != null && rawTailStartIndex <= currentView.rawTailStartIndex) {
+            Log.i(TAG, "Automatic compaction skipped for ${conversation.id}: mid-turn, nothing before the request to fold")
+            return null
+        }
 
         // A subsequent compaction may legitimately consume the final raw tail message,
         // leaving the persisted summary as the only request-context prefix. The summary
@@ -804,6 +839,8 @@ internal fun automaticCompactionPlan(
     rawTailStartIndex: Int,
     keepRecentToolCalls: Int,
     maxTailTokens: Int?,
+    /** Mid-turn: the reply still being written; it and its request stay raw. */
+    inFlightIndex: Int? = null,
 ): AutomaticCompactionPlan {
     val brief = messages.indexOfLast { it.isDailyBriefTurn() }.takeIf { it >= rawTailStartIndex }
     val tail = ContextCompactionPlanner.automaticTailStartIndex(
@@ -811,6 +848,7 @@ internal fun automaticCompactionPlan(
         rawTailStartIndex = brief ?: rawTailStartIndex,
         keepRecentToolCalls = keepRecentToolCalls,
         maxTailTokens = maxTailTokens,
+        inFlightIndex = inFlightIndex,
     )
     val source = if (brief == null) {
         listOfNotNull(storedSummary) + messages.subList(rawTailStartIndex, maxOf(tail, rawTailStartIndex))

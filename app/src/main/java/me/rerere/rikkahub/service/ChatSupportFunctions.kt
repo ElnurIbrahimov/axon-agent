@@ -119,6 +119,7 @@ import me.rerere.rikkahub.subagent.SubAgentRegistry
 import me.rerere.rikkahub.data.model.localFileUrls
 import me.rerere.rikkahub.data.model.replaceRegexes
 import me.rerere.rikkahub.data.model.toMessageNode
+import me.rerere.rikkahub.data.model.updateRoomMessage
 import me.rerere.rikkahub.data.repository.ConversationRepository
 import me.rerere.rikkahub.data.repository.FolderRepository
 import me.rerere.rikkahub.data.repository.MemoryRepository
@@ -502,8 +503,12 @@ internal fun stampFailedReply(conversation: Conversation, idsBeforeTurn: Set<kot
     return conversation.copy(messageNodes = conversation.messageNodes.dropLast(1) + marked)
 }
 
-/** A stopped reply made ready to be continued, and the usage of what it already wrote. */
-internal data class Continuation(val conversation: Conversation, val priorUsage: me.rerere.ai.core.TokenUsage?)
+/** A reply made ready to be written into again, and the usage and steps of what it already wrote. */
+internal data class Continuation(
+    val conversation: Conversation,
+    val priorUsage: me.rerere.ai.core.TokenUsage?,
+    val priorSteps: List<me.rerere.ai.ui.StepUsage> = emptyList(),
+)
 
 /** How Continue picks up a stopped reply. */
 internal enum class ContinueMode {
@@ -555,6 +560,11 @@ internal data class TurnAttempt(
     val resumeAttempt: Int = 0,
     /** A retry: the reply this turn already wrote, which a Stop must still mark as cancelled. */
     val ownReplyId: Uuid? = null,
+    /**
+     * The usage set aside from [ownReplyId] when this attempt re-entered it (ChatService.reenterReply):
+     * until this run's first request reports its own, it is the provider's last word on the prompt.
+     */
+    val reenteredUsage: me.rerere.ai.core.TokenUsage? = null,
     /** Rooms: the messages present when the wake started; no retry of it writes into them. */
     val roomSealedIds: Set<Uuid>? = null,
     /** Rooms (everyone at once): this member's turn among others writing at the same time. */
@@ -659,30 +669,60 @@ internal fun continueModeFor(stopReason: String?, reply: me.rerere.ai.ui.UIMessa
 }
 
 /**
+ * A reply about to be written into again: its stop mark goes, and its usage and steps are set
+ * aside so the next run's own totals do not replace them (added back by [withContinuedUsage]).
+ */
+private fun me.rerere.ai.ui.UIMessage.readyToWriteAgain() = copy(stopReason = null, usage = null, stepUsages = emptyList())
+
+/**
  * Readies reply [messageId] to be continued: it must be the chat's last message with no tool
- * call waiting. Its stop mark goes, and its usage is set aside so the turn's own total does not
- * replace it (added back by [withContinuedUsage]).
+ * call waiting (see [readyToWriteAgain]).
  */
 internal fun prepareContinuation(conversation: Conversation, messageId: kotlin.uuid.Uuid): Continuation? {
     val last = conversation.messageNodes.lastOrNull() ?: return null
     val reply = last.currentMessage
     if (reply.id != messageId || reply.role != MessageRole.ASSISTANT) return null
     if (reply.parts.any { it is me.rerere.ai.ui.UIMessagePart.Tool && !it.isExecuted }) return null
-    val ready = last.copy(messages = last.messages.map { if (it.id == messageId) it.copy(stopReason = null, usage = null) else it })
-    return Continuation(conversation.copy(messageNodes = conversation.messageNodes.dropLast(1) + ready), reply.usage)
+    val ready = last.copy(messages = last.messages.map { if (it.id == messageId) it.readyToWriteAgain() else it })
+    return Continuation(conversation.copy(messageNodes = conversation.messageNodes.dropLast(1) + ready), reply.usage, reply.stepUsages)
 }
 
-/** Reply [messageId] with [prior] usage added to what the continuation spent. */
-internal fun Conversation.withContinuedUsage(messageId: kotlin.uuid.Uuid, prior: me.rerere.ai.core.TokenUsage?): Conversation {
-    if (prior == null) return this
+/**
+ * Readies reply [replyId] for a re-entry of the turn that wrote it (ChatService.reenterReply): an
+ * approval resume or a retry. Unlike [prepareContinuation] it may still hold a call waiting to
+ * run. Null when the chat does not show it as an assistant reply.
+ */
+internal fun prepareReentry(conversation: Conversation, replyId: kotlin.uuid.Uuid): Continuation? {
+    val reply = conversation.currentMessages.firstOrNull { it.id == replyId } ?: return null
+    if (reply.role != MessageRole.ASSISTANT) return null
+    return Continuation(
+        conversation.updateRoomMessage(replyId) { it.readyToWriteAgain() },
+        reply.usage,
+        reply.stepUsages,
+    )
+}
+
+/** Reply [messageId] with [prior] usage added to what the continuation spent, and [priorSteps] before its steps. */
+internal fun Conversation.withContinuedUsage(
+    messageId: kotlin.uuid.Uuid,
+    prior: me.rerere.ai.core.TokenUsage?,
+    priorSteps: List<me.rerere.ai.ui.StepUsage> = emptyList(),
+): Conversation {
+    if (prior == null && priorSteps.isEmpty()) return this
     return copy(
         messageNodes = messageNodes.map { node ->
             if (node.messages.none { it.id == messageId }) {
                 node
             } else {
                 node.copy(messages = node.messages.map { message ->
-                    if (message.id != messageId) message
-                    else message.copy(usage = message.usage?.let { prior + it } ?: prior)
+                    if (message.id != messageId) {
+                        message
+                    } else {
+                        message.copy(
+                            usage = if (prior == null) message.usage else message.usage?.let { prior + it } ?: prior,
+                            stepUsages = priorSteps + message.stepUsages,
+                        )
+                    }
                 })
             }
         },

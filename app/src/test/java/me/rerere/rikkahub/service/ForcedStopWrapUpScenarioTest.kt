@@ -3,6 +3,7 @@ package me.rerere.rikkahub.service
 import android.app.Application
 import kotlinx.serialization.json.buildJsonObject
 import me.rerere.ai.core.InputSchema
+import me.rerere.ai.core.TokenUsage
 import me.rerere.ai.core.Tool
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.ai.limits.ToolRuntimeLimits
@@ -12,6 +13,7 @@ import me.rerere.rikkahub.testsupport.chat.GatedScriptedProvider.Companion.reply
 import me.rerere.rikkahub.testsupport.chat.GatedScriptedProvider.Companion.toolCall
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -85,9 +87,9 @@ class ForcedStopWrapUpScenarioTest {
         val rig = ChatEngineRig(listOf(lookup)).also { rig = it }
         rig.provider.script(
             MODEL_ID,
-            toolCall("call-1", "get_time_info", "{}"),
+            toolCall("call-1", "get_time_info", "{}", usage = TokenUsage(promptTokens = 100, completionTokens = 10, totalTokens = 110)),
             reply("GUIDANCE: answer from the time you have."),
-            reply("It is 12:00."),
+            reply("It is 12:00.", usage = TokenUsage(promptTokens = 200, completionTokens = 20, totalTokens = 220)),
         )
         val id = rig.newChat()
 
@@ -99,10 +101,13 @@ class ForcedStopWrapUpScenarioTest {
             listOf(true, false, true),
             rig.provider.requests.map { it.streamed },
         )
-        assertTrue(
-            "the retry answered: ${rig.persisted(id)!!.currentMessages.last().parts}",
-            rig.persisted(id)!!.currentMessages.last().toText().endsWith("It is 12:00."),
-        )
+        val last = rig.persisted(id)!!.currentMessages.last()
+        assertTrue("the retry answered: ${last.parts}", last.toText().endsWith("It is 12:00."))
+        // The retry finished the task: no "Stopped early" chip and no Continue under the answer.
+        assertNull("the stop the retry took over is gone: ${last.stopReason}", last.stopReason)
+        // The first try's cost stays on the reply: the retry adds to it.
+        assertEquals("first try and retry: ${last.usage}", 30, last.usage?.completionTokens)
+        assertEquals(listOf(10, 20), last.stepUsages.map { it.completion })
         assertTrue(rig.uncaught.toString(), rig.uncaught.isEmpty())
     }
 

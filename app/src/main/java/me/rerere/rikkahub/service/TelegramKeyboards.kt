@@ -183,6 +183,9 @@ internal fun approvalDecisionForCallback(scopeChar: String): ApprovalDecision? =
 /** How an Allow tapped anywhere but his own private chat with the bot is answered. */
 internal const val ONLY_OWNER_MAY_ALLOW = "Only the owner can allow this"
 
+/** How a tap on a card no longer waiting is answered (answered in the app, the shade or another card). */
+internal const val APPROVAL_ALREADY_HANDLED = "Already handled"
+
 /**
  * [refusal] as sent to Telegram: with no owner chat set ([ownerChatId] null) his own chat counts as
  * someone else's too, so it says how to fix that instead of refusing him with no reason.
@@ -238,9 +241,10 @@ internal suspend fun remarkOwnerDirectChat(
 /**
  * One tap on a pending approval card, from Telegram chat [fromChatId]: his own private chat is
  * marked his first ([isOwnerDirectChat]); an Allow from someone else's chat is answered
- * [ONLY_OWNER_MAY_ALLOW] and the card stays pending ([telegramApprovalRefused]); anything else is
- * acked and applied. "Allow + trust chat" ([ApprovalDecision.trustChat]) trusts the chat first, so
- * the call and the rest of the turn run with its outside text cleared; when the chat can't be
+ * [ONLY_OWNER_MAY_ALLOW] and the card stays pending ([telegramApprovalRefused]); a card no longer
+ * waiting is answered [APPROVAL_ALREADY_HANDLED]; anything else is acked and applied. "Allow +
+ * trust chat" ([ApprovalDecision.trustChat]) trusts the chat first, so the call and the rest of the
+ * turn run with its outside text cleared; when the chat can't be
  * trusted now it is still allowed once and the ack says so ([APPROVED_TRUST_NOT_SAVED]). True when
  * it was applied.
  */
@@ -260,6 +264,10 @@ internal suspend fun applyTelegramApprovalTap(
     }
     if (telegramApprovalRefused(decision.approved, fromChatId, ownerChatId)) {
         ack(ownerOnlyText(ONLY_OWNER_MAY_ALLOW, ownerChatId))
+        return false
+    }
+    if (!chatService.isToolApprovalPending(conversationId, toolCallId)) {
+        ack(APPROVAL_ALREADY_HANDLED)
         return false
     }
     val trustSaved = decision.trustChat && chatService.trustOutsideText(conversationId)
