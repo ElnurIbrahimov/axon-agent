@@ -1135,16 +1135,22 @@ Java_me_rerere_llamacpp_LlamaCppJni_nativeFreeThreadpool(JNIEnv *env, jobject, j
 // llama_token_to_piece writes into a caller-supplied buffer and returns the negated length it
 // needed when the buffer was too small. Most pieces are a few bytes, but nothing in the API
 // caps them, so the too-small answer has to be handled rather than assumed away.
-static void appendPiece(const llama_vocab *vocab, llama_token id, std::string &out) {
+//
+// special renders a CONTROL token as its text instead of nothing. The caller asks for it for the
+// template's preserved tokens, as llama.cpp's server does (accept_special_token): a GGUF that
+// stores its think or tool-call tags as CONTROL tokens (LFM2.5's <|tool_call_start|>, gpt-oss's
+// <|channel|>) otherwise lost them, so its thinking never closed and its tool calls never parsed.
+// Tags stored as USER_DEFINED render the same either way.
+static void appendPiece(const llama_vocab *vocab, llama_token id, bool special, std::string &out) {
     char buf[128];
-    int32_t written = llama_token_to_piece(vocab, id, buf, sizeof(buf), 0, /*special*/ false);
+    int32_t written = llama_token_to_piece(vocab, id, buf, sizeof(buf), 0, special);
     if (written >= 0) {
         out.append(buf, static_cast<size_t>(written));
         return;
     }
     std::vector<char> larger(static_cast<size_t>(-written));
     written = llama_token_to_piece(vocab, id, larger.data(),
-                                   static_cast<int32_t>(larger.size()), 0, /*special*/ false);
+                                   static_cast<int32_t>(larger.size()), 0, special);
     if (written < 0) {
         throw std::runtime_error("failed to render a token to text");
     }
@@ -2095,7 +2101,7 @@ static jint runGeneration(JNIEnv *env, jlong ctxHandle, jlong modelHandle, jbyte
         common_sampler_accept(smpl.get(), id, /*is_generated*/ true);
         report.decodedTokens = i + 1;
 
-        appendPiece(vocab, id, pending);
+        appendPiece(vocab, id, sparams.preserved_tokens.count(id) > 0, pending);
         const size_t hold = incompleteUtf8Tail(pending);
         if (pending.size() > hold) {
             jbyteArray piece = utf8ToByteArray(env, pending.substr(0, pending.size() - hold));

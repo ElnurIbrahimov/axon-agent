@@ -37,6 +37,65 @@ class LlamaCppLoadGuardTest {
     }
 
     @Test
+    fun `a kill at the smallest size leaves nothing to step down to, so the model is refused until the cap goes`() {
+        val atSmallest = LlamaCppLoadGuard.capAfter(marker(nCtx = 4096), listOf(exit(ProcessExit.Kind.LOW_MEMORY)), bootAtMs = 0L)!!
+        assertEquals(4096, atSmallest.maxContext)
+        assertTrue("the same size again would be stopped the same way", atSmallest.refusesLoad)
+
+        val atEight = LlamaCppLoadGuard.capAfter(marker(nCtx = 8192), listOf(exit(ProcessExit.Kind.LOW_MEMORY)), bootAtMs = 0L)!!
+        assertEquals(4096, atEight.maxContext)
+        assertFalse("a smaller size is left to load at", atEight.refusesLoad)
+
+        val smallModel = LlamaCppLoadGuard.capAfter(marker(nCtx = 2048), listOf(exit(ProcessExit.Kind.NATIVE_CRASH)), bootAtMs = 0L)!!
+        assertTrue("a model trained below the ladder has no smaller size either", smallModel.refusesLoad)
+    }
+
+    @Test
+    fun `a model refused after a kill at its smallest size is not loaded, and the model loaded stays`() = kotlinx.coroutines.runBlocking {
+        val native = object : LlamaCppNative by NoopNative() {
+            val loads = mutableListOf<String>()
+            override fun loadModel(path: String, onProgress: (Float) -> Unit): Long {
+                loads += path
+                return 1L
+            }
+        }
+        val runtime = LlamaCppRuntime(native, fastCores = emptyList())
+        val loadedPath = java.util.concurrent.atomic.AtomicReference<String?>(null)
+        val plenty = 12_000_000_000L
+        LlamaCppProvider.ensureLoaded(runtime, loadedPath, "/m/other.gguf", emptyList(), 0, { plenty })
+
+        val cap = LlamaCppLoadGuard.capAfter(marker(nCtx = 4096), listOf(exit(ProcessExit.Kind.LOW_MEMORY)), bootAtMs = 0L)
+        val refusal = LlamaCppProvider.refusalOf(cap)
+        val refused = runCatching {
+            LlamaCppProvider.ensureLoaded(runtime, loadedPath, "/m/killed.gguf", emptyList(), 0, { plenty }, maxContext = 4096, refusal = refusal)
+        }.exceptionOrNull()
+        assertTrue("refused as a decision, got $refused", refused is ModelTooLargeException)
+        assertEquals(refusal, refused?.message)
+        assertTrue("it names the way out", refused!!.message!!.contains("Load anyway"))
+        assertEquals("nothing was read", listOf("/m/other.gguf"), native.loads)
+        assertEquals("the model loaded stays", "/m/other.gguf", runtime.loadedModelPath)
+        assertEquals("/m/other.gguf", loadedPath.get())
+
+        // "Load anyway" lifts the cap: the next turn loads it.
+        LlamaCppProvider.ensureLoaded(runtime, loadedPath, "/m/killed.gguf", emptyList(), 0, { plenty }, maxContext = null, refusal = LlamaCppProvider.refusalOf(null))
+        assertEquals(listOf("/m/other.gguf", "/m/killed.gguf"), native.loads)
+        runtime.unload()
+    }
+
+    @Test
+    fun `the refusal says how the app was stopped, and a ceiling an older build stored never refuses`() {
+        val memory = LlamaCppProvider.refusalOf(LlamaCppLoadGuard.capAfter(marker(nCtx = 4096), listOf(exit(ProcessExit.Kind.LOW_MEMORY)), bootAtMs = 0L))!!
+        assertTrue(memory, memory.contains("for memory") && memory.contains("Close other apps"))
+        val crash = LlamaCppProvider.refusalOf(LlamaCppLoadGuard.capAfter(marker(nCtx = 4096), listOf(exit(ProcessExit.Kind.NATIVE_CRASH)), bootAtMs = 0L))!!
+        assertTrue(crash, crash.contains("crashed") && !crash.contains("Close other apps") && crash.contains("Load anyway"))
+
+        // Stored at the smallest size before the refusal was kept: it caps the size, nothing more.
+        val stored = LocalRuntimePreferences.ContextCap(4096, 4096, 2_000, LocalRuntimePreferences.ContextCap.Cause.MEMORY)
+        assertNull(LlamaCppProvider.refusalOf(stored))
+        assertNull("a ceiling one size down still loads", LlamaCppProvider.refusalOf(LlamaCppLoadGuard.capAfter(marker(nCtx = 8192), listOf(exit(ProcessExit.Kind.LOW_MEMORY)), bootAtMs = 0L)))
+    }
+
+    @Test
     fun `a memory kill reported as signal 9 caps it too`() {
         val cap = LlamaCppLoadGuard.capAfter(marker(), listOf(exit(ProcessExit.Kind.SIGKILL)), bootAtMs = 0L)
         assertEquals(16384, cap?.maxContext)

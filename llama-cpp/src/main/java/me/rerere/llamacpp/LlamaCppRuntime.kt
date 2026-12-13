@@ -39,6 +39,19 @@ data class LlamaCppLoadSettings(
 data class LoadedModel(val path: String, val settings: LlamaCppLoadSettings, val residentBytes: Long)
 
 /**
+ * What [loaded] holds in memory, which a load gives back before it reads the free memory
+ * ([LlamaCppRuntime.load]); 0 with nothing loaded. Whatever sizes a load ahead of it (the planned
+ * context, a model's card, the install check) counts it as free, as the load itself will.
+ *
+ * An over-estimate where weights stay memory-mapped: the dry run's figure counts every weight, and
+ * those the CPU backend does not repack stay file pages that Android already counts as available.
+ * The repacked ones (Q4_0 on a phone's CPU, most of a catalog model) and the cache are the app's
+ * own memory. The dry run does not tell the two apart, so a plan ahead of a switch can come out a
+ * size larger than the load then makes, which reads the free memory itself after the unload.
+ */
+fun reclaimableBytes(loaded: LoadedModel?): Long = loaded?.residentBytes?.coerceAtLeast(0L) ?: 0L
+
+/**
  * Seam over [LlamaCppJni] so the runtime's state machine is testable on the JVM without
  * loading native code. Mirrors [LlamaCppJni]'s String-in/String-out convenience wrappers
  * rather than the raw byte-array externs.
@@ -252,8 +265,8 @@ object RealLlamaCppNative : LlamaCppNative {
 /** Thrown when the planned configuration cannot fit in the memory the device has free. */
 class ModelTooLargeException(message: String) : RuntimeException(message)
 
-/** How long a chat's unused prompt keeps helpers off the runtime: as long as LiteRT keeps an
- *  idle engine loaded. */
+/** How long a chat's unused prompt keeps helpers off the runtime, and how long an unused model
+ *  stays loaded ([IdleUnload]): as long as LiteRT keeps an idle engine loaded. */
 internal const val CHAT_HOLD_IDLE_MS: Long = 15 * 60 * 1000L
 
 /**
@@ -409,6 +422,12 @@ class LlamaCppRuntime(
         promptStarts?.clear()
     }
 
+    /** Deletes the saved prompt starts of the model at [modelPath], which was deleted. Call it where
+     *  no generation runs (under the provider's load lock). */
+    internal fun forgetSavedStarts(modelPath: String) {
+        promptStarts?.forget(modelPath)
+    }
+
     /** Chat requests between [chatStarted] and [chatEnded]. */
     private val chatsInFlight = java.util.concurrent.atomic.AtomicInteger(0)
 
@@ -427,9 +446,9 @@ class LlamaCppRuntime(
      * the chat's next turn reuses instead of reading the whole prompt again. A helper's
      * generation ([generate] with chat false: a generateText call with no session id) replaces
      * that prompt, and so do [load] and [unload]. A prompt left unused for [CHAT_HOLD_IDLE_MS]
-     * no longer counts: nothing unloads this runtime when idle, so without that lapse one chat
-     * would keep every helper off it for the rest of the process. Cheap and thread-safe: it
-     * reads three fields and takes no lock.
+     * no longer counts: the provider unloads the model about then ([IdleUnload]), but a chat
+     * must not keep every helper off the runtime until that has happened. Cheap and thread-safe:
+     * it reads three fields and takes no lock.
      */
     fun holdsChat(): Boolean =
         chatInFlight() || (chatResident && clockMs() - chatUsedAtMs < CHAT_HOLD_IDLE_MS)
@@ -630,10 +649,11 @@ class LlamaCppRuntime(
     /**
      * The context [ContextPlanner] would plan for the GGUF at [path] if it were loaded now: from
      * dry runs of its load, [availableRamBytes] free and [maxContext] (the model's ceiling after
-     * an earlier kill while loading, null for none). Never loads the model and takes no lock, so
-     * it is safe while another model generates. Null when the file cannot be loaded. Blocking:
-     * the first call for a file runs its dry runs, later ones reuse them. [loadBackends] must have
-     * run.
+     * an earlier kill while loading, null for none). A load gives the model loaded now back first
+     * and only then reads the free memory, so that model's memory counts as free here too
+     * ([reclaimableBytes]). Never loads the model and takes no lock, so it is safe while another
+     * model generates. Null when the file cannot be loaded. Blocking: the first call for a file
+     * runs its dry runs, later ones reuse them. [loadBackends] must have run.
      */
     fun plannedContextTokens(
         path: String,
@@ -651,7 +671,7 @@ class LlamaCppRuntime(
         settings: LlamaCppLoadSettings = LlamaCppLoadSettings(),
     ): ContextPlan? =
         ContextPlanner.plan(
-            measureOf(path, settings.checkpoints), availableRamBytes, emptyList(), 0, maxContext,
+            measureOf(path, settings.checkpoints), availableRamBytes + reclaimableBytes(_loadedModel.value), emptyList(), 0, maxContext,
             checkpoints = settings.checkpoints,
         )
 
@@ -846,7 +866,7 @@ class LlamaCppRuntime(
         }
         val owner = startOwner ?: return null
         val start = PromptStarts.startOf(appliedTemplateJson)?.takeIf { it.tokens >= PromptStarts.MIN_TOKENS } ?: return null
-        return starts.requestFor(PromptStarts.key(owner, start))
+        return starts.requestFor(PromptStarts.key(owner, start), owner.modelPath)
     }
 
     /**

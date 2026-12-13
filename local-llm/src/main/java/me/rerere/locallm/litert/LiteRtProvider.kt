@@ -284,11 +284,15 @@ class LiteRtProvider(
         params: TextGenerationParams,
         chat: Boolean,
     ): Flow<StreamChunk> = engineStream { engine ->
+        // Every request, a helper's too: Android's request for memory never closes the engine
+        // between this request's load and its turn (LiteRtRuntime.closeIfIdle).
+        runtime.requestStarted()
         if (chat) runtime.chatStarted()
         try {
             reply(engine, messages, params, chat)
         } finally {
             if (chat) runtime.chatEnded()
+            runtime.requestEnded()
         }
     }
 

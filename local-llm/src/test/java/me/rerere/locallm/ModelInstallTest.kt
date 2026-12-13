@@ -446,6 +446,26 @@ class ModelInstallTest {
         assertArrayEquals(content, target.readBytes())
     }
 
+    @Test fun `a deleted model takes its pinned digest along, so a re-uploaded file of that name installs`() = runBlocking {
+        val target = File(tempFolder.newFolder(), "model.gguf")
+        val first = ggufBytes(300)
+        val firstInstall = ModelInstall.download(clientReturning(first, first.size.toLong()), "https://example.com/model.gguf", target).toList()
+        assertTrue("expected Done, got ${firstInstall.last()}", firstInstall.last() is ModelInstall.Progress.Done)
+        assertTrue("the first install pins its digest", digestSidecarFor(target).isFile)
+        File(target.path + ".partial").writeBytes(ByteArray(10))
+
+        ModelInstall.deleteModelFiles(target.path)
+        assertFalse(target.exists())
+        assertFalse("the partial goes", File(target.path + ".partial").exists())
+        assertFalse("the pin goes", digestSidecarFor(target).exists())
+
+        // The repo's owner uploaded a new version under the same name.
+        val second = ggufBytes(400)
+        val secondInstall = ModelInstall.download(clientReturning(second, second.size.toLong()), "https://example.com/model.gguf", target).toList()
+        assertTrue("expected Done, got ${secondInstall.last()}", secondInstall.last() is ModelInstall.Progress.Done)
+        assertArrayEquals(second, target.readBytes())
+    }
+
     @Test fun `download does not reject a short read when the server sends no Content-Length at all`() = runBlocking {
         // Without a Content-Length there is nothing to compare totalRead against, so the
         // existing magic-byte check is the only signal available - this must not regress

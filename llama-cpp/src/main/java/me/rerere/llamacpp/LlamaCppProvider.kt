@@ -4,7 +4,9 @@ import android.app.ActivityManager
 import android.content.Context
 import android.util.Log
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.ProducerScope
 import kotlinx.coroutines.channels.awaitClose
@@ -33,6 +35,7 @@ import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.locallm.LocalRuntime
 import me.rerere.locallm.LocalRuntimePreferences
+import me.rerere.locallm.MemoryTrim
 import org.json.JSONObject
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
@@ -203,6 +206,8 @@ class LlamaCppProvider(
     private val context: Context,
     private val runtime: LlamaCppRuntime,
     private val prefs: LocalRuntimePreferences,
+    /** How long a warm chat keeps its model after Android asked for memory ([MemoryTrim]). */
+    warmChatGraceMs: Long = MemoryTrim.WARM_CHAT_GRACE_MS,
 ) : Provider<ProviderSetting.LlamaCppLocal> {
 
     /** Path [runtime] currently has loaded, or null before the first call. Read and set by
@@ -220,6 +225,17 @@ class LlamaCppProvider(
      *  which holds its own mutex for the whole inference so concurrent callers queue up rather
      *  than racing the loaded model. */
     private val loadMutex = Mutex()
+
+    /** Gives the loaded model's memory back when nothing uses it ([IdleUnload]): every chat, helper
+     *  call and speed test below counts as a use. */
+    private val idleUnload = IdleUnload(
+        runtime = runtime,
+        loadMutex = loadMutex,
+        loadedPath = loadedPath,
+        scope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
+        warmGraceMs = warmChatGraceMs,
+        onUnloaded = { reason -> Log.i(TAG, "unloaded the model to give its memory back ($reason)") },
+    )
 
     /** Durable record of a load in progress, read by the app's launch sweep (see [LlamaCppLoadGuard]). */
     private val loadGuard by lazy { LlamaCppLoadGuard(context) }
@@ -269,6 +285,7 @@ class LlamaCppProvider(
         params: TextGenerationParams,
     ): TextGenerationResult {
         val chat = isChatTurn(params)
+        idleUnload.useStarted()
         if (chat) runtime.chatStarted()
         var cost: GenerationCost? = null
         return try {
@@ -295,6 +312,7 @@ class LlamaCppProvider(
             result
         } finally {
             if (chat) runtime.chatEnded()
+            idleUnload.useEnded()
         }
     }
 
@@ -305,6 +323,7 @@ class LlamaCppProvider(
     ): Flow<StreamChunk> = withHeartbeats { onActivity ->
         // A chat from here on, its load included: a helper that arrives meanwhile must not take
         // the model or the warm prompt this chat is about to use (LlamaCppRuntime.holdsChat).
+        idleUnload.useStarted()
         runtime.chatStarted()
         var cost: GenerationCost? = null
         try {
@@ -336,6 +355,7 @@ class LlamaCppProvider(
             cost?.let { learnSpeed(params.model.modelId, it) }
         } finally {
             runtime.chatEnded()
+            idleUnload.useEnded()
         }
     }
 
@@ -408,8 +428,9 @@ class LlamaCppProvider(
         val installed = prefs.installedModels(LocalRuntime.LlamaCpp)
         val modelPath = resolveModelPath(installed, params.model.modelId)
         // A ceiling the launch sweep set after Android stopped this model for memory while it
-        // loaded: the planner skips every larger size.
-        val maxContext = prefs.contextCap(LocalRuntime.LlamaCpp, params.model.modelId)?.maxContext
+        // loaded: the planner skips every larger size, and at the smallest one it is not loaded.
+        val cap = prefs.contextCap(LocalRuntime.LlamaCpp, params.model.modelId)
+        val maxContext = cap?.maxContext
         val settings = loadSettings()
         // The load blocks the calling thread on a multi-gigabyte mmap, metadata parse and
         // context allocation, so it runs on Dispatchers.IO rather than whatever dispatcher the
@@ -432,6 +453,7 @@ class LlamaCppProvider(
                     maxContext = maxContext,
                     replyTokens = params.maxTokens,
                     settings = settings,
+                    refusal = refusalOf(cap),
                     onPlanned = { plan ->
                         loadGuard.arm(params.model.modelId, plan.nCtx)
                         loadGuardArmed = true
@@ -465,8 +487,19 @@ class LlamaCppProvider(
      */
     suspend fun testSpeed(modelId: String): SpeedTestResult {
         if (runtime.chatInFlight()) throw ChatInProgressException()
+        idleUnload.useStarted()
+        try {
+            return measureSpeed(modelId)
+        } finally {
+            idleUnload.useEnded()
+        }
+    }
+
+    /** [testSpeed]'s work, counted as a use of the model ([IdleUnload]). */
+    private suspend fun measureSpeed(modelId: String): SpeedTestResult {
         val path = resolveModelPath(prefs.installedModels(LocalRuntime.LlamaCpp), modelId)
-        val maxContext = prefs.contextCap(LocalRuntime.LlamaCpp, modelId)?.maxContext
+        val cap = prefs.contextCap(LocalRuntime.LlamaCpp, modelId)
+        val maxContext = cap?.maxContext
         val settings = loadSettings()
         val (stats, fixedCostMs) = speedTestUnder(
             runtime = runtime,
@@ -485,6 +518,7 @@ class LlamaCppProvider(
                         maxContext = maxContext,
                         replyTokens = SPEED_TEST_REPLY_TOKENS,
                         settings = settings,
+                        refusal = refusalOf(cap),
                         onPlanned = { plan ->
                             loadGuard.arm(modelId, plan.nCtx)
                             loadGuardArmed = true
@@ -532,6 +566,23 @@ class LlamaCppProvider(
      * switch was stored: see [switchSavedStarts].
      */
     suspend fun setSavedStarts(on: Boolean) = switchSavedStarts(runtime, loadMutex, on)
+
+    /**
+     * Android asked the app for memory (onTrimMemory at TRIM_MEMORY_BACKGROUND or above; from
+     * Android 14 at every switch to another app): the loaded model goes now, or as the chat, helper
+     * call or speed test using it ends; a chat's warm prompt keeps it at most [MemoryTrim]'s grace
+     * longer ([IdleUnload]). Returns at once; safe from the main thread.
+     */
+    fun onTrimMemory() = idleUnload.memoryLow()
+
+    /**
+     * Another on-device engine (LiteRT) is about to load and judge the free memory: the loaded model
+     * goes first, so the memory that load would be refused for is not the app's own. Not while a
+     * chat, helper call or speed test uses it, nor while a chat's prompt is warm.
+     */
+    suspend fun releaseForOtherEngine() {
+        idleUnload.release(IdleUnload.Reason.OTHER_ENGINE)
+    }
 
     /**
      * What [modelId]'s card shows about its load ([LlamaCppLoadFacts]), with the current switches.
@@ -598,6 +649,27 @@ class LlamaCppProvider(
 
         /** The finish reason of a reply the token cap cut short, as OpenAI-style providers name it. */
         internal const val FINISH_LENGTH = "length"
+
+        /**
+         * Why a model is not loaded ([ensureLoaded]'s refusal), or null when it may load: its ceiling
+         * [cap] says the app was stopped while it loaded at its smallest context
+         * (LocalRuntimePreferences.ContextCap.refusesLoad), in words that fit how it was stopped. A
+         * ceiling an older build stored never refuses: it carries no such mark.
+         */
+        internal fun refusalOf(cap: LocalRuntimePreferences.ContextCap?): String? {
+            if (cap == null || !cap.refusesLoad) return null
+            val where = "Settings → Providers → Local · llama.cpp"
+            return when (cap.cause) {
+                LocalRuntimePreferences.ContextCap.Cause.CRASH ->
+                    "The app crashed while this model was loading at its smallest context, so it is not " +
+                        "loaded again. Pick another model, or tap Load anyway on its banner in $where to " +
+                        "try it again."
+                else ->
+                    "Android stopped the app for memory while this model was loading at its smallest " +
+                        "context, so it is not loaded again. Close other apps or pick a smaller model, then " +
+                        "tap Load anyway on its banner in $where."
+            }
+        }
 
         /**
          * Whether a [generateText] call is a chat turn rather than a helper's (a title, a
@@ -671,6 +743,11 @@ class LlamaCppProvider(
          * [maxContext], [onPlanned] and [onLoadProgress] reach [LlamaCppRuntime.load] only on a
          * real load. [settings] are the owner's switches: a model loaded with others loads again
          * with these, so a switch changed in Settings applies at the next turn.
+         *
+         * [refusal]: why this model is not loaded ([refusalOf]): the app was stopped while it loaded
+         * at its smallest context. A real load is then refused with [ModelTooLargeException] and
+         * that message before anything is read, and the model loaded now stays. Without that, every later turn loaded it at the same size and could be
+         * stopped the same way.
          */
         internal suspend fun ensureLoaded(
             runtime: LlamaCppRuntime,
@@ -682,6 +759,7 @@ class LlamaCppProvider(
             maxContext: Int? = null,
             replyTokens: Int? = null,
             settings: LlamaCppLoadSettings = LlamaCppLoadSettings(),
+            refusal: String? = null,
             onPlanned: (ContextPlan) -> Unit = {},
             onLoadProgress: (Float) -> Unit = {},
         ) {
@@ -689,6 +767,7 @@ class LlamaCppProvider(
                 runtime.replan(tools, systemPromptBytes, replyTokens)
                 return
             }
+            if (refusal != null) throw ModelTooLargeException(refusal)
             loadedPath.set(null)
             runtime.load(
                 path = path,
@@ -724,6 +803,8 @@ class LlamaCppProvider(
          * using the model or waiting to load it. The model is unloaded first when it is the one
          * loaded: a file installed again under its name would otherwise go on serving the old
          * weights, and its speeds and flags are forgotten with no generation left to write them back.
+         * Its saved prompt starts go with it ([PromptStarts.forget]): nothing could ever load them
+         * again, and they would hold the starts' room until others pushed them out.
          */
         internal suspend fun deleteUnder(
             runtime: LlamaCppRuntime,
@@ -742,6 +823,7 @@ class LlamaCppProvider(
                         runtime.unload()
                     }
                     delete()
+                    if (path != null) runtime.forgetSavedStarts(path)
                 }
             }
         }
@@ -992,6 +1074,11 @@ class LlamaCppProvider(
          *
          * [lastFit] and [onFit] carry the conversation's history budget from turn to turn (see
          * [fitPrompt]).
+         *
+         * A parse llama.cpp fails (text the template's format does not match, which small models
+         * write) never fails the reply: a streaming parse that fails sends nothing that time, and a
+         * final one that fails falls back to the last streaming parse that worked, else to the
+         * whole text as the answer ([finalParseOf]). [onParseFailure] hears it, once each.
          */
         internal fun streamFromLoadedModel(
             runtime: LlamaCppRuntime,
@@ -1005,6 +1092,7 @@ class LlamaCppProvider(
             lastFit: HistoryFit? = null,
             onFit: (HistoryFit?) -> Unit = {},
             clockMs: () -> Long = { System.nanoTime() / 1_000_000 },
+            onParseFailure: (String, Throwable) -> Unit = { message, e -> Log.w(TAG, message, e) },
         ): Flow<StreamChunk> = callbackFlow {
             val startedNs = System.nanoTime()
             val streamId = "llamacpp-${System.currentTimeMillis()}"
@@ -1103,6 +1191,11 @@ class LlamaCppProvider(
             var firstPiece = true
             // When the reply may next be parsed ([clockMs]); null before the first parse.
             var nextParseAtMs: Long? = null
+            // The last streaming parse that worked, and how much of the reply it read: what the
+            // final parse falls back to.
+            var lastGoodPartial: String? = null
+            var lastGoodChars = 0
+            var partialParseFailed = false
             val worker = launch(Dispatchers.IO) {
                 try {
                     var stats: GenerationStats? = null
@@ -1122,7 +1215,7 @@ class LlamaCppProvider(
                         // generation ended, native code then refuses the parse, and the reply's
                         // last tool call is lost.
                         onEnd = {
-                            val finalParsed = parser.parse(accumulated.toString(), false)
+                            val finalParsed = finalParseOf(parser, accumulated.toString(), lastGoodPartial, lastGoodChars, onParseFailure)
                             sendDelta(tracker.consume(finalParsed, isPartial = false), true)
                         },
                     ) { piece ->
@@ -1139,11 +1232,28 @@ class LlamaCppProvider(
                         if (due != null && now < due) {
                             !isClosedForSend
                         } else {
-                            val parsed = parser.parse(accumulated.toString(), true)
+                            val read = accumulated.toString()
+                            val parsed = try {
+                                parser.parse(read, true)
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: RuntimeException) {
+                                if (!partialParseFailed) {
+                                    partialParseFailed = true
+                                    onParseFailure("a streaming parse of the reply failed; streaming goes on", e)
+                                }
+                                null
+                            }
                             // Counted from the parse's end, and longer after a slow parse.
                             val parsedMs = clockMs()
                             nextParseAtMs = parsedMs + maxOf(PARSE_INTERVAL_MS, (parsedMs - now) * PARSE_COST_SPACING)
-                            sendDelta(tracker.consume(parsed, isPartial = true), false)
+                            if (parsed == null) {
+                                !isClosedForSend
+                            } else {
+                                lastGoodPartial = parsed
+                                lastGoodChars = read.length
+                                sendDelta(tracker.consume(parsed, isPartial = true), false)
+                            }
                         }
                     }
 
@@ -1183,6 +1293,48 @@ class LlamaCppProvider(
                 }
                 worker.cancel()
             }
+        }
+
+        /**
+         * The final parse of a reply's whole [text] with [parser]. llama.cpp fails one the
+         * template's format does not match ("The model produced output that does not match the
+         * expected ... format"), which a small model's malformed tool call is; that threw away the
+         * whole turn, minutes of it, and the retry ran it all again. Then: [lastGoodPartial], the
+         * last streaming parse that worked, which is what the reply showed so far (a tool call in
+         * it whose arguments never finished is still handed on, and fails loudly where it runs),
+         * with what the reply wrote after the [lastGoodChars] that parse read added to its answer
+         * as plain text; else the whole text as the answer. [onFailure] hears why.
+         */
+        internal fun finalParseOf(
+            parser: ReplyParser,
+            text: String,
+            lastGoodPartial: String?,
+            lastGoodChars: Int,
+            onFailure: (String, Throwable) -> Unit,
+        ): String =
+            try {
+                parser.parse(text, false)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: RuntimeException) {
+                onFailure(
+                    "the final parse of the reply failed; it keeps " +
+                        (if (lastGoodPartial != null) "its last streaming parse" else "its text as the answer"),
+                    e,
+                )
+                if (lastGoodPartial == null) {
+                    JSONObject().put("role", "assistant").put("content", text).toString()
+                } else {
+                    withTail(lastGoodPartial, text.substring(lastGoodChars.coerceIn(0, text.length)))
+                }
+            }
+
+        /** [parsed] with [tail] added to the end of its answer; unchanged for no tail. */
+        private fun withTail(parsed: String, tail: String): String {
+            if (tail.isEmpty()) return parsed
+            val message = JSONObject(parsed)
+            val content = if (message.isNull("content")) "" else message.optString("content", "")
+            return message.put("content", content + tail).toString()
         }
 
         /** [stats] as the usage the app books: the whole prompt with the reused part included,

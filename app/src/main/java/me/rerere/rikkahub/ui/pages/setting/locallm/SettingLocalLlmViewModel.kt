@@ -197,7 +197,7 @@ class SettingLocalLlmViewModel(
 
     /** What the model llama.cpp has loaded holds in memory: a load gives it back before it reads a
      *  new one, so an install check counts it as free. */
-    fun llamaCppReclaimableBytes(): Long = loadedLlamaModel.value?.residentBytes ?: 0L
+    fun llamaCppReclaimableBytes(): Long = me.rerere.llamacpp.reclaimableBytes(loadedLlamaModel.value)
 
     /**
      * What each installed llama.cpp model's card shows about its load, by file name: the load it
@@ -440,7 +440,7 @@ class SettingLocalLlmViewModel(
         }
         if (brokenFiles.isNotEmpty()) {
             for ((fileName, path) in brokenFiles) {
-                runCatching { java.io.File(path).delete() }
+                ModelInstall.deleteModelFiles(path)
                 prefs.removeInstalledModel(runtime, fileName)
                 updateMyProvider { p ->
                     val modelToRemove = p.models.firstOrNull { it.modelId == fileName }
@@ -548,7 +548,9 @@ class SettingLocalLlmViewModel(
                     SpeedTestState.Busy(modelId)
                 } catch (cancel: kotlinx.coroutines.CancellationException) {
                     throw cancel
-                } catch (e: Exception) {
+                } catch (e: Throwable) {
+                    // A native library that cannot load fails with an Error (UnsatisfiedLinkError,
+                    // ExceptionInInitializerError): reported like any failure, never a crash.
                     android.util.Log.w("SettingLocalLlmVM", "the speed test of $modelId failed", e)
                     SpeedTestState.Failed(modelId, e.message ?: e::class.simpleName.orEmpty())
                 }
@@ -847,8 +849,10 @@ class SettingLocalLlmViewModel(
 
     /**
      * Delete an installed model file from disk and remove it from the provider's model list.
-     * Handles the full cleanup: disk file, every flag LocalRuntimePreferences keeps for it (its
-     * ceiling, speeds and telemetry included), llama.cpp's load-guard marker, provider.models.
+     * Handles the full cleanup: disk file, a leftover partial download and the digest its install
+     * pinned ([ModelInstall.deleteModelFiles]), every flag LocalRuntimePreferences keeps for it
+     * (its ceiling, speeds and telemetry included), llama.cpp's load-guard marker and saved prompt
+     * starts, provider.models.
      */
     fun deleteModel(fileName: String) {
         viewModelScope.launch {
@@ -856,9 +860,7 @@ class SettingLocalLlmViewModel(
                 val installed = prefs.installedModels(runtime)
                 val path = installed[fileName]
                 if (path != null) {
-                    runCatching { java.io.File(path).delete() }
-                    // Also clean up any leftover partial file from a previous interrupted download.
-                    runCatching { java.io.File("$path.partial").delete() }
+                    withContext(Dispatchers.IO) { ModelInstall.deleteModelFiles(path) }
                 }
                 prefs.removeInstalledModel(runtime, fileName)
                 // A load of it that was in progress when the app last died must not cap a file that is gone.

@@ -6,9 +6,12 @@ import java.io.IOException
 /**
  * The cores llama.cpp computes on. A phone's CPU has clusters of cores at different speeds, and a
  * matrix product split across threads finishes with its slowest thread, so a thread on a small core
- * holds the others back. The fast cores are every core whose top clock (cpufreq's
+ * holds the others back. The fast cores are the cores whose top clock (cpufreq's
  * `cpuinfo_max_freq`) is above the slowest cluster's: cpu4 to cpu7 on the S22 Ultra's Snapdragon
- * 8 Gen 1, whose four small cores are cpu0 to cpu3.
+ * 8 Gen 1, whose four small cores are cpu0 to cpu3. A phone with more of them than
+ * [MAX_THREADS] keeps the fastest: ggml hands a strict mask's cores to its threads in ascending
+ * order, so with five fast cores and four threads the top core (the prime core, cpu7 on a
+ * Snapdragon 8 Gen 2 or 3) was the one left out.
  */
 object FastCores {
 
@@ -23,9 +26,9 @@ object FastCores {
     val onThisDevice: List<Int> by lazy { of(File(CPU_DIR)) }
 
     /**
-     * The fast cores of the CPU [cpuDir] (/sys/devices/system/cpu) describes, lowest first. Empty
-     * when no clock can be read (an emulator has no cpufreq) or every core reaches the same one: then
-     * no core is singled out and the system places the threads.
+     * The fast cores of the CPU [cpuDir] (/sys/devices/system/cpu) describes, at most [MAX_THREADS],
+     * lowest first. Empty when no clock can be read (an emulator has no cpufreq) or every core
+     * reaches the same one: then no core is singled out and the system places the threads.
      */
     fun of(cpuDir: File): List<Int> = fastest(maxClocks(cpuDir))
 
@@ -41,10 +44,18 @@ object FastCores {
             .mapNotNull { core -> readClock(File(cpuDir, "cpu$core/cpufreq/cpuinfo_max_freq"))?.let { core to it } }
             .toMap()
 
-    /** The cores above the slowest top clock among [maxClocks]. */
+    /**
+     * The cores above the slowest top clock among [maxClocks], lowest first. Of more than
+     * [MAX_THREADS], the ones with the highest top clock, and of two with the same clock the
+     * higher-numbered one, which on a phone is the bigger core.
+     */
     internal fun fastest(maxClocks: Map<Int, Long>): List<Int> {
         val slowest = maxClocks.values.minOrNull() ?: return emptyList()
-        return maxClocks.filterValues { it > slowest }.keys.sorted()
+        return maxClocks.filterValues { it > slowest }.entries
+            .sortedWith(compareByDescending<Map.Entry<Int, Long>> { it.value }.thenByDescending { it.key })
+            .take(MAX_THREADS)
+            .map { it.key }
+            .sorted()
     }
 
     /** N for a directory named cpuN; null for anything else there (cpufreq, cpuidle, online...). */

@@ -37,6 +37,7 @@ import me.rerere.locallm.BuildConfig
 import me.rerere.locallm.GpuCrashMarker
 import me.rerere.locallm.GpuInitFailure
 import me.rerere.locallm.LocalModelTooLargeException
+import me.rerere.locallm.MemoryTrim
 import me.rerere.locallm.MemoryGuard
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -183,9 +184,19 @@ class LiteRtVisionUnavailableException(
  * A single [mutex] serialises all access. The mutex is held for the full duration of each
  * inference, so [LoadedModel.processed] is only ever touched by one coroutine at a time.
  */
-class LiteRtRuntime(private val context: Context) {
+class LiteRtRuntime(
+    private val context: Context,
+    /**
+     * Runs before [ensureLoaded] builds an engine for a file not loaded now, before the memory gate
+     * reads what is free: the app's other on-device engine (llama.cpp) gives its model's memory back
+     * there, so a load is never refused for memory the app itself holds.
+     */
+    private val beforeEngineLoad: suspend () -> Unit = {},
+) {
 
     private val mutex = Mutex()
+
+    @Volatile
     private var loaded: LoadedModel? = null
 
     // ---- GPU fallback and the durable crash guard ----
@@ -338,12 +349,79 @@ class LiteRtRuntime(private val context: Context) {
                         "LiteRtRuntime",
                         "armIdleTeardown: idle ${sinceLastUseMs}ms >= ${delay}ms; closing engine",
                     )
-                    try { current.conversation.close() } catch (_: Throwable) {}
-                    try { current.engine.close() } catch (_: Throwable) {}
-                    loaded = null
-                    chatHold.turnsLost()
-                    lastTelemetry = null
+                    closeLocked(current)
                 }
+            }
+        }
+    }
+
+    /** Closes [current], the loaded engine and its conversation. Under [mutex]. */
+    private fun closeLocked(current: LoadedModel) {
+        try { current.conversation.close() } catch (_: Throwable) {}
+        try { current.engine.close() } catch (_: Throwable) {}
+        loaded = null
+        chatHold.turnsLost()
+        lastTelemetry = null
+    }
+
+    /** Requests under way through [LiteRtProvider], helpers' included ([requestStarted]). */
+    private val requestsInFlight = AtomicInteger(0)
+
+    /** A request begins, a helper's too, before its engine load: [closeIfIdle] never closes the
+     *  engine between that load and its turn. Pair it with [requestEnded]. */
+    internal fun requestStarted() {
+        requestsInFlight.incrementAndGet()
+    }
+
+    internal fun requestEnded() {
+        requestsInFlight.decrementAndGet()
+    }
+
+    /** A request is under way ([requestStarted]). */
+    internal fun requestInFlight(): Boolean = requestsInFlight.get() > 0
+
+    /**
+     * Android asked the app for memory (onTrimMemory at TRIM_MEMORY_BACKGROUND or above; from
+     * Android 14 at every switch to another app). With a chat's turns warm in the engine
+     * ([holdsChat]), what is left of the idle hold is cut to at most [MemoryTrim.WARM_CHAT_GRACE_MS]:
+     * the engine closes then unless a turn ran meanwhile. Otherwise the engine closes now, as the
+     * idle teardown would later, unless a request or a load holds the runtime. Returns at once;
+     * safe from the main thread.
+     */
+    fun closeIfIdle() {
+        val current = loaded ?: return
+        val askedAtMs = android.os.SystemClock.elapsedRealtime()
+        if (chatHold.holds()) {
+            val remaining = idleTeardownDelayMs - (askedAtMs - current.lastUseAtMs)
+            val delayMs = MemoryTrim.releaseDelayMs(holdsChat = true, remainingHoldMs = remaining)
+            if (delayMs < remaining) armTrimTeardown(delayMs, notUsedSinceMs = askedAtMs)
+            return
+        }
+        idleScope.launch {
+            if (requestsInFlight.get() > 0 || !mutex.tryLock()) return@launch
+            try {
+                val now = loaded ?: return@launch
+                if (requestsInFlight.get() > 0) return@launch
+                android.util.Log.i("LiteRtRuntime", "closeIfIdle: Android asked for memory; closing engine")
+                idleTeardownJob?.cancel()
+                closeLocked(now)
+            } finally {
+                mutex.unlock()
+            }
+        }
+    }
+
+    /** In place of the idle teardown armed: the engine closes [delayMs] from now, unless a turn
+     *  ended after [notUsedSinceMs] or a request is under way. A turn's end arms the full hold again. */
+    private fun armTrimTeardown(delayMs: Long, notUsedSinceMs: Long) {
+        idleTeardownJob?.cancel()
+        idleTeardownJob = idleScope.launch {
+            kotlinx.coroutines.delay(delayMs)
+            mutex.withLock {
+                val current = loaded ?: return@withLock
+                if (current.lastUseAtMs > notUsedSinceMs || requestsInFlight.get() > 0) return@withLock
+                android.util.Log.i("LiteRtRuntime", "closeIfIdle: a warm chat's grace after Android asked for memory ended; closing engine")
+                closeLocked(current)
             }
         }
     }
@@ -490,6 +568,10 @@ class LiteRtRuntime(private val context: Context) {
          *  confirmation; otherwise the memory guard's refusal is a hard error. */
         forceLoadOversized: Boolean = false,
     ): LoadOutcome = mutex.withLock {
+        // An engine for another file is about to be built: the other engine's model goes first,
+        // before the gate below reads the free memory. It only tries its own lock, so it never
+        // waits here on a generation of its own.
+        if (asksOtherEngineFirst(loaded?.engineKey?.modelPath, modelPath)) beforeEngineLoad()
         // Hard memory gate with the REAL model file size. Loading
         // a model that does not fit in ~70% of free RAM OOMs the process on the next native
         // allocation (process death, no error envelope). Refuse with an actionable
@@ -1204,6 +1286,10 @@ class LiteRtRuntime(private val context: Context) {
     }
 
     companion object {
+        /** Whether a load of [modelPath] asks the other engine for its memory first
+         *  ([beforeEngineLoad]): not when the engine loaded now ([loadedPath]) is the one it needs. */
+        internal fun asksOtherEngineFirst(loadedPath: String?, modelPath: String): Boolean = loadedPath != modelPath
+
         /** The thread count LiteRT's speed samples are kept under: the engine picks its own
          *  threads (LocalRuntimePreferences.speedSample). */
         const val SPEED_SAMPLE_THREADS = 0

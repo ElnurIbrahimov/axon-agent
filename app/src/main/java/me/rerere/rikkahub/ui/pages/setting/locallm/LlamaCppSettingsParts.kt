@@ -204,7 +204,9 @@ private fun ceilingText(cap: LocalRuntimePreferences.ContextCap): String {
 
 /**
  * The banner for a model whose context the load guard capped: what happened while it loaded, the
- * size it loads at now, and a way back to the full ladder.
+ * size it loads at now, and a way back to the full ladder. One stopped at its smallest size is not
+ * loaded at all while the cap holds ([LocalRuntimePreferences.ContextCap.refusesLoad]): the banner
+ * says so, and "Load anyway" lifts the cap.
  */
 @Composable
 internal fun LlamaCppCapBanner(fileName: String, cap: LocalRuntimePreferences.ContextCap, onClear: () -> Unit) {
@@ -219,12 +221,21 @@ internal fun LlamaCppCapBanner(fileName: String, cap: LocalRuntimePreferences.Co
         contentPadding = PaddingValues(12.dp),
     ) {
         Text(
-            text = pluralStringResource(id, cap.maxContext, fileName, tokens(cap.failedContext), tokens(cap.maxContext)),
+            text = if (cap.refusesLoad) {
+                val refused = if (cap.cause == LocalRuntimePreferences.ContextCap.Cause.CRASH) {
+                    R.plurals.local_llm_llamacpp_cap_banner_refused_crash
+                } else {
+                    R.plurals.local_llm_llamacpp_cap_banner_refused_memory
+                }
+                pluralStringResource(refused, cap.failedContext, fileName, tokens(cap.failedContext))
+            } else {
+                pluralStringResource(id, cap.maxContext, fileName, tokens(cap.failedContext), tokens(cap.maxContext))
+            },
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onTertiaryContainer,
         )
         AppQuietButton(onClick = onClear) {
-            Text(stringResource(R.string.local_llm_llamacpp_cap_clear))
+            Text(stringResource(if (cap.refusesLoad) R.string.local_llm_memory_confirm_load_anyway else R.string.local_llm_llamacpp_cap_clear))
         }
     }
 }

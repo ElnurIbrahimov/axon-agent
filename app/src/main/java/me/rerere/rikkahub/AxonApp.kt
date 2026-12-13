@@ -157,6 +157,16 @@ class AxonApp : Application() {
             .onFailure { Log.w(TAG, "logging config install failed; using release-safe defaults", it) }
         // Damage in the search index alone keeps the database where it is; the index is rebuilt.
         me.rerere.rikkahub.data.db.CorruptDatabaseQuarantine.onSearchIndexDamaged = { repairSearchIndexIfMarked() }
+        // An on-device model is the most memory the app holds, gigabytes: when Android asks for
+        // memory back, llama.cpp unloads its model and LiteRT closes its engine, unless in use.
+        registerComponentCallbacks(
+            me.rerere.rikkahub.data.ai.local.LocalModelMemory(
+                listOf(
+                    { get<me.rerere.llamacpp.LlamaCppProvider>().onTrimMemory() },
+                    { get<me.rerere.locallm.litert.LiteRtRuntime>().closeIfIdle() },
+                ),
+            ),
+        )
         this.createNotificationChannel()
         // TTS playback exposes a MediaSession so lockscreen / headset /
         // car controls drive the same queue as the in-app TTS controller.

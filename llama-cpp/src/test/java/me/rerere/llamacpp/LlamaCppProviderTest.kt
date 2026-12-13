@@ -96,6 +96,93 @@ class LlamaCppProviderTest {
         runtime.unload()
     }
 
+    /** Streams [pieces] and reports what they cost; its parser fails as llama.cpp fails a reply
+     *  its template's format does not match: always on the final parse, and on the streaming ones
+     *  too when [partialsFail]. */
+    private class MismatchNative(
+        private val pieces: List<String>,
+        private val partialsFail: Boolean = false,
+        /** Streaming parses of a reply longer than this fail too, as once a malformed call began. */
+        private val partialsFailPast: Int = Int.MAX_VALUE,
+    ) : LlamaCppNative by NoopNative() {
+        override fun generate(
+            ctxHandle: Long, modelHandle: Long, appliedTemplateJson: String, maxTokens: Int,
+            onProgress: (done: Int, total: Int) -> Unit, onStats: (GenerationStats) -> Unit,
+            onPiece: (String) -> Boolean,
+        ): GenerationStop {
+            for (piece in pieces) {
+                if (!onPiece(piece)) return GenerationStop.STOPPED
+            }
+            onStats(GenerationStats(promptTokens = 40, reusedTokens = 0, promptMs = 100, decodedTokens = pieces.size, decodeMs = 50))
+            return GenerationStop.END
+        }
+
+        override fun parseChat(text: String, isPartial: Boolean, parser: String): String {
+            if (!isPartial || partialsFail || text.length > partialsFailPast) {
+                throw RuntimeException("The model produced output that does not match the expected peg-native format")
+            }
+            return JSONObject().put("role", "assistant").put("content", text).toString()
+        }
+    }
+
+    /** Streams with every piece parsed: the throttle's clock moves on between pieces, not during a parse. */
+    private suspend fun streamParsingEveryPiece(runtime: LlamaCppRuntime, failures: MutableList<String>): List<StreamChunk> {
+        var calls = 0
+        return LlamaCppProvider.streamFromLoadedModel(
+            runtime = runtime,
+            messages = listOf(UIMessage.user("hi")),
+            params = TextGenerationParams(model = Model(modelId = "test.gguf"), maxTokens = 64),
+            clockMs = { (calls++ / 2) * 1_000L },
+            onParseFailure = { message, _ -> failures += message },
+        ).toList()
+    }
+
+    @Test
+    fun `a final parse that fails keeps the reply as it streamed, and the reply still ends with its usage`() = runBlocking {
+        val runtime = LlamaCppRuntime(MismatchNative(listOf("Hel", "lo", " world")))
+        runtime.load("/tmp/m.gguf", emptyList(), 0, { 12_000_000_000L })
+        val failures = mutableListOf<String>()
+
+        val chunks = streamParsingEveryPiece(runtime, failures)
+
+        assertEquals("Hello world", chunks.filterIsInstance<StreamChunk.TextDelta>().joinToString("") { it.text })
+        assertEquals("what it cost is still booked", 1, chunks.count { it is StreamChunk.Usage })
+        assertTrue("and the reply ends, got ${chunks.last()}", chunks.last() is StreamChunk.Finish)
+        assertEquals("the failure is logged once: $failures", 1, failures.size)
+        runtime.unload()
+    }
+
+    @Test
+    fun `what a reply wrote after its last parse that worked is kept as text`() = runBlocking {
+        // "Hello" parses; from " <tool" on nothing does, the final parse included.
+        val runtime = LlamaCppRuntime(MismatchNative(listOf("Hel", "lo", " <tool", "_call>{oops"), partialsFailPast = 5))
+        runtime.load("/tmp/m.gguf", emptyList(), 0, { 12_000_000_000L })
+        val failures = mutableListOf<String>()
+
+        val chunks = streamParsingEveryPiece(runtime, failures)
+
+        assertEquals("Hello <tool_call>{oops", chunks.filterIsInstance<StreamChunk.TextDelta>().joinToString("") { it.text })
+        assertEquals(1, chunks.count { it is StreamChunk.Usage })
+        assertTrue(chunks.last() is StreamChunk.Finish)
+        runtime.unload()
+    }
+
+    @Test
+    fun `a reply no parse reads is kept as its text, and still ends`() = runBlocking {
+        val runtime = LlamaCppRuntime(MismatchNative(listOf("<tool_call>", "{\"name\": oops"), partialsFail = true))
+        runtime.load("/tmp/m.gguf", emptyList(), 0, { 12_000_000_000L })
+        val failures = mutableListOf<String>()
+
+        val chunks = streamParsingEveryPiece(runtime, failures)
+
+        assertEquals("<tool_call>{\"name\": oops", chunks.filterIsInstance<StreamChunk.TextDelta>().joinToString("") { it.text })
+        assertTrue(chunks.none { it is StreamChunk.ToolCallStart })
+        assertEquals(1, chunks.count { it is StreamChunk.Usage })
+        assertTrue(chunks.last() is StreamChunk.Finish)
+        assertEquals("one streaming failure and the final one, each logged once: $failures", 2, failures.size)
+        runtime.unload()
+    }
+
     @Test
     fun `streaming without a loaded model fails loudly`() = runBlocking {
         val runtime = LlamaCppRuntime(ScriptedNative(emptyList()))

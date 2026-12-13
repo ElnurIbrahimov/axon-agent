@@ -157,6 +157,28 @@ class PromptStartsTest {
     }
 
     @Test
+    fun `a deleted model's saved starts go with it, another model's stay`() = runBlocking {
+        val native = StartNative()
+        val runtime = loaded(native)
+        runtime.generate(blob(600, "aaaa"), 8, chat = true, savedStarts = true) { true }
+        val aStart = File(native.asked.last()!!.path)
+        // What a save of it the process did not survive would have left.
+        val aLeftover = File(aStart.path + ".tmp").apply { writeBytes(ByteArray(10)) }
+        runtime.load("/m/b.gguf", emptyList(), 0, { plenty })
+        runtime.generate(blob(600, "aaaa"), 8, chat = true, savedStarts = true) { true }
+        val bStart = File(native.asked.last()!!.path)
+        assertTrue(aStart.isFile && bStart.isFile)
+
+        LlamaCppProvider.deleteUnder(runtime, java.util.concurrent.atomic.AtomicReference("/m/b.gguf"), kotlinx.coroutines.sync.Mutex(), "/m/a.gguf") {}
+
+        assertFalse("the deleted model's start went", aStart.exists())
+        assertFalse(aLeftover.exists())
+        assertTrue("another model's stays", bStart.isFile)
+        assertEquals("and so does the model loaded", "/m/b.gguf", runtime.loadedModelPath)
+        runtime.unload()
+    }
+
+    @Test
     fun `a helper, a short start, or a context that cannot say its settings neither saves nor loads`() = runBlocking {
         val native = StartNative()
         val runtime = loaded(native)

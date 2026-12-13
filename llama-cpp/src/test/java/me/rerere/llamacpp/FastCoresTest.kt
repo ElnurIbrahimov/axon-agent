@@ -37,6 +37,31 @@ class FastCoresTest {
     }
 
     @Test
+    fun `with more fast cores than threads the fastest are kept, the prime core among them`() {
+        // Snapdragon 8 Gen 2 (1+2+2+3): three A510, two A715 and two A710 at 2.8 GHz, one X3.
+        val gen2 = FastCores.of(cpuDir(2_016_000, 2_016_000, 2_016_000, 2_803_200, 2_803_200, 2_803_200, 2_803_200, 3_187_200))
+        assertEquals(listOf(4, 5, 6, 7), gen2)
+        assertEquals(4, FastCores.threadsFor(gen2, cpuCount = 8))
+
+        // Snapdragon 8 Gen 3 (1+5+2): two A520, three A720 at 3.0 GHz and two at 2.9, one X4.
+        val gen3 = FastCores.of(sys.newFolder("gen3").let { root ->
+            listOf(2_265_600L, 2_265_600L, 3_014_400L, 3_014_400L, 3_014_400L, 2_956_800L, 2_956_800L, 3_302_400L).forEachIndexed { core, clock ->
+                File(root, "cpu$core/cpufreq").apply { mkdirs() }.resolve("cpuinfo_max_freq").writeText("$clock\n")
+            }
+            root
+        })
+        assertEquals("the X4 and the three fastest A720", listOf(2, 3, 4, 7), gen3)
+        assertEquals(4, FastCores.threadsFor(gen3, cpuCount = 8))
+    }
+
+    @Test
+    fun `four big cores over four small ones are all kept`() {
+        val cores = FastCores.of(cpuDir(1_800_000, 1_800_000, 1_800_000, 1_800_000, 2_400_000, 2_400_000, 2_400_000, 2_400_000))
+        assertEquals(listOf(4, 5, 6, 7), cores)
+        assertEquals(4, FastCores.threadsFor(cores, cpuCount = 8))
+    }
+
+    @Test
     fun `two big cores over six small ones make two threads`() {
         val cores = FastCores.of(cpuDir(1_800_000, 1_800_000, 1_800_000, 1_800_000, 1_800_000, 1_800_000, 2_400_000, 2_400_000))
         assertEquals(listOf(6, 7), cores)

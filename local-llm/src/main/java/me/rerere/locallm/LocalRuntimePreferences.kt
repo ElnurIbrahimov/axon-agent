@@ -149,6 +149,8 @@ class LocalRuntimePreferences(
         val prefillTokensPerSecond: Double,
         val decodeTokensPerSecond: Double,
         val fixedCostMs: Long,
+        /** What the average was learnt from: each turn's new tokens in 512-token units (see
+         *  [foldSpeed]); one per turn for samples stored before turns were weighed. */
         val samples: Int,
     )
 
@@ -290,6 +292,23 @@ class LocalRuntimePreferences(
         /** Weight of the newest turn once a few were seen; the first ones are averaged. */
         private const val SPEED_WEIGHT = 0.3
 
+        /**
+         * A turn counts in the average by the new tokens it read, in units of this many (the
+         * prompt llama.cpp's speed test reads): reading slows down as the prompt grows, so a long
+         * chat prompt says more about the long prompts the prompt budget sizes than a short one.
+         */
+        private const val SPEED_UNIT_TOKENS = 512
+
+        /** A turn counts at most this many units. */
+        private const val MAX_TURN_UNITS = 16
+
+        /** A turn of this many units or more keeps the whole [SPEED_WEIGHT]; a shorter one its
+         *  share of it. */
+        private const val FULL_WEIGHT_UNITS = 2
+
+        /** The units a sample stops counting at, far past where [SPEED_WEIGHT] decides. */
+        private const val MAX_SAMPLE_UNITS = 1_000_000
+
         /** Where the speed of [modelId] on [accelerator] with [threads] is kept ([speedSamplesFlow]). */
         fun speedKey(modelId: String, accelerator: String, threads: Int): String =
             "$modelId|$accelerator|$threads"
@@ -354,9 +373,13 @@ class LocalRuntimePreferences(
 
         /**
          * [previous] with one more turn folded in, or null when the turn teaches nothing: fewer
-         * than [MIN_SPEED_SAMPLE_TOKENS] new tokens, or no prompt time measured. The first turns
-         * are a plain average; from the fourth on the newest keeps [SPEED_WEIGHT]. A turn that
-         * wrote too little to time leaves the reply speed as it was.
+         * than [MIN_SPEED_SAMPLE_TOKENS] new tokens, or no prompt time measured. Each turn counts by
+         * the new tokens it read ([SPEED_UNIT_TOKENS]; [SpeedSample.samples] adds them up): the
+         * first turns are an average weighed that way, so a long chat prompt outweighs the short
+         * speed test at once, and later the newest keeps [SPEED_WEIGHT], or its share of it when
+         * it read under [FULL_WEIGHT_UNITS] units. Turns of one length are a plain average for the
+         * first three and weighted from the fourth. A turn that wrote too little to time leaves the
+         * reply speed as it was.
          */
         internal fun foldSpeed(
             previous: SpeedSample?,
@@ -374,10 +397,14 @@ class LocalRuntimePreferences(
                 null
             }
             val fixed = fixedCostMs.coerceAtLeast(0L)
+            val units = (newTokens / SPEED_UNIT_TOKENS).coerceIn(1, MAX_TURN_UNITS)
             if (previous == null) {
-                return SpeedSample(prefill, decode ?: 0.0, fixed, samples = 1)
+                return SpeedSample(prefill, decode ?: 0.0, fixed, samples = units)
             }
-            val weight = maxOf(SPEED_WEIGHT, 1.0 / (previous.samples + 1))
+            val weight = maxOf(
+                SPEED_WEIGHT * minOf(units, FULL_WEIGHT_UNITS) / FULL_WEIGHT_UNITS,
+                units.toDouble() / (previous.samples.coerceAtLeast(0) + units),
+            )
             fun blend(old: Double, new: Double): Double = old + (new - old) * weight
             return SpeedSample(
                 prefillTokensPerSecond = blend(previous.prefillTokensPerSecond, prefill),
@@ -387,7 +414,7 @@ class LocalRuntimePreferences(
                     else -> blend(previous.decodeTokensPerSecond, decode)
                 },
                 fixedCostMs = blend(previous.fixedCostMs.toDouble(), fixed.toDouble()).roundToLong(),
-                samples = previous.samples + 1,
+                samples = (previous.samples.coerceAtLeast(0) + units).coerceAtMost(MAX_SAMPLE_UNITS),
             )
         }
 
@@ -674,8 +701,20 @@ class LocalRuntimePreferences(
      * free memory changes, and one kill while the app sat in the background should not shrink
      * the model for good. [cause] is how the process ended; null for a cap stored before it was
      * kept.
+     *
+     * [refusesLoad]: the load that ended the app was already at the smallest size, so there was no
+     * size to step down to and the next load would be stopped the same way. The model is not
+     * loaded while this ceiling holds: the owner frees memory or picks a smaller model, and lifts it
+     * ("Load anyway"); it also lapses with the rest of the ceiling. Only the launch sweep sets it,
+     * for a kill it judged; a ceiling stored before it was kept never refuses.
      */
-    data class ContextCap(val maxContext: Int, val failedContext: Int, val atMs: Long, val cause: Cause? = null) {
+    data class ContextCap(
+        val maxContext: Int,
+        val failedContext: Int,
+        val atMs: Long,
+        val cause: Cause? = null,
+        val refusesLoad: Boolean = false,
+    ) {
         fun isLive(nowMs: Long): Boolean = nowMs - atMs < TTL_MS
 
         /** How the process that was loading the model ended. */
@@ -690,19 +729,30 @@ class LocalRuntimePreferences(
         companion object {
             const val TTL_MS: Long = 7L * 24 * 60 * 60 * 1000
 
-            /** "max|failed|atMs", and "|cause" when the cause is known. */
-            internal fun encode(cap: ContextCap): String =
-                "${cap.maxContext}|${cap.failedContext}|${cap.atMs}" + (cap.cause?.let { "|${it.id}" } ?: "")
+            /** What marks a ceiling that refuses the load ([refusesLoad]), as its fifth part. */
+            private const val REFUSES = "refuses"
 
-            /** [encode] read back; a cap stored before the cause was kept has three parts. */
+            /** "max|failed|atMs", then "|cause" when the cause is known, then "|refuses" for a
+             *  ceiling that refuses the load (after an empty cause when it is not known). */
+            internal fun encode(cap: ContextCap): String {
+                val base = "${cap.maxContext}|${cap.failedContext}|${cap.atMs}"
+                return when {
+                    cap.refusesLoad -> "$base|${cap.cause?.id.orEmpty()}|$REFUSES"
+                    cap.cause != null -> "$base|${cap.cause.id}"
+                    else -> base
+                }
+            }
+
+            /** [encode] read back; a cap stored before the cause was kept has three parts, and one
+             *  stored before the refusal was kept never refuses. */
             internal fun decode(packed: String): ContextCap? {
                 val parts = packed.split('|')
-                if (parts.size != 3 && parts.size != 4) return null
+                if (parts.size !in 3..5) return null
                 val max = parts[0].toIntOrNull() ?: return null
                 val failed = parts[1].toIntOrNull() ?: return null
                 val at = parts[2].toLongOrNull() ?: return null
                 val cause = parts.getOrNull(3)?.let { id -> Cause.entries.firstOrNull { it.id == id } }
-                return ContextCap(max, failed, at, cause)
+                return ContextCap(max, failed, at, cause, refusesLoad = parts.getOrNull(4) == REFUSES)
             }
         }
     }

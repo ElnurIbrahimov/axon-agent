@@ -3,6 +3,7 @@ package me.rerere.llamacpp
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.concurrent.atomic.AtomicReference
 
@@ -74,6 +75,33 @@ class LlamaCppContextTokensTest {
 
         assertEquals(16384, LlamaCppProvider.contextTokensFor(runtime, loadedPath, vela, { plenty }, maxContext = null))
         runtime.unload()
+    }
+
+    @Test
+    fun `a model not loaded is sized with the memory the loaded one gives back counted as free`() = runBlocking {
+        val velaModel = FakeModel()
+        val runtime = LlamaCppRuntime(FileNative(mapOf(sol to FakeModel(), vela to velaModel)))
+        val loadedPath = AtomicReference<String?>(null)
+        LlamaCppProvider.ensureLoaded(runtime, loadedPath, sol, emptyList(), 0, { plenty })
+        val held = runtime.loadedPlan()!!.residentBytes
+        val free = 4_000_000_000L
+        val alone = ContextPlanner.plan(velaModel::measure, free, emptyList(), 0)!!.nCtx
+        val afterUnload = ContextPlanner.plan(velaModel::measure, free + held, emptyList(), 0)!!.nCtx
+        assertTrue("the loaded model's memory must matter here: $alone vs $afterUnload", afterUnload > alone)
+
+        assertEquals(afterUnload, LlamaCppProvider.contextTokensFor(runtime, loadedPath, vela, { free }, maxContext = null))
+        assertEquals(
+            "a model's card says the same",
+            afterUnload,
+            LlamaCppProvider.loadFactsFor(runtime, vela, LlamaCppLoadSettings()) { runtime.plannedLoad(vela, free) }.contextTokens,
+        )
+        assertEquals("what the install check counts as free", held, reclaimableBytes(runtime.loadedModel.value))
+
+        // The switch itself unloads sol first, and then finds its memory free.
+        LlamaCppProvider.ensureLoaded(runtime, loadedPath, vela, emptyList(), 0, { free + held })
+        assertEquals("the load plans what was said before it", afterUnload, runtime.loadedContextTokens())
+        runtime.unload()
+        assertEquals(0L, reclaimableBytes(runtime.loadedModel.value))
     }
 
     @Test

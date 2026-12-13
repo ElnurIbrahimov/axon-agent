@@ -168,6 +168,20 @@ object ModelInstall {
         File(context.filesDir, LOCAL_MODELS_DIRNAME).apply { mkdirs() }
 
     /**
+     * Deletes the installed model at [path] and what its install left next to it: a partial
+     * download, and the digest its first install pinned when its source named none
+     * ([digestSidecarFor]). A pin left behind failed every later install of a re-uploaded file of
+     * the same name as a checksum mismatch. Best effort: a file that cannot be deleted is left.
+     */
+    fun deleteModelFiles(path: String) {
+        val target = File(path)
+        val sidecar = digestSidecarFor(target)
+        listOf(target, File("$path.partial"), sidecar, File(sidecar.absolutePath + ".tmp")).forEach { file ->
+            runCatching { file.delete() }
+        }
+    }
+
+    /**
      * Returns true if the first [count] bytes of [buf] look like an HTML document.
      * Used to abort downloads that succeeded HTTP-wise but returned an error page.
      */

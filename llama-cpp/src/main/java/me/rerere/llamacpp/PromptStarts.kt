@@ -45,7 +45,8 @@ enum class PromptStartOutcome(internal val code: Int) {
  * and loaded by every later prompt that starts the same way while the cache serves less of it. Its
  * file is named by [key]: the model file, the llama.cpp build, the settings that shape the context's
  * cache, and the start's own tokens, so a file is never loaded where it would not hold the same
- * state. Native code checks a file whole before it reads it and deletes one that fails.
+ * state; and after the model's path, so a deleted model's starts go with it ([forget]). Native code
+ * checks a file whole before it reads it and deletes one that fails.
  *
  * The files take at most [budgetBytes] together: after each save the least recently used go
  * ([evictFor]). A start alone over the budget, or one that would leave less than
@@ -77,18 +78,21 @@ class PromptStarts(
     /** The saved starts there are: how many, and their bytes together. */
     data class Summary(val count: Int, val bytes: Long)
 
-    /** Where the start keyed [key] is kept. */
-    fun fileFor(key: String): File = File(dir, key + SUFFIX)
+    /** Where the start keyed [key] is kept: named after [modelPath] too when it is given, so the
+     *  model's starts can go with it ([forget]). */
+    fun fileFor(key: String, modelPath: String? = null): File =
+        File(dir, (modelPath?.let { modelTag(it) + "-" } ?: "") + key + SUFFIX)
 
     /**
-     * What a generation does with the start keyed [key]: load its file when it is saved, otherwise
-     * save it there. Null when it is not saved and there is no room for it ([room]), or the folder
-     * cannot be made. A saved one asked for counts as used, whether or not the cache serves the
-     * start already: a chat that goes on with one assistant keeps that assistant's start.
+     * What a generation does with the start keyed [key] of the model at [modelPath]: load its file
+     * when it is saved, otherwise save it there. Null when it is not saved and there is no room for
+     * it ([room]), or the folder cannot be made. A saved one asked for counts as used, whether or
+     * not the cache serves the start already: a chat that goes on with one assistant keeps that
+     * assistant's start.
      */
-    fun requestFor(key: String): PromptStartRequest? {
+    fun requestFor(key: String, modelPath: String? = null): PromptStartRequest? {
         if (!dir.isDirectory && !dir.mkdirs()) return null
-        val file = fileFor(key)
+        val file = fileFor(key, modelPath)
         val room = room()
         val load = file.isFile
         if (!load && room <= 0) return null
@@ -136,6 +140,16 @@ class PromptStarts(
         dir.listFiles()?.forEach { it.delete() }
     }
 
+    /**
+     * Deletes the starts saved for the model at [modelPath] (it was deleted): every version of the
+     * file there, and what a save of one left half written. A start saved before the files were
+     * named after their model cannot be told apart and ages out under the budget.
+     */
+    fun forget(modelPath: String) {
+        val prefix = modelTag(modelPath) + "-"
+        dir.listFiles()?.filter { it.isFile && it.name.startsWith(prefix) }?.forEach { it.delete() }
+    }
+
     /** Whether nothing is kept in the folder. */
     fun isEmpty(): Boolean = dir.list().isNullOrEmpty()
 
@@ -171,6 +185,13 @@ class PromptStarts(
 
         /** The starts' folder in the app's [filesDir]. */
         fun folderIn(filesDir: File): File = File(filesDir, DIRNAME)
+
+        /** What the files of the model at [modelPath] start with ([fileFor]): 16 hex characters of
+         *  the sha256 of its path. */
+        internal fun modelTag(modelPath: String): String =
+            MessageDigest.getInstance("SHA-256").digest(modelPath.toByteArray(Charsets.UTF_8))
+                .take(8)
+                .joinToString("") { "%02x".format(it) }
 
         /**
          * The name of [start]'s file for [owner]: a sha256 over the model file's path, size and

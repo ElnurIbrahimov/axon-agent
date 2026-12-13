@@ -165,6 +165,49 @@ class LlamaCppSettingsPartsTest {
     }
 
     @Test
+    fun `a model stopped at its smallest size says it is not loaded until Load anyway, which lifts the cap`() {
+        var cleared = 0
+        compose.setContent {
+            MaterialTheme {
+                LlamaCppCapBanner("spark.gguf", ContextCap(4_096, 4_096, 1_000, ContextCap.Cause.MEMORY, refusesLoad = true), onClear = { cleared++ })
+            }
+        }
+        compose.onNodeWithText(
+            "Android stopped the app for memory while spark.gguf was loading with 4,096 tokens of context, its smallest " +
+                "size, so it is not loaded any more. Close other apps or pick a smaller model, then tap Load anyway.",
+        ).assertExists()
+        compose.onNodeWithText("Clear the limit").assertDoesNotExist()
+        compose.onNodeWithText("Load anyway").performClick()
+        assertEquals(1, cleared)
+    }
+
+    @Test
+    fun `a model that crashed at its smallest size is told apart from one stopped for memory`() {
+        compose.setContent {
+            MaterialTheme {
+                LlamaCppCapBanner("spark.gguf", ContextCap(4_096, 4_096, 1_000, ContextCap.Cause.CRASH, refusesLoad = true), onClear = {})
+            }
+        }
+        compose.onNodeWithText(
+            "The app crashed while spark.gguf was loading with 4,096 tokens of context, its smallest size, so it is not " +
+                "loaded any more. Pick another model, or tap Load anyway to try it again.",
+        ).assertExists()
+    }
+
+    @Test
+    fun `a smallest-size ceiling an older build stored still only caps the size`() {
+        compose.setContent {
+            MaterialTheme {
+                LlamaCppCapBanner("spark.gguf", ContextCap(4_096, 4_096, 1_000, ContextCap.Cause.MEMORY), onClear = {})
+            }
+        }
+        compose.onNodeWithText(
+            "Android stopped the app for memory while spark.gguf was loading with 4,096 tokens of context. It now loads with at most 4,096 tokens.",
+        ).assertExists()
+        compose.onNodeWithText("Clear the limit").assertExists()
+    }
+
+    @Test
     fun `the switches report the owner's choice and name the fast cores found`() {
         val changes = mutableListOf<String>()
         compose.setContent {

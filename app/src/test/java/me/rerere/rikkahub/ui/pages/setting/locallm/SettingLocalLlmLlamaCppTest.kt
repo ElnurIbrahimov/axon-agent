@@ -186,6 +186,17 @@ class SettingLocalLlmLlamaCppTest {
     }
 
     @Test
+    fun `a speed test whose native library cannot load fails instead of crashing the app`() {
+        val vm = vm(speedTest = { throw UnsatisfiedLinkError("dlopen failed: library \"libllama_jni.so\" not found") })
+        vm.testSpeed("a.gguf")
+        waitUntil { vm.speedTest.value is SettingLocalLlmViewModel.SpeedTestState.Failed }
+        assertEquals(
+            SettingLocalLlmViewModel.SpeedTestState.Failed("a.gguf", "dlopen failed: library \"libllama_jni.so\" not found"),
+            vm.speedTest.value,
+        )
+    }
+
+    @Test
     fun `a stopped speed test leaves nothing behind`() {
         val started = CompletableDeferred<Unit>()
         val vm = vm(speedTest = {
@@ -203,6 +214,9 @@ class SettingLocalLlmLlamaCppTest {
         val runtime = LocalRuntime.LlamaCpp
         val dir = File(app.filesDir, "local-models/llamacpp").apply { mkdirs() }
         val gone = File(dir, "gone.gguf").apply { writeText("GGUF") }
+        // The digest a URL install with no catalog checksum pinned, and an interrupted download.
+        val pinned = File(gone.path + ".sha256").apply { writeText("ab".repeat(32)) }
+        val partial = File(gone.path + ".partial").apply { writeText("GG") }
         prefs.addInstalledModel(runtime, "gone.gguf", gone.absolutePath)
         prefs.addInstalledModel(runtime, "kept.gguf", File(dir, "kept.gguf").absolutePath)
         prefs.setContextCap(runtime, "gone.gguf", LocalRuntimePreferences.ContextCap(8192, 16384, System.currentTimeMillis()))
@@ -222,6 +236,8 @@ class SettingLocalLlmLlamaCppTest {
         waitUntil { marker() == null }
 
         assertFalse(gone.exists())
+        assertFalse("a pinned digest would fail the next install of a re-uploaded file", pinned.exists())
+        assertFalse(partial.exists())
         assertNull(prefs.contextCap(runtime, "gone.gguf"))
         assertNull(prefs.speedSample(runtime, "gone.gguf", "CPU", 4))
         assertNotNull("another model's speed stays", prefs.speedSample(runtime, "kept.gguf", "CPU", 4))

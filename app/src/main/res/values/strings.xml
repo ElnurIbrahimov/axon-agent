@@ -2955,6 +2955,14 @@
     <item quantity="one">The app stopped while %1$s was loading with %2$s tokens of context. It now loads with at most %3$s token.</item>
     <item quantity="other">The app stopped while %1$s was loading with %2$s tokens of context. It now loads with at most %3$s tokens.</item>
   </plurals>
+  <plurals name="local_llm_llamacpp_cap_banner_refused_memory">
+    <item quantity="one">Android stopped the app for memory while %1$s was loading with %2$s token of context, its smallest size, so it is not loaded any more. Close other apps or pick a smaller model, then tap Load anyway.</item>
+    <item quantity="other">Android stopped the app for memory while %1$s was loading with %2$s tokens of context, its smallest size, so it is not loaded any more. Close other apps or pick a smaller model, then tap Load anyway.</item>
+  </plurals>
+  <plurals name="local_llm_llamacpp_cap_banner_refused_crash">
+    <item quantity="one">The app crashed while %1$s was loading with %2$s token of context, its smallest size, so it is not loaded any more. Pick another model, or tap Load anyway to try it again.</item>
+    <item quantity="other">The app crashed while %1$s was loading with %2$s tokens of context, its smallest size, so it is not loaded any more. Pick another model, or tap Load anyway to try it again.</item>
+  </plurals>
   <string name="local_llm_llamacpp_cap_clear">Clear the limit</string>
   <string name="local_llm_llamacpp_advanced_title">Advanced</string>
   <string name="local_llm_llamacpp_pin_title">Keep threads on the fast cores</string>

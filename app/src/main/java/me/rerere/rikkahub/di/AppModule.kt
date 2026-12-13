@@ -353,7 +353,14 @@ val appModule = module {
 
     // Phase 22A: Local-LLM on-device providers
     single { me.rerere.locallm.LocalRuntimePreferences(get()) }
-    single { me.rerere.locallm.litert.LiteRtRuntime(get()) }
+    single {
+        me.rerere.locallm.litert.LiteRtRuntime(
+            context = get(),
+            // A LiteRT engine about to load reads the free memory: llama.cpp's idle model is the
+            // app's own and goes first.
+            beforeEngineLoad = { get<me.rerere.llamacpp.LlamaCppProvider>().releaseForOtherEngine() },
+        )
+    }
     single {
         me.rerere.llamacpp.LlamaCppRuntime(
             promptStarts = me.rerere.llamacpp.PromptStarts(me.rerere.llamacpp.PromptStarts.folderIn(get<android.content.Context>().filesDir)),

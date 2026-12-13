@@ -92,9 +92,12 @@ class LlamaCppLoadGuard(context: Context) {
         ): LocalRuntimePreferences.ContextCap? {
             if (marker.nCtx <= 0) return null
             val kill = NativeExitSweep.loadKillOf(marker.work, exits, bootAtMs) ?: return null
+            val maxContext = ContextPlanner.stepDown(marker.nCtx)
             return LocalRuntimePreferences.ContextCap(
-                maxContext = ContextPlanner.stepDown(marker.nCtx),
+                maxContext = maxContext,
                 failedContext = marker.nCtx,
+                // Already at the smallest size: nothing smaller to load at, so it is not loaded.
+                refusesLoad = maxContext >= marker.nCtx,
                 atMs = kill.timestampMs,
                 cause = if (kill.kind == ProcessExit.Kind.NATIVE_CRASH) {
                     LocalRuntimePreferences.ContextCap.Cause.CRASH

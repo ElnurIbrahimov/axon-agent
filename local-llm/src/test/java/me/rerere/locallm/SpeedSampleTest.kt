@@ -78,7 +78,25 @@ class SpeedSampleTest {
         val sample = read(prefs)!!
         // The plain average of the first three is 2,000; the fourth then counts 30%.
         assertEquals(2_000.0 + (4_000.0 - 2_000.0) * 0.3, sample.prefillTokensPerSecond, 1e-6)
-        assertEquals(4, sample.samples)
+        assertEquals("four turns of two 512-token units each", 8, sample.samples)
+    }
+
+    @Test
+    fun `a long chat prompt outweighs the short speed test, and a later test barely moves what chats taught`() {
+        val prefs = mutablePreferencesOf()
+        // The speed test reads about 512 tokens, fast; a real cold turn reads 4,096, slower.
+        record(prefs, newTokens = 512, promptMs = 5_120)
+        assertEquals(100.0, read(prefs)!!.prefillTokensPerSecond, 1e-9)
+        record(prefs, newTokens = 4_096, promptMs = 81_920)
+        val afterChat = read(prefs)!!.prefillTokensPerSecond
+        assertTrue("the chat's 50 tokens/s decide, got $afterChat", afterChat < 56.0)
+
+        record(prefs, newTokens = 4_096, promptMs = 81_920)
+        record(prefs, newTokens = 4_096, promptMs = 81_920)
+        val taught = read(prefs)!!.prefillTokensPerSecond
+        record(prefs, newTokens = 512, promptMs = 5_120)
+        val afterTest = read(prefs)!!.prefillTokensPerSecond
+        assertTrue("a test after the chats moves it by at most 15% of the gap: $taught -> $afterTest", afterTest - taught <= (100.0 - taught) * 0.15 + 1e-9)
     }
 
     @Test
