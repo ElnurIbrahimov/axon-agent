@@ -4,16 +4,15 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** improve-10 M04 - the incremental (stable-prefix + tail) markdown parse for streaming. */
+/**
+ * improve-10 M04 - the incremental (stable-prefix + tail) parse a streaming reply is drawn from.
+ * B6: the HTML renderer's copy of it is gone with that renderer; these run on MarkdownBlock's.
+ */
 class MarkdownIncrementalParseTest {
 
-    private fun normalized(s: String): String = s.replace(Regex("\\s+"), " ").trim()
-
-    private fun org.jsoup.nodes.Node.plainText(): String = when (this) {
-        is org.jsoup.nodes.TextNode -> text()
-        is org.jsoup.nodes.Element -> text()
-        else -> ""
-    }
+    /** The blocks a render draws, as text: finished ones, then the one still being written. */
+    private fun MarkdownRender.blockTexts(text: String): List<String> =
+        finished.map { it.text } + listOfNotNull(live?.let { text.substring(it.start) })
 
     @Test
     fun `no boundary inside an open fence`() {
@@ -34,32 +33,31 @@ class MarkdownIncrementalParseTest {
 
     @Test
     fun `incremental tail parse matches the full parse text`() {
-        val cache = MarkdownParseCache()
+        val state = MarkdownStreamState()
         val v1 = "First paragraph, long enough to exceed the minimum prefix threshold. ".repeat(12) +
             "\n\nSecond paragraph starts."
-        parseMarkdownIncremental(v1, cache)
+        parseMarkdownRender(v1, state)
+        assertEquals("the first paragraph is kept as the stable prefix", v1.substring(0, lastStableBoundary(v1)), state.prefix)
         val v2 = v1 + " It grows with more words and then ends."
-        val second = parseMarkdownIncremental(v2, cache)
-        val full = normalized(parseMarkdownDocument(v2).body().childNodes().joinToString(" ") { it.plainText() })
-        val joined = normalized((second.stable + second.tail).joinToString(" ") { it.plainText() })
-        assertEquals(full, joined)
+        assertEquals(parseMarkdownRender(v2).blockTexts(v2), parseMarkdownRender(v2, state).blockTexts(v2))
     }
 
     @Test
     fun `short content takes the full path`() {
-        val cache = MarkdownParseCache()
-        val parsed = parseMarkdownIncremental("tiny **bold** text", cache)
-        assertTrue(parsed.tail.isEmpty())
-        assertEquals("tiny bold text", parsed.stable.joinToString("") { it.plainText() })
+        val state = MarkdownStreamState()
+        val render = parseMarkdownRender("tiny **bold** text", state)
+        assertEquals("", state.prefix)
+        assertTrue(render.finished.isEmpty())
+        assertEquals(0, render.live!!.start)
     }
 
     @Test
     fun `a prefix rewrite invalidates the cache`() {
-        val cache = MarkdownParseCache()
-        val v1 = "P".repeat(600) + "\n\ntail one"
-        parseMarkdownIncremental(v1, cache)
+        val state = MarkdownStreamState()
+        parseMarkdownRender("P".repeat(600) + "\n\ntail one", state)
         val rewritten = "Q".repeat(600) + "\n\ntail two"
-        val parsed = parseMarkdownIncremental(rewritten, cache)
-        assertEquals("Q".repeat(600), parsed.stable.joinToString("") { it.plainText() })
+        val render = parseMarkdownRender(rewritten, state)
+        assertEquals("Q".repeat(600) + "\n\n", render.finished.single().text)
+        assertEquals("tail two", rewritten.substring(render.live!!.start))
     }
 }

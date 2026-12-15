@@ -75,10 +75,34 @@ class MarkdownStreamParseTest {
     }
 
     @Test
-    fun `html anywhere in the reply still switches renderers`() {
-        val state = MarkdownStreamState()
-        val withHtml = reply.replaceFirst("Paragraph 2 ", "Paragraph <span style=\"color:red\">2</span> ")
-        assertTrue(stream(withHtml, 50, state, ::parseMarkdownTree).hasHtml)
+    fun `a streamed reply with html in it draws the same blocks as one parsed at once`() {
+        // B6: HTML used to flag the whole reply for a second renderer; its blocks are now drawn
+        // like any other, from the same parse.
+        val withHtml = reply
+            .replaceFirst("Paragraph 2 ", "Paragraph <span style=\"color:red\">2</span> ")
+            .replaceFirst("Paragraph 4 ", "<details>\n<summary>More</summary>\n\nParagraph 4 ")
+            .replaceFirst("Paragraph 6 ", "</details>\n\nParagraph 6 ")
+        val streamed = stream(withHtml, 50, MarkdownStreamState(), ::parseMarkdownTree)
+        assertEquals(wholeSplit(withHtml), streamed.blockTexts(withHtml))
+    }
+
+    @Test
+    fun `a comment or a pre block with blank lines in it is never split`() {
+        // B6 fix round 1: split at a blank line inside the comment, its second half was drawn as a
+        // paragraph ("remember to cite -->"), and kept that way as the reply grew.
+        val intro = "Intro paragraph that is long enough to stay. ".repeat(14) + "\n\n"
+        for (reply in listOf(
+            intro + "<!-- Draft notes:\n\nremember to cite -->\n\nFinal answer.",
+            intro + "<pre>\nline one\n\nline two\n</pre>\n\nFinal answer.",
+        )) {
+            val streamed = stream(reply, 7, MarkdownStreamState(), ::parseMarkdownTree)
+            assertEquals(wholeSplit(reply), streamed.blockTexts(reply))
+        }
+        // While the comment is open the stable part ends before it, as for an open fence.
+        val open = intro + "<!-- Draft notes:\n\nremember"
+        assertEquals(-1, lastStableBoundary(open))
+        assertEquals(intro.length, lastStableBoundary(open, beforeOpenFence = true))
+        assertEquals(open.length + 6, lastStableBoundary("$open -->\n\nNext"))
     }
 
     @Test

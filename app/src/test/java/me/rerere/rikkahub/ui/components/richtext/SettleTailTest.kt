@@ -22,6 +22,39 @@ class SettleTailTest {
 
     private fun pairs(text: String, mark: String) = outsideCode(text).windowed(mark.length).count { it == mark }
 
+    // A tag still being written (B6 fix round 1)
+
+    @Test
+    fun `a tag the renderer draws is held until its end comes, up to its own longer limit`() {
+        val text = "Look: <img src=\"https://img.exa"
+        val held = settleTail(text, nowMs = 0)
+        assertEquals("Look: ", held.text)
+        assertEquals(TAG_HOLD_MS, held.releaseAtMs)
+        assertEquals("Look: ", settled("Look: </summ"))
+        assertEquals("A ", settled("A <span style=\"color: red; font-size: 1"))
+        assertEquals("Note ", settled("Note <!-- for later"))
+        // Past its limit it shows as written.
+        assertEquals(text, settleTail(text, nowMs = TAG_HOLD_MS + 1, previous = held.held).text)
+    }
+
+    @Test
+    fun `prose that only looks like a tag is held no longer than any structure`() {
+        val text = "if x<y then"
+        val held = settleTail(text, nowMs = 0)
+        assertEquals("if x", held.text)
+        assertEquals(SETTLE_HOLD_MS, held.releaseAtMs)
+        // Not a tag at all: shown at once.
+        assertSame("if a < b then", settled("if a < b then"))
+        assertSame("so a<b, then", settled("so a<b, then"))
+    }
+
+    @Test
+    fun `a whole tag, or one inside code, is not held`() {
+        assertSame("Here <img src=\"a.png\"> it is", settled("Here <img src=\"a.png\"> it is"))
+        assertSame("use `<img src=\"x` here", settled("use `<img src=\"x` here"))
+        assertEquals("use `<img src` ", settled("use `<img src` "))
+    }
+
     // Inline marks
 
     @Test

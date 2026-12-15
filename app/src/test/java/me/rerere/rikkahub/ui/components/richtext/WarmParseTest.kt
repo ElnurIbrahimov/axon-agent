@@ -7,6 +7,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.ui.context.LocalSettings
@@ -79,6 +80,12 @@ class WarmParseTest {
             }
         }
         compose.waitForIdle()
+        // Drawn in full: its formula is typeset off the main thread, which waitForIdle does not wait
+        // for. Swapping while that typeset was still landing could miss the one frame this test
+        // advances (the old reply was still on screen), under load only.
+        compose.waitUntil(timeoutMillis = 5_000) {
+            compose.onAllNodesWithText("Seen \$y+$run\$ before.").fetchSemanticsNodes().isEmpty()
+        }
 
         val reply = "Area is \$x^2+$run\$ here."
         warmMarkdownParse(reply)

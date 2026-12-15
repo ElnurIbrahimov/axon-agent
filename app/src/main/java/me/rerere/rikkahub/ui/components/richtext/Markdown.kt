@@ -92,7 +92,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.util.fastForEach
-import androidx.compose.ui.util.fastForEachIndexed
 import androidx.compose.runtime.compositionLocalOf
 import androidx.core.net.toUri
 import kotlinx.coroutines.CancellationException
@@ -276,20 +275,11 @@ private fun MarkdownPreview() {
     }
 }
 
-/**
- * Real HTML switches a reply to the HTML renderer. A <br> line break is drawn here as a new line,
- * and the inline tags of [inlineHtmlTag] (<sup>, <kbd>...) are drawn here too.
- */
-internal fun ASTNode.containsHtmlIn(text: String): Boolean {
-    if (type == MarkdownElementTypes.HTML_BLOCK) return true
-    if (type == MarkdownTokenTypes.HTML_TAG) {
-        val tag = getTextInNode(text).trim()
-        return !BREAK_LINE_REGEX.matches(tag) && inlineHtmlTag(tag) == null
-    }
-    return children.any { it.containsHtmlIn(text) }
-}
-
 internal fun parseMarkdownTree(text: String): ASTNode = parser.buildMarkdownTreeFromString(text)
+
+/** [text] from [start] to [end] read as one paragraph of inline Markdown (nodes keep their offsets in [text]). */
+internal fun parseInlineMarkdown(text: String, start: Int, end: Int): ASTNode =
+    parser.parseInline(MarkdownElementTypes.PARAGRAPH, text, start, end)
 
 internal fun preProcessMarkdown(content: String): String = preProcess(content)
 
@@ -381,12 +371,15 @@ internal class ShownBlock(
 /**
  * What a MarkdownBlock draws: its blocks in order (the finished ones and the one still being
  * written), with the reveal marks the parse was made from ([tail], offsets into a source of
- * [sourceLength] characters) and how the live block was settled.
+ * [sourceLength] characters) and how the live block was settled. [htmlRuns] are the <details>
+ * that hold several of its blocks; [htmlOpen], per block, the drawn tags left open before it (empty
+ * when none ever are).
  */
 @Immutable
 internal class ShownMarkdown(
     val blocks: List<ShownBlock>,
-    val hasHtml: Boolean,
+    val htmlRuns: List<HtmlRun>,
+    val htmlOpen: List<OpenHtml>,
     val offsets: MarkdownOffsets,
     val settled: Settled?,
     val tail: StreamTail?,
@@ -395,10 +388,10 @@ internal class ShownMarkdown(
     val releaseAtMs: Long?,
 ) {
     fun withoutStream(): ShownMarkdown =
-        if (tail == null && releaseAtMs == null) this else ShownMarkdown(blocks, hasHtml, offsets, settled, null, sourceLength, null)
+        if (tail == null && releaseAtMs == null) this else ShownMarkdown(blocks, htmlRuns, htmlOpen, offsets, settled, null, sourceLength, null)
 
     companion object {
-        val EMPTY = ShownMarkdown(emptyList(), false, MarkdownOffsets.IDENTITY, null, null, 0, null)
+        val EMPTY = ShownMarkdown(emptyList(), emptyList(), emptyList(), MarkdownOffsets.IDENTITY, null, null, 0, null)
     }
 }
 
@@ -434,7 +427,7 @@ private fun parseShown(
     var live = render.live
     var settled: Settled? = null
     var releaseAt: Long? = null
-    if (settle && live != null && !render.hasHtml) {
+    if (settle && live != null) {
         val ownStart = (live.start - live.contentStart).coerceIn(0, live.content.length)
         val own = live.content.substring(ownStart)
         val result = settleTail(own, nowMs, memo.heldFor(live.start))
@@ -450,7 +443,8 @@ private fun parseShown(
         blocks += ShownBlock(piece.start, piece.text, piece.tree.children, contentStart = piece.start, live = false)
     }
     live?.let { blocks += ShownBlock(it.start, it.content, it.nodes, contentStart = it.contentStart, live = true) }
-    return ShownMarkdown(blocks, render.hasHtml, render.offsets, settled, tail, content.length, releaseAt)
+    // A reply being revealed is being written: its last block may still close what it opened.
+    return ShownMarkdown(blocks, htmlRunsOf(blocks, settle), htmlOpenBefore(blocks, settle), render.offsets, settled, tail, content.length, releaseAt)
 }
 
 /**
@@ -575,35 +569,28 @@ fun MarkdownBlock(
             }
     }
 
+    // One renderer for every reply (B6): HTML in it is drawn here too, so it keeps find-in-chat,
+    // read-along, the reveal fade, the caret and settling.
     val current = shown
-    if (current.hasHtml) {
-        MarkdownNew(
-            content = content,
-            modifier = modifier,
-            style = style,
-            onClickCitation = onClickCitation,
-        )
-    } else {
-        // The marks a parse was made with are the ones drawn on it; a newer tail for the same
-        // text (marks running out) replaces them, never one for text not parsed yet.
-        val drawTail = when {
-            streamTail == null -> null
-            streamTail.length == current.sourceLength -> streamTail
-            else -> current.tail
-        }
-        ShownMarkdownColumn(
-            shown = current,
-            modifier = modifier,
-            style = style,
-            onClickCitation = onClickCitation,
-            streamOf = { block -> if (streamFx == null) null else blockStreamFor(block, drawTail, current.offsets, current.settled) },
-        )
+    // The marks a parse was made with are the ones drawn on it; a newer tail for the same
+    // text (marks running out) replaces them, never one for text not parsed yet.
+    val drawTail = when {
+        streamTail == null -> null
+        streamTail.length == current.sourceLength -> streamTail
+        else -> current.tail
     }
+    ShownMarkdownColumn(
+        shown = current,
+        modifier = modifier,
+        style = style,
+        onClickCitation = onClickCitation,
+        streamOf = { block -> if (streamFx == null) null else blockStreamFor(block, drawTail, current.offsets, current.settled) },
+    )
 }
 
 /** The blocks of [shown], parsed already, one under the other. */
 @Composable
-private fun ShownMarkdownColumn(
+internal fun ShownMarkdownColumn(
     shown: ShownMarkdown,
     style: TextStyle,
     modifier: Modifier = Modifier,
@@ -620,22 +607,41 @@ private fun ShownMarkdownColumn(
             // paragraph is not rebuilt. Finished blocks are drawn from their own text and parse
             // and are skipped while they stay the same.
             val blocks = shown.blocks
-            blocks.fastForEachIndexed { index, block ->
+            val runs = shown.htmlRuns
+            var index = 0
+            var nextRun = 0
+            while (index < blocks.size) {
+                val block = blocks[index]
+                // A <details> over several blocks is drawn from its first: the blocks inside it keep
+                // their own keys, fade and caret. It is drawn from the same call site as a block of
+                // its own, so it keeps its state (a tap, a loaded image) as it grows and closes.
+                val run = runs.getOrNull(nextRun)?.takeIf { it.from == index }
+                val last = run?.to ?: index
                 key(block.start) {
                     ShownMarkdownBlock(
                         block = block,
                         stream = streamOf(block),
-                        place = BlockPlace(
-                            previous = blocks.getOrNull(index - 1)?.leadType(),
-                            hasNext = index < blocks.lastIndex,
-                        ),
+                        place = BlockPlace(previous = blocks.getOrNull(index - 1)?.leadType(), hasNext = last < blocks.lastIndex),
                         onClickCitation = onClickCitation,
+                        openHtml = shown.htmlOpen.getOrNull(index) ?: OpenHtml.NONE,
+                        run = run?.let { HtmlRunHere(it, HtmlRefs(blocks, streamOf, shown.htmlOpen)) },
                     )
                 }
+                if (run != null) nextRun++
+                index = last + 1
             }
         }
     }
 }
+
+/** A <details> run drawn from its first block ([htmlRunsOf]), with the reply's blocks it holds. */
+internal class HtmlRunHere(val run: HtmlRun, val refs: HtmlRefs)
+
+/** The run the top-level HTML block being drawn starts; null for any other block. */
+private val LocalHtmlRun = compositionLocalOf<HtmlRunHere?> { null }
+
+/** True inside the pieces of an HTML block ([HtmlParts]), whose paragraphs carry no stream of their own. */
+internal val LocalInsideHtml = compositionLocalOf { false }
 
 /**
  * A table cell's Markdown, parsed already by its table ([CellParseMemo]). Each cell used to be a
@@ -643,16 +649,12 @@ private fun ShownMarkdownColumn(
  * the main thread, per cell.
  */
 @Composable
-private fun ParsedCell(shown: ShownMarkdown, content: String, style: TextStyle) {
-    if (shown.hasHtml) {
-        MarkdownNew(content = content, style = style)
-    } else {
-        ShownMarkdownColumn(shown = shown, modifier = Modifier, style = style, onClickCitation = {}, streamOf = { null })
-    }
+private fun ParsedCell(shown: ShownMarkdown, style: TextStyle) {
+    ShownMarkdownColumn(shown = shown, modifier = Modifier, style = style, onClickCitation = {}, streamOf = { null })
 }
 
 /** A cell's Markdown parsed as a block of its own (cells carry no stream: A1). */
-private fun parseCell(text: String): ShownMarkdown =
+internal fun parseCell(text: String): ShownMarkdown =
     parseShown(text, null, false, MarkdownStreamState(), SettleMemo(), SystemClock.uptimeMillis())
 
 /**
@@ -694,8 +696,14 @@ internal data class BlockPlace(
 
 private val LocalBlockPlace = compositionLocalOf<BlockPlace?> { null }
 
+/** The drawn tags the HTML above the block being drawn left open ([htmlOpenBefore]). */
+private val LocalOpenHtml = compositionLocalOf { OpenHtml.NONE }
+
+/** The start offsets of the structural tags of the paragraph drawn piece by piece ([structuralHtmlTags]). */
+private val LocalStructuralTags = compositionLocalOf<Set<Int>> { emptySet() }
+
 /** The block's first node that is not a blank line. */
-private fun ShownBlock.leadType(): IElementType? =
+internal fun ShownBlock.leadType(): IElementType? =
     nodes.firstOrNull { it.type != MarkdownTokenTypes.EOL && it.type != MarkdownTokenTypes.WHITE_SPACE }?.type
 
 /** True when [this] is a top-level node of the block it is drawn from. */
@@ -713,8 +721,20 @@ private fun blockBefore(node: ASTNode): IElementType? =
 
 /** One block of a reply, with the fresh steps (and, for the block being written, the caret) inside it. */
 @Composable
-private fun ShownMarkdownBlock(block: ShownBlock, stream: BlockStream?, place: BlockPlace, onClickCitation: (String) -> Unit) {
-    CompositionLocalProvider(LocalBlockStream provides stream, LocalBlockPlace provides place) {
+internal fun ShownMarkdownBlock(
+    block: ShownBlock,
+    stream: BlockStream?,
+    place: BlockPlace,
+    onClickCitation: (String) -> Unit,
+    openHtml: OpenHtml = OpenHtml.NONE,
+    run: HtmlRunHere? = null,
+) {
+    CompositionLocalProvider(
+        LocalBlockStream provides stream,
+        LocalBlockPlace provides place,
+        LocalOpenHtml provides openHtml,
+        LocalHtmlRun provides run,
+    ) {
         block.nodes.fastForEach { child ->
             MarkdownNode(node = child, content = block.content, onClickCitation = onClickCitation)
         }
@@ -1072,12 +1092,25 @@ private fun MarkdownNode(
             )
         }
 
-        // A reply with an HTML block normally goes to MarkdownNew whole (MarkdownBlock checks
-        // hasHtml). A block that still lands here is drawn by the same renderer, so its remote
-        // images wait for a tap like every other reply image.
+        // HTML is drawn here (B6): <details>, <table>, <progress>, <img> and <hr> as blocks, layout
+        // tags (<div>, <p>, <center>...) as what they hold, the text inside them as Markdown, every
+        // other tag as the text it is.
         MarkdownElementTypes.HTML_BLOCK -> {
-            val text = node.getTextInNode(content)
-            MarkdownNew(content = text, modifier = modifier, onClickCitation = onClickCitation)
+            HtmlBlockNode(node = node, content = content, modifier = modifier, onClickCitation = onClickCitation)
+        }
+
+        // A tag inside a paragraph drawn piece by piece (one with an image): an <img> or a
+        // <progress> is drawn, a tag drawn as a style or as structure leaves nothing, any other
+        // tag (a lone mention of <div> too) shows as text.
+        MarkdownTokenTypes.HTML_TAG -> {
+            val tag = node.getTextInNode(content)
+            val widget = inlineHtmlWidget(tag)
+            when {
+                widget != null && widget.name == "img" -> HtmlImage(attrs = htmlAttributes(widget.attrs), modifier = modifier)
+                widget != null && widget.name == "progress" -> HtmlProgress(attrs = htmlAttributes(widget.attrs), modifier = modifier)
+                htmlTagShowsAsText(tag) -> Text(text = tag, modifier = modifier)
+                isDrawnHtmlTag(tag) && node.startOffset !in LocalStructuralTags.current -> Text(text = tag, modifier = modifier)
+            }
         }
 
         // 其他类型的节点，递归处理子节点
@@ -1088,6 +1121,45 @@ private fun MarkdownNode(
                     node = child, content = content, modifier = modifier, onClickCitation = onClickCitation
                 )
             }
+        }
+    }
+}
+
+/**
+ * An HTML block. One that holds a tag drawn here is drawn as its pieces ([HtmlParts]); one that
+ * holds none (`<String> is a type`, `<aside>`) reads as a paragraph, its tags shown as text. A
+ * comment, or a layout tag with nothing in it, draws nothing.
+ */
+@Composable
+private fun HtmlBlockNode(node: ASTNode, content: String, modifier: Modifier, onClickCitation: (String) -> Unit) {
+    // A block still being written may close its tags later; a finished one has said all it will.
+    val finished = LocalBlockStream.current?.live != true
+    // A top-level block that opens a <details> running over the blocks after it draws them too.
+    val run = LocalHtmlRun.current?.takeIf { node.isTopLevel() }
+    val own = remember(content, node.startOffset, node.endOffset, finished) { htmlParts(node.getTextInNode(content), finished) }
+    val parts = run?.run?.parts ?: own
+    val gap = if (hasBlockAfter(node)) ReadingSpacing.block else 0.dp
+    when {
+        parts.drawsNothing() -> Unit
+        run == null && parts.none { it is HtmlElement } -> {
+            // Read in place, so its words fade in, take the caret and light up for search and
+            // read-along like any paragraph's.
+            val paragraph = remember(content, node.startOffset, node.endOffset) {
+                parseInlineMarkdown(content, node.startOffset, node.endOffset)
+            }
+            Paragraph(node = paragraph, content = content, onClickCitation = onClickCitation, modifier = modifier.padding(bottom = gap))
+        }
+        // Its pieces are parsed on their own: none carries the reply's fade or caret (the reply's
+        // blocks a <details> holds keep theirs).
+        else -> CompositionLocalProvider(LocalBlockStream provides null) {
+            HtmlParts(
+                parts = parts,
+                onClickCitation = onClickCitation,
+                refs = run?.refs,
+                modifier = modifier
+                    .enterWhileStreaming()
+                    .padding(bottom = gap),
+            )
         }
     }
 }
@@ -1253,7 +1325,7 @@ private fun separateContentAndLists(listItemNode: ASTNode): Pair<List<ASTNode>, 
 }
 
 @Composable
-private fun Paragraph(
+internal fun Paragraph(
     node: ASTNode,
     content: String,
     trim: Boolean = false,
@@ -1262,12 +1334,16 @@ private fun Paragraph(
 ) {
     // dumpAst(node, content)
     val blockGap = if (hasBlockAfter(node)) ReadingSpacing.block else 0.dp
-    if (node.findChildOfTypeRecursive(MarkdownElementTypes.IMAGE, GFMElementTypes.BLOCK_MATH) != null) {
-        FlowRow(modifier = modifier.padding(bottom = blockGap)) {
-            node.children.fastForEach { child ->
-                MarkdownNode(
-                    node = child, content = content, onClickCitation = onClickCitation
-                )
+    val openHtml = LocalOpenHtml.current
+    if (node.findChildOfTypeRecursive(MarkdownElementTypes.IMAGE, GFMElementTypes.BLOCK_MATH) != null || node.hasHtmlWidget(content)) {
+        val structural = remember(node, openHtml) { structuralHtmlTags(node, content, HashMap(openHtml.counts)) }
+        CompositionLocalProvider(LocalStructuralTags provides structural) {
+            FlowRow(modifier = modifier.padding(bottom = blockGap)) {
+                node.children.fastForEach { child ->
+                    MarkdownNode(
+                        node = child, content = content, onClickCitation = onClickCitation
+                    )
+                }
             }
         }
         return
@@ -1303,6 +1379,13 @@ private fun Paragraph(
     val textDirection = remember(source) {
         resolveTextDirection(source)
     }
+    // A lone <span>, <font> or <a> shows as written once its paragraph is finished (a mention); in
+    // the paragraph still being written its partner may be coming. Only a paragraph that has one is
+    // built again when it finishes.
+    val hasAttributeTag = remember(source) { node.hasAttributeTag(content) }
+    // Inside HTML a paragraph has no stream of its own: while the reply is written, it may be too.
+    val stillWritten = blockStream?.live == true || (LocalInsideHtml.current && replyStreaming)
+    val lonesAreText = !(hasAttributeTag && stillWritten)
     FlowRow(
         modifier = modifier.padding(bottom = blockGap)
     ) {
@@ -1323,6 +1406,8 @@ private fun Paragraph(
             density,
             textStyle,
             onClickCitation,
+            openHtml,
+            lonesAreText,
         ) {
             buildParagraph(
                 node = node,
@@ -1337,6 +1422,8 @@ private fun Paragraph(
                 onClickCitation = onClickCitation,
                 finished = !replyStreaming,
                 fadeLatexIn = fadeLatexIn,
+                openHtml = openHtml,
+                lonesAreText = lonesAreText,
             )
         }
         if (built.pendingLatex.isNotEmpty()) {
@@ -1442,6 +1529,25 @@ private fun TableNode(node: ASTNode, content: String, modifier: Modifier = Modif
         rowNode.children.filter { it.type == GFMTokenTypes.CELL }.map { it.getTextInNode(content).trim() }
     }
 
+    // The table's own text (for copy) travels to the full-screen view, with copy, CSV and sorting.
+    val tableMarkdown = remember(node, content) { node.getTextInNode(content).trim() }
+    ReplyTable(
+        headerCells = List(columnCount) { columnIndex -> headerCells.getOrElse(columnIndex) { "" } },
+        rows = rows,
+        tableMarkdown = tableMarkdown,
+        modifier = modifier.padding(top = 4.dp, bottom = if (hasBlockAfter(node)) ReadingSpacing.block else 4.dp),
+    )
+}
+
+/**
+ * A table in a reply, from its cells' Markdown ([headerCells] sets the columns): a GFM table, or an
+ * HTML <table> ([HtmlParts]). [tableMarkdown] is what copying it gives.
+ */
+@Composable
+internal fun ReplyTable(headerCells: List<String>, rows: List<List<String>>, tableMarkdown: String, modifier: Modifier = Modifier) {
+    val columnCount = headerCells.size
+    if (columnCount == 0) return
+
     // 创建表头composable列表
     val numericColumns = remember(rows, columnCount) {
         List(columnCount) { c -> isNumericColumn(rows.map { it.getOrNull(c).orEmpty() }) }
@@ -1457,8 +1563,7 @@ private fun TableNode(node: ASTNode, content: String, modifier: Modifier = Modif
     val headers = List(columnCount) { columnIndex ->
         @Composable {
             TableCellBox(rightAligned = numericColumns[columnIndex]) {
-                val text = headerTexts[columnIndex]
-                ParsedCell(shown = parsedCells.getValue(text), content = text, style = headerStyle)
+                ParsedCell(shown = parsedCells.getValue(headerTexts[columnIndex]), style = headerStyle)
             }
         }
     }
@@ -1468,15 +1573,12 @@ private fun TableNode(node: ASTNode, content: String, modifier: Modifier = Modif
         List(columnCount) { columnIndex ->
             @Composable {
                 TableCellBox(rightAligned = numericColumns[columnIndex]) {
-                    val text = rowData[columnIndex]
-                    ParsedCell(shown = parsedCells.getValue(text), content = text, style = cellStyle)
+                    ParsedCell(shown = parsedCells.getValue(rowData[columnIndex]), style = cellStyle)
                 }
             }
         }
     }
 
-    // The table's own text (for copy) travels to the full-screen view, with copy, CSV and sorting.
-    val tableMarkdown = remember(node, content) { node.getTextInNode(content).trim() }
     var showViewer by remember { mutableStateOf(false) }
     val cardColor = MaterialTheme.appSurfaces.card
     val openLabel = stringResource(R.string.code_viewer_open)
@@ -1488,7 +1590,6 @@ private fun TableNode(node: ASTNode, content: String, modifier: Modifier = Modif
         headers = headers,
         rows = rowComposables,
         modifier = modifier
-            .padding(top = 4.dp, bottom = if (hasBlockAfter(node)) ReadingSpacing.block else 4.dp)
             .clip(MaterialTheme.shapes.medium)
             .border(BorderStroke(1.dp, MaterialTheme.appSurfaces.cardBorder), MaterialTheme.shapes.medium)
             .background(cardColor),
@@ -1580,6 +1681,20 @@ private fun AnnotatedString.Builder.appendMarkdownNodeContent(
             build?.record(node.startOffset, node.endOffset, drawnFrom, length)
         }
 
+        // An HTML tag the inline tags did not take (MD1): <br> is a new line, a comment or a drawn
+        // tag that is structure (`text</details>`, an inline <p>...</p>) leaves nothing, and any
+        // other tag (List<String>, a<b and c>d, a lone "<div>" in prose) shows as written, without
+        // typographic quotes.
+        node.type == MarkdownTokenTypes.HTML_TAG -> {
+            val tag = node.getTextInNode(content)
+            when {
+                BREAK_LINE_REGEX.matches(tag.trim()) -> append("\n")
+                htmlTagShowsAsText(tag) -> append(tag)
+                isDrawnHtmlTag(tag) && build?.structuralTags?.contains(node.startOffset) != true -> append(tag)
+            }
+            build?.record(node.startOffset, node.endOffset, drawnFrom, length)
+        }
+
         node is LeafASTNode -> {
             val text = node.getTextInNode(content).let {
                 if (trim) {
@@ -1602,7 +1717,7 @@ private fun AnnotatedString.Builder.appendMarkdownNodeContent(
 
         node.type == MarkdownElementTypes.EMPH -> {
             withStyle(SpanStyle(fontStyle = FontStyle.Italic)) {
-                appendInlineChildren(node.children.trim(MarkdownTokenTypes.EMPH, 1), content, colorScheme) {
+                appendInlineChildren(node.children.trim(MarkdownTokenTypes.EMPH, 1), content, colorScheme, build?.html) {
                     appendMarkdownNodeContent(
                         node = it,
                         content = content,
@@ -1623,7 +1738,7 @@ private fun AnnotatedString.Builder.appendMarkdownNodeContent(
 
         node.type == MarkdownElementTypes.STRONG -> {
             withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) {
-                appendInlineChildren(node.children.trim(MarkdownTokenTypes.EMPH, 2), content, colorScheme) {
+                appendInlineChildren(node.children.trim(MarkdownTokenTypes.EMPH, 2), content, colorScheme, build?.html) {
                     appendMarkdownNodeContent(
                         node = it,
                         content = content,
@@ -1644,7 +1759,7 @@ private fun AnnotatedString.Builder.appendMarkdownNodeContent(
 
         node.type == GFMElementTypes.STRIKETHROUGH -> {
             withStyle(SpanStyle(textDecoration = TextDecoration.LineThrough)) {
-                appendInlineChildren(node.children.trim(GFMTokenTypes.TILDE, 2), content, colorScheme) {
+                appendInlineChildren(node.children.trim(GFMTokenTypes.TILDE, 2), content, colorScheme, build?.html) {
                     appendMarkdownNodeContent(
                         node = it,
                         content = content,
@@ -1788,7 +1903,7 @@ private fun AnnotatedString.Builder.appendMarkdownNodeContent(
 
         // 其他类型继续递归处理
         else -> {
-            appendInlineChildren(node.children, content, colorScheme) {
+            appendInlineChildren(node.children, content, colorScheme, build?.html) {
                 appendMarkdownNodeContent(
                     node = it,
                     content = content,
@@ -1852,8 +1967,12 @@ private fun AnnotatedString.Builder.appendInlineLink(
     }
 }
 
-/** What a paragraph's build collects besides its text: where its source landed, and formulas to typeset off the main thread. */
-private class InlineBuild(val sources: SourceMap, val fadeLatexIn: Boolean) {
+/**
+ * What a paragraph's build collects besides its text: where its source landed, and formulas to
+ * typeset off the main thread. [structuralTags] are the start offsets of its drawn HTML tags that are
+ * structure, not text.
+ */
+private class InlineBuild(val sources: SourceMap, val fadeLatexIn: Boolean, val structuralTags: Set<Int>, val html: InlineHtmlContext) {
     val pendingLatex = ArrayList<LatexKey>()
 
     fun record(srcStart: Int, srcEnd: Int, drawnStart: Int, drawnEnd: Int) = sources.add(srcStart, srcEnd, drawnStart, drawnEnd)
@@ -1884,12 +2003,15 @@ private fun buildParagraph(
     onClickCitation: (String) -> Unit,
     finished: Boolean,
     fadeLatexIn: Boolean,
+    openHtml: OpenHtml,
+    lonesAreText: Boolean,
 ): BuiltParagraph {
     paragraphBuildCount++
     val inline = mutableStateMapOf<String, InlineTextContent>()
-    val build = InlineBuild(SourceMap(base = node.startOffset), fadeLatexIn)
+    val structural = structuralHtmlTags(node, content, HashMap(openHtml.counts))
+    val build = InlineBuild(SourceMap(base = node.startOffset), fadeLatexIn, structural, InlineHtmlContext(linkColor, lonesAreText))
     val text = buildAnnotatedString {
-        appendInlineChildren(node.children, content, colorScheme) { child ->
+        appendInlineChildren(node.children, content, colorScheme, build.html) { child ->
             appendMarkdownNodeContent(
                 node = child,
                 content = content,
@@ -1933,6 +2055,20 @@ private fun ASTNode.findChildOfTypeRecursive(vararg types: IElementType): ASTNod
         if (result != null) return result
     }
     return null
+}
+
+/** True when a <span>, <font> or <a> tag is written inside [this] paragraph (not in its code). */
+private fun ASTNode.hasAttributeTag(content: String): Boolean = when (type) {
+    MarkdownElementTypes.CODE_SPAN -> false
+    MarkdownTokenTypes.HTML_TAG -> htmlTagName(getTextInNode(content)).let { it == "span" || it == "font" || it == "a" }
+    else -> children.any { it.hasAttributeTag(content) }
+}
+
+/** True when an <img> with a source or a <progress> with a value is written inside [this] paragraph (not in its code). */
+private fun ASTNode.hasHtmlWidget(content: String): Boolean = when (type) {
+    MarkdownElementTypes.CODE_SPAN -> false
+    MarkdownTokenTypes.HTML_TAG -> inlineHtmlWidget(getTextInNode(content)) != null
+    else -> children.any { it.hasHtmlWidget(content) }
 }
 
 private fun List<ASTNode>.trim(type: IElementType, size: Int): List<ASTNode> {
