@@ -15523,8 +15523,6 @@ SPLme/rerere/ai/util/LruKeyRoulette;->loadBlocking(Landroidx/compose/ui/text/fon
 Lme/rerere/ai/util/LruKeyRoulette$$ExternalSyntheticLambda0;
 SPLme/rerere/ai/util/LruKeyRoulette$$ExternalSyntheticLambda0;-><init>(JLjava/lang/String;I)V
 SPLme/rerere/ai/util/LruKeyRoulette$$ExternalSyntheticLambda0;->invoke(Ljava/lang/Object;)Ljava/lang/Object;
-Lme/rerere/ai/util/PrivateAddressGuardKt$publicOrHost$$inlined$-addNetworkInterceptor$1;
-SPLme/rerere/ai/util/PrivateAddressGuardKt$publicOrHost$$inlined$-addNetworkInterceptor$1;-><init>(Ljava/lang/Object;I)V
 Lme/rerere/ai/util/ToolArgsReplaceKt;
 SPLme/rerere/ai/util/ToolArgsReplaceKt;->calculateNextRunTime(ZILandroidx/work/BackoffPolicy;JJIZJJJJ)J
 Lme/rerere/asr/ASRController;
@@ -16489,14 +16487,6 @@ Lme/rerere/rikkahub/data/ai/net/EgressPolicy$Companion;
 SPLme/rerere/rikkahub/data/ai/net/EgressPolicy$Companion;-><clinit>()V
 Lme/rerere/rikkahub/data/ai/net/EgressPolicy$Constant;
 SPLme/rerere/rikkahub/data/ai/net/EgressPolicy$Constant;-><init>(Z)V
-Lme/rerere/rikkahub/data/ai/net/GuardedDns;
-SPLme/rerere/rikkahub/data/ai/net/GuardedDns;-><init>(Lokhttp3/Dns;Lme/rerere/rikkahub/data/ai/net/EgressPolicy;)V
-Lme/rerere/rikkahub/data/ai/net/GuardedDnsKt;
-SPLme/rerere/rikkahub/data/ai/net/GuardedDnsKt;-><clinit>()V
-PLme/rerere/rikkahub/data/ai/net/GuardedDnsKt;->isIpLiteral(Ljava/lang/String;)Z
-PLme/rerere/rikkahub/data/ai/net/GuardedDnsKt;->isLanName(Ljava/lang/String;)Z
-SPLme/rerere/rikkahub/data/ai/net/GuardedDnsKt;->withEgressGuard$default(Lokhttp3/OkHttpClient;JI)Lokhttp3/OkHttpClient;
-SPLme/rerere/rikkahub/data/ai/net/GuardedDnsKt;->withEgressGuard(Lokhttp3/OkHttpClient;Lme/rerere/rikkahub/data/ai/net/EgressPolicy;J)Lokhttp3/OkHttpClient;
 PLme/rerere/rikkahub/data/ai/net/PageReader$$ExternalSyntheticLambda0;-><init>(I)V
 PLme/rerere/rikkahub/data/ai/net/PageReader$$ExternalSyntheticLambda0;->invoke(Ljava/lang/Object;)Ljava/lang/Object;
 Lme/rerere/rikkahub/data/ai/net/PageReader$pdfText$3;

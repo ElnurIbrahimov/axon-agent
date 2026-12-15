@@ -503,6 +503,8 @@ data class TelegramIncomingMessage(
     val senderName: String? = null,
     /** The album this message is one piece of (Bot API `media_group_id`); null outside an album. */
     val mediaGroupId: String? = null,
+    /** The sender's @username, without the @ ([telegramUsername]); null when they have none. */
+    val senderUsername: String? = null,
 )
 
 /** Kind of a non-photo inbound Telegram attachment. */
@@ -651,8 +653,16 @@ fun parseIncoming(update: JsonObject): TelegramIncomingMessage? {
         updateId, messageId, chatId, senderId, shown, photoFileIds, attachments,
         senderName = telegramSenderName(msg["from"] as? JsonObject),
         mediaGroupId = (msg["media_group_id"] as? JsonPrimitive)?.contentOrNull,
+        senderUsername = telegramUsername(msg["from"] as? JsonObject),
     )
 }
+
+/** A Telegram user's username, letters, digits and underscores only; null when they have none. */
+internal fun telegramUsername(user: JsonObject?): String? =
+    (user?.get("username") as? JsonPrimitive)?.contentOrNull
+        ?.filter { it.isLetterOrDigit() || it == '_' }
+        ?.take(32)
+        ?.ifEmpty { null }
 
 /**
  * The name of the Telegram user [user] (first and last name, else the username), on one line:

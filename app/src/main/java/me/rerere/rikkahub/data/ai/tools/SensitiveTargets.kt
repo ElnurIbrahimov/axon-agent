@@ -73,8 +73,10 @@ object SensitiveTargets {
         ),
         Kind.GRANT to listOf(
             "allow", "grant", "permit", "allow all the time", "while using the app", "only this time", "install",
-            "icazə ver", "icazə verin", "quraşdır",
-            "разрешить", "установить",
+            // T5: making an app the default SMS app or assistant hands it his messages or his screen.
+            "set as default", "use as default", "make default",
+            "icazə ver", "icazə verin", "quraşdır", "defolt olaraq təyin et", "defolt et",
+            "разрешить", "установить", "сделать по умолчанию", "использовать по умолчанию",
         ),
         // Placing a call (voice or video) costs money and reaches a person at once.
         Kind.CALL to listOf(
@@ -90,6 +92,9 @@ object SensitiveTargets {
         "təsdiq", "təsdiqlə", "təsdiqləyin", "bəli", "davam", "tamam",
         "ок", "хорошо", "подтвердить", "подтверждаю", "да", "продолжить", "одобрить", "утвердить", "авторизовать",
     )
+
+    /** T5: Save in Settings (Private DNS, a VPN profile, a network), in the app's three languages. */
+    private val SETTINGS_SAVE: List<String> = listOf("save", "yadda saxla", "saxla", "сохранить")
 
     /** The label of a press on a control with no text, no description, no labelled child and no id. */
     const val UNREADABLE_LABEL = "a control with no label"
@@ -110,8 +115,11 @@ object SensitiveTargets {
      */
     fun classify(label: String?): Kind? = classify(label, cautious = false)
 
-    /** [classify], plus with [cautious] the wider list ([Kind.CONFIRM]) on labels of up to four words. */
-    fun classify(label: String?, cautious: Boolean): Kind? {
+    /**
+     * [classify], plus with [cautious] the wider list ([Kind.CONFIRM]) on labels of up to four words.
+     * T5: in Settings ([packageName]) a Save commits a network setting (Private DNS, a VPN profile).
+     */
+    fun classify(label: String?, cautious: Boolean, packageName: String? = null): Kind? {
         val tokens = words(label ?: return null)
         if (tokens.isEmpty()) return null
         if ("cookies" in tokens || "cookie" in tokens) return null
@@ -119,6 +127,7 @@ object SensitiveTargets {
             for ((kind, phrases) in PHRASES) {
                 if (phrases.any { tokens.holds(it) }) return kind
             }
+            if (packageName in ScreenTargetGuard.SETTINGS_PACKAGES && SETTINGS_SAVE.any { tokens.holds(it) }) return Kind.GRANT
         }
         if (cautious && tokens.size <= MAX_CONFIRM_WORDS && CONFIRM_PHRASES.any { tokens.holds(it) }) return Kind.CONFIRM
         return null

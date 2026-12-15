@@ -74,6 +74,7 @@ import me.rerere.rikkahub.data.files.FilesManager
 import me.rerere.rikkahub.ui.activity.SafeModeActivity
 import me.rerere.rikkahub.security.blocksScreenContext
 import me.rerere.rikkahub.security.isTrustedQuickActionCaller
+import me.rerere.rikkahub.security.providerSettingsAllowed
 import me.rerere.rikkahub.security.quickActionRefused
 import me.rerere.rikkahub.ui.ConfigureAppImageLoader
 import me.rerere.rikkahub.ui.components.RestoreGate
@@ -455,7 +456,9 @@ class RouteActivity : ComponentActivity() {
         // force the user there with an exported start. They now require the same proof as
         // the quick actions (own-surface nonce or a trusted caller); otherwise the extras
         // are stripped and the launch falls through to the normal route.
-        val providerExtrasAllowed = ownSurfaceLaunch || trustedCaller
+        // The OAuth redirect's own start carries the provider-settings nonce: on Android 14 a new
+        // intent to the running activity names no caller, so the extra was stripped there.
+        val providerExtrasAllowed = intent.providerSettingsAllowed(ownSurfaceLaunch, trustedCaller)
         if (providerExtrasAllowed && intent.getBooleanExtra(EXTRA_OPEN_CODEX_SETTINGS, false)) {
             val destination = Screen.SettingProviderDetail(DEFAULT_CODEX_PROVIDER_ID.toString())
             if (backStack.lastOrNull() != destination) backStack.add(destination)

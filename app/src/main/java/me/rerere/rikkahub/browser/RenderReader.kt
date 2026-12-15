@@ -12,10 +12,10 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import me.rerere.rikkahub.data.ai.net.EgressPolicy
-import me.rerere.rikkahub.data.ai.net.hostIsBlockedLiteral
-import me.rerere.rikkahub.data.ai.net.isIpLiteral
+import me.rerere.common.net.hostIsBlockedLiteral
+import me.rerere.common.net.isIpLiteral
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
-import me.rerere.rikkahub.data.ai.net.isBlockedTarget
+import me.rerere.common.net.isBlockedTarget
 import me.rerere.rikkahub.browser.ReadabilityRunner.runReadability
 import me.rerere.rikkahub.utils.JsonInstant
 

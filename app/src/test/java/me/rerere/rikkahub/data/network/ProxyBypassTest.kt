@@ -8,8 +8,8 @@ import java.net.ProxySelector
 import java.net.SocketAddress
 import java.net.URI
 import java.net.UnknownHostException
-import me.rerere.rikkahub.data.ai.net.GuardedDns
-import me.rerere.rikkahub.data.ai.net.checkProxiedHost
+import me.rerere.common.net.GuardedDns
+import me.rerere.common.net.checkProxiedHost
 import okhttp3.Dns
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse

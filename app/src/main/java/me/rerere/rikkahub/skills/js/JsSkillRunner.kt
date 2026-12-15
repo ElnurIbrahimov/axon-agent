@@ -180,6 +180,11 @@ class JsSkillRunner(private val context: Context) {
                 // any skill could read state another skill persisted. Subdomains of
                 // androidplatform.net never resolve on the real network, same as the parent.
                 val originHost = skillOriginHost(rootDir.name)
+                // https://<skill-slug>-<hash>.appassets.androidplatform.net/skill/<relPath> —
+                // intercepted by the asset loader and served from the skill root; never touches
+                // the network.
+                val skillUrl = "https://$originHost$SKILL_PATH$relPath"
+                var triggered = false
                 val assetLoader = WebViewAssetLoader.Builder()
                     .setDomain(originHost)
                     .addPathHandler(SKILL_PATH, htmlEntryHandler)
@@ -258,18 +263,21 @@ class JsSkillRunner(private val context: Context) {
                         view: WebView?,
                         request: WebResourceRequest,
                     ): Boolean {
-                        // Navigations bypass shouldInterceptRequest; when an
-                        // allowlist is in force a skill must not navigate (URL-borne exfil)
-                        // to an undeclared host.
-                        if (allowedHosts == null) return false
-                        val host = request.url.host?.lowercase() ?: return false
-                        if (host == originHost || host in allowedHosts) return false
-                        Log.w(TAG, "allowed_hosts blocked navigation to $host")
+                        // Navigations bypass shouldInterceptRequest (URL-borne exfil). T8: only https,
+                        // and with an allowlist only to the skill's own origin or a listed host.
+                        val url = request.url
+                        if (skillNavigationAllowed(url.scheme, url.host, originHost, allowedHosts)) return false
+                        Log.w(TAG, "blocked a skill page's navigation to ${url.scheme}://${url.host}")
                         return true
                     }
 
                     override fun onPageFinished(view: WebView?, url: String?) {
                         super.onPageFinished(view, url)
+                        // T8: the trigger hands over the data and the secret once, to the entry
+                        // document (which alone carries the CSP and the prelude), never to a page
+                        // the skill navigated to.
+                        if (!skillTriggerDue(url, skillUrl, triggered)) return
+                        triggered = true
                         Log.d(TAG, "page finished, evaluating trigger script: $url")
                         // The trigger waits up to 10s for the page's
                         // `ai_edge_gallery_get_result` to be defined, then invokes it and
@@ -300,10 +308,6 @@ class JsSkillRunner(private val context: Context) {
                     }
                 }
                 webView = wv
-                // https://<skill-slug>-<hash>.appassets.androidplatform.net/skill/<relPath> —
-                // intercepted by the asset loader and served from the skill root; never touches
-                // the network.
-                val skillUrl = "https://$originHost$SKILL_PATH$relPath"
                 if (Logging.isDebugLoggingEnabled()) {
                     Log.d(TAG, "loading: $skillUrl (data=${data.take(80)}, secret=${if (secret.isNotEmpty()) "<set>" else "<empty>"})")
                 }
@@ -417,6 +421,22 @@ fun decodeBase64ImageToCacheFile(context: Context, base64: String): File? = runC
     out.writeBytes(bytes)
     out
 }.getOrNull()
+
+/**
+ * T8: whether a skill page may navigate to a URL of [scheme] and [host]. Never off https (a
+ * `data:` page would get the trigger without the entry document's CSP and prelude), and with an
+ * allowlist only to the skill's own origin ([originHost]) or a listed host.
+ */
+internal fun skillNavigationAllowed(scheme: String?, host: String?, originHost: String, allowedHosts: Set<String>?): Boolean {
+    if (!scheme.equals("https", ignoreCase = true)) return false
+    if (allowedHosts == null) return true
+    val name = host?.lowercase() ?: return false
+    return name == originHost || name in allowedHosts
+}
+
+/** T8: whether the page that finished at [url] gets the trigger: only the entry document [entryUrl], and only once. */
+internal fun skillTriggerDue(url: String?, entryUrl: String, alreadyTriggered: Boolean): Boolean =
+    !alreadyTriggered && url == entryUrl
 
 /**
  * Parse the optional `allowed_hosts:` frontmatter key from a SKILL.md body. Accepts an

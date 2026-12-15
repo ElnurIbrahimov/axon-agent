@@ -166,4 +166,26 @@ class CodexTokenRefreshTest {
         assertEquals(listOf("a", "b", "a", "b"), picked)
         assertEquals(0, writes)
     }
+
+    /** P12: a refresh writes back only the token fields, so a switch flipped while it ran stays. */
+    @Test
+    fun `P12, a refresh keeps an enable switch flipped while it was on the wire`() = runBlocking {
+        val store = MemoryStore(CodexAccountState(listOf(account("a", "old", System.currentTimeMillis() - 1_000))))
+        lateinit var repository: CodexAccountRepository
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            if (chain.request().url.toString() == CodexOAuthManager.TOKEN_URL) {
+                // He switches the account off while its token is being refreshed.
+                runBlocking { repository.setEnabled("a", false) }
+                respond(chain, 200, """{"access_token":"new","refresh_token":"refresh-2","expires_in":3600}""")
+            } else {
+                respond(chain, 404, "{}")
+            }
+        }.build()
+        repository = CodexAccountRepository(store, client, json)
+        repository.acquireAccount()
+        val stored = store.state.accounts.single()
+        assertEquals("new", stored.accessToken)
+        assertEquals("refresh-2", stored.refreshToken)
+        assertEquals("his switch stays off", false, stored.enabled)
+    }
 }

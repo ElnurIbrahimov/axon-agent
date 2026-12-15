@@ -97,11 +97,11 @@ object McpUrlGuard {
      * True for literal IPs in loopback/link-local/RFC1918/CGNAT/ULA space. Reuses the
      * egress-guard's address classifier, so the config-time check and the connect-time DNS
      * guard cannot drift apart. Deliberately literal-only: a hostname that DNS-resolves to a
-     * private address is caught by [me.rerere.rikkahub.data.ai.net.GuardedDns] at connect
+     * private address is caught by [me.rerere.common.net.GuardedDns] at connect
      * time, not here.
      */
     fun isPrivateNetworkLiteral(host: String): Boolean =
-        me.rerere.rikkahub.data.ai.net.hostIsBlockedLiteral(host.trimEnd('.'))
+        me.rerere.common.net.hostIsBlockedLiteral(host.trimEnd('.'))
 
     /**
      * True if [host] is a loopback address. Catches the three forms the LLM is likely to emit:

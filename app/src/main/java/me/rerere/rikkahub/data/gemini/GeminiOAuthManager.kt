@@ -38,8 +38,10 @@ import kotlin.coroutines.resume
  * Loopback OAuth against Google's installed-app client, the same one Antigravity ships.
  *
  * Google issues that client as a desktop app rather than a public one, so the token exchange is
- * authenticated with a client secret and there is no PKCE leg. `access_type=offline` plus
- * `prompt=consent` are what make Google return a refresh token at all.
+ * authenticated with a client secret. P12: it also carries a PKCE leg (S256), as RFC 8252 asks of
+ * native apps and as Codex and MCP sign-ins do: a code another app on the phone catches at the
+ * loopback redirect is useless without the verifier. `access_type=offline` plus `prompt=consent`
+ * are what make Google return a refresh token at all.
  */
 class GeminiOAuthManager(
     private val context: Context,
@@ -49,7 +51,9 @@ class GeminiOAuthManager(
 ) {
     private var server: EmbeddedServer<CIOApplicationEngine, CIOApplicationEngine.Configuration>? = null
     private var callbackPort: Int? = null
-    private val sessions = ConcurrentHashMap<String, String>()
+    /** A sign-in waiting for its callback, by its state: where the code comes back to, and its PKCE verifier. */
+    private class LoginSession(val redirectUri: String, val verifier: String)
+    private val sessions = ConcurrentHashMap<String, LoginSession>()
     private val _status = MutableStateFlow<GeminiOAuthStatus>(GeminiOAuthStatus.Idle)
     val status: StateFlow<GeminiOAuthStatus> = _status.asStateFlow()
 
@@ -59,18 +63,15 @@ class GeminiOAuthManager(
             check(isConfigured) { NOT_CONFIGURED }
             val port = ensureCallbackServer()
             val redirect = "http://localhost:$port$CALLBACK_PATH"
-            sessions[state] = redirect
+            val verifier = randomUrlSafe(64)
+            sessions[state] = LoginSession(redirect, verifier)
             _status.value = GeminiOAuthStatus.Waiting
 
-            val authUrl = Uri.parse(AUTHORIZE_URL).buildUpon()
-                .appendQueryParameter("response_type", "code")
-                .appendQueryParameter("client_id", CLIENT_ID)
-                .appendQueryParameter("redirect_uri", redirect)
-                .appendQueryParameter("scope", SCOPES)
-                .appendQueryParameter("state", state)
-                .appendQueryParameter("access_type", "offline")
-                .appendQueryParameter("prompt", "consent")
-                .build()
+            val authUrl = Uri.parse(AUTHORIZE_URL).buildUpon().apply {
+                geminiAuthorizeParameters(redirect, state, geminiPkceChallenge(verifier)).forEach { (name, value) ->
+                    appendQueryParameter(name, value)
+                }
+            }.build()
             context.startActivity(
                 Intent(Intent.ACTION_VIEW, authUrl).apply {
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -147,9 +148,9 @@ class GeminiOAuthManager(
                             val callbackState = call.request.queryParameters["state"]
                             val code = call.request.queryParameters["code"]
                             val error = call.request.queryParameters["error"]
-                            val redirectUri = callbackState?.let(sessions::remove)
+                            val session = callbackState?.let(sessions::remove)
                             when {
-                                redirectUri == null -> {
+                                session == null -> {
                                     clearLoginMarker()
                                     _status.value = GeminiOAuthStatus.Error("OAuth state mismatch")
                                     call.respondText(callbackPage(false), ContentType.Text.Html)
@@ -173,7 +174,7 @@ class GeminiOAuthManager(
                                     scope.launch {
                                         try {
                                             awaitNetworkUnblocked()
-                                            val account = exchangeCode(code, redirectUri)
+                                            val account = exchangeCode(code, session)
                                             clearLoginMarker()
                                             _status.value = GeminiOAuthStatus.Success(account.id)
                                         } catch (error: Throwable) {
@@ -223,19 +224,11 @@ class GeminiOAuthManager(
         }
     }
 
-    private suspend fun exchangeCode(code: String, redirectUri: String): GeminiAccount {
+    private suspend fun exchangeCode(code: String, session: LoginSession): GeminiAccount {
         val response = client.newCall(
             Request.Builder()
                 .url(TOKEN_URL)
-                .post(
-                    FormBody.Builder()
-                        .add("client_id", CLIENT_ID)
-                        .add("client_secret", CLIENT_SECRET)
-                        .add("code", code)
-                        .add("grant_type", "authorization_code")
-                        .add("redirect_uri", redirectUri)
-                        .build()
-                )
+                .post(geminiTokenExchangeForm(code, session.redirectUri, session.verifier))
                 .build()
         ).await()
         val body = me.rerere.ai.util.HttpBodyLimit.readCappedString(response, me.rerere.ai.util.HttpBodyLimit.CHAT_BYTES)
@@ -312,6 +305,36 @@ class GeminiOAuthManager(
         private val CALLBACK_PORTS = listOf(51121)
     }
 }
+
+/** P12: the PKCE S256 challenge for [verifier] (RFC 7636 4.2): base64url of its SHA-256, no padding. */
+internal fun geminiPkceChallenge(verifier: String): String =
+    Base64.getUrlEncoder().withoutPadding().encodeToString(
+        java.security.MessageDigest.getInstance("SHA-256").digest(verifier.toByteArray(Charsets.US_ASCII)),
+    )
+
+/** The sign-in page's query: Google's offline consent, the state, and (P12) the PKCE challenge. */
+internal fun geminiAuthorizeParameters(redirect: String, state: String, challenge: String): List<Pair<String, String>> = listOf(
+    "response_type" to "code",
+    "client_id" to GeminiOAuthManager.CLIENT_ID,
+    "redirect_uri" to redirect,
+    "scope" to GeminiOAuthManager.SCOPES,
+    "state" to state,
+    "access_type" to "offline",
+    "prompt" to "consent",
+    "code_challenge" to challenge,
+    "code_challenge_method" to "S256",
+)
+
+/** The code exchange: the client's credentials, the code and (P12) the verifier the challenge was made from. */
+internal fun geminiTokenExchangeForm(code: String, redirectUri: String, verifier: String): FormBody =
+    FormBody.Builder()
+        .add("client_id", GeminiOAuthManager.CLIENT_ID)
+        .add("client_secret", GeminiOAuthManager.CLIENT_SECRET)
+        .add("code", code)
+        .add("grant_type", "authorization_code")
+        .add("redirect_uri", redirectUri)
+        .add("code_verifier", verifier)
+        .build()
 
 sealed interface GeminiOAuthStatus {
     data object Idle : GeminiOAuthStatus

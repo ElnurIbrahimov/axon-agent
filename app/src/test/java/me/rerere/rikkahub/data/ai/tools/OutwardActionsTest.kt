@@ -89,7 +89,7 @@ class OutwardActionsTest {
         val seen = "see https://news.example/story?id=77 for more"
         assertTrue(outward("web_fetch", """{"url":"https://news.example/story?id=77","method":"post"}""", his(seen)))
         assertFalse(outward("web_fetch", url("https://news.example/story?id=77"), his(seen)))
-        assertFalse("a path alone carries nothing", outward("web_fetch", url("https://docs.example/guide"), his(seen)))
+        assertTrue("T1: a path the turn did not show carries data too", outward("web_fetch", url("https://docs.example/guide"), his(seen)))
         assertTrue(outward("web_fetch", url("https://evil.example/c?d=my-notes"), his(seen)))
         // The other two web readers fetch a URL the same way.
         assertTrue(outward("web_extract", url("https://evil.example/c?d=my-notes"), his(seen)))
@@ -124,7 +124,7 @@ class OutwardActionsTest {
         assertTrue(outward("web_fetch", url("https://x.example/123456"), read))
         assertTrue(outward("scrape_web", url("https://x.example/123456"), read))
         assertTrue(outward("open_url", url("https://x.example/123456"), read))
-        assertFalse("no personal read: a path alone carries nothing", outward("web_fetch", url("https://x.example/123456")))
+        assertTrue("T1: no personal read, the path still carries data", outward("web_fetch", url("https://x.example/123456")))
         val shown = OutwardActions.Seen(text = "see https://x.example/123456", personalRead = true)
         assertFalse("a link the page showed was not built from his data", outward("web_fetch", url("https://x.example/123456"), shown))
         // Typing or clicking on a page can hand it what was read.
@@ -135,6 +135,38 @@ class OutwardActionsTest {
         val page = his("https://news.example/a")
         assertTrue("headers", outward("web_fetch", """{"url":"https://news.example/a","headers":{"X-Note":"hi"}}""", page))
         assertFalse("no headers", outward("web_fetch", """{"url":"https://news.example/a","headers":{}}""", page))
+    }
+
+    /**
+     * T1: after outside text a web read of a link this turn did not show counts, whatever part
+     * of it carries the data: a path, a host name or a query. A link the turn showed stays silent,
+     * and so does a link an opener opens when the outside text came in an earlier message.
+     */
+    @Test
+    fun `T1, a web read of a link the turn did not show counts by its host name and path too`() {
+        val page = OutwardActions.Seen(text = "Read https://docs.example/guide/intro next")
+        for (reader in OutwardActions.WEB_GETS) {
+            assertTrue(reader, outward(reader, url("https://evil.example/v/code-123456"), page))
+            assertTrue(reader, outward(reader, url("https://code-123456.evil.example/"), page))
+            assertFalse(reader, outward(reader, url("https://docs.example/guide/intro"), page))
+        }
+        // The outside text came in an earlier message: a read still needs its link shown this turn.
+        val earlier = OutwardActions.Seen(allLinks = true)
+        assertTrue(outward("web_fetch", url("https://evil.example/v/code-123456"), earlier))
+        assertFalse("an opener keeps the earlier rule", outward("browser_open", url("https://evil.example/v/code-123456"), earlier))
+        assertTrue(OutwardActions.readsUnseen("https://evil.example/v/code-123456", earlier))
+        assertFalse(OutwardActions.readsUnseen("https://docs.example/guide/intro", page))
+    }
+
+    /** T1: a link is shown only when its host and path match exactly; a prefix of a shown link is a new link. */
+    @Test
+    fun `T1, a prefix of a shown link is not shown`() {
+        val page = OutwardActions.Seen(text = "Read https://docs.example/guide/intro-123456 next, or https://Docs.Example/a/.")
+        assertTrue(outward("web_fetch", url("https://docs.example/guide/intro"), page))
+        assertTrue(outward("web_fetch", url("https://docs.example/guide/intro-1234"), page))
+        assertFalse(outward("web_fetch", url("https://docs.example/guide/intro-123456"), page))
+        assertFalse("host case, a trailing slash and the full stop after it aside", outward("web_fetch", url("https://docs.example/a"), page))
+        assertFalse(OutwardActions.urlIn("https://docs.example/guide", "see https://docs.example/guide/intro"))
     }
 
     @Test

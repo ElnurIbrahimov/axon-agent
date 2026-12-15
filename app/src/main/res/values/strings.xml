@@ -758,7 +758,11 @@
   <string name="notification_web_server_running">Web server running</string>
   <string name="notification_web_server_starting">Starting...</string>
   <string name="notification_web_server_stop">Stop</string>
-  <string name="web_server_no_wifi">The web server needs Wi-Fi: connect to a Wi-Fi network (or turn on the hotspot) and start it again.</string>
+  <string name="web_server_no_wifi">Waiting for Wi-Fi: the web server starts by itself when the phone joins a Wi-Fi network. To serve over the phone\'s hotspot instead, start the server again once the hotspot is on.</string>
+  <string name="web_password_too_short">Wi-Fi mode needs an access password of at least 12 characters. Set a longer one, or use localhost-only mode.</string>
+  <string name="web_password_too_short_hint">Wi-Fi mode will not start with a password shorter than 12 characters. Pairing codes save typing a long one.</string>
+  <string name="web_login_failures_title">Wrong passwords on the web server</string>
+  <string name="web_login_failures_body">Many sign-ins with a wrong password or pairing code reached the phone\'s web server in the last hour. If that was not you, turn the server off or change its password.</string>
   <string name="permission_camera">Camera</string>
   <string name="permission_camera_desc">Camera permission is required to take photos</string>
   <string name="permission_desc_goto_setting">Some permissions have been permanently denied, please go to the app settings to manually enable them:</string>
@@ -1683,6 +1687,10 @@
   <string name="setting_page_telegram_desc">Run the LLM as a Telegram bot — chat with it remotely from any device.</string>
   <string name="telegram_screen_sent_notice">📱 A screenshot of this screen was sent to Telegram (/screen)</string>
   <string name="telegram_unreachable_notice">The Telegram bot can\'t reach Telegram; it keeps trying</string>
+  <plurals name="telegram_lost_messages">
+    <item quantity="one">I lost this message: the app was closed before I was done with it. Please send it again.</item>
+    <item quantity="other">I lost %1$d of your messages, starting with this one: the app was closed before I was done with them. Please send them again.</item>
+  </plurals>
   <string name="setting_page_video_gen">Video generation</string>
   <string name="setting_page_image_gen">Image generation</string>
   <string name="setting_page_image_gen_desc">FLUX, Ideogram, Recraft, Stability AI, fal, Replicate</string>
@@ -2149,6 +2157,15 @@
   <string name="setting_page_telegram_default_chat_desc">Where outbound messages go when the LLM omits chat_id (e.g. cron job alerts). Use your numeric Telegram user id.</string>
   <string name="setting_page_telegram_whitelist">Allowed user IDs</string>
   <string name="setting_page_telegram_whitelist_desc">Comma-separated people (and any group they may use the bot in). Empty = nobody. Find your id with @userinfobot.</string>
+  <string name="telegram_rejected_senders_notice">Turned away: %1$s. If one of them is you, add it in Settings → Telegram bot, where you confirm who it is.</string>
+  <string name="setting_page_telegram_rejected_title">Recently turned away</string>
+  <string name="setting_page_telegram_rejected_desc">People the whitelist refused, newest first. Add one only if it is you or someone you trust: a single whitelisted person becomes your own chat, which can approve tools.</string>
+  <string name="setting_page_telegram_rejected_add">Add</string>
+  <string name="setting_page_telegram_rejected_confirm_title">Is this you?</string>
+  <string name="setting_page_telegram_rejected_confirm_body">%1$s wrote to the bot. Add them to the whitelist only if this is you, or someone you trust with your assistant.</string>
+  <string name="setting_page_telegram_rejected_confirm_yes">Yes, add</string>
+  <string name="setting_page_telegram_relay_app_turns_title">Post my in-app replies to groups</string>
+  <string name="setting_page_telegram_relay_app_turns_desc">When you ask something in the app in a group\'s (or another person\'s) Telegram chat, send the answer there too. Off: it stays in the app. Your own chat always gets it.</string>
   <string name="setting_page_telegram_status_running">Running</string>
   <string name="setting_page_telegram_status_starting">Starting…</string>
   <string name="setting_page_telegram_status_stopped">Stopped</string>
@@ -2899,6 +2916,11 @@
   <string name="forge_background_run_label">Nightly skill pass</string>
   <string name="background_run_fgs_refused_title">Scheduled run may be interrupted</string>
   <string name="background_run_fgs_refused_message">Android refused to promote this scheduled run to a foreground service (restricted background start or exhausted quota). The run continues, but the system may stop it before it finishes.</string>
+  <string name="download_file_running">Downloading %1$s</string>
+  <string name="download_file_done_title">Download finished</string>
+  <string name="download_file_done_text">%1$s is in Downloads.</string>
+  <string name="download_file_failed_title">Download failed</string>
+  <string name="download_file_failed_text">%1$s: %2$s</string>
   <string name="local_llm_catalog_size_format">%1$.1f GB · needs %2$d GB RAM</string>
   <string name="local_llm_catalog_tag_multimodal">Multimodal</string>
   <string name="local_llm_catalog_tag_thinking">Thinking</string>
@@ -4436,7 +4458,7 @@
     <string name="workspace_editor_discard_body">You have unsaved changes. Leaving will discard them.</string>
     <string name="workspace_editor_discard_confirm">Discard</string>
     <string name="chat_message_tool_screen_scope">Screen scope: %1$s — “Always” is limited to this app for 8 hours; other apps ask again.</string>
-    <string name="chat_message_tool_screen_scope_unknown">Screen scope unknown — enable the accessibility service to scope “Always” to an app.</string>
+    <string name="chat_message_tool_screen_scope_unknown">Screen scope: this chat only. “Always” covers an app only when another app was on screen as this asked.</string>
     <string name="runs_toast_job_disabled">This job is disabled - enable it first</string>
     <string name="runs_toast_run_stale">This run already finished - refresh the list</string>
     <string name="chat_starter_prompt_1">What can you do?</string>
@@ -4534,6 +4556,8 @@
     <string name="workflow_failure_notif_body">%1$s: %2$s</string>
     <string name="workflow_filter_unavailable_title">Notification filter is off</string>
     <string name="workflow_filter_unavailable_body">Workflows with a smart condition will not fire until this is fixed: %1$s.</string>
+    <string name="workflow_trigger_never_fired_title">A workflow trigger has never fired</string>
+    <string name="workflow_trigger_never_fired_body">“%1$s” has waited a week and its trigger has not fired once. If the event did happen in that time, Android is not passing it to Axon. Check that Axon may run in the background.</string>
     <string name="setting_page_scheduled_jobs_health_line" tools:ignore="PluralsCandidate">%1$d OK · %2$d not OK across the last %3$d runs</string>
     <string name="notification_ephemeral_ready">Reply ready</string>
     <string name="incognito_label">Incognito</string>

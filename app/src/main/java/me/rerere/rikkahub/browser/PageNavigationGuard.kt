@@ -1,6 +1,6 @@
 package me.rerere.rikkahub.browser
 
-import me.rerere.rikkahub.data.ai.net.hostIsBlockedLiteral
+import me.rerere.common.net.hostIsBlockedLiteral
 
 /** What the user's browser does when a page tries to navigate it to another host. */
 internal enum class PageNavigation {

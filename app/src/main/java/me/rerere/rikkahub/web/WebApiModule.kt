@@ -96,6 +96,8 @@ fun Application.configureWebApi(
      * from 127.0.0.1, so the front's own record of the real client is passed in there.
      */
     clientAddress: (ApplicationCall) -> String = { it.request.origin.remoteHost },
+    /** Wrong passwords or pairing codes are piling up (see [LoginThrottle]): tell the phone. */
+    onManyLoginFailures: () -> Unit = {},
 ) {
     val cookieFlags = webSessionCookieFlags(secureCookies)
 
@@ -105,7 +107,7 @@ fun Application.configureWebApi(
 
     // Brute-force gate for the single-password login. State lives for the lifetime of the
     // configured server (recreated on restart) - good enough for a personal server.
-    val loginThrottle = LoginThrottle()
+    val loginThrottle = LoginThrottle(onManyFailures = onManyLoginFailures)
 
     // The JWT carries the session id; the per-request gate refuses tokens whose session is gone.
 
@@ -156,6 +158,7 @@ fun Application.configureWebApi(
 
                 val request = call.receiveBoundedJson<WebAuthTokenRequest>(AUTH_BODY_LIMIT_BYTES)
                 if (!secureEquals(request.password, accessPassword)) {
+                    loginThrottle.recordRejected(System.currentTimeMillis())
                     throw UnauthorizedException("Invalid password")
                 }
                 loginThrottle.recordSuccess(clientIp)
@@ -206,7 +209,8 @@ fun Application.configureWebApi(
                 val now = System.currentTimeMillis()
                 // Counted as a failure up front (cleared on success): checking first and recording
                 // after the password check let parallel requests all pass the check at once.
-                loginThrottle.acquire(clientIp, now)?.let { retryAfterMillis ->
+                // Per address only: the shared password budget does not apply to single-use codes.
+                loginThrottle.acquire(clientIp, now, countGlobally = false)?.let { retryAfterMillis ->
                     call.response.headers.append(
                         HttpHeaders.RetryAfter,
                         (retryAfterMillis / 1000).coerceAtLeast(1).toString(),
@@ -218,7 +222,7 @@ fun Application.configureWebApi(
                 if (!PairingCodeHub.codes.consume(request.code)) {
                     throw UnauthorizedException("Invalid or expired pairing code")
                 }
-                loginThrottle.recordSuccess(clientIp)
+                loginThrottle.recordSuccess(clientIp, countedGlobally = false)
 
                 val secret = effectiveWebAuthSecret(accessPassword, context.filesDir)
                 val session = webSessions.create(
@@ -482,15 +486,50 @@ private fun secureEquals(left: String, right: String): Boolean {
  * Per-IP exponential backoff for the login endpoint: the first two failures are free, the
  * third failure starts a 1s pause, doubling per further failure up to 60s. Pure math with
  * an injected clock - covered by WebApiHardeningTest.
+ *
+ * Plus one budget for every address together: someone on the same Wi-Fi who moved through
+ * spare addresses got fresh free tries on each, so the per-IP pause alone let a short password
+ * be guessed in hours. Past [globalBudget] failures in [globalWindowMillis] nobody may try until
+ * the window moves on, and after [noticeAfter] failures the phone is told ([onManyFailures],
+ * once per window).
  */
 internal class LoginThrottle(
     private val freeAttempts: Int = 3,
     private val baseDelayMillis: Long = 1_000,
     private val maxDelayMillis: Long = 60_000,
+    private val globalBudget: Int = 30,
+    private val globalWindowMillis: Long = 60 * 60_000L,
+    private val noticeAfter: Int = 10,
+    private val onManyFailures: () -> Unit = {},
 ) {
     private class Attempt(var failures: Int = 0, var lastFailureAtMillis: Long = 0)
 
     private val attempts = ConcurrentHashMap<String, Attempt>()
+
+    /** When each attempt still counted as failed was made, from every address, oldest first. */
+    private val globalFailures = ArrayDeque<Long>()
+    private var lastNoticeAtMillis = Long.MIN_VALUE
+
+    private fun pruneGlobal(nowMillis: Long) {
+        while (globalFailures.isNotEmpty() && nowMillis - globalFailures.first() >= globalWindowMillis) {
+            globalFailures.removeFirst()
+        }
+    }
+
+    /**
+     * A wrong password or pairing code, after [acquire] let the attempt through. Tells the phone
+     * once per window when failures pile up.
+     */
+    fun recordRejected(nowMillis: Long) {
+        val notify = synchronized(globalFailures) {
+            pruneGlobal(nowMillis)
+            val due = globalFailures.size >= noticeAfter &&
+                (lastNoticeAtMillis == Long.MIN_VALUE || nowMillis - lastNoticeAtMillis >= globalWindowMillis)
+            if (due) lastNoticeAtMillis = nowMillis
+            due
+        }
+        if (notify) runCatching { onManyFailures() }.onFailure { Log.w(TAG, "sign-in failures notice failed", it) }
+    }
 
     /** Milliseconds the caller must wait before retrying, or null when allowed now. */
     fun retryAfterMillis(ip: String, nowMillis: Long): Long? {
@@ -506,15 +545,25 @@ internal class LoginThrottle(
      * [recordSuccess] clears it; otherwise the milliseconds to wait. Concurrent guesses each
      * count, so a burst cannot all pass a check none of them has recorded yet.
      */
-    fun acquire(ip: String, nowMillis: Long): Long? {
+    fun acquire(ip: String, nowMillis: Long, countGlobally: Boolean = true): Long? {
+        // [countGlobally] false: a pairing code. Codes are single-use, short-lived and die after
+        // three wrong tries, so they need no shared budget, and a device on the Wi-Fi burning
+        // the password budget must not lock him out of pairing too.
+        if (countGlobally) synchronized(globalFailures) {
+            pruneGlobal(nowMillis)
+            if (globalFailures.size >= globalBudget) {
+                return (globalFailures.first() + globalWindowMillis - nowMillis).coerceAtLeast(1)
+            }
+        }
         val attempt = attempts.getOrPut(ip) { Attempt() }
         synchronized(attempt) {
             val wait = attempt.lastFailureAtMillis + delayFor(attempt.failures) - nowMillis
             if (wait > 0) return wait
             attempt.failures += 1
             attempt.lastFailureAtMillis = nowMillis
-            return null
         }
+        if (countGlobally) synchronized(globalFailures) { globalFailures.addLast(nowMillis) }
+        return null
     }
 
     fun recordFailure(ip: String, nowMillis: Long) {
@@ -525,8 +574,10 @@ internal class LoginThrottle(
         }
     }
 
-    fun recordSuccess(ip: String) {
+    fun recordSuccess(ip: String, countedGlobally: Boolean = true) {
         attempts.remove(ip)
+        // The attempt [acquire] counted up front as failed was not.
+        if (countedGlobally) synchronized(globalFailures) { globalFailures.removeLastOrNull() }
     }
 
     private fun delayFor(failures: Int): Long {

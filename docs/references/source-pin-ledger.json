@@ -2,13 +2,13 @@
   "generatedBy": "tools/classify-source-pins.mjs",
   "notes": "Frozen baseline for P2.4.1. Counts may only go DOWN; raising one is a reviewed diff. Target: pinFiles < 60. assertions = contains( / containsMatchIn( tokens per pin file (rule in the script header); the total and each file's count may only go down.",
   "targetPinFiles": 60,
-  "totalTestFiles": 1893,
-  "pinFiles": 251,
-  "totalAssertions": 2653,
+  "totalTestFiles": 1922,
+  "pinFiles": 250,
+  "totalAssertions": 2627,
   "categories": {
-    "behavior": 1639,
+    "behavior": 1669,
     "mixed": 179,
-    "source": 64,
+    "source": 63,
     "other-pin": 5,
     "build": 2,
     "docs": 1,
@@ -33,7 +33,7 @@
     {
       "path": "app/src/test/java/me/rerere/rikkahub/assist/ScreenContextWiringTest.kt",
       "category": "mixed",
-      "assertions": 11
+      "assertions": 9
     },
     {
       "path": "app/src/test/java/me/rerere/rikkahub/automation/IntegrationsC30WiringTest.kt",
@@ -118,7 +118,7 @@
     {
       "path": "app/src/test/java/me/rerere/rikkahub/data/ai/mcp/McpReadOnlyPolicyTest.kt",
       "category": "mixed",
-      "assertions": 8
+      "assertions": 7
     },
     {
       "path": "app/src/test/java/me/rerere/rikkahub/data/ai/mcp/McpResultBoundsTest.kt",
@@ -168,7 +168,7 @@
     {
       "path": "app/src/test/java/me/rerere/rikkahub/data/ai/memory/RecallSignalsTest.kt",
       "category": "source",
-      "assertions": 6
+      "assertions": 5
     },
     {
       "path": "app/src/test/java/me/rerere/rikkahub/data/ai/MemoryInjectionCapTest.kt",
@@ -438,7 +438,7 @@
     {
       "path": "app/src/test/java/me/rerere/rikkahub/data/preferences/ScreenPackageGrantTest.kt",
       "category": "mixed",
-      "assertions": 13
+      "assertions": 8
     },
     {
       "path": "app/src/test/java/me/rerere/rikkahub/data/preferences/TermuxPreferencesSeedTest.kt",
@@ -658,7 +658,7 @@
     {
       "path": "app/src/test/java/me/rerere/rikkahub/platform/PlatformHardeningTest.kt",
       "category": "mixed",
-      "assertions": 57
+      "assertions": 51
     },
     {
       "path": "app/src/test/java/me/rerere/rikkahub/platform/RouteActivityExtractionTest.kt",
@@ -746,11 +746,6 @@
       "assertions": 14
     },
     {
-      "path": "app/src/test/java/me/rerere/rikkahub/service/CronJobWorkerReplayGuardTest.kt",
-      "category": "source",
-      "assertions": 1
-    },
-    {
       "path": "app/src/test/java/me/rerere/rikkahub/service/CronReplyReceiverTest.kt",
       "category": "mixed",
       "assertions": 8
@@ -788,7 +783,7 @@
     {
       "path": "app/src/test/java/me/rerere/rikkahub/service/NotificationCompletionHygieneTest.kt",
       "category": "source",
-      "assertions": 4
+      "assertions": 1
     },
     {
       "path": "app/src/test/java/me/rerere/rikkahub/service/OrphanedHeadlessRunsTest.kt",
@@ -878,7 +873,7 @@
     {
       "path": "app/src/test/java/me/rerere/rikkahub/skills/js/SkillEgressGuardTest.kt",
       "category": "source",
-      "assertions": 14
+      "assertions": 12
     },
     {
       "path": "app/src/test/java/me/rerere/rikkahub/skills/js/SkillSecretsEditorWiringTest.kt",
@@ -1148,7 +1143,7 @@
     {
       "path": "app/src/test/java/me/rerere/rikkahub/utils/QuickEntryTest.kt",
       "category": "mixed",
-      "assertions": 28
+      "assertions": 24
     },
     {
       "path": "app/src/test/java/me/rerere/rikkahub/utils/SqlLikeEscapesTest.kt",
@@ -1218,7 +1213,7 @@
     {
       "path": "app/src/test/java/me/rerere/rikkahub/workflow/TriggerBreadthTest.kt",
       "category": "mixed",
-      "assertions": 8
+      "assertions": 7
     },
     {
       "path": "app/src/test/java/me/rerere/rikkahub/workflow/WorkflowWaitsTest.kt",

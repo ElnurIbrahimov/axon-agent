@@ -28,9 +28,9 @@ internal object OutwardActions {
         /** A personal-data read ran this turn ([ShellRisk.readsPersonalData]): then any link not seen counts, query or not. */
         val personalRead: Boolean = false,
         /**
-         * Every link counts as seen: the outside text came in an earlier message, and this turn read
-         * none of it and none of his personal data ([ShellRisk.linksSeenInChat]). Writes, headers and
-         * every other rule still ask.
+         * Every link a call opens counts as seen: the outside text came in an earlier message, and
+         * this turn read none of it and none of his personal data ([ShellRisk.linksSeenInChat]). A
+         * web read is not covered ([readsUnseen]); writes, headers and every other rule still ask.
          */
         val allLinks: Boolean = false,
     )
@@ -38,7 +38,7 @@ internal object OutwardActions {
     /** Open a URL: in the browser, in another app, or as a download. */
     val URL_OPENERS = setOf("browser_open", "open_url", "download_file")
 
-    /** Read a URL. A GET carries data out only in its query; web_fetch can also write (POST, PUT, PATCH, DELETE). */
+    /** Read a URL. A GET carries data out in its host name, path and query; web_fetch can also write (POST, PUT, PATCH, DELETE). */
     val WEB_GETS = setOf("web_fetch", "web_extract", "scrape_web")
 
     /**
@@ -93,17 +93,22 @@ internal object OutwardActions {
             in URL_OPENERS -> str("url")?.let { !urlSeen(it, seen) } ?: false
             PLAY_MEDIA -> listOfNotNull(str("source"), str("artwork_uri")).any { isWebLink(it) && !urlSeen(it, seen) }
             // Every write method changes something on a server; headers are data the model chose; a
-            // GET carries data in its query, or in any link after a personal read.
+            // GET carries data in its host name, path or query (T1: [readsUnseen]).
             in WEB_GETS -> me.rerere.rikkahub.data.ai.tools.local.webFetchWrites(args) || hasHeaders(args) ||
-                str("url")?.let { carriesUnseen(it, seen) } == true
+                str("url")?.let { readsUnseen(it, seen) } == true
             "memory_tool" -> str("action") in setOf("create", "edit")
             else -> false
         }
     }
 
-    /** A link the turn did not show that can carry data out: one with a query or a fragment, or any link after a personal read. */
-    internal fun carriesUnseen(url: String, seen: Seen): Boolean =
-        !urlSeen(url, seen) && (carriesData(url) || seen.personalRead)
+    /**
+     * T1: a web read (web_fetch, web_extract, scrape_web, or a shell's curl or wget) of a link
+     * whose exact URL this turn did not show. Its host name and path carry data as well as a
+     * query does (`https://<data>.example/v/<data>`), and the outside text that steers it may have
+     * come in an earlier message, so [Seen.allLinks] does not vouch for a read. Asked only while
+     * outside text in the chat is not cleared.
+     */
+    internal fun readsUnseen(url: String, seen: Seen): Boolean = !urlSeen(url, seen.copy(allLinks = false))
 
     internal fun isWebLink(s: String) = s.startsWith("http://", ignoreCase = true) || s.startsWith("https://", ignoreCase = true)
 
@@ -124,10 +129,33 @@ internal object OutwardActions {
         else -> urlIn(url, seen.text)
     }
 
-    /** Whether [url] (a trailing slash aside, and its fragment unless [keepFragment]) appears in [text]. */
+    /**
+     * Whether a link in [text] is [url] (a trailing slash and the scheme aside, its fragment unless
+     * [keepFragment]): the same host and path exactly, and for a link that carries data the same
+     * query too. T1: a substring match let a prefix of a shown link (`/v/abc` of `/v/abc123`) count
+     * as shown.
+     */
     internal fun urlIn(url: String, text: String, keepFragment: Boolean = false): Boolean {
         val u = url.trim().let { if (keepFragment) it else it.substringBefore('#') }.trimEnd('/')
-        return u.length >= 12 && u in text.replace("\\/", "/").replace("&amp;", "&")
+        if (u.length < 12) return false
+        val whole = carriesData(url)
+        val want = linkKey(u, whole, keepFragment)
+        return text.replace("\\/", "/").replace("&amp;", "&").split(*LINK_BREAKS)
+            .any { it.isNotEmpty() && linkKey(it, whole, keepFragment) == want }
+    }
+
+    /** What ends a link in running text. */
+    private val LINK_BREAKS = charArrayOf(' ', '\t', '\r', '\n', '"', '\'', '<', '>', '(', ')', '[', ']', '{', '}', ',', '`', '|')
+
+    /** A link as compared: no scheme or trailing punctuation, the host in lower case, no trailing slash; its query only when [whole]. */
+    private fun linkKey(link: String, whole: Boolean, keepFragment: Boolean): String {
+        var s = link.trim().trimEnd('.', ',', ';', ':', '!', '?')
+        val scheme = s.indexOf("://")
+        if (scheme >= 0) s = s.substring(scheme + 3)
+        if (!keepFragment) s = s.substringBefore('#')
+        if (!whole) s = s.substringBefore('?')
+        val cut = s.indexOfFirst { it == '/' || it == '?' || it == '#' }.let { if (it < 0) s.length else it }
+        return (s.substring(0, cut).lowercase() + s.substring(cut)).trimEnd('/')
     }
 
     internal fun carriesQuery(url: String) = url.substringAfter('?', "").substringBefore('#').length >= 4

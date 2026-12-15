@@ -25,6 +25,25 @@ import org.koin.android.ext.android.inject
 
 private const val TAG = "WebServerService"
 
+/** What the service does for one server state. */
+internal enum class WebServiceStep { SHOW_RUNNING, SHOW_WAITING_FOR_WIFI, STOP, NONE }
+
+/**
+ * Waiting for Wi-Fi keeps the service (and its notice) up: the server starts by itself when Wi-Fi
+ * comes back. It used to read as a failed start, and the service stopped for good.
+ */
+internal fun webServiceStepFor(
+    state: me.rerere.rikkahub.web.WebServerState,
+    wasRunning: Boolean,
+    baselineStartId: Long,
+): WebServiceStep = when {
+    state.isRunning -> WebServiceStep.SHOW_RUNNING
+    state.waitingForWifi -> WebServiceStep.SHOW_WAITING_FOR_WIFI
+    WebServerService.shouldStopOnError(state.error, state.isLoading, state.startId, baselineStartId) -> WebServiceStep.STOP
+    wasRunning && !state.isLoading -> WebServiceStep.STOP
+    else -> WebServiceStep.NONE
+}
+
 class WebServerService : Service() {
 
     companion object {
@@ -161,8 +180,14 @@ class WebServerService : Service() {
         stateObserverJob = serviceScope.launch {
             var wasRunning = false
             webServerManager.state.collect { state ->
-                when {
-                    state.isRunning -> {
+                // A start() failure (port already in use, FGS type rejected by the OEM,
+                // etc.) never sets isRunning=true, so without the error branch the "starting"
+                // notification would stay pinned forever with no way for the user to dismiss
+                // it. Gated on the state's startId (see shouldStopOnError) so a fresh collector
+                // doesn't treat a stale error left over from a previous failed attempt as this
+                // attempt's result.
+                when (webServiceStepFor(state, wasRunning, baselineStartId)) {
+                    WebServiceStep.SHOW_RUNNING -> {
                         wasRunning = true
                         // Wi-Fi mode is served over TLS by the front; localhost-only mode stays plain.
                         val url = if (state.localhostOnly) {
@@ -172,23 +197,12 @@ class WebServerService : Service() {
                         }
                         updateNotification(buildRunningNotification(url))
                     }
-
-                    // A start() failure (port already in use, FGS type rejected by the OEM,
-                    // etc.) never sets isRunning=true, so the wasRunning-gated branch below
-                    // never fires and the "starting" notification would otherwise stay pinned
-                    // forever with no way for the user to dismiss it. Gated on the state's
-                    // startId (see shouldStopOnError) so a fresh collector doesn't treat a
-                    // stale error left over from a previous failed attempt as this attempt's
-                    // result.
-                    shouldStopOnError(state.error, state.isLoading, state.startId, baselineStartId) -> {
+                    WebServiceStep.SHOW_WAITING_FOR_WIFI -> updateNotification(buildWaitingNotification())
+                    WebServiceStep.STOP -> {
                         stopForeground(STOP_FOREGROUND_REMOVE)
                         stopSelf()
                     }
-
-                    wasRunning && !state.isRunning && !state.isLoading -> {
-                        stopForeground(STOP_FOREGROUND_REMOVE)
-                        stopSelf()
-                    }
+                    WebServiceStep.NONE -> Unit
                 }
             }
         }
@@ -215,6 +229,24 @@ class WebServerService : Service() {
         .setOngoing(true)
         .setOnlyAlertOnce(true)
         .build()
+
+    private fun buildWaitingNotification(): android.app.Notification {
+        val stopPendingIntent = PendingIntent.getService(
+            this,
+            0,
+            Intent(this, WebServerService::class.java).apply { action = ACTION_STOP },
+            PendingIntent.FLAG_IMMUTABLE,
+        )
+        return NotificationCompat.Builder(this, WEB_SERVER_NOTIFICATION_CHANNEL_ID)
+            .setSmallIcon(R.drawable.small_icon)
+            .setContentTitle(getString(R.string.notification_channel_web_server))
+            .setContentText(getString(R.string.web_server_no_wifi))
+            .setContentIntent(buildLaunchPendingIntent())
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .addAction(0, getString(R.string.notification_web_server_stop), stopPendingIntent)
+            .build()
+    }
 
     private fun buildRunningNotification(url: String): android.app.Notification {
         val stopIntent = Intent(this, WebServerService::class.java).apply {

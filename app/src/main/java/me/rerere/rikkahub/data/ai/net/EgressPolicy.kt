@@ -1,21 +1,17 @@
 package me.rerere.rikkahub.data.ai.net
 
+import me.rerere.common.net.PrivateAddressPolicy
 import me.rerere.rikkahub.data.ai.mcp.control.isInteractiveCaller
 import me.rerere.rikkahub.data.ai.tools.ToolInvocationContext
 import java.net.InetAddress
 
 /**
- * Which private addresses (the ones [isBlockedTarget] refuses) a request may reach. [GuardedDns]
- * asks it for every name a hop resolves, [withEgressGuard] for every literal IP and proxied hop,
- * and the headless browser for every load.
+ * Which private addresses (the ones `isBlockedTarget` refuses) a request may reach: the app's
+ * policy layered on the one guard in `:common` (E8, [PrivateAddressPolicy]). `GuardedDns` asks it
+ * for every name a hop resolves, `withEgressGuard` for every literal IP and proxied hop, and the
+ * headless browser for every load.
  */
-interface EgressPolicy {
-    /**
-     * May a hop to [host], as the URL writes it, reach [address], a private one? [address] is null
-     * for a name a proxy resolves (the phone never saw its address).
-     */
-    fun allowsPrivate(host: String, address: InetAddress?): Boolean
-
+interface EgressPolicy : PrivateAddressPolicy {
     /**
      * True when [host] is one of his listed servers and this run may reach it: then a saved key may
      * go to it over plain http (see WebFetchKeys).
@@ -24,12 +20,6 @@ interface EgressPolicy {
 
     /** This policy for one request chain (a request and its redirects) whose first hop is [host]. */
     fun startingAt(host: String): EgressPolicy = this
-
-    /**
-     * A hop of this chain to [host] passed the checks and is about to be sent ([withEgressGuard]'s
-     * interceptor). A chain that left his listed servers may not come back to them.
-     */
-    fun recordHop(host: String) {}
 
     /** His listed servers this policy lets the run reach, as he wrote them (for the tool's description). */
     val listed: List<String> get() = emptyList()
@@ -60,6 +50,7 @@ interface EgressPolicy {
 
     private class Constant(private val allow: Boolean) : EgressPolicy {
         override fun allowsPrivate(host: String, address: InetAddress?) = allow
+        override val allowsAnyPrivate: Boolean get() = allow
     }
 }
 

@@ -174,8 +174,13 @@ internal suspend fun ChatService.isToolAutoApproved(
     toolName: String,
     chatGrantSuspended: Boolean,
     yoloTripwire: Boolean = false,
-): Boolean =
-    shouldAutoApproveTool(
+): Boolean {
+    val scoped = me.rerere.rikkahub.data.ai.tools.ToolApprovalDefaults.isScopedScreenTool(toolName)
+    // Screen-read tools have no global always-allow: only an 8h grant for the app currently on
+    // screen passes, so switching apps re-prompts (and a hostile turn cannot keep reading every
+    // app the user opens).
+    val foreground = if (scoped) me.rerere.rikkahub.data.ai.tools.local.AccessibilityServiceHandle.currentForegroundPackage() else null
+    suspend fun decide(alwaysAllowed: Boolean) = shouldAutoApproveTool(
         toolName = toolName,
         // YOLO is his switch on the phone: a turn the web companion started asks as without it.
         yolo = toolApprovalPreferences.currentYolo() && !WebCompanionTurns.isWebTurn(conversationId),
@@ -187,21 +192,22 @@ internal suspend fun ChatService.isToolAutoApproved(
         // even under a task grant.
         allowListedForChat = !chatGrantSuspended &&
             me.rerere.rikkahub.data.ai.tools.ToolApprovalAllowList.isAllowedForChat(conversationId, toolName),
-        alwaysAllowed = if (me.rerere.rikkahub.data.ai.tools.ToolApprovalDefaults
-                .isScopedScreenTool(toolName)
-        ) {
-            // Screen-read tools have no global
-            // always-allow: only an 8h grant for the app currently on screen
-            // passes, so switching apps re-prompts (and a hostile turn cannot
-            // keep reading every app the user opens).
-            val foreground = me.rerere.rikkahub.data.ai.tools.local
-                .AccessibilityServiceHandle.currentForegroundPackage()
-            val grantedPackages = toolApprovalPreferences.currentScreenPackageGrants()
-            foreground != null && grantedPackages.contains(foreground)
-        } else {
-            // A paused grant (outside text this turn) pauses an Always grant too.
-            !chatGrantSuspended && toolApprovalPreferences.hasAlwaysGrant(toolName)
-        },
+        alwaysAllowed = alwaysAllowed,
         isWorkspaceTool = isWorkspaceToolName(toolName) ||
             toolName in me.rerere.rikkahub.data.ai.tools.ToolApprovalDefaults.ARGUMENT_SCOPED,
     )
+    val alwaysAllowed = if (scoped) {
+        // A screenshot is never covered by the app grant: its pixels hold every window.
+        me.rerere.rikkahub.data.ai.tools.ScreenReadGrants.appGrantApproves(toolName, foreground, toolApprovalPreferences.currentScreenPackageGrants())
+    } else {
+        // A paused grant (outside text this turn) pauses an Always grant too.
+        !chatGrantSuspended && toolApprovalPreferences.hasAlwaysGrant(toolName)
+    }
+    val approved = decide(alwaysAllowed)
+    // T9: a read the app grant alone approved reads that app's window only (ScreenReadGrants).
+    if (scoped) {
+        val byGrant = me.rerere.rikkahub.data.ai.tools.ScreenReadGrants.approvedByGrant(approved, decide(false))
+        me.rerere.rikkahub.data.ai.tools.ScreenReadGrants.record(conversationId.toString(), toolName, foreground.takeIf { byGrant })
+    }
+    return approved
+}

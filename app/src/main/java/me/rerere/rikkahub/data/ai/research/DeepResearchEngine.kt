@@ -28,8 +28,8 @@ import me.rerere.ai.provider.TextGenerationParams
 import me.rerere.ai.ui.UIMessage
 import me.rerere.rikkahub.data.ai.net.PageReader
 import me.rerere.rikkahub.data.ai.net.ReaderAgent
-import me.rerere.rikkahub.data.ai.net.hostIsBlockedLiteral
-import me.rerere.rikkahub.data.ai.net.withEgressGuard
+import me.rerere.common.net.hostIsBlockedLiteral
+import me.rerere.common.net.withEgressGuard
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.findModelById
 import me.rerere.rikkahub.data.datastore.findProvider

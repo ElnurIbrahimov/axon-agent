@@ -70,6 +70,7 @@ class TelegramBotPreferences(private val context: Context) {
     private val K_ASSISTANT_ID = stringPreferencesKey("assistant_id")
     private val K_CUSTOM_COMMANDS = stringPreferencesKey("custom_commands")
     private val K_STREAM_SCREENSHOTS = booleanPreferencesKey("stream_screenshots")
+    private val K_RELAY_APP_TURNS = booleanPreferencesKey("relay_app_turns_to_others")
     // Long-poll update_id offset survives process death. Without this, an OEM kill
     // followed by a restart would re-process up to 24 h of cached updates (Telegram
     // retains unconfirmed updates server-side) — the user would see the bot replying
@@ -96,6 +97,7 @@ class TelegramBotPreferences(private val context: Context) {
                 p[K_CUSTOM_COMMANDS] = serializeCustomCommands(next.customCommands)
             } else p.remove(K_CUSTOM_COMMANDS)
             p[K_STREAM_SCREENSHOTS] = next.streamScreenshots
+            p[K_RELAY_APP_TURNS] = next.relayAppTurnsToOthers
             writeTelegramProxyConfig(p, next)
         }
     }
@@ -114,6 +116,7 @@ class TelegramBotPreferences(private val context: Context) {
             // that toggled it on before the flip) keeps streaming; an absent key (fresh
             // install) and any non-true value read as off, matching TelegramBotConfig.
             streamScreenshots = p[K_STREAM_SCREENSHOTS] == true,
+            relayAppTurnsToOthers = p[K_RELAY_APP_TURNS] == true,
             proxyEnabled = proxy.proxyEnabled,
             proxyType = proxy.proxyType,
             proxyHost = proxy.proxyHost,

@@ -458,8 +458,9 @@ internal class ChatRoomOrchestrator(private val service: ChatService) {
                 if (session.getJob() != null) return false
                 val job = launchGenerationJob(conversationId) {
                     try {
+                        val replyBefore = replyMark(conversationId)
                         block()
-                        _generationDoneFlow.emit(conversationId)
+                        _generationDoneFlow.emit(me.rerere.rikkahub.service.TurnDone(conversationId, replyBefore, startedInApp = true))
                     } catch (e: Exception) {
                         if (e is CancellationException) throw e
                         addError(e, conversationId, title = context.getString(R.string.error_title_generation), origin = ChatErrorOrigin.REPLY)

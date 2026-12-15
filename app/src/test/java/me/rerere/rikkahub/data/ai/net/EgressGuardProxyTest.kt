@@ -1,5 +1,7 @@
 package me.rerere.rikkahub.data.ai.net
 
+import me.rerere.common.net.withEgressGuard
+import me.rerere.common.net.checkProxiedHost
 import okhttp3.Dns
 import okhttp3.OkHttpClient
 import okhttp3.Request

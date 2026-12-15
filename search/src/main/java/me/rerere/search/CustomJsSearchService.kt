@@ -15,7 +15,7 @@ import me.rerere.ai.core.InputSchema
 import me.rerere.common.js.injectFetch
 import me.rerere.search.SearchService.Companion.httpClient
 import me.rerere.search.SearchService.Companion.json
-import me.rerere.search.net.withEgressGuard
+import me.rerere.common.net.withEgressGuard
 
 object CustomJsSearchService : SearchService<SearchServiceOptions.CustomJsOptions> {
     override val name: String = "Custom JS"

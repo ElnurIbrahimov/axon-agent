@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.data.ai.net
 
+import me.rerere.common.net.isIpLiteral
 import me.rerere.rikkahub.data.ai.mcp.control.McpUrlGuard
 import me.rerere.rikkahub.data.datastore.secure.HttpKeyStore
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull

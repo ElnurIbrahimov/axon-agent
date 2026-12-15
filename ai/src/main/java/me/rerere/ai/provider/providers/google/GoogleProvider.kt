@@ -139,16 +139,11 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
                 .build() to null
         } else {
             val key = keyRoulette.next(providerSetting.apiKey, providerSetting.id.toString(), sessionId)
-            val built = if (providerSetting.vertexAI) {
-                request.newBuilder()
-                    .url(request.url.newBuilder().addQueryParameter("key", key).build())
-                    .build()
-            } else {
-                request.newBuilder()
-                    .addHeader("x-goog-api-key", key)
-                    .build()
-            }
-            built to key
+            // P6: Vertex too takes the key as a header. In the URL (`?key=`) it reached logcat with
+            // any log of the request or its response, and from there the bug-report ZIP.
+            request.newBuilder()
+                .addHeader("x-goog-api-key", key)
+                .build() to key
         }
     }
 

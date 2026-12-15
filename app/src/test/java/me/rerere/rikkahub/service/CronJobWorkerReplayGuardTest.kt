@@ -23,8 +23,10 @@ import org.junit.Test
  * The fix is twofold and both halves are tested here:
  *   1. [computeRunSlot]: manual fires stamp nowMs, not job.nextRunAtMs.
  *   2. [shouldSuppressAsReplay]: a matching slot with a terminal non-skip row suppresses a
- *      natural fire regardless of age (10-BG-06); catchup fires keep the bounded window.
- *      Nothing here can suppress a MANUAL fire - the call site skips the guard for those.
+ *      natural fire or a catch-up regardless of age (10-BG-06, B4 I2); only the retry of a
+ *      failed fire keeps the bounded window. Nothing here can suppress a MANUAL fire - the
+ *      call site skips the guard for those. The suppression path's re-arm is behaviour-tested
+ *      with the real worker in CronBootCatchupScenarioTest.
  */
 class CronJobWorkerReplayGuardTest {
 
@@ -109,12 +111,24 @@ class CronJobWorkerReplayGuardTest {
     }
 
     @Test
-    fun `catchup fires keep the bounded window`() {
+    fun `only the retry of a failed fire keeps the bounded window`() {
+        // A catch-up that waited out the natural fire of its slot used to re-run it once that
+        // run took longer than the window; a finished slot now suppresses every fire but the retry.
         val slot = 1_778_907_600_000L
         val prior = row(scheduledAtMs = slot, startedAtMs = slot, outcome = "success")
         val hoursLater = prior.startedAtMs + 3L * 60 * 60 * 1_000L
-        assertFalse(shouldSuppressAsReplay(prior, slotMs = slot, nowMs = hoursLater, isCatchup = true))
-        assertTrue(shouldSuppressAsReplay(prior, slotMs = slot, nowMs = hoursLater, isCatchup = false))
+        assertTrue(shouldSuppressAsReplay(prior, slotMs = slot, nowMs = hoursLater))
+        assertFalse(shouldSuppressAsReplay(prior.copy(outcome = "failed"), slotMs = slot, nowMs = hoursLater, isRetry = true))
+        assertTrue("a fresh duplicate of the retry", shouldSuppressAsReplay(prior, slotMs = slot, nowMs = prior.startedAtMs + 1_000L, isRetry = true))
+    }
+
+    @Test
+    fun `the slot's own run is found behind later rows`() {
+        val slot = 1_778_907_600_000L
+        val ran = row(scheduledAtMs = slot, startedAtMs = slot, outcome = "success")
+        val skipLater = row(scheduledAtMs = slot, startedAtMs = slot + 60_000L, outcome = "skipped_catchup")
+        assertEquals(ran, replayCandidate(listOf(skipLater, ran)))
+        assertEquals(null, replayCandidate(listOf(skipLater)))
     }
 
     @Test
@@ -156,26 +170,6 @@ class CronJobWorkerReplayGuardTest {
     }
 
     @Test
-    fun `the suppressed-replay path re-arms the schedule`() {
-        // Full-protocol round - the tail that advances the schedule never ran for a killed
-        // attempt, so without a re-arm the job stayed enabled=true with a past slot and no
-        // pending work request: silently never firing again until reboot/edit. The
-        // suppression branch must re-schedule before it returns.
-        val src = java.io.File(
-            "src/main/java/me/rerere/rikkahub/service/CronJobWorker.kt"
-        ).readText().replace("\r\n", "\n")
-        val suppress = src.indexOf("suppressing likely WorkManager replay")
-        assertTrue("suppression branch missing", suppress > 0)
-        // deep-10 04-F1 refactor: the re-arm goes through the shared reArmPastSlot helper
-        // (also used by the quiet-skip + concurrent-skip branches).
-        val rearm = src.indexOf("reArmPastSlot(job", suppress)
-        val ret = src.indexOf("return Result.success()", suppress)
-        assertTrue("re-arm missing in the suppression branch", rearm > suppress)
-        assertTrue("re-arm must precede the early return", ret == -1 || rearm < ret)
-        assertTrue("the helper must schedule through the scheduler", src.contains("scheduler.schedule(advanced)"))
-    }
-
-    @Test
     fun `a skipped_quiet row does not suppress a replay`() {
         // Quiet-guard round - skips are re-evaluable: a replay re-runs the guards and
         // re-skips inside the window rather than being suppressed as a duplicate.
@@ -193,7 +187,7 @@ class CronJobWorkerReplayGuardTest {
         // delivered: treating its row as a finished replay consumed the slot for nothing.
         val cancelled = row(scheduledAtMs = 5_000L, startedAtMs = 5_000L, outcome = "cancelled")
         assertFalse(shouldSuppressAsReplay(cancelled, slotMs = 5_000L, nowMs = 5_100L))
-        assertFalse(shouldSuppressAsReplay(cancelled, slotMs = 5_000L, nowMs = 5_100L, isCatchup = true))
+        assertFalse(shouldSuppressAsReplay(cancelled, slotMs = 5_000L, nowMs = 5_100L, isRetry = true))
         assertTrue(shouldSuppressAsReplay(cancelled.copy(outcome = "failed"), slotMs = 5_000L, nowMs = 5_100L))
     }
 
