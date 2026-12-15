@@ -29,6 +29,17 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 
+/**
+ * P12: [this] account as stored now, with the token fields of [refreshed]. A refresh writes back only
+ * these: the whole snapshot taken before the network call undid an enable/disable made meanwhile.
+ */
+internal fun GeminiAccount.withTokensOf(refreshed: GeminiAccount): GeminiAccount = copy(
+    accessToken = refreshed.accessToken,
+    refreshToken = refreshed.refreshToken,
+    expiresAt = refreshed.expiresAt,
+    tokenStatus = refreshed.tokenStatus,
+)
+
 /** Thrown when the refresh token itself is rejected (401/403); callers mark the account INVALID. */
 class GeminiRefreshAuthException(val code: Int) : Exception("Token refresh failed: $code")
 
@@ -108,7 +119,10 @@ class GeminiAccountRepository internal constructor(
                     model = model,
                 ) ?: error("No available Google account")
                 val picked = state.accounts[index]
-                updateState(state.copy(nextAccountIndex = (index + 1) % state.accounts.size))
+                // P12: the rotation index lives in memory (as Codex's does); re-encrypting and
+                // fsyncing the account file on every model request only to advance it was waste.
+                // The next write of the accounts carries it along.
+                state = state.copy(nextAccountIndex = (index + 1) % state.accounts.size)
                 picked
             }
             // The NETWORK refresh runs OUTSIDE the account mutex: holding the
@@ -148,8 +162,9 @@ class GeminiAccountRepository internal constructor(
             ) {
                 stored
             } else {
-                replaceAccount(account.id) { refreshed }
-                refreshed
+                // P12: only the token fields; an enable/disable made during the refresh stays.
+                replaceAccount(account.id) { it.withTokensOf(refreshed) }
+                stored?.withTokensOf(refreshed) ?: refreshed
             }
         }
     }
@@ -210,8 +225,8 @@ class GeminiAccountRepository internal constructor(
             replaceAccount(account.id) { it.copy(tokenStatus = GeminiTokenStatus.INVALID) }
             throw auth
         }
-        replaceAccount(account.id) { updated }
-        return updated
+        replaceAccount(account.id) { it.withTokensOf(updated) }
+        return state.accounts.firstOrNull { it.id == account.id } ?: updated
     }
 
     /**

@@ -30,6 +30,15 @@ internal const val MCP_OAUTH_REDIRECT_URI =
 private val OAUTH_CALLBACK_TIMEOUT = 5.minutes
 
 /**
+ * P5: a token refresh and the write of what it returned, as one step Stop cannot split. OAuth 2.1
+ * rotates a public client's refresh token the moment the server answers; a cancel landing
+ * between that answer and the write lost the new token, and the next refresh sent the old one
+ * and the server flipped to "Needs authorization". (Codex and Grok refresh the same way.)
+ */
+internal suspend fun <T> refreshThenPersist(refresh: suspend () -> T, persist: suspend (T) -> Unit): T =
+    withContext(NonCancellable) { refresh().also { persist(it) } }
+
+/**
  * 负责 MCP OAuth 的授权、令牌刷新与持久化。
  *
  * 连接生命周期由配置流的消费者管理；令牌持久化后，配置变化会自然触发连接替换。
@@ -110,23 +119,27 @@ internal class McpOAuthCoordinator(
             }
             val clientId = oauth.clientId ?: return@withLock config
             runCatching {
-                val token = oauthClient.refreshToken(
-                    OAuthHttpClient.RefreshTokenRequest(
-                        tokenEndpoint = tokenEndpoint,
-                        clientId = clientId,
-                        clientSecret = oauth.clientSecret,
-                        refreshToken = oauth.refreshToken,
-                        resources = listOf(McpOAuthDiscoveryClient.canonicalResource(config.serverUrl)),
-                        scope = oauth.scope,
-                    )
+                val updated = refreshThenPersist(
+                    refresh = {
+                        val token = oauthClient.refreshToken(
+                            OAuthHttpClient.RefreshTokenRequest(
+                                tokenEndpoint = tokenEndpoint,
+                                clientId = clientId,
+                                clientSecret = oauth.clientSecret,
+                                refreshToken = oauth.refreshToken,
+                                resources = listOf(McpOAuthDiscoveryClient.canonicalResource(config.serverUrl)),
+                                scope = oauth.scope,
+                            )
+                        )
+                        oauth.copy(
+                            accessToken = token.accessToken,
+                            refreshToken = token.refreshToken ?: oauth.refreshToken,
+                            expiresAt = computeExpiry(token.expiresIn),
+                            scope = token.scope ?: oauth.scope,
+                        )
+                    },
+                    persist = { persistOAuthState(config.id, it) },
                 )
-                val updated = oauth.copy(
-                    accessToken = token.accessToken,
-                    refreshToken = token.refreshToken ?: oauth.refreshToken,
-                    expiresAt = computeExpiry(token.expiresIn),
-                    scope = token.scope ?: oauth.scope,
-                )
-                persistOAuthState(config.id, updated)
                 config.clone(commonOptions = config.commonOptions.copy(oauth = updated))
             }.getOrElse {
                 Log.w(TAG, "Token refresh failed for ${config.commonOptions.name}: ${it.message}")

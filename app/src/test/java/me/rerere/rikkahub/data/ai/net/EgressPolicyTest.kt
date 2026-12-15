@@ -1,5 +1,10 @@
 package me.rerere.rikkahub.data.ai.net
 
+import me.rerere.common.net.withEgressGuard
+import me.rerere.common.net.GuardedDns
+import me.rerere.common.net.hostIsBlockedLiteral
+import me.rerere.common.net.checkEgressHop
+import me.rerere.common.net.checkProxiedHost
 import android.app.Application
 import androidx.startup.AppInitializer
 import androidx.startup.Initializer

@@ -35,6 +35,12 @@ object ScreenTargetGuard {
             "An Axon approval is waiting in the notification shade. The agent never answers its own approvals.",
             "Wait for the owner's decision.",
         ),
+        /** T6: no window under the action could be read (a screen change was under way), so where it lands is unknown. */
+        UNREADABLE(
+            "screen_not_readable",
+            "The screen could not be read just now, so it is unknown which app this action would land in.",
+            "Wait a moment, read the screen again, then retry.",
+        ),
     }
 
     /** Where an action lands: the window's package and its title, and whether Axon has an approval notice up. */
@@ -56,13 +62,39 @@ object ScreenTargetGuard {
         "com.samsung.accessibility",
     )
 
-    private val SETTINGS_PACKAGES: Set<String> = setOf("com.android.settings", "com.samsung.android.settings")
+    internal val SETTINGS_PACKAGES: Set<String> = setOf("com.android.settings", "com.samsung.android.settings")
 
-    /** Settings pages that hand out powers over the phone (by the window's title). */
+    /**
+     * Settings pages that hand out powers over the phone, by the window's title in lower case.
+     * T5 added developer options and wireless debugging (ADB is a shell on the phone), VPN, Private
+     * DNS, default apps and Pixel's "Device & app notifications", in English, Azerbaijani and Russian.
+     */
     private val PRIVILEGE_TITLE = Regex(
-        "(?i)accessibility|device admin|install unknown apps|special access|display over other apps|appear on top|" +
-            "usage access|notification access|modify system settings|all files access",
+        "accessibility|device admin|install unknown apps|special access|display over other apps|appear on top|" +
+            "usage access|notification access|modify system settings|all files access|" +
+            "developer options|wireless debugging|vpn|private dns|default apps|device (?:&|and) app notifications|" +
+            "tərtibatçı|developer seçimləri|simsiz sazlama|şəxsi dns|defolt tətbiqlər|cihaz və tətbiq bildirişləri|" +
+            "для разработчиков|параметры разработчика|отладка по wi-fi|беспроводная отладка|" +
+            "персональный dns|частный dns|приложения по умолчанию|уведомления (?:на )?устройств",
     )
+
+    /**
+     * T5: the same pages by the activity class launch_activity names (a window's title may not say
+     * which page it is), matched on the class's own name in lower case.
+     */
+    private val PRIVILEGE_ACTIVITY = Regex(
+        "accessibility|deviceadmin|unknownsources|manageexternalsources|specialaccess|overlay|usageaccess|" +
+            "notificationaccess|notificationlistener|writesettings|allfiles|manageexternalstorage|" +
+            "development|developer|wirelessdebug|adbwireless|vpn|privatedns|defaultapp|manageassist",
+    )
+
+    /** T5: why launch_activity may not open [activity] of [packageName] directly; null when it may. */
+    fun launchRefusal(packageName: String, activity: String): Reason? {
+        if (packageName in SECURITY_PACKAGES) return Reason.SECURITY
+        if (packageName !in SETTINGS_PACKAGES) return null
+        val name = activity.substringAfterLast('.').lowercase()
+        return if (PRIVILEGE_ACTIVITY.containsMatchIn(name)) Reason.SECURITY else null
+    }
 
     /** Password managers and authenticators (the recorder's list). */
     internal val PASSWORD_PACKAGES: List<String> = listOf(
@@ -72,13 +104,14 @@ object ScreenTargetGuard {
         "com.samsung.android.samsungpass",
     )
 
+    /** Why an action may not land on [target]; T6: one whose app can't be read is refused, not let through. */
     fun reasonFor(target: ScreenTarget): Reason? {
-        val pkg = target.packageName?.takeIf { it.isNotBlank() } ?: return null
+        val pkg = target.packageName?.takeIf { it.isNotBlank() } ?: return Reason.UNREADABLE
         return when {
             TermuxScreenGuard.isTermux(pkg) -> Reason.TERMUX
             pkg == SELF_PREFIX || pkg.startsWith("$SELF_PREFIX.") -> Reason.SELF
             pkg in SECURITY_PACKAGES -> Reason.SECURITY
-            pkg in SETTINGS_PACKAGES && target.windowTitle?.let(PRIVILEGE_TITLE::containsMatchIn) == true -> Reason.SECURITY
+            pkg in SETTINGS_PACKAGES && target.windowTitle?.let { PRIVILEGE_TITLE.containsMatchIn(it.lowercase()) } == true -> Reason.SECURITY
             PASSWORD_PACKAGES.any { pkg.startsWith(it) } -> Reason.PASSWORDS
             pkg == SYSTEM_UI && target.approvalInShade -> Reason.APPROVAL_SHADE
             else -> null

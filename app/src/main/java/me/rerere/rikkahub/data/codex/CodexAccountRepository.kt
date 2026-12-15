@@ -249,8 +249,18 @@ class CodexAccountRepository internal constructor(
                 ) * 1000,
             tokenStatus = CodexTokenStatus.AVAILABLE,
         )
-        mutex.withLock { replaceAccount(account.id) { updated } }
-        updated
+        // P12: only the token fields; an enable/disable made during the refresh stays.
+        mutex.withLock {
+            replaceAccount(account.id) {
+                it.copy(
+                    accessToken = updated.accessToken,
+                    refreshToken = updated.refreshToken,
+                    expiresAt = updated.expiresAt,
+                    tokenStatus = updated.tokenStatus,
+                )
+            }
+            state.accounts.firstOrNull { it.id == account.id } ?: updated
+        }
     }
 
     private suspend fun fetchUsage(account: CodexAccount): CodexAccount {

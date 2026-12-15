@@ -13,7 +13,7 @@ import me.rerere.ai.core.InputSchema
 import me.rerere.search.SearchResult.SearchResultItem
 import me.rerere.search.SearchService.Companion.httpClient
 import me.rerere.search.net.SearchCircuitBreaker
-import me.rerere.search.net.withEgressGuard
+import me.rerere.common.net.withEgressGuard
 import okhttp3.Request
 import org.jsoup.Jsoup
 import java.net.URLDecoder

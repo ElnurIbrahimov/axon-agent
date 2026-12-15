@@ -9,6 +9,9 @@ fun String.stripMarkdown(): String {
     return me.rerere.rikkahub.ui.components.message.cleanSpokenText(this)
         // 移除代码块 (```...``` 和 `...`)
         .replace(Regex("```[\\s\\S]*?```|`[^`]*?`"), "")
+        // HTML the reply draws as styles or structure, not as text (<kbd>, <span style>, a
+        // <details>): read-along and find-in-chat then match the words on screen.
+        .let { me.rerere.rikkahub.ui.components.richtext.htmlAsDrawn(it) }
         // 移除图片和链接，但保留其文本内容
         .replace(Regex("!?\\[([^\\]]+)\\]\\([^\\)]*\\)"), "$1")
         // 移除加粗和斜体 (先处理两个星号的)

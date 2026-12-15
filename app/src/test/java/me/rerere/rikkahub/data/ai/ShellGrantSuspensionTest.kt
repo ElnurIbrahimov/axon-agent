@@ -414,9 +414,12 @@ class ShellGrantSuspensionTest {
             "termux_session_start" to """{"command":"env -S'sh -c x' true"}""",
             "shizuku_exec" to """{"command":"./ls"}""",
             "workspace_run_background" to """{"command":"nohup cat x"}""",
+            // T7: a repository's own config runs programs on a plain status or log.
+            "termux_run_command" to """{"command":"git status"}""",
+            "termux_run_command" to """{"command":"git log"}""",
         ).forEach { (name, input) -> assertEquals(input, ToolApprovalState.Pending, run(name, input, afterPage = true).approvalState) }
         // After a page, pure reads still run.
-        listOf("ls", "cat file", "grep -r x .", "git status", "git log", "cat notes.txt | grep todo | head -5").forEach { command ->
+        listOf("ls", "cat file", "grep -r x .", "cat notes.txt | grep todo | head -5").forEach { command ->
             val input = """{"command":"$command"}"""
             assertTrue(command, run("termux_run_command", input, afterPage = true).approvalState !is ToolApprovalState.Pending)
         }

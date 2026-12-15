@@ -1,7 +1,7 @@
 package me.rerere.rikkahub.skills
 
-import me.rerere.rikkahub.data.ai.net.isBlockedTarget
-import me.rerere.rikkahub.data.ai.net.withEgressGuard
+import me.rerere.common.net.isBlockedTarget
+import me.rerere.common.net.withEgressGuard
 import me.rerere.rikkahub.data.files.SkillFrontmatterParser
 import me.rerere.rikkahub.data.files.SkillManager
 import me.rerere.rikkahub.data.files.SkillMetadata

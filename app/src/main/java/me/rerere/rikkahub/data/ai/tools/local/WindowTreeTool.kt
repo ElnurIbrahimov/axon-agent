@@ -109,7 +109,9 @@ fun readWindowTreeTool(
         val verbose = input.jsonObject["verbose"]?.jsonPrimitive?.booleanOrNull ?: false
         val maxNodesRaw = input.jsonObject["max_nodes"]?.jsonPrimitive?.intOrNull ?: DEFAULT_MAX_NODES
         val maxNodes = maxNodesRaw.coerceIn(1, MAX_NODES_HARD_CEILING)
-        val pkgFilter = input.jsonObject["package_name"]?.jsonPrimitive?.contentOrNull
+        // T9: a read the 8-hour app grant alone approved covers that app's window only.
+        val pkgFilter = me.rerere.rikkahub.data.ai.tools.ScreenReadGrants.of(invocationContext.callerConversationId, "read_window_tree")
+            ?: input.jsonObject["package_name"]?.jsonPrimitive?.contentOrNull
         val asLines = input.jsonObject["format"]?.jsonPrimitive?.contentOrNull != TREE_FORMAT_JSON
 
         val payload = AccessibilityServiceHandle.withService { svc ->

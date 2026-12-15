@@ -213,14 +213,26 @@ class WorkspaceDocumentsProvider : DocumentsProvider() {
         return mimeOf(resolveFile(target.root, target.relPath))
     }
 
+    /**
+     * Whether [documentId] lies inside [parentDocumentId]: the framework asks this before it lets
+     * an app holding a tree grant on a folder open a document. Both sides are resolved to their
+     * real files first. A string compare passed `ws/R/A/../B/secret.md` as a child of `ws/R/A`,
+     * so a grant on folder A opened its sibling B. Anything unreadable is not a child.
+     */
     override fun isChildDocument(parentDocumentId: String, documentId: String): Boolean {
-        val parent = parseDocId(parentDocumentId)
-        val child = parseDocId(documentId)
-        if (child.isRoot) return false
-        if (parent.isRoot) return true
-        if (parent.root != child.root) return false
-        if (parent.relPath.isEmpty()) return true
-        return child.relPath == parent.relPath || child.relPath.startsWith(parent.relPath + "/")
+        try {
+            val parent = parseDocId(parentDocumentId)
+            val child = parseDocId(documentId)
+            if (child.isRoot) return false
+            if (parent.isRoot) return true
+            if (parent.root != child.root) return false
+            val parentFile = resolveFile(parent.root, parent.relPath)
+            val childFile = resolveFile(child.root, child.relPath)
+            return childFile.path == parentFile.path || childFile.path.startsWith(parentFile.path + File.separator)
+        } catch (e: Exception) {
+            android.util.Log.w("WorkspaceDocuments", "isChildDocument: refused an unreadable document id", e)
+            return false
+        }
     }
 
     // --- helpers ---

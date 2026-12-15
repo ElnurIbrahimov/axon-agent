@@ -8,12 +8,20 @@ import kotlin.math.abs
  * `` ` ``) are closed for display, a marker with nothing after it yet is left out, a half-written
  * link shows as its text, a half-written image or citation not at all, and a half-written
  * structure - open math (`$`, `$$`, `\(`, `\[`), a table header with no delimiter row yet, a bare
- * list or heading marker - is held back for up to SETTLE_HOLD_MS, then shown as written. Code
- * spans and fences are left alone. Once a construct closes, the text is shown exactly as written.
+ * list or heading marker, an HTML tag with no `>` yet - is held back for up to SETTLE_HOLD_MS (a
+ * tag the renderer draws: TAG_HOLD_MS), then shown as written. Code spans and fences are left
+ * alone. Once a construct closes, the text is shown exactly as written.
  */
 
 /** How long a half-written structure may stay hidden before it shows as written. */
 internal const val SETTLE_HOLD_MS = 500L
+
+/**
+ * How long a half-written tag the renderer draws (`<img src="https://exa`, `</summ`) may stay
+ * hidden: it used to grow on screen as text until its `>` came. Prose that only looks like a tag
+ * (`a<b then`) is held for [SETTLE_HOLD_MS] like any structure.
+ */
+internal const val TAG_HOLD_MS = 2_000L
 
 /** A half-written structure hidden from offset [at] of the source since [sinceMs]. */
 internal data class HeldSince(val at: Int, val sinceMs: Long)
@@ -57,8 +65,9 @@ internal fun settleTail(source: String, nowMs: Long, previous: HeldSince? = null
     val fences = fencedRanges(source) ?: return Settled(source, NO_CUTS, NO_CUTS, null, null)
     val n = source.length
 
+    val tagAt = halfWrittenTagStart(source, n, fences)
     var holdAt = -1
-    for (candidate in intArrayOf(openMathStart(source, n, fences), tableHeaderStart(source, n, fences), markerOnlyLineStart(source, n, fences))) {
+    for (candidate in intArrayOf(openMathStart(source, n, fences), tableHeaderStart(source, n, fences), markerOnlyLineStart(source, n, fences), tagAt)) {
         if (candidate >= 0 && (holdAt < 0 || candidate < holdAt)) holdAt = candidate
     }
     var held: HeldSince? = null
@@ -66,10 +75,11 @@ internal fun settleTail(source: String, nowMs: Long, previous: HeldSince? = null
     var visibleEnd = n
     if (holdAt >= 0) {
         val since = if (previous != null && previous.at == holdAt) previous.sinceMs else nowMs
+        val limit = if (holdAt == tagAt) tagHoldMs(source, tagAt) else SETTLE_HOLD_MS
         held = HeldSince(holdAt, since)
-        if (nowMs - since < SETTLE_HOLD_MS) {
+        if (nowMs - since < limit) {
             visibleEnd = holdAt
-            releaseAt = since + SETTLE_HOLD_MS
+            releaseAt = since + limit
         }
     }
 
@@ -403,6 +413,57 @@ private fun tableHeaderStart(text: String, end: Int, fences: List<IntRange>): In
         return starts[first]
     }
     return -1
+}
+
+/**
+ * A tag still being written at the very end, as far as it has come: `<`, `</summ`,
+ * `<img src="https://exa`, `<span style="color:` or a comment with no `-->` yet. The attribute
+ * count is capped so a giant tag cannot run the regex engine out of stack.
+ */
+private val HALF_WRITTEN_TAG = Regex(
+    """<(?:/?[A-Za-z][A-Za-z0-9-]*(?:\s+[A-Za-z:_][A-Za-z0-9_.:-]*(?:\s*=\s*(?:"[^"]*"?|'[^']*'?|[^\s"'=<>`]*)?)?){0,64}\s*/?|/|!(?:-(?:-[\s\S]*)?)?)?"""
+)
+
+/** Where a tag still being written at the end of text[0, end) starts (outside code); -1 when none is. */
+private fun halfWrittenTagStart(text: String, end: Int, fences: List<IntRange>): Int {
+    var i = 0
+    var last = -1
+    while (i < end) {
+        val fence = fences.covers(i)
+        if (fence != null) {
+            i = fence.last + 1
+            continue
+        }
+        when (text[i]) {
+            '\\' -> i += 2
+            '`' -> {
+                val after = codeSpanEnd(text, i, end)
+                // An open code span: the rest is code.
+                if (after < 0) return -1
+                i = after
+            }
+            '<' -> {
+                last = i
+                i++
+            }
+            else -> i++
+        }
+    }
+    if (last < 0) return -1
+    val tail = text.substring(last, end)
+    if (tail.startsWith("<!--") && "-->" in tail) return -1
+    return if (HALF_WRITTEN_TAG.matches(tail)) last else -1
+}
+
+/** How long the tag starting at [at] may be held: longer for a comment or a tag the renderer draws. */
+private fun tagHoldMs(text: String, at: Int): Long {
+    if (text.startsWith("<!", at)) return TAG_HOLD_MS
+    var i = at + 1
+    if (i < text.length && text[i] == '/') i++
+    val start = i
+    while (i < text.length && (text[i].isLetterOrDigit() || text[i] == '-')) i++
+    if (i == start) return if (start > at + 1) TAG_HOLD_MS else SETTLE_HOLD_MS
+    return if (isKnownHtmlTagName(text.substring(start, i).lowercase())) TAG_HOLD_MS else SETTLE_HOLD_MS
 }
 
 /** Where the last line starts when it is only a list, heading or quote marker ("- ", "1.", "##", ">"); -1 otherwise. */

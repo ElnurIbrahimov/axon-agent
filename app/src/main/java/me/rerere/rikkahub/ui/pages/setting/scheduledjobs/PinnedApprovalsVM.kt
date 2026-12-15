@@ -67,7 +67,7 @@ internal fun pinNeedsHisNetwork(candidate: PinCandidate, myServers: List<String>
     }?.lowercase()?.trimEnd('.') ?: return false
     return host == "localhost" || host.endsWith(".localhost") ||
         me.rerere.rikkahub.data.ai.net.MyServers.matches(me.rerere.rikkahub.data.ai.net.MyServers.entries(myServers), host) ||
-        me.rerere.rikkahub.data.ai.net.hostIsBlockedLiteral(host.removePrefix("[").removeSuffix("]"))
+        me.rerere.common.net.hostIsBlockedLiteral(host.removePrefix("[").removeSuffix("]"))
 }
 
 /** How a pin request ended. */

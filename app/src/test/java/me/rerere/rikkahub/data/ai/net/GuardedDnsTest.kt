@@ -1,5 +1,8 @@
 package me.rerere.rikkahub.data.ai.net
 
+import me.rerere.common.net.GuardedDns
+import me.rerere.common.net.hostIsBlockedLiteral
+import me.rerere.common.net.effectiveCallTimeoutMs
 import okhttp3.Dns
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse

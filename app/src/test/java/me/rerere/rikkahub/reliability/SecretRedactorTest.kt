@@ -77,6 +77,19 @@ class SecretRedactorTest {
         assertTrue(out.contains("https://[redacted]@example.com"))
     }
 
+    /** P6: a key in a URL's query, the Google shape with `-` and `_` that the base64 rule stops at. */
+    @Test fun `P6, a key in a URL query is redacted`() {
+        val key = "AIzaPLACEHOLDER-abc_def-0123"
+        val out = SecretRedactor.redact(
+            "W SseChunkFlow: onFailure: Response{code=403, url=https://aiplatform.googleapis.com/v1/x:streamGenerateContent?alt=sse&key=$key}\n" +
+                "GET https://example.com/a?api_key=PLACEHOLDER2&page=2 and /b?access_token=PLACEHOLDER3\n",
+        )
+        listOf(key, "PLACEHOLDER2", "PLACEHOLDER3").forEach { assertFalse("$it leaked: $out", out.contains(it)) }
+        assertTrue(out, out.contains("alt=sse&key=[redacted]"))
+        assertTrue("other parameters stay", out.contains("page=2"))
+        assertTrue("a word that only ends in key stays", SecretRedactor.redact("monkey=1").contains("monkey=1"))
+    }
+
     @Test fun `redactor is idempotent on already-redacted text`() {
         val once = SecretRedactor.redact("Authorization: Bearer abcdef.ghijkl.mnopqr.stuvwx")
         val twice = SecretRedactor.redact(once)

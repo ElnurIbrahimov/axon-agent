@@ -1,9 +1,15 @@
 package me.rerere.rikkahub.data.preferences
 
 import java.io.File
+import kotlinx.serialization.json.buildJsonObject
+import me.rerere.ai.ui.UIMessagePart
+import me.rerere.rikkahub.data.ai.tools.ApprovalPoint
+import me.rerere.rikkahub.data.ai.tools.ScreenReadGrants
 import me.rerere.rikkahub.data.ai.tools.ToolApprovalDefaults
+import me.rerere.rikkahub.service.chat.screenGrantPackage
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -78,24 +84,48 @@ class ScreenPackageGrantTest {
         )
     }
 
+    /**
+     * T9: the owner taps "Always" inside Axon, so the screen at tap time is Axon itself. The card
+     * and the grant both name the app stamped on the call when it asked; Axon itself, or no stamp,
+     * means this chat only.
+     */
     @Test
-    fun `the in-app approval card names the app a screen grant applies to`() {
-        // Audit 2026-10-18 P0.3.3 - the user must see which app "Always allow" binds to.
-        val ui = repoFile(
-            "app/src/main/java/me/rerere/rikkahub/ui/components/message/ChatMessageTools.kt",
-        ).readText().replace("\r\n", "\n")
-        assertTrue(ui.contains("isScopedScreenTool(tool.toolName)"))
-        assertTrue(ui.contains("currentForegroundPackage()"))
-        assertTrue(ui.contains("chat_message_tool_screen_scope"))
-        val en = repoFile("app/src/main/res/values/strings.xml").readText().replace("\r\n", "\n")
-        val zh = repoFile("app/src/main/res/values-zh/strings.xml").readText().replace("\r\n", "\n")
-        listOf(
-            "chat_message_tool_screen_scope",
-            "chat_message_tool_screen_scope_unknown",
-        ).forEach { key ->
-            assertTrue("en strings missing $key", en.contains("name=\"$key\""))
-            assertTrue("zh strings missing $key", zh.contains("name=\"$key\""))
+    fun `T9, the card and the grant name the app stamped when the read asked`() {
+        fun read(stamped: String?) = UIMessagePart.Tool(toolCallId = "r1", toolName = "read_window_tree", input = "{}").also { tool ->
+            if (stamped != null) {
+                tool.metadata = buildJsonObject { put(ApprovalPoint.METADATA_KEY, ApprovalPoint(null, stamped, 540, 1200, 56).toJson()) }
+            }
         }
+        assertEquals("com.example.chat", screenGrantPackage(read("com.example.chat"), "excp.rikkahub"))
+        assertNull("Axon itself was in front: this chat only", screenGrantPackage(read("excp.rikkahub"), "excp.rikkahub"))
+        assertNull("no stamp: this chat only", screenGrantPackage(read(null), "excp.rikkahub"))
+    }
+
+    /** T9 review: a screenshot's pixels hold every window (a heads-up code, split screen), so no app grant covers one. */
+    @Test
+    fun `T9, the app grant never covers a screenshot`() {
+        val granted = setOf("com.example.chat")
+        assertTrue(ScreenReadGrants.appGrantApproves("read_window_tree", "com.example.chat", granted))
+        assertTrue(ScreenReadGrants.appGrantApproves("find_node", "com.example.chat", granted))
+        assertFalse(ScreenReadGrants.appGrantApproves("take_screenshot", "com.example.chat", granted))
+        assertFalse(ScreenReadGrants.appGrantApproves("read_window_tree", "com.example.bank", granted))
+        val shot = UIMessagePart.Tool(toolCallId = "s1", toolName = "take_screenshot", input = "{}").also { tool ->
+            tool.metadata = buildJsonObject { put(ApprovalPoint.METADATA_KEY, ApprovalPoint(null, "com.example.chat", 540, 1200, 56).toJson()) }
+        }
+        assertNull("its Always is a chat grant", screenGrantPackage(shot, "excp.rikkahub"))
+    }
+
+    /** T9: a read the app grant alone approved is limited to that app; one approved any other way is not. */
+    @Test
+    fun `T9, only a read the app grant alone approved is limited to its app`() {
+        assertTrue(ScreenReadGrants.approvedByGrant(withGrant = true, withoutGrant = false))
+        assertFalse("YOLO or a chat grant approved it anyway", ScreenReadGrants.approvedByGrant(withGrant = true, withoutGrant = true))
+        assertFalse(ScreenReadGrants.approvedByGrant(withGrant = false, withoutGrant = false))
+        ScreenReadGrants.record("c1", "read_window_tree", "com.example.chat")
+        assertEquals("com.example.chat", ScreenReadGrants.of("c1", "read_window_tree"))
+        assertNull("another chat", ScreenReadGrants.of("c2", "read_window_tree"))
+        ScreenReadGrants.record("c1", "read_window_tree", null)
+        assertNull("the next decision replaces it", ScreenReadGrants.of("c1", "read_window_tree"))
     }
 
     @Test

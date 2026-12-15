@@ -43,6 +43,16 @@ class ConversationSession(
     var roomFollowUp: Boolean = false
 
     /**
+     * Whether the last turn a person started here was his, in the app (or the web companion), and
+     * not a message from the chat's Telegram group. What that turn sets off later (the resume
+     * after an approval, a helper's report) carries it on ([TurnDone.startedInApp]), so a private
+     * question asked in the app never has its answer posted to the group. True until a turn
+     * says otherwise: after a restart, unknown stays in the app.
+     */
+    @Volatile
+    var turnStartedInApp: Boolean = true
+
+    /**
      * The queued input kept from before the process died was restored into this session (or
      * there was none): from then on the kept copy follows this queue. Until then the session
      * must not overwrite it, or a headless send would erase what he queued in the app.

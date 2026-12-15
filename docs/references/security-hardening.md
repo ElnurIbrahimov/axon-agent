@@ -39,7 +39,11 @@ its first word as typed (no assignment, wrapper or path in front), `less`/`more`
 plain `$NAME` expansions pass; a start-up name in an unknowable target holds even with no outside
 text. Residual, accepted: an oddly spelled start-up write the model makes on its own, with no
 uncleared outside text in the chat, runs under YOLO; a hostile `.git/config` already on disk is a
-known limit ([termux.md](termux.md)).
+known limit ([termux.md](termux.md)). B4 (2026-12-13): git is never a pure read after outside text
+(T7; a read elsewhere needs `-c core.fsmonitor= -c core.pager=cat`), every raw-text check also reads
+the quote-removed words and redirect targets, and a `/dev/tcp` or `/dev/udp` word or a variable in
+a redirect target is never a pure read (T2). ShellRisk is frozen by a line budget
+(`ShellRiskLineBudgetTest`); a new rule goes in an allow-list grammar (`HostGrantGrammar`).
 
 Outside text pauses grants for the whole chat, not only the turn that read it. Once a page, an SMS,
 a notification, a sub-agent's report, screen text from the quick tile (staged between
@@ -209,8 +213,9 @@ clipboard, an SMS) vouch for nothing. Then:
 - an opener (`browser_open`, `open_url`, `download_file`, a `play_media` source or artwork link)
   counts for any link nothing vouches for;
 - a web read (`web_fetch`, `web_extract`, `scrape_web`) counts when it writes (POST, PUT, PATCH, DELETE), sends request headers,
-  or fetches a link nothing vouches for that carries a query or a long fragment; curl and wget follow
-  the same rule (above);
+  or fetches any link this turn did not show, host and path matched exactly (T1, 2026-12-13): its host name and path carry data as
+  well as a query (`https://<data>.example/v/<data>`), and an earlier message's outside text does not
+  vouch for a read (`OutwardActions.readsUnseen`); curl and wget follow the same rule (above);
 - once a personal-data read ran in the turn (`ShellRisk.readsPersonalData`: SMS, notifications,
   contacts, call log, email, a clipboard read, `keystore_decrypt`, a file in his shared storage, his screen
   through `read_window_tree`, `find_node` or `take_screenshot`, `get_location`,
@@ -356,7 +361,9 @@ phone cannot resolve is left to the proxy, an accepted residual for a proxy insi
 - **WebView file access** (`allowFileAccess` + `file://`→`file://` sub-resources) is required
   by skill viewer pages; model-driven navigation is scheme-blocked at the tool layer
   (`browser_open` accepts only http/https/about), and file reads into chat are blocked the
-  same way. Skill JS `allowed_hosts`, when declared, hard-refuses other hosts.
+  same way. Skill JS `allowed_hosts`, when declared, hard-refuses other hosts. A skill page
+  navigates only over https (and with `allowed_hosts` only to its origin or a listed host), and the
+  trigger with its data and secret goes once, to the entry document only (T8).
 - **FileProvider** exposes the whole `filesDir` by name, but shares are explicit
   (`getUriForFile` per share) and grants are per-URI to the receiving app only. Since the
   2026-10-11 round (P3-3) the provider itself is `GuardedFileProvider`, which refuses to
@@ -807,7 +814,15 @@ turn the agent into a way into his LAN, and nothing unattended may reach it.
   and ::1 itself (`mcpDns`, RFC 6761). So a hostile network can't point `tools.localhost` at a
   public host or his LAN. Loopback is let through only for a configured server's own name. web_fetch
   still never resolves to loopback. Such a server's tools count as his own for YOLO's tripwire.
-  `download_file` follows the same policy as a pre-flight (`downloadTargetRefusal`).
+  `download_file` follows the same policy: a pre-flight (`downloadTargetRefusal`), then the file
+  comes through the guarded client into a temp file and only then into Downloads, in a background
+  worker (`DownloadWorker`, which checks the link again) so the turn goes on (T3), so every
+  redirect hop and every resolved name is checked. `play_media` gets the pre-flight for its
+  source and artwork links, plays only a path or a file, content or http(s) uri in any case, and
+  hands the player the URL a link's redirects end at, followed through the guarded client
+  (`prepareMediaSources`). The guard itself is one copy in `:common`
+  (`me.rerere.common.net`, E8), with the app's My servers and MCP rules and `:ai`'s provider host
+  layered on it.
 - **Writes.** `web_fetch` speaks GET, HEAD, POST, PUT, PATCH and DELETE. The last four write:
   refused when he is not present (`write_blocked_unattended`), outward for the grant pause and YOLO's
   tripwire, never covered by "Allow in this chat" (`chatGrantCovers`), and the card says "Send
@@ -820,8 +835,8 @@ turn the agent into a way into his LAN, and nothing unattended may reach it.
 
 **Residual risks.**
 - WebView resolves names itself after the check, and a server-side redirect inside WebView may not
-  pass back through `shouldInterceptRequest` (to be checked on the emulator, Z4); DownloadManager
-  also resolves again and follows redirects itself. Those checks are pre-flights.
+  pass back through `shouldInterceptRequest` (to be checked on the emulator, Z4); `play_media`'s
+  player also resolves again and follows redirects itself. Those checks are pre-flights.
 - WebSocket connections and service-worker fetches never pass through `shouldInterceptRequest`, so a
   page in the Telegram browser can open a WebSocket to, or have a service worker fetch from, a host
   on his network. Not blocked here: a service-worker client is global to his browser profile, so
@@ -934,3 +949,19 @@ card waits does not turn the approved press into a refusal. A press run outside 
 saved workflow, Re-run) carries no approval and is refused when it would land on one. scroll's
 sideways fallback swipe is refused where it would cross a row of the phone, contacts or messages
 app (`row_swipe_refused`).
+
+B4 (2026-12-13) screen and listing fixes:
+- An action whose window's app can't be read (a screen change under way) is refused with
+  `screen_not_readable` instead of going through; a window whose root can't be read is never judged
+  by the cached foreground app (T6).
+- The guarded Settings pages also cover developer options, wireless debugging, VPN, Private DNS,
+  default apps and "Device & app notifications", by title in English, Azerbaijani and Russian, and
+  `launch_activity` refuses those pages' activities by class name (`ScreenTargetGuard.launchRefusal`).
+  Save in Settings and "Set as default" anywhere hold like Allow (T5).
+- A screen read's "Always" covers the app stamped on the call when it asked (its `ApprovalPoint`),
+  not the screen at tap time, which is Axon itself; a read the 8-hour app grant alone approved reads
+  only that app's window (`ScreenReadGrants`). No app grant covers `take_screenshot`: its pixels hold
+  every window, so a screenshot keeps asking and its "Always" is a chat grant (T9).
+- `mcp_list`, `mcp_get` and the other MCP control results show each server's URL with query
+  values, user info and opaque path segments masked; mcp_update given that masked URL back keeps the
+  real one (T4).

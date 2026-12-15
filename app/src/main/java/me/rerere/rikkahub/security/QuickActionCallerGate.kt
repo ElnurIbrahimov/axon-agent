@@ -40,6 +40,18 @@ internal val QUICK_ACTION_GATED = setOf(
 internal fun quickActionRefused(action: String?, ownSurfaceLaunch: Boolean, trustedCaller: Boolean): Boolean =
     action != null && action in QUICK_ACTION_GATED && !ownSurfaceLaunch && !trustedCaller
 
+/**
+ * Whether this intent may open a provider's settings page (the OAuth redirect's extras). Any
+ * installed app can start the exported router, so it takes the same proof as the quick actions,
+ * or the redirect activity's own in-process nonce ([me.rerere.rikkahub.QuickActionHandoff.PROVIDER_SETTINGS]):
+ * on Android 14 a new intent to the running router names no caller, and below 14 no plain start does.
+ */
+internal fun android.content.Intent.providerSettingsAllowed(ownSurfaceLaunch: Boolean, trustedCaller: Boolean): Boolean =
+    ownSurfaceLaunch || trustedCaller || me.rerere.rikkahub.QuickActionHandoff.claim(
+        me.rerere.rikkahub.QuickActionHandoff.PROVIDER_SETTINGS,
+        getStringExtra(me.rerere.rikkahub.QuickActionHandoff.EXTRA_NONCE),
+    )
+
 /** Screen context never captures a locked phone (the assist path refuses it too). */
 internal fun KeyguardManager?.blocksScreenContext(): Boolean =
     this?.let { it.isKeyguardLocked || it.isDeviceLocked } == true

@@ -45,6 +45,12 @@ data class TelegramBotConfig(
     val proxyPort: Int = 0,
     val proxyUsername: String = "",
     val proxyPassword: String = "",
+    /**
+     * Replies to turns he starts in the app on a Telegram-bound chat that is not his own (a group,
+     * someone else's chat) are posted there too. Off by default: the app is where he asks things
+     * the group should not see.
+     */
+    val relayAppTurnsToOthers: Boolean = false,
 ) {
     val isUsable: Boolean get() = token.isNotBlank() && enabled
 

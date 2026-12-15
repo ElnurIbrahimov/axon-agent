@@ -109,9 +109,15 @@ class ShortcutHandlerActivity : ComponentActivity() {
         // the permission prompt. Accept a VERIFIED caller
         // only: callingPackage covers result-based starts, launchedFromPackage (API 34+)
         // covers plain launcher starts; anything unresolved is refused.
+        // The launcher's camera shortcut comes through the non-exported gateway, whose in-process
+        // nonce proves it on Android 8-13 too, where a plain start names no caller.
+        val ownShortcut = me.rerere.rikkahub.QuickActionHandoff.claim(
+            intent.action,
+            intent.getStringExtra(me.rerere.rikkahub.QuickActionHandoff.EXTRA_NONCE),
+        )
         val caller = callingPackage
             ?: if (android.os.Build.VERSION.SDK_INT >= 34) launchedFromPackage else null
-        if (!isTrustedShortcutCaller(caller)) {
+        if (!ownShortcut && !isTrustedShortcutCaller(caller)) {
             Log.w(TAG, "ignoring shortcut intent from $caller")
             finish()
             return

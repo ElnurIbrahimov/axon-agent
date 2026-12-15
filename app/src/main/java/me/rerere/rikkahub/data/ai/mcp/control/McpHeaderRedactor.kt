@@ -1,6 +1,7 @@
 package me.rerere.rikkahub.data.ai.mcp.control
 
 import me.rerere.rikkahub.utils.SecretRedaction
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 /**
  * Display-layer redactor for sensitive MCP header values.
@@ -68,4 +69,29 @@ object McpHeaderRedactor {
         }
         return sensitive to plain
     }
+
+    /** What a masked part of a URL reads as. */
+    const val URL_MASK = "REDACTED"
+
+    /**
+     * T4: a server URL as the model sees it (mcp_list, mcp_get and the other control results).
+     * Hosted MCP servers often carry the credential in the URL itself: a query value
+     * (`?api_key=`), the user info, or a secret path segment. Every query value, the user info, the
+     * fragment and every long opaque path segment ([opaque]) are masked; the scheme, host, port and
+     * readable path stay. A URL that does not parse is masked whole. The settings page shows the
+     * real URL. (redactUrlForLog masks only known query names, too few for a model-facing listing.)
+     */
+    fun redactUrl(url: String): String {
+        val parsed = url.trim().toHttpUrlOrNull() ?: return URL_MASK
+        val builder = parsed.newBuilder()
+        if (parsed.username.isNotEmpty() || parsed.password.isNotEmpty()) builder.username(URL_MASK).password("")
+        parsed.pathSegments.forEachIndexed { i, segment -> if (opaque(segment)) builder.setPathSegment(i, URL_MASK) }
+        parsed.queryParameterNames.forEach { name -> builder.setQueryParameter(name, URL_MASK) }
+        if (parsed.fragment != null) builder.fragment(URL_MASK)
+        return builder.build().toString()
+    }
+
+    /** A path segment that reads like a token: 20 or more characters with both letters and digits. */
+    private fun opaque(segment: String): Boolean =
+        segment.length >= 20 && segment.any { it.isDigit() } && segment.any { it.isLetter() }
 }

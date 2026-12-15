@@ -136,7 +136,7 @@ class WebFetchMethodsTest {
         // tapper, but nobody there is him, so his network, writes and keys stay off.
         telegramChat(ownerDm = false) { group ->
             assertFalse(isInteractiveCaller(group))
-            assertTrue(me.rerere.rikkahub.data.ai.net.hostIsBlockedLiteral("192.168.1.20", me.rerere.rikkahub.data.ai.net.egressPolicyFor(lan, group).startingAt("192.168.1.20")))
+            assertTrue(me.rerere.common.net.hostIsBlockedLiteral("192.168.1.20", me.rerere.rikkahub.data.ai.net.egressPolicyFor(lan, group).startingAt("192.168.1.20")))
             assertEquals(
                 "write_blocked_unattended",
                 tool(allowWrite = isInteractiveCaller(group)).run("""{"url":"$base/api/x","method":"POST"}""").error(),
@@ -151,7 +151,7 @@ class WebFetchMethodsTest {
     fun ownerPrivateChatKeepsThem() {
         telegramChat(ownerDm = true) { owner ->
             assertTrue(isInteractiveCaller(owner))
-            assertFalse(me.rerere.rikkahub.data.ai.net.hostIsBlockedLiteral("192.168.1.20", me.rerere.rikkahub.data.ai.net.egressPolicyFor(lan, owner).startingAt("192.168.1.20")))
+            assertFalse(me.rerere.common.net.hostIsBlockedLiteral("192.168.1.20", me.rerere.rikkahub.data.ai.net.egressPolicyFor(lan, owner).startingAt("192.168.1.20")))
             assertNull(tool(allowWrite = isInteractiveCaller(owner)).run("""{"url":"$base/api/x","method":"POST"}""").error())
             assertEquals(keys, webFetchKeysFor(owner, keys))
             assertTrue(webFetchKeyedCallGate(owner)(Json.parseToJsonElement("""{"url":"https://api.github.com/user"}""")))
@@ -172,7 +172,8 @@ class WebFetchMethodsTest {
         for (call in listOf("""{"url":"http://nas.lan/api/x"}""", """{"url":"http://nas.lan/api/x","method":"GET"}""", """{"url":"http://nas.lan/api/x","method":"head"}""")) {
             assertTrue(call, ToolApprovalDefaults.chatGrantCovers("web_fetch", call))
             assertFalse(call, ToolApprovalDefaults.grantPaused("web_fetch", call, shellReviewSuspends = false, outsideText = false, tripwire = false))
-            assertFalse(call, OutwardActions.actsOutwardOrLasts("web_fetch", call))
+            // A read of a link the turn showed (T1: an unseen one carries data in its path).
+            assertFalse(call, OutwardActions.actsOutwardOrLasts("web_fetch", call, OutwardActions.Seen(text = "see http://nas.lan/api/x")))
         }
         // Other tools' grants are unchanged.
         assertTrue(ToolApprovalDefaults.chatGrantCovers("web_extract", """{"url":"https://x.com"}"""))

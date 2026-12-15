@@ -3,6 +3,9 @@ package me.rerere.rikkahub.workflow.trigger
 import android.content.Context
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import me.rerere.rikkahub.bootRestoreGate
 import me.rerere.rikkahub.workflow.execution.PromotedWorkflowWorker
@@ -36,6 +39,12 @@ class WorkflowTimeCronWorker(
     override suspend fun doWork(): Result {
         // A cold-start fire must not race the staged-restore install.
         bootRestoreGate.await()
+        // The exact alarm checks "nothing running" and then replaces this request under the cron
+        // fire gate. A fire started in between waits here and is stopped by that replace before
+        // its first step, instead of partway through the workflow.
+        me.rerere.rikkahub.service.cronFireGate.withLock { }
+        if (isStopped) return Result.success()
+        currentCoroutineContext().ensureActive()
         val workflowId = inputData.getString(TimeCronTriggerFamily.KEY_WORKFLOW_ID) ?: return Result.failure()
         // A workflow fire is a long background run; promote the
         // worker so the platform does not cut it off near the non-foreground ceiling.

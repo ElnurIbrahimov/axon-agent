@@ -154,8 +154,15 @@ class McpReadOnlyPolicyTest {
         // server's waivable tool. Everywhere else the card says the tool always asks.
         assertTrue(ui.contains("showApprovalSwitch = config.commonOptions.readOnly && mcpReadOnlyWaivable(tool.name)"))
         assertTrue(ui.contains("R.string.setting_mcp_page_always_asks"))
-        val control = repoFile("app/src/main/java/me/rerere/rikkahub/data/ai/mcp/control/McpControlTools.kt").readText().replace("\r\n", "\n")
-        assertTrue(control.contains("put(\"read_only\", config.commonOptions.readOnly)"))
+        for (readOnly in listOf(true, false)) {
+            val server = McpServerConfig.StreamableHTTPServer(
+                id = Uuid.parse("abcd1234-0000-0000-0000-000000000000"),
+                commonOptions = McpCommonOptions(name = "docs", readOnly = readOnly),
+                url = "https://mcp.example.com/mcp",
+            )
+            val envelope = me.rerere.rikkahub.data.ai.mcp.control.serverViewEnvelope(server, null)
+            assertEquals(readOnly.toString(), envelope["read_only"].toString())
+        }
     }
 
     private fun repoFile(relative: String): java.io.File {

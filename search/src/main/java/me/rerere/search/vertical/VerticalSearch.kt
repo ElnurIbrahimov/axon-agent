@@ -16,7 +16,7 @@ import me.rerere.search.SCRAPE_BODY_CAP
 import me.rerere.search.SearchResult.SearchResultItem
 import me.rerere.search.SearchService
 import me.rerere.search.boundedBody
-import me.rerere.search.net.withEgressGuard
+import me.rerere.common.net.withEgressGuard
 import okhttp3.Request
 import java.net.URLEncoder
 

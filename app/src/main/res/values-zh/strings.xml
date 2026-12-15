@@ -716,7 +716,6 @@
   <string name="notification_web_server_running">Web服务器运行中</string>
   <string name="notification_web_server_starting">正在启动...</string>
   <string name="notification_web_server_stop">停止</string>
-  <string name="web_server_no_wifi">网页服务需要 Wi-Fi：请连接 Wi-Fi（或开启热点）后重新启动。</string>
   <string name="permission_camera">相机</string>
   <string name="permission_camera_desc">需要相机权限以拍摄照片</string>
   <string name="permission_desc_goto_setting">某些权限已被永久拒绝，请前往应用设置手动开启：</string>
@@ -4213,7 +4212,6 @@ mDNS 地址：使用 .local 主机名，同一网络中的其他设备可通过�
     <string name="workspace_editor_discard_body">当前修改尚未保存，离开将放弃这些修改。</string>
     <string name="workspace_editor_discard_confirm">放弃</string>
     <string name="chat_message_tool_screen_scope">屏幕范围：%1$s —— “始终允许”仅限此应用 8 小时，切换其他应用会再次询问。</string>
-    <string name="chat_message_tool_screen_scope_unknown">屏幕范围未知 —— 启用无障碍服务后才能将“始终允许”限定到具体应用。</string>
     <string name="runs_toast_job_disabled">该任务已被禁用——请先启用</string>
     <string name="runs_toast_run_stale">该运行已结束——请刷新列表</string>
     <string name="chat_starter_prompt_1">你能做什么？</string>

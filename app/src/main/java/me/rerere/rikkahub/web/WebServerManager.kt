@@ -10,6 +10,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import me.rerere.rikkahub.AppScope
@@ -28,6 +29,7 @@ const val DEFAULT_SERVICE_NAME = "axon"
 
 private const val TAG = "WebServerManager"
 private const val HOST_LOOPBACK = "127.0.0.1"
+private const val WEB_LOGIN_FAILURES_NOTIFICATION_ID = 2011
 
 data class WebServerState(
     val isRunning: Boolean = false,
@@ -40,6 +42,8 @@ data class WebServerState(
     val error: String? = null,
     /** SHA-256 of the certificate Wi-Fi mode presents, colon-separated hex; null in localhost-only mode. */
     val tlsFingerprint: String? = null,
+    /** Wi-Fi mode is on but the phone has no Wi-Fi: the server starts by itself when it gets one. */
+    val waitingForWifi: Boolean = false,
     // Identifies which start() attempt produced this state. StateFlow only keeps the
     // latest value, so a collector sharing a dispatcher with the writer can miss an
     // intermediate emission entirely (see WebServerService.shouldStopOnError); comparing
@@ -56,6 +60,15 @@ data class WebServerState(
  */
 internal fun webServerHost(localhostOnly: Boolean, lanAddress: String?): String? =
     if (localhostOnly) HOST_LOOPBACK else lanAddress
+
+/**
+ * Wi-Fi mode answers everyone on the network, and the sign-in throttle only slows guessing down:
+ * a password shorter than this does not start it. Localhost-only mode has no minimum.
+ */
+internal const val WEB_WIFI_MIN_PASSWORD_LENGTH = 12
+
+internal fun wifiModePasswordTooShort(localhostOnly: Boolean, password: String): Boolean =
+    !localhostOnly && password.length < WEB_WIFI_MIN_PASSWORD_LENGTH
 
 /** Interface names of Wi-Fi (client or hotspot) and Ethernet; never mobile data or a VPN. */
 private val LAN_INTERFACE = Regex("^(wlan|swlan|ap|softap|eth).*")
@@ -82,6 +95,8 @@ class WebServerManager(
     private val settingsStore: SettingsStore,
     private val filesManager: FilesManager,
     private val webSessions: WebSessions,
+    /** The phone's Wi-Fi address; tests pass their own network. */
+    private val wifiAddress: () -> String? = ::lanIpv4Address,
 ) {
     private var server: EmbeddedServer<CIOApplicationEngine, CIOApplicationEngine.Configuration>? = null
 
@@ -132,7 +147,7 @@ class WebServerManager(
         localhostOnly: Boolean,
     ) {
             // 仅本机模式绑定回环地址
-            val lanAddress = if (localhostOnly) null else lanIpv4Address()
+            val lanAddress = if (localhostOnly) null else wifiAddress()
             val host = webServerHost(localhostOnly, lanAddress)
             val baseState = WebServerState(
                 port = port,
@@ -142,9 +157,22 @@ class WebServerManager(
             )
             try {
                 _state.value = _state.value.copy(isLoading = true, startId = startId)
+                if (!localhostOnly &&
+                    wifiModePasswordTooShort(localhostOnly, settingsStore.settingsFlowRaw.first().webServerAccessPassword)
+                ) {
+                    Log.w(TAG, "Wi-Fi mode refused: the access password is too short")
+                    _state.value = baseState.copy(error = context.getString(me.rerere.rikkahub.R.string.web_password_too_short))
+                    return
+                }
                 if (host == null) {
-                    Log.w(TAG, "LAN mode without Wi-Fi: not started")
-                    _state.value = baseState.copy(error = context.getString(me.rerere.rikkahub.R.string.web_server_no_wifi))
+                    // A Wi-Fi drop or a roam used to end the server until he opened the app again.
+                    // It now waits: the watch stays on and starts it when Wi-Fi comes back.
+                    Log.w(TAG, "LAN mode without Wi-Fi: waiting for it")
+                    _state.value = baseState.copy(
+                        error = context.getString(me.rerere.rikkahub.R.string.web_server_no_wifi),
+                        waitingForWifi = true,
+                    )
+                    watchAddress(null)
                     return
                 }
                 Log.i(TAG, "Starting web server on $host:$port")
@@ -158,7 +186,10 @@ class WebServerManager(
                     .onFailure { Log.w(TAG, "web auth salt could not be created", it) }
                 if (localhostOnly) {
                     server = startWebServer(port = port, host = host) {
-                        configureWebApi(context, chatService, conversationRepo, folderRepo, settingsStore, filesManager, webSessions)
+                        configureWebApi(
+                            context, chatService, conversationRepo, folderRepo, settingsStore, filesManager, webSessions,
+                            onManyLoginFailures = ::notifyLoginFailures,
+                        )
                     }.start(wait = false)
                     _state.value = baseState.copy(isRunning = true, address = lanAddress)
                 } else {
@@ -170,6 +201,7 @@ class WebServerManager(
                             context, chatService, conversationRepo, folderRepo, settingsStore, filesManager, webSessions,
                             secureCookies = true,
                             clientAddress = { call -> webClientKey(tlsFront, call.request.local.remotePort) },
+                            onManyLoginFailures = ::notifyLoginFailures,
                         )
                     }.start(wait = false)
                     server = started
@@ -212,7 +244,24 @@ class WebServerManager(
     }
 
     fun reportError(message: String) {
-        _state.value = _state.value.copy(isRunning = false, isLoading = false, error = message)
+        _state.value = _state.value.copy(isRunning = false, isLoading = false, error = message, waitingForWifi = false)
+    }
+
+    /** Wrong passwords keep coming to the sign-in: say so on the phone (once an hour, see LoginThrottle). */
+    private fun notifyLoginFailures() {
+        try {
+            me.rerere.rikkahub.utils.NotificationUtil.notify(
+                context,
+                me.rerere.rikkahub.WEB_SERVER_NOTIFICATION_CHANNEL_ID,
+                WEB_LOGIN_FAILURES_NOTIFICATION_ID,
+            ) {
+                title = context.getString(me.rerere.rikkahub.R.string.web_login_failures_title)
+                content = context.getString(me.rerere.rikkahub.R.string.web_login_failures_body)
+                autoCancel = true
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "sign-in failures notice not posted", e)
+        }
     }
 
     fun stop() {
@@ -223,6 +272,7 @@ class WebServerManager(
             address = null,
             error = null,
             tlsFingerprint = null,
+            waitingForWifi = false,
         )
         appScope.launch {
             stopInternal()
@@ -258,18 +308,25 @@ class WebServerManager(
         }
     }
 
-    /** Restarts on the new address when the Wi-Fi address changes; stops when Wi-Fi is gone. */
-    private fun watchAddress(bound: String) {
+    /**
+     * Wi-Fi mode watches the network for as long as the server is on, running or waiting for Wi-Fi
+     * ([bound] null): a new address restarts it there, losing Wi-Fi puts it back to waiting, and
+     * Wi-Fi coming back starts it. Only [stop] (he turned it off) ends the watch.
+     */
+    private fun watchAddress(bound: String?) {
         unwatchAddress()
         watchedAddress = bound
         val connectivity = context.getSystemService(android.net.ConnectivityManager::class.java) ?: return
         val callback = object : android.net.ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: android.net.Network) = recheck()
             override fun onLinkPropertiesChanged(network: android.net.Network, linkProperties: android.net.LinkProperties) = recheck()
             override fun onLost(network: android.net.Network) = recheck()
 
             private fun recheck() {
-                val now = lanIpv4Address()
-                if (now == watchedAddress || !_state.value.isRunning) return
+                val now = wifiAddress()
+                if (now == watchedAddress) return
+                val current = _state.value
+                if (!current.isRunning && !current.waitingForWifi) return
                 watchedAddress = now
                 Log.i(TAG, "Wi-Fi address changed to $now: restarting the web server")
                 restart()
