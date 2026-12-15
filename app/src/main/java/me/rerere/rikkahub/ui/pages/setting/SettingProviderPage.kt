@@ -115,11 +115,7 @@ fun SettingProviderPage(vm: SettingVM = koinViewModel()) {
     AppPage(
         title = stringResource(R.string.setting_provider_page_title),
         actions = {
-            ImportProviderButton {
-                vm.updateSettings { latest -> latest.copy(
-                        providers = listOf(it.copyProvider(Uuid.random())) + latest.providers
-                    ) }
-            }
+            ImportProviderButton(onAdd = importProvider { transform -> vm.updateSettings(transform) })
             AddButton(
                 providers = settings.providers,
                 onConnect = { provider ->
@@ -268,16 +264,17 @@ private fun ImportProviderButton(
     val toaster = LocalToaster.current
     val context = LocalContext.current
     var showImportDialog by remember { mutableStateOf(false) }
+    val toast: (String, ToastType) -> Unit = { message, type -> toaster.show(message, type = type) }
 
     val scanQrCodeLauncher = rememberLauncherForActivityResult(ScanQRCode()) { result ->
-        handleQRResult(result, onAdd, toaster, context)
+        handleQRResult(result, onAdd, toast, context)
     }
 
     val pickImageLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.PickVisualMedia()
     ) { uri ->
         uri?.let {
-            handleImageQRCode(it, onAdd, toaster, context)
+            handleImageQRCode(it, onAdd, toast, context)
         }
     }
 
@@ -393,53 +390,53 @@ private fun ImportProviderButton(
     }
 }
 
-private fun handleQRResult(
+/**
+ * Adds a provider decoded from a share string (QR code or picture) beside his own. It always gets
+ * its own id and is never built in: a built-in provider has the same id on every phone, so keeping
+ * the sender's id replaced his own entry, key and models.
+ */
+internal fun me.rerere.rikkahub.data.datastore.Settings.withImportedProvider(imported: ProviderSetting) =
+    copy(providers = listOf(imported.copyProvider(id = Uuid.random(), builtIn = false)) + providers)
+
+/** The import button's write ([update] is the settings write): each scanned provider goes in beside his own. */
+internal fun importProvider(
+    update: ((me.rerere.rikkahub.data.datastore.Settings) -> me.rerere.rikkahub.data.datastore.Settings) -> Unit,
+): (ProviderSetting) -> Unit = { imported -> update { latest -> latest.withImportedProvider(imported) } }
+
+/** A scanned QR code: a share string is decoded and handed to [onAdd]; [toast] says how it went. */
+internal fun handleQRResult(
     result: QRResult,
     onAdd: (ProviderSetting) -> Unit,
-    toaster: com.dokar.sonner.ToasterState,
+    toast: (String, ToastType) -> Unit,
     context: android.content.Context
 ) {
     runCatching {
         when (result) {
             is QRResult.QRError -> {
-                toaster.show(
-                    context.getString(
-                        R.string.setting_provider_page_scan_error,
-                        result
-                    ), type = ToastType.Error
-                )
+                toast(context.getString(R.string.setting_provider_page_scan_error, result), ToastType.Error)
             }
 
             QRResult.QRMissingPermission -> {
-                toaster.show(
-                    context.getString(R.string.setting_provider_page_no_permission),
-                    type = ToastType.Error
-                )
+                toast(context.getString(R.string.setting_provider_page_no_permission), ToastType.Error)
             }
 
             is QRResult.QRSuccess -> {
                 val setting = decodeProviderSetting(result.content.rawValue ?: "")
                 onAdd(setting)
-                toaster.show(
-                    context.getString(R.string.setting_provider_page_import_success),
-                    type = ToastType.Success
-                )
+                toast(context.getString(R.string.setting_provider_page_import_success), ToastType.Success)
             }
 
             QRResult.QRUserCanceled -> {}
         }
     }.onFailure { error ->
-        toaster.show(
-            context.getString(R.string.setting_provider_page_qr_decode_failed, error.message ?: ""),
-            type = ToastType.Error
-        )
+        toast(context.getString(R.string.setting_provider_page_qr_decode_failed, error.message ?: ""), ToastType.Error)
     }
 }
 
 private fun handleImageQRCode(
     uri: Uri,
     onAdd: (ProviderSetting) -> Unit,
-    toaster: com.dokar.sonner.ToasterState,
+    toast: (String, ToastType) -> Unit,
     context: android.content.Context
 ) {
     runCatching {
@@ -447,24 +444,15 @@ private fun handleImageQRCode(
         val qrContent = ImageUtils.decodeQRCodeFromUri(context, uri)
 
         if (qrContent.isNullOrEmpty()) {
-            toaster.show(
-                context.getString(R.string.setting_provider_page_no_qr_found),
-                type = ToastType.Error
-            )
+            toast(context.getString(R.string.setting_provider_page_no_qr_found), ToastType.Error)
             return
         }
 
         val setting = decodeProviderSetting(qrContent)
         onAdd(setting)
-        toaster.show(
-            context.getString(R.string.setting_provider_page_import_success),
-            type = ToastType.Success
-        )
+        toast(context.getString(R.string.setting_provider_page_import_success), ToastType.Success)
     }.onFailure { error ->
-        toaster.show(
-            context.getString(R.string.setting_provider_page_image_qr_decode_failed, error.message ?: ""),
-            type = ToastType.Error
-        )
+        toast(context.getString(R.string.setting_provider_page_image_qr_decode_failed, error.message ?: ""), ToastType.Error)
     }
 }
 

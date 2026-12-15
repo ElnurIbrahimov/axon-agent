@@ -1,5 +1,9 @@
 package me.rerere.rikkahub.ui.pages.chat
 
+import me.rerere.ai.core.MessageRole
+import me.rerere.ai.ui.UIMessage
+import me.rerere.ai.ui.UIMessagePart
+import me.rerere.rikkahub.data.model.MessageNode
 import org.junit.Assert.assertEquals
 import org.junit.Test
 import kotlin.uuid.Uuid
@@ -27,5 +31,17 @@ class ShareSelectAllTest {
     @Test
     fun `an empty chat stays empty`() {
         assertEquals(emptyList<Uuid>(), selectAllResult(emptyList(), emptyList()))
+    }
+
+    @Test
+    fun `select all picks only what the chat shows, not the app's own hidden turns`() {
+        // A scheduled job's task (appOrigin) is hidden in the chat; it went into the export too.
+        fun node(role: MessageRole, appOrigin: String? = null) = MessageNode(
+            messages = listOf(UIMessage(role = role, parts = listOf(UIMessagePart.Text("t")), appOrigin = appOrigin)),
+        )
+        val asked = node(MessageRole.USER)
+        val hiddenTask = node(MessageRole.USER, appOrigin = "cron")
+        val reply = node(MessageRole.ASSISTANT)
+        assertEquals(listOf(asked.id, reply.id), shareSelectableIds(listOf(asked, hiddenTask, reply)))
     }
 }

@@ -408,7 +408,6 @@
   <string name="chat_page_daily_brief">每日简报</string>
   <string name="chat_size_dialog_content">当前消息数：%1$d。此对话正在变长，可能超出模型上下文窗口。建议压缩对话或新建对话。</string>
   <string name="chat_size_dialog_content_tokens">上一条回复用了 %1$s tokens 的上下文，已接近模型能接收的上限。建议压缩此对话或新建对话。</string>
-  <string name="chat_size_dialog_title">此对话数据过大</string>
   <string name="chat_size_dialog_shrink">立即压缩</string>
   <string name="chat_size_dialog_later">稍后</string>
   <string name="citations_count">%1$d 条引用</string>
@@ -4255,7 +4254,6 @@ mDNS 地址：使用 .local 主机名，同一网络中的其他设备可通过�
     <string name="chat_delete_undo_message">消息已删除</string>
     <string name="chat_delete_undo_action">撤销</string>
     <string name="attachment_removed">已移除附件</string>
-    <string name="chat_page_draft_restored">已恢复草稿</string>
     <string name="chat_drawer_search_hint">搜索对话</string>
     <string name="drawer_tile_stats">统计</string>
     <string name="drawer_tile_people">人物</string>

@@ -299,7 +299,10 @@ internal fun postCronApprovalNotification(
         )
         .setSmallIcon(android.R.drawable.ic_dialog_info)
         .setAutoCancel(true)
-    if (plan.approvable) builder.addAction(0, "Approve", approvePi)
+    // Android 12+ asks for the unlock before it delivers a lock-screen Approve (see awaitUnlocked).
+    if (plan.approvable) {
+        builder.addAction(NotificationCompat.Action.Builder(0, "Approve", approvePi).setAuthenticationRequired(true).build())
+    }
     builder.addAction(0, "Deny", denyPi)
     // The chip names the job and the (headless-refused) tool; honor the
     // lock-screen redaction pref like every sibling producer. Fail-closed on a read
@@ -344,15 +347,19 @@ class CronApprovalReceiver : BroadcastReceiver(), KoinComponent {
         // tool (the chat approval path already refuses while locked). The parked set is
         // exactly what the headless loop refused, so one tap here would resume a run
         // with a one-conversation grant for eval_javascript / mcp_add / skill_install...
+        // Deny grants nothing and goes through; a refused Approve says why.
         val km = context.getSystemService(android.app.KeyguardManager::class.java)
-        if (km?.isKeyguardLocked == true || km?.isDeviceLocked == true) {
-            android.util.Log.w("CronApprovalReceiver", "approval tap refused while device is locked")
-            return
-        }
-        context.cancelNotification(approvalId.hashCode())
         val pending = goAsync()
         scope.launch {
             try {
+                // Android 12+ sends an Approve as the unlock succeeds, a moment before the keyguard
+                // is gone: wait that out before refusing.
+                if (approve && !awaitUnlocked { km?.isKeyguardLocked == true || km?.isDeviceLocked == true }) {
+                    android.util.Log.w("CronApprovalReceiver", "approval tap refused while device is locked")
+                    postUnlockToApproveNotice(context, CronJobWorker.CHANNEL_ID)
+                    return@launch
+                }
+                context.cancelNotification(approvalId.hashCode())
                 val approval = approvalDao.getById(approvalId) ?: return@launch
                 if (approval.status != "parked") return@launch
                 approvalDao.setStatus(

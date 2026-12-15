@@ -113,6 +113,36 @@ class LivingPaperTest {
     }
 
     @Test
+    fun `the paper holds still while a reply streams, then takes the clock's colour`() {
+        val latch = PaperLatch()
+        val morning = livingPaper(7 * 60, dark = false)
+        val later = livingPaper(8 * 60, dark = false)
+        assertNotEquals(morning, later)
+
+        assertEquals(morning, latch.paper(morning, holding = false))
+        assertEquals("held mid-reply", morning, latch.paper(later, holding = true))
+        assertEquals(later, latch.paper(later, holding = false))
+        // Nothing shown yet: the first paper is the clock's, held or not.
+        assertEquals(later, PaperLatch().paper(later, holding = true))
+    }
+
+    @Test
+    fun `a reply streaming on screen holds the paper until it lets go`() {
+        val chat = Any()
+        assertTrue(!PaperHold.held)
+        PaperHold.hold(chat)
+        assertTrue(PaperHold.held)
+        PaperHold.release(chat)
+        assertTrue(!PaperHold.held)
+    }
+
+    @Test
+    fun `steps in a held look keep the very same colour, so the theme is not rebuilt`() {
+        // The scheme is keyed on the colour: noon through the afternoon is one look.
+        assertEquals(livingPaper(13 * 60, dark = false), livingPaper(13 * 60 + 5, dark = false))
+    }
+
+    @Test
     fun `living paper changes the page and nothing else`() {
         val base = scheme(dark = false)
         val paper = Color(0xFFEFE8DB)

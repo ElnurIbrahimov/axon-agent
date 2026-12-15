@@ -149,6 +149,12 @@ class TelegramBotService : Service() {
     /** Update ids already handed out, so a re-delivered batch is not answered twice. */
     private val recentUpdateIds = RecentUpdateIds(256)
 
+    /** Album pieces and split texts, held a moment so each reaches the agent as one message. */
+    internal val inboundBatcher = TelegramInboundBatcher(scope) { cfg, m -> runIncoming(cfg, m) }
+
+    /** Follow-ups waiting for their chat's running turn to finish ([handleIncoming]), per chat. */
+    private val queuedTurns = java.util.concurrent.ConcurrentHashMap<Long, MutableSet<Job>>()
+
     /**
      * Per-chat serialization for non-built-in messages. The poll loop launches each
      * inbound message in its own coroutine (so it can return to getUpdates immediately
@@ -471,39 +477,7 @@ class TelegramBotService : Service() {
                 if (fresh.size < updates.size) {
                     android.util.Log.i(TAG, "pollLoop: skipped ${updates.size - fresh.size} repeated update(s)")
                 }
-                for (u in fresh) {
-                    val incoming = parseIncoming(u)
-                    if (incoming != null) {
-                        android.util.Log.i(TAG, "pollLoop: dispatching message ${incoming.messageId} from chat=${incoming.chatId} sender=${incoming.senderId}")
-                        scope.launch {
-                            try { handleIncoming(liveCfg, incoming) }
-                            catch (c: kotlinx.coroutines.CancellationException) { throw c }
-                            catch (e: Throwable) { android.util.Log.e(TAG, "handleIncoming threw for message ${incoming.messageId}", e) }
-                        }
-                        continue
-                    }
-                    val cq = parseCallbackQuery(u)
-                    if (cq != null) {
-                        android.util.Log.i(TAG, "pollLoop: dispatching callback_query ${cq.callbackQueryId} from chat=${cq.chatId} sender=${cq.senderId}")
-                        scope.launch {
-                            try { handleCallbackQuery(liveCfg, cq) }
-                            catch (c: kotlinx.coroutines.CancellationException) { throw c }
-                            catch (e: Throwable) { android.util.Log.e(TAG, "handleCallbackQuery threw for ${cq.callbackQueryId}", e) }
-                        }
-                        continue
-                    }
-                    val mcm = parseMyChatMember(u)
-                    if (mcm != null) {
-                        android.util.Log.i(TAG, "pollLoop: my_chat_member chat=${mcm.chatId} newStatus=${mcm.newStatus}")
-                        scope.launch {
-                            try { handleMyChatMember(mcm) }
-                            catch (c: kotlinx.coroutines.CancellationException) { throw c }
-                            catch (e: Throwable) { android.util.Log.e(TAG, "handleMyChatMember threw for chat=${mcm.chatId}", e) }
-                        }
-                        continue
-                    }
-                    // Unknown update type — offset already past it, just drop it.
-                }
+                dispatchUpdates(liveCfg, fresh)
                 // Successful cycle: reset the backoff counter so a transient blip doesn't
                 // permanently elevate the retry delay.
                 consecutiveErrors = 0
@@ -545,6 +519,104 @@ class TelegramBotService : Service() {
                 consecutiveErrors++
                 delay(pollBackoffMs(consecutiveErrors))
             }
+        }
+    }
+
+    /**
+     * Hands out one getUpdates batch. A message with more pieces expected (an album, a split text,
+     * more from the same sender here: [expectsMorePieces]) waits a moment in [inboundBatcher]; a lone
+     * message, a command, and anything the allow-list refuses ([holdsForBatch]) go at once.
+     */
+    internal fun dispatchUpdates(liveCfg: me.rerere.rikkahub.data.telegram.TelegramBotConfig, updates: List<JsonObject>) {
+        val parsed = updates.map { it to parseIncoming(it) }
+        val piecesPerSender = parsed.mapNotNull { it.second }
+            .filter { holdsForBatch(it, liveCfg.whitelist) }
+            .groupingBy { it.chatId to it.senderId }
+            .eachCount()
+        for ((u, incoming) in parsed) {
+            if (incoming != null) {
+                android.util.Log.i(TAG, "pollLoop: dispatching message ${incoming.messageId} from chat=${incoming.chatId} sender=${incoming.senderId}")
+                val waits = holdsForBatch(incoming, liveCfg.whitelist) && expectsMorePieces(
+                    incoming,
+                    piecesInBatch = piecesPerSender[incoming.chatId to incoming.senderId] ?: 0,
+                    batchWaiting = inboundBatcher.holds(incoming.chatId, incoming.senderId),
+                )
+                if (waits) {
+                    inboundBatcher.offer(liveCfg, incoming)
+                } else {
+                    scope.launch { runIncoming(liveCfg, incoming) }
+                }
+                continue
+            }
+            val cq = parseCallbackQuery(u)
+            if (cq != null) {
+                android.util.Log.i(TAG, "pollLoop: dispatching callback_query ${cq.callbackQueryId} from chat=${cq.chatId} sender=${cq.senderId}")
+                scope.launch {
+                    try { handleCallbackQuery(liveCfg, cq) }
+                    catch (c: kotlinx.coroutines.CancellationException) { throw c }
+                    catch (e: Throwable) { android.util.Log.e(TAG, "handleCallbackQuery threw for ${cq.callbackQueryId}", e) }
+                }
+                continue
+            }
+            val mcm = parseMyChatMember(u)
+            if (mcm != null) {
+                android.util.Log.i(TAG, "pollLoop: my_chat_member chat=${mcm.chatId} newStatus=${mcm.newStatus}")
+                scope.launch {
+                    try { handleMyChatMember(mcm) }
+                    catch (c: kotlinx.coroutines.CancellationException) { throw c }
+                    catch (e: Throwable) { android.util.Log.e(TAG, "handleMyChatMember threw for chat=${mcm.chatId}", e) }
+                }
+                continue
+            }
+            // Unknown update type — offset already past it, just drop it.
+        }
+    }
+
+    private suspend fun runIncoming(cfg: me.rerere.rikkahub.data.telegram.TelegramBotConfig, incoming: TelegramIncomingMessage) {
+        try { handleIncoming(cfg, incoming) }
+        catch (c: kotlinx.coroutines.CancellationException) { throw c }
+        catch (e: Throwable) { android.util.Log.e(TAG, "handleIncoming threw for message ${incoming.messageId}", e) }
+    }
+
+    /**
+     * /stop, /new and a removed bot drop what is waiting in [chatId]: follow-ups behind the running
+     * turn (each is told it was not processed) and pieces still held for the rest of an album.
+     */
+    internal fun dropQueuedTurns(chatId: Long) {
+        inboundBatcher.drop(chatId)
+        queuedTurns.remove(chatId)?.forEach { it.cancel() }
+    }
+
+    /** How long a follow-up waits behind the running turn before it is given up ([handleIncoming]). */
+    @Volatile
+    internal var queuedTurnWaitMs: Long = TURN_START_WAIT_MS
+
+    private suspend fun reactQueued(m: TelegramIncomingMessage) {
+        try {
+            client.setMessageReaction(m.chatId, m.messageId, QUEUED_REACTION)
+        } catch (c: kotlinx.coroutines.CancellationException) {
+            throw c
+        } catch (e: Exception) {
+            android.util.Log.w(TAG, "handleIncoming: queued reaction refused", e)
+        }
+    }
+
+    /** A follow-up that never got its turn: the 👀 comes off and he is asked to send it again. */
+    private suspend fun tellQueuedNotProcessed(m: TelegramIncomingMessage, reaction: Job) {
+        reaction.cancelAndJoin()
+        try {
+            client.clearMessageReaction(m.chatId, m.messageId)
+        } catch (c: kotlinx.coroutines.CancellationException) {
+            throw c
+        } catch (e: Exception) {
+            android.util.Log.w(TAG, "handleIncoming: queued reaction not cleared", e)
+        }
+        try {
+            client.sendMessage(chatId = m.chatId, text = QUEUED_NOT_PROCESSED, replyToMessageId = m.messageId)
+        } catch (c: kotlinx.coroutines.CancellationException) {
+            throw c
+        } catch (e: Exception) {
+            android.util.Log.w(TAG, "handleIncoming: not-processed notice failed", e)
         }
     }
 
@@ -669,6 +741,7 @@ class TelegramBotService : Service() {
         val terminal = update.newStatus == "kicked" || update.newStatus == "left"
         if (!terminal) return
         // Cancel any parked turn for this chat so the per-chat mutex releases.
+        dropQueuedTurns(update.chatId)
         turnJobs.remove(update.chatId)?.let { runCatching { it.cancelAndJoin() } }
         // Drop the chat -> conversation mapping. Conversation rows stay in the DB so the
         // user can still browse history in-app; only the Telegram routing breaks.
@@ -788,8 +861,9 @@ class TelegramBotService : Service() {
         // Built-in slash commands. These are handled entirely on-device — they never reach
         // the LLM, never spend tokens, and resolve in single-digit milliseconds. Critically,
         // they are NOT serialized behind any in-flight LLM call: that's what makes /stop
-        // and /new actually responsive while a long generation is running.
-        if (m.text.startsWith("/")) {
+        // and /new actually responsive while a long generation is running. An album's caption is
+        // never one (isTelegramCommand).
+        if (isTelegramCommand(m)) {
             if (handleBuiltInCommand(cfg, m)) return
         }
 
@@ -806,11 +880,9 @@ class TelegramBotService : Service() {
         // turns from the same chat don't interleave. Built-ins above ran without this lock
         // by design — that's the whole point of the fix.
         //
-        // tryLock-with-timeout (vs the earlier blocking withLock) is what keeps the user
-        // informed when a previous turn is paused on tool approval. Without this, sending
-        // a follow-up message to a chat with an outstanding approval prompt sits silently
-        // in the queue forever — the user has no idea their second message wasn't dropped
-        // and not received.
+        // tryLock first (vs a plain blocking withLock): a previous turn paused on tool approval
+        // is abandoned for the new message below, instead of the new message waiting silently
+        // behind an approval nobody may answer. Only a turn still generating is waited for.
         val mutex = mutexFor(m.chatId)
         var acquired = mutex.tryLock()
         if (!acquired) {
@@ -822,8 +894,7 @@ class TelegramBotService : Service() {
             //       system intents) and is now waiting on an activity result. The user
             //       came back to the chat and started typing instead of finishing the
             //       activity → they changed their mind. Without this case the new
-            //       message bounces with "previous turn still generating", which is
-            //       confusing because no tokens are actually being generated.
+            //       message would wait behind a turn that is not generating anything.
             val stuckOnApproval = ApprovalPromptRegistry.snapshotForChat(m.chatId).isNotEmpty()
             val stuckOnRunningTool = !stuckOnApproval && hasInFlightApprovedTool(m.chatId)
             if (stuckOnApproval || stuckOnRunningTool) {
@@ -831,14 +902,35 @@ class TelegramBotService : Service() {
                 acquired = mutex.tryLock()
             }
             if (!acquired) {
+                // Still generating: this message waits its turn behind the one running and then
+                // runs as its own turn, through sendMessageForTurn like any other. It used to be
+                // turned away. It takes its place in the line at once (the mutex serves waiters in
+                // order); the reaction that says it was received goes out on its own, so a slow
+                // network call can't let a later message in ahead of it.
+                val waiting = currentCoroutineContext()[Job]
+                waiting?.let { queuedTurns.computeIfAbsent(m.chatId) { java.util.concurrent.ConcurrentHashMap.newKeySet<Job>() }.add(it) }
+                val reaction = scope.launch { reactQueued(m) }
+                var locked = false
                 try {
-                    client.sendMessage(
-                        chatId = m.chatId,
-                        text = "⏳ A previous turn is still generating. Send /stop to cancel it.",
-                        replyToMessageId = m.messageId,
-                    )
-                } catch (_: Throwable) {}
-                return
+                    // Not forever: the offset is already past this message, so a wait that never
+                    // ends would lose it without a word.
+                    withTimeoutOrNull(queuedTurnWaitMs) {
+                        mutex.lock()
+                        locked = true
+                    }
+                } catch (c: kotlinx.coroutines.CancellationException) {
+                    // /stop, /new, the bot removed, or the service going away.
+                    if (locked) mutex.unlock()
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) { tellQueuedNotProcessed(m, reaction) }
+                    throw c
+                } finally {
+                    waiting?.let { queuedTurns[m.chatId]?.remove(it) }
+                }
+                if (!locked) {
+                    android.util.Log.w(TAG, "handleIncoming: message ${m.messageId} waited ${queuedTurnWaitMs} ms behind the running turn; not processed")
+                    tellQueuedNotProcessed(m, reaction)
+                    return
+                }
             }
         }
         // Register THIS coroutine as the chat's active turn so /stop and /new can cancel
@@ -2197,6 +2289,12 @@ class TelegramBotService : Service() {
 
         /** Initial placeholder text the bot posts before streaming begins. */
         const val STREAM_PLACEHOLDER = "..."
+
+        /** The bot's reaction on a message that waits for the turn before it (one of Telegram's reaction emoji). */
+        const val QUEUED_REACTION = "👀"
+
+        /** Under a follow-up that never got its turn (given up, stopped, or the bot went away). */
+        const val QUEUED_NOT_PROCESSED = "⚠️ This message was not processed. Please send it again."
 
         /** Trailing tick the live edit appends so the user can tell the bot is mid-stream
          *  versus finished. The final edit drops it. */

@@ -131,10 +131,15 @@ fun AxonTheme(
         presetTheme?.id == CLAY_THEME_ID &&
         !(darkTheme && amoledDarkMode)
     val paperMinute = rememberPaperMinute(enabled = livingPaperOn)
-    val colorSchemeConverted = remember(darkTheme, amoledDarkMode, colorScheme, livingPaperOn, paperMinute) {
+    // A new scheme rebuilds the whole app (the colour scheme and the surfaces are static locals):
+    // keyed on the paper colour itself, not the clock, so a step that changes nothing changes
+    // nothing, and held while a reply streams (PaperHold).
+    val paperLatch = remember { PaperLatch() }
+    val paper = if (livingPaperOn) paperLatch.paper(livingPaper(paperMinute, darkTheme), holding = PaperHold.held) else null
+    val colorSchemeConverted = remember(darkTheme, amoledDarkMode, colorScheme, paper) {
         when {
             darkTheme && amoledDarkMode -> colorScheme.toAmoled()
-            livingPaperOn -> colorScheme.withPaper(livingPaper(paperMinute, darkTheme))
+            paper != null -> colorScheme.withPaper(paper)
             else -> colorScheme
         }
     }
@@ -171,6 +176,40 @@ val MaterialTheme.extendColors
 
 /** The scheme with [paper] as its page: the background and the surface that equals it. */
 internal fun ColorScheme.withPaper(paper: Color): ColorScheme = copy(background = paper, surface = paper)
+
+/**
+ * What holds the living paper still: a chat whose reply is streaming on screen. Swapping the
+ * paper rebuilds every visible paragraph and code block, a hitch mid-reply.
+ */
+internal object PaperHold {
+    private val holders = androidx.compose.runtime.mutableStateSetOf<Any>()
+
+    /** True while anything holds the paper. Snapshot state: the theme swaps once it is let go. */
+    val held: Boolean get() = holders.isNotEmpty()
+
+    fun hold(holder: Any) {
+        holders += holder
+    }
+
+    fun release(holder: Any) {
+        holders -= holder
+    }
+}
+
+/**
+ * The paper shown: the clock's colour, except while held, when the one already shown stays.
+ * Read in composition; it only remembers what it last returned.
+ */
+internal class PaperLatch {
+    private var shown: Color? = null
+
+    fun paper(live: Color, holding: Boolean): Color {
+        val current = shown
+        if (current != null && holding) return current
+        shown = live
+        return live
+    }
+}
 
 /** How often the living paper looks at the clock; it moves in [PAPER_STEP_MINUTES] steps. */
 private const val PAPER_CHECK_MS = 60_000L

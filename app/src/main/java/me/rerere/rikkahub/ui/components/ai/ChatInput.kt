@@ -14,6 +14,10 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.content.MediaType
 import androidx.compose.foundation.content.ReceiveContentListener
 import androidx.compose.foundation.content.consume
@@ -229,7 +233,8 @@ fun ChatInput(
         // The button shows STOP whenever a turn is running (the
         // old `&& state.isEmpty()` made stop unreachable while typing); the routing follows
         // the icon. Sending during a running turn stays available via long-press
-        // (sendMessageWithoutAnswer -> onLongSendClick).
+        // (sendMessageWithoutAnswer -> onLongSendClick). The button itself drops a Stop right
+        // after its own Send, and a tap that went down on the other face (SendButton).
         if (loading) onCancelClick() else onSendClick()
     }
 
@@ -496,6 +501,7 @@ fun ChatInput(
                                     onQueue = { sendMessageFromIme() },
                                     onSteer = onSteerClick?.let { steer -> { steer() } },
                                     onLongClick = { sendMessageWithoutAnswer() },
+                                    editing = state.isEditing(),
                                 )
                             }
                         },
@@ -575,6 +581,9 @@ internal fun SendButton(
     )
     // Haptic vocabulary: a send/stop tap confirms with the same cue.
     val haptics = rememberAppHaptics()
+    // How the button was drawn when the finger went down, and when (see sendButtonTap).
+    val drawnStop by androidx.compose.runtime.rememberUpdatedState(showStop)
+    val taps = remember { SendTaps() }
     Box(
         contentAlignment = Alignment.Center,
         modifier = modifier
@@ -583,11 +592,25 @@ internal fun SendButton(
             .requiredSize(48.dp)
             .testTag("chat_send_button")
             .clip(CircleShape)
+            .pointerInput(Unit) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                    taps.stopAtDown = drawnStop
+                    taps.downAt = down.uptimeMillis
+                }
+            }
             .combinedClickable(
                 enabled = showStop || !empty,
                 onClick = {
-                    haptics.confirm()
-                    onClick()
+                    val action = sendButtonTap(taps.stopAtDown, drawnStop, downAt = taps.downAt, sentAt = taps.sentAt)
+                    val downAt = taps.downAt
+                    taps.stopAtDown = null
+                    taps.downAt = -1L
+                    if (action != PrimaryTap.IGNORE) {
+                        if (action == PrimaryTap.SEND) taps.sentAt = downAt
+                        haptics.confirm()
+                        onClick()
+                    }
                 },
                 onLongClick = onLongClick,
             )
@@ -1398,6 +1421,8 @@ internal fun ComposerSendControls(
     onLongClick: () -> Unit,
     /** E1 - tap sends the text into the running task; long-press keeps it for after the reply. */
     onSteer: (() -> Unit)? = null,
+    /** An edit is open: the arrow sends it (the reply running stops first). */
+    editing: Boolean = false,
 ) {
     Row(
         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -1433,7 +1458,11 @@ internal fun ComposerSendControls(
                 Icon(
                     imageVector = HugeIcons.ArrowUp02,
                     contentDescription = stringResource(
-                        if (onSteer != null) R.string.chat_steer_now else R.string.chat_send_after_reply,
+                        when {
+                            editing -> R.string.chat_send_edit
+                            onSteer != null -> R.string.chat_steer_now
+                            else -> R.string.chat_send_after_reply
+                        },
                     ),
                     tint = Color.White,
                     modifier = Modifier.size(20.dp),
@@ -1447,4 +1476,60 @@ internal fun ComposerSendControls(
             onLongClick = onLongClick,
         )
     }
+}
+
+/** How long Stop ignores taps after a send: a double tap on Send must not stop the reply it started. */
+internal const val STOP_AFTER_SEND_GUARD_MS = 400L
+
+internal enum class PrimaryTap { SEND, STOP, IGNORE }
+
+/**
+ * What a tap on the round send/stop button does. While a reply runs it is Stop, except right after
+ * this composer sent: the next frame already draws Stop, and the second tap of a double tap (or a
+ * tap again because nothing seemed to happen) cancelled the turn the first one started.
+ */
+internal fun primaryTapAction(loading: Boolean, msSinceSend: Long): PrimaryTap = when {
+    !loading -> PrimaryTap.SEND
+    msSinceSend in 0 until STOP_AFTER_SEND_GUARD_MS -> PrimaryTap.IGNORE
+    else -> PrimaryTap.STOP
+}
+
+/**
+ * A tap counts only as what the button showed when the finger went down: one that went down on
+ * Send and lifted after the reply started (the button turned into Stop under it) is not a Stop,
+ * nor the reverse. [stopAtDown] is null for a tap without a touch (an accessibility click).
+ */
+internal fun tapLandsAsDrawn(stopAtDown: Boolean?, stopNow: Boolean): Boolean =
+    stopAtDown == null || stopAtDown == stopNow
+
+/** What the round button keeps between taps: its face and the time at the last touch-down, and its last Send. */
+internal class SendTaps {
+    var stopAtDown: Boolean? = null
+    var downAt = -1L
+    var sentAt = -1L
+}
+
+/**
+ * One tap on the round button, by what it showed when the finger went down and when ([downAt],
+ * [sentAt]: touch-down times; -1 when unknown, e.g. an accessibility click). A tap that went down
+ * on the other face is dropped, and so is a Stop within [STOP_AFTER_SEND_GUARD_MS] of this
+ * button's own Send (the second tap of a double tap stopped the reply the first one started).
+ */
+internal fun sendButtonTap(stopAtDown: Boolean?, stopNow: Boolean, downAt: Long, sentAt: Long): PrimaryTap {
+    if (!tapLandsAsDrawn(stopAtDown, stopNow)) return PrimaryTap.IGNORE
+    val sinceSend = if (downAt >= 0 && sentAt >= 0) downAt - sentAt else Long.MAX_VALUE
+    return primaryTapAction(loading = stopNow, msSinceSend = sinceSend)
+}
+
+/** What the arrow beside Stop does while a reply runs. */
+internal enum class ComposerArrow { SEND_EDIT, SEND, STEER }
+
+/**
+ * An open edit is sent (the service stops the running reply before changing the chat); it used
+ * to do nothing at all. A room never steers, it sends; a 1:1 chat steers the running task.
+ */
+internal fun composerArrowAction(editing: Boolean, room: Boolean): ComposerArrow = when {
+    editing -> ComposerArrow.SEND_EDIT
+    room -> ComposerArrow.SEND
+    else -> ComposerArrow.STEER
 }

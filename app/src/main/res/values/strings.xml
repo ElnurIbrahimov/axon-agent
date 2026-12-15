@@ -258,6 +258,7 @@
   <string name="backup_page_restore_success">Restore successful</string>
   <string name="backup_restore_dropped_stale">A restore staged more than a day ago never applied and was dropped. Import the backup again if you still want it.</string>
   <string name="backup_restore_not_applied">The restore was not applied; it is still staged. Restart the app to try again.</string>
+  <string name="backup_restore_rolled_back">Restore failed — your data was kept. Import the backup again.</string>
   <string name="backup_page_restore_success_detail">Restored: %1$s — restart the app to apply.</string>
   <string name="backup_page_restoring">Restoring...</string>
   <string name="backup_page_s3_access_key_id">Access key ID</string>
@@ -428,7 +429,6 @@
   <string name="chat_page_daily_brief">Daily brief</string>
   <string name="chat_size_dialog_content">Current message count: %1$d. This conversation is growing large and may exceed the model context window. Consider compressing it or starting a new conversation.</string>
   <string name="chat_size_dialog_content_tokens">The last reply used %1$s tokens of context, close to what the model can take. Consider compressing this chat or starting a new one.</string>
-  <string name="chat_size_dialog_title">This conversation data is too large</string>
   <string name="chat_size_dialog_shrink">Shrink now</string>
   <string name="chat_size_dialog_later">Later</string>
   <string name="citations_count">Sources · %1$d</string>
@@ -616,6 +616,8 @@
   <string name="agent_unlock_channel">Agent needs the screen</string>
   <string name="agent_unlock_title">Unlock to let Axon go on</string>
   <string name="agent_unlock_text">A task is waiting to use the screen. It goes on once the phone is unlocked.</string>
+  <string name="approval_unlock_title">Unlock to approve</string>
+  <string name="approval_unlock_text">Unlock the phone, then tap Approve again. Deny works from the lock screen.</string>
   <string name="workflow_shortcut_pin">Home screen</string>
   <string name="workflow_shortcut_default">Workflow</string>
   <string name="workflow_shortcut_running">Running the workflow</string>
@@ -4463,7 +4465,6 @@
     <string name="chat_delete_undo_message">Message deleted</string>
     <string name="chat_delete_undo_action">Undo</string>
     <string name="attachment_removed">Attachment removed</string>
-    <string name="chat_page_draft_restored">Draft restored</string>
     <string name="chat_drawer_search_hint">Search chats</string>
     <string name="drawer_tile_stats">Stats</string>
     <string name="drawer_tile_people">People</string>
@@ -5097,6 +5098,7 @@
   <string name="chat_quote_action">Quote</string>
   <string name="chat_explain_action">Explain</string>
   <string name="chat_read_from_here">Read aloud from here</string>
+  <string name="chat_selection_unreadable">Couldn\'t read the selected text. Select it again and retry.</string>
   <string name="chat_explain_prompt">Explain this.</string>
   <string name="locked_chat_lock">Lock chat</string>
   <string name="locked_chat_done">Locked. Open it from Locked chats in the menu.</string>
@@ -5317,6 +5319,7 @@
     <item quantity="other">%1$d lines</item>
   </plurals>
   <string name="chat_steer_now">Send into the running task (hold to send after the reply)</string>
+  <string name="chat_send_edit">Send the edited message (stops the reply)</string>
   <string name="chat_steer_label">You, while it worked</string>
   <string name="chat_trace_cache_misses">Full-price reads</string>
   <string name="chat_trace_miss_line">Step %1$d re-read %2$s: %3$s</string>

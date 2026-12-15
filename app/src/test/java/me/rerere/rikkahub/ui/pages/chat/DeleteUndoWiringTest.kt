@@ -18,7 +18,6 @@ class DeleteUndoWiringTest {
         assertTrue(vm.contains("fun undoDelete()"))
         assertTrue(vm.contains("chatService.restoreConversation(undo.snapshot)"))
         assertTrue(vm.contains("DELETE_UNDO_WINDOW_MS"))
-        assertTrue(vm.contains("_draftRestored.value = true"))
         val service = java.io.File("src/main/java/me/rerere/rikkahub/service/ChatService.kt").readText().replace("\r\n", "\n")
         assertTrue(service.contains("suspend fun restoreConversation(conversation: Conversation)"))
     }

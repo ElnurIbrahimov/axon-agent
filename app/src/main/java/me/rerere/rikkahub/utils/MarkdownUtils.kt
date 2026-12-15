@@ -33,23 +33,31 @@ fun String.stripMarkdown(): String {
         .trim()
 }
 
+/** A thinking title: a bold line on its own. */
+private val THINKING_TITLE_LINE = Regex("^\\*\\*(.+?)\\*\\*$")
+
+/** How far back from the end a thinking title is looked for: titles are recent. */
+internal const val THINKING_TITLE_TAIL_LINES = 64
+
+/**
+ * The newest bold line standing on its own in the last [THINKING_TITLE_TAIL_LINES] lines, or null.
+ * It runs on every streamed chunk of a thought, so it walks back from the end without splitting
+ * the whole text (a 300-line thought used to cost 300 Regex compiles per chunk).
+ */
 fun String.extractThinkingTitle(): String? {
-    // 按行分割文本
-    val lines = this.lines()
-
-    // 从后往前查找最后一个符合条件的加粗文本行
-    for (i in lines.indices.reversed()) {
-        val line = lines[i].trim()
-
-        // 检查是否为加粗格式且独占一整行
-        val boldPattern = Regex("^\\*\\*(.+?)\\*\\*$")
-        val match = boldPattern.find(line)
-
-        if (match != null) {
-            // 返回加粗标记内的文本内容
-            return match.groupValues[1].trim().takeUnless { it.isBlank() }
+    var end = length
+    var scanned = 0
+    while (end >= 0 && scanned < THINKING_TITLE_TAIL_LINES) {
+        val start = lastIndexOf('\n', end - 1) + 1
+        val line = substring(start, end).trim()
+        if (line.length > 4) {
+            THINKING_TITLE_LINE.find(line)?.let { match ->
+                return match.groupValues[1].trim().takeUnless { it.isBlank() }
+            }
         }
+        scanned++
+        if (start == 0) break
+        end = start - 1
     }
-
     return null
 }

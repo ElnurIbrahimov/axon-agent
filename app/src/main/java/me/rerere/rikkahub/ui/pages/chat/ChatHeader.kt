@@ -34,7 +34,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.material3.ripple
+import androidx.compose.foundation.indication
+import androidx.compose.ui.layout.layout
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -87,8 +89,9 @@ internal fun ChatHeaderTitle(
 ) {
     val colors = MaterialTheme.colorScheme
     Column(
+        // Not clipped: a clip would also cut the touch targets of the line below the title, which
+        // reach past the column (headerTarget).
         modifier = Modifier
-            .clip(MaterialTheme.shapes.small)
             .clickable(onClick = onOpenOptions)
             .padding(horizontal = 4.dp, vertical = 2.dp),
     ) {
@@ -126,9 +129,10 @@ internal fun ChatHeaderTitle(
             }
             val chips = headerChipVisibility(widthDp = windowWidthDp, hasMeter = meter != null && meterPercent == null)
             // One fixed-height line: a chip's 48dp touch area used to push the whole header down
-            // by about 6dp the moment the meter appeared after the first reply.
+            // by about 6dp the moment the meter appeared after the first reply. Its targets are
+            // taller all the same, reaching past the line (headerTarget).
             Row(
-                modifier = Modifier.height(32.dp),
+                modifier = Modifier.height(HEADER_LINE_HEIGHT),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
@@ -172,27 +176,74 @@ internal fun ChatHeaderTitle(
     }
 }
 
+/** The height the header's second line takes in the layout. */
+private val HEADER_LINE_HEIGHT = 32.dp
+
+/**
+ * How far a target on that line reaches past it, to the finger. The chat's top bar stays 64dp (a
+ * compact header, like the Claude app's) and clips touches at its edge: under the line there are
+ * only 4dp left in it (the title's padding and the bar's), so a target reaches 8dp up into the
+ * title line and 4dp down, 44dp in all. 44dp, under the usual 48dp, is the owner's deliberate
+ * exception for this header: he keeps the compact bar over full-size targets. The 8dp taken from
+ * the title line is its lower third; the title's own tap (chat options) keeps the rest of it.
+ */
+private val HEADER_REACH_ABOVE = 8.dp
+private val HEADER_REACH_BELOW = 4.dp
+
+/** How tall each target on the line is to the finger. */
+internal val HEADER_TOUCH_TARGET = HEADER_LINE_HEIGHT + HEADER_REACH_ABOVE + HEADER_REACH_BELOW
+
+/**
+ * A target on the header's second line: [touch] (its clickable) covers [HEADER_TOUCH_TARGET]
+ * while the target takes only the line's 32dp in the layout, so the header does not grow. What
+ * follows this modifier (the press indication, the content) sits on the line itself.
+ */
+internal fun Modifier.headerTarget(touch: Modifier): Modifier = this
+    .layout { measurable, constraints ->
+        val tall = HEADER_TOUCH_TARGET.roundToPx()
+        val line = HEADER_LINE_HEIGHT.roundToPx().coerceIn(constraints.minHeight, constraints.maxHeight)
+        val placeable = measurable.measure(constraints.copy(minHeight = tall, maxHeight = tall))
+        layout(placeable.width, line) {
+            placeable.place(0, -HEADER_REACH_ABOVE.roundToPx())
+        }
+    }
+    .then(touch)
+    .padding(top = HEADER_REACH_ABOVE, bottom = HEADER_REACH_BELOW)
+
 @Composable
 private fun HeaderSubtitleText(text: String, onClick: (() -> Unit)?, modifier: Modifier = Modifier) {
-    Text(
-        text = text,
-        style = MaterialTheme.typography.bodySmall,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-        maxLines = 1,
-        overflow = TextOverflow.Ellipsis,
-        modifier = modifier.then(
-            if (onClick != null) {
-                // A 32dp tall target around the 16dp line, the text centred in it.
-                Modifier
-                    .clip(MaterialTheme.shapes.small)
-                    .clickable(role = Role.Button, onClick = onClick)
-                    .heightIn(min = 32.dp)
-                    .wrapContentHeight()
-            } else {
-                Modifier
-            }
+    if (onClick == null) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = modifier,
+        )
+        return
+    }
+    // The press shows on the 32dp line, the text centred in it; the finger has more (headerTarget).
+    val interaction = remember { MutableInteractionSource() }
+    Box(
+        modifier = modifier.headerTarget(
+            Modifier.clickable(interactionSource = interaction, indication = null, role = Role.Button, onClick = onClick),
         ),
-    )
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier
+                .clip(MaterialTheme.shapes.small)
+                .indication(interaction, LocalIndication.current)
+                .heightIn(min = HEADER_LINE_HEIGHT)
+                .wrapContentHeight(),
+        )
+    }
 }
 
 /** The model line's chevron, for tests. */
@@ -205,23 +256,28 @@ internal const val HEADER_MODEL_CHEVRON_TAG = "header_model_chevron"
 @Composable
 private fun HeaderModelLine(modelName: String, onClick: (() -> Unit)?, modifier: Modifier = Modifier) {
     val interaction = remember { MutableInteractionSource() }
+    // The finger has more than the line (headerTarget); the press shows on the 32dp line.
+    Box(
+        modifier = modifier.headerTarget(
+            if (onClick != null) {
+                Modifier.clickable(
+                    interactionSource = interaction,
+                    indication = null,
+                    role = Role.Button,
+                    onClick = onClick,
+                )
+            } else {
+                Modifier
+            },
+        ),
+        contentAlignment = Alignment.CenterStart,
+    ) {
     Row(
-        modifier = modifier
+        modifier = Modifier
             .pressScale(interaction)
             .clip(MaterialTheme.shapes.small)
-            .then(
-                if (onClick != null) {
-                    Modifier.clickable(
-                        interactionSource = interaction,
-                        indication = LocalIndication.current,
-                        role = Role.Button,
-                        onClick = onClick,
-                    )
-                } else {
-                    Modifier
-                }
-            )
-            .heightIn(min = 32.dp),
+            .then(if (onClick != null) Modifier.indication(interaction, LocalIndication.current) else Modifier)
+            .heightIn(min = HEADER_LINE_HEIGHT),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
@@ -240,6 +296,7 @@ private fun HeaderModelLine(modelName: String, onClick: (() -> Unit)?, modifier:
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
+    }
     }
 }
 
@@ -265,12 +322,17 @@ internal fun ContextRing(percent: Int, level: ContextUsageLevel?, description: S
         animationSpec = tween(400, easing = FastOutSlowInEasing),
         label = "contextRing",
     )
+    // 32dp wide in the line, taller to the finger (headerTarget); the press is a circle on the ring.
+    val interaction = remember { MutableInteractionSource() }
     Box(
         modifier = Modifier
-            .size(32.dp)
-            .clip(CircleShape)
-            .clickable(role = Role.Button, onClick = onClick)
-            .semantics { contentDescription = description },
+            .width(HEADER_LINE_HEIGHT)
+            .headerTarget(
+                Modifier
+                    .clickable(interactionSource = interaction, indication = null, role = Role.Button, onClick = onClick)
+                    .semantics { contentDescription = description },
+            )
+            .indication(interaction, ripple(bounded = false, radius = HEADER_LINE_HEIGHT / 2)),
         contentAlignment = Alignment.Center,
     ) {
         Canvas(modifier = Modifier.size(20.dp)) {
@@ -296,10 +358,13 @@ internal fun HeaderChip(text: String, level: ContextUsageLevel?, onClick: () -> 
         ContextUsageLevel.WARN -> colors.tertiaryContainer to colors.onTertiaryContainer
         else -> surfaces.accentContainer to surfaces.onAccentContainer
     }
+    // minimumInteractiveComponentSize cannot grow past the 32dp line; headerTarget reaches past it.
+    val interaction = remember { MutableInteractionSource() }
     Box(
         modifier = Modifier
-            .minimumInteractiveComponentSize()
-            .clickable(role = Role.Button, onClick = onClick),
+            .widthIn(min = 48.dp)
+            .headerTarget(Modifier.clickable(interactionSource = interaction, indication = null, role = Role.Button, onClick = onClick))
+            .indication(interaction, LocalIndication.current),
         contentAlignment = Alignment.Center,
     ) {
         Text(

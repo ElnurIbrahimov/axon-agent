@@ -62,6 +62,14 @@ class LatexCacheTest {
     }
 
     @Test
+    fun `a display formula in history is not typeset on the main thread`() {
+        // Outside a stream it used to be typeset in composition, on the frame it scrolled in.
+        val formula = LatexKey("\\int_0^1 x^{${System.nanoTime()}} dx", 42f, black, background = 0)
+        assertNull("typeset off the main thread, its source shows meanwhile", initialLatex(formula))
+        assertNull("nothing was typeset", displayLatexCache.peek(formula))
+    }
+
+    @Test
     fun `a formula that cannot be typeset is not tried again`() {
         var typesets = 0
         val cache = LatexCache<String?>(maxEntries = 8) { typesets++; null }

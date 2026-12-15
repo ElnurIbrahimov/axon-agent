@@ -252,13 +252,14 @@ internal class ChatNotificationController(private val service: ChatService) {
             intent,
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
+        // Android 12+ asks for the unlock before it delivers a lock-screen Approve; Deny needs none.
         return NotificationCompat.Action.Builder(
             0,
             service.context.getString(
                 if (approved) R.string.notif_action_approve else R.string.notif_action_deny,
             ),
             pending,
-        ).build()
+        ).setAuthenticationRequired(approved).build()
     }
 
     /**

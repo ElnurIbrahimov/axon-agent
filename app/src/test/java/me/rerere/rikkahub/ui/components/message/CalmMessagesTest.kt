@@ -135,6 +135,15 @@ class CalmMessagesTest {
     }
 
     @Test
+    fun `a message with one version carries no page machinery`() {
+        // Every row used to sit in an AnimatedContent with a SizeTransform, for a feature most
+        // messages never use.
+        assertFalse(pagesVersions(count = 1))
+        assertFalse(pagesVersions(count = 0))
+        assertTrue(pagesVersions(count = 2))
+    }
+
+    @Test
     fun `only a clearly sideways drag is a page turn`() {
         assertTrue(versionSwipeClaims(dx = -40f, dy = 10f))
         assertFalse("a diagonal drag stays the list's scroll", versionSwipeClaims(dx = -40f, dy = 30f))

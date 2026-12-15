@@ -60,8 +60,59 @@ internal val inlineLatexCache = LatexCache<List<JLatexMathDrawable>>(maxEntries 
         .getOrElse { emptyList() }
 }
 
+/**
+ * The sizes and colours the chat's formulas are typeset in, learnt from the formulas drawn in this
+ * process (a reply's text size and colour). A reply got ready ahead (warmMarkdownParse) has its
+ * formulas typeset in these too, so it shows typeset on its first frame. Only the last few are
+ * kept: a chat's replies share one or two.
+ */
+internal object LatexStyles {
+    private const val KEEP = 3
+    private val inline = LinkedHashMap<Pair<Float, Int>, Unit>(4, 0.75f, true)
+    private val display = LinkedHashMap<Triple<Float, Int, Int>, Unit>(4, 0.75f, true)
+
+    @Synchronized
+    fun sawInline(fontPx: Float, color: Int) {
+        inline[fontPx to color] = Unit
+        trim(inline)
+    }
+
+    @Synchronized
+    fun sawDisplay(fontPx: Float, color: Int, background: Int) {
+        display[Triple(fontPx, color, background)] = Unit
+        trim(display)
+    }
+
+    @Synchronized
+    fun inlineStyles(): List<Pair<Float, Int>> = inline.keys.toList()
+
+    @Synchronized
+    fun displayStyles(): List<Triple<Float, Int, Int>> = display.keys.toList()
+
+    private fun <K> trim(map: LinkedHashMap<K, Unit>) {
+        val eldest = map.keys.iterator()
+        while (map.size > KEEP && eldest.hasNext()) {
+            eldest.next()
+            eldest.remove()
+        }
+    }
+}
+
+/**
+ * Typesets [inline] and [display] formulas (as a reply's source gives them) into the formula
+ * caches in every style in [LatexStyles], on the calling thread: call it off the main thread.
+ */
+internal fun warmFormulas(inline: List<String>, display: List<String>) {
+    for ((fontPx, color) in LatexStyles.inlineStyles()) {
+        for (formula in inline) inlineLatexCache.get(LatexKey(formula, fontPx, color, maxWidthPx = fontPx * 2))
+    }
+    for ((fontPx, color, background) in LatexStyles.displayStyles()) {
+        for (formula in display) displayLatexCache.get(LatexKey(processLatex(formula), fontPx, color, background))
+    }
+}
+
 /** A display formula once typeset; [drawable] is null when it could not be. */
-private class LatexDrawn(val drawable: JLatexMathDrawable?)
+internal class LatexDrawn(val drawable: JLatexMathDrawable?)
 
 @Composable
 fun LatexText(
@@ -85,14 +136,13 @@ fun LatexText(
                 fontPx = with(density) { fontSize.toPx() },
                 color = style.color.toArgb(),
                 background = style.background.toArgb(),
-            )
+            ).also { LatexStyles.sawDisplay(it.fontPx, it.color, it.background) }
         }
     }
-    // While a reply streams, a formula not typeset before is typeset off the main thread (G12):
-    // its source shows, quiet, until it is ready, then the formula fades in. Elsewhere it is
-    // typeset here, once for the whole app.
-    val later = LocalReplyStreaming.current || LocalStreamFx.current != null
-    var drawn by remember(key) { mutableStateOf(initialLatex(key, later)) }
+    // A formula not typeset before is typeset off the main thread (G12), in a streaming reply and
+    // in history alike: its source shows, quiet, until it is ready, then the formula fades in.
+    // Scrolling a math-heavy chat used to typeset every formula of a reply on the frame it came in.
+    var drawn by remember(key) { mutableStateOf(initialLatex(key)) }
     val fadeIn = remember(key) { drawn == null }
     if (drawn == null && key != null) {
         LaunchedEffect(key) {
@@ -143,11 +193,10 @@ fun LatexText(
     }
 }
 
-/** A cached formula, or one typeset now when it may not wait; null when it is to be typeset off the main thread. */
-private fun initialLatex(key: LatexKey?, later: Boolean): LatexDrawn? {
+/** A cached formula; null when it is to be typeset off the main thread. Never typesets here. */
+internal fun initialLatex(key: LatexKey?): LatexDrawn? {
     if (key == null) return LatexDrawn(null)
-    displayLatexCache.peek(key)?.let { return LatexDrawn(it.value) }
-    return if (later) null else LatexDrawn(displayLatexCache.get(key))
+    return displayLatexCache.peek(key)?.let { LatexDrawn(it.value) }
 }
 
 fun getLatexDrawable(
@@ -212,7 +261,7 @@ private val displayDollarRegex = Regex("""^\$\$(.*?)\$\$""", RegexOption.DOT_MAT
 private val inlineParenRegex = Regex("""^\\\((.*?)\\\)""", RegexOption.DOT_MATCHES_ALL)
 private val displayBracketRegex = Regex("""^\\\[(.*?)\\\]""", RegexOption.DOT_MATCHES_ALL)
 
-private fun processLatex(latex: String): String {
+internal fun processLatex(latex: String): String {
     val trimmed = latex.trim()
     return when {
         displayDollarRegex.matches(trimmed) ->

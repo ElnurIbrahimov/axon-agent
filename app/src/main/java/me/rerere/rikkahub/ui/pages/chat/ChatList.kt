@@ -1,5 +1,7 @@
 package me.rerere.rikkahub.ui.pages.chat
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.flow.distinctUntilChanged
 
 import me.rerere.rikkahub.ui.components.ui.NamedGreeting
 import me.rerere.hugeicons.HugeIcons
@@ -159,6 +161,7 @@ fun ChatList(
     conversation: Conversation,
     state: LazyListState,
     loading: Boolean,
+    modifier: Modifier = Modifier,
     processingStatus: String? = null,
     previewMode: Boolean,
     settings: Settings,
@@ -176,8 +179,6 @@ fun ChatList(
     onScheduleIt: () -> Unit = {},
     /** False while the chat's saved messages are still being read: no greeting yet. */
     conversationLoaded: Boolean = true,
-    /** Shrinks this chat now (the long-chat warning's button); null hides it. */
-    onShrinkNow: (() -> Unit)? = null,
     onForkMessage: (UIMessage) -> Unit = {},
     onDelete: (UIMessage) -> Unit = {},
     onUpdateMessage: (MessageNode) -> Unit = {},
@@ -222,6 +223,7 @@ fun ChatList(
 ) {
     AnimatedContent(
         targetState = previewMode,
+        modifier = modifier,
         label = "ChatListMode",
         transitionSpec = {
             (fadeIn() + scaleIn(initialScale = 0.8f) togetherWith fadeOut() + scaleOut(targetScale = 0.8f))
@@ -257,7 +259,6 @@ fun ChatList(
                 onContinue = onContinue,
                 onScheduleIt = onScheduleIt,
                 conversationLoaded = conversationLoaded,
-                onShrinkNow = onShrinkNow,
                 onForkMessage = onForkMessage,
                 onDelete = onDelete,
                 onUpdateMessage = onUpdateMessage,
@@ -309,7 +310,6 @@ private fun ChatListNormal(
     onContinue: () -> Unit,
     onScheduleIt: () -> Unit,
     conversationLoaded: Boolean,
-    onShrinkNow: (() -> Unit)?,
     onForkMessage: (UIMessage) -> Unit,
     onDelete: (UIMessage) -> Unit,
     onUpdateMessage: (MessageNode) -> Unit,
@@ -366,6 +366,10 @@ private fun ChatListNormal(
     // The live line's readings: sampled here for the whole turn (from its first moment, so the
     // first word is timed), not in the list item, which scrolling away would dispose.
     var streamHealth by remember { mutableStateOf<me.rerere.rikkahub.ui.components.message.StreamHealth?>(null) }
+    // Whether there is a reading at all: the list's items are built from this, and the reading
+    // itself is read inside its item (it changes twice a second while a reply streams, and read
+    // in the list's builder it rebuilt the whole item list each time).
+    val hasStreamHealth by remember { derivedStateOf { streamHealth != null } }
     val latestConversation by rememberUpdatedState(conversation)
     val latestSettings by rememberUpdatedState(settings)
     val trackHealth = loading && settings.displaySetting.showTokenUsage
@@ -459,24 +463,7 @@ private fun ChatListNormal(
     // 自动跟随键盘滚动
     ImeLazyListAutoScroller(lazyListState = state)
 
-    // 对话大小警告对话框
-    // SOTA round C - the token side of the warning is window-relative, so resolve the
-    // conversation's model window before deciding.
-    val sizeModel = conversation.chatModelId?.let { id -> settings.findModelById(id) }
-        ?: settings.getCurrentChatModel()
-    val sizeWindow = sizeModel?.let { settings.resolveContextLength(it) }
-    val sizeInfo = rememberConversationSizeInfo(conversation, sizeWindow)
-    var showSizeWarningDialog by remember(conversation.id) { mutableStateOf(LongChatWarnings.shouldShow(conversation.id)) }
-    if (sizeInfo.showWarning && showSizeWarningDialog) {
-        ConversationSizeWarningDialog(
-            sizeInfo = sizeInfo,
-            onDismiss = {
-                LongChatWarnings.markShown(conversation.id)
-                showSizeWarningDialog = false
-            },
-            onShrink = onShrinkNow,
-        )
-    }
+    // The long-chat warning is a quiet line above the composer now (LongChatBanner, ChatPage).
 
     val assistant = remember(settings.assistants, conversation.assistantId) {
         settings.getAssistantById(conversation.assistantId)
@@ -506,6 +493,40 @@ private fun ChatListNormal(
         conversation.messageNodes.visibleInChat().groupAutomaticCompactionMessages(lastGroups[0]).also { lastGroups[0] = it }
     }
     val displayGroupsLatest by rememberUpdatedState(displayGroups)
+    // Long finished replies near the screen are parsed ahead, off the main thread: scrolled to,
+    // each shows in full on its first frame instead of coming in empty and growing under his
+    // finger. Rooms draw a reply's text their own way and are left to parse as they come.
+    val latestAssistantFor by rememberUpdatedState(assistantFor)
+    val warmsReplies = roomRoster == null
+    LaunchedEffect(conversation.id, warmsReplies) {
+        if (!warmsReplies) return@LaunchedEffect
+        // Each reply's text is looked at once (the same finished text, by identity).
+        val seen = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<String, Boolean>())
+        snapshotFlow {
+            val visible = state.layoutInfo.visibleItemsInfo
+            (visible.firstOrNull()?.index ?: 0) to (visible.lastOrNull()?.index ?: 0)
+        }
+            .distinctUntilChanged()
+            .conflate()
+            .collect { (first, last) ->
+                val groups = displayGroupsLatest
+                val assistantOf = latestAssistantFor
+                warmReplyParses {
+                    repliesToWarm(groups, first, last) { message, text ->
+                        if (!seen.add(text)) {
+                            null
+                        } else {
+                            me.rerere.rikkahub.ui.components.message.messageDisplayText(
+                                text,
+                                MessageRole.ASSISTANT,
+                                assistantOf(message),
+                                me.rerere.rikkahub.ui.components.message.citationSourcesOf(message.parts),
+                            )
+                        }
+                    }
+                }
+            }
+    }
     // A Daily brief's request turn stays hidden; the reply under it opens with a dated divider.
     val briefTurns = rememberByReference(conversation.messageNodes) {
         conversation.messageNodes.dailyBriefTurnsBefore(displayGroups)
@@ -664,7 +685,7 @@ private fun ChatListNormal(
 
         // A new reply is followed again, wherever the user had scrolled. Only a reply that
         // STARTS counts: this list is recreated when the outline closes, mid-reply.
-        val pinEnabled = settings.displaySetting.enableAutoScroll && settings.displaySetting.pinQuestionOnSend
+        val pinEnabled = pinsQuestionOnSend(settings.displaySetting)
         LaunchedEffect(loadingState) {
             val starting = loadingState && !wasLoadingForPin
             wasLoadingForPin = loadingState
@@ -1149,11 +1170,11 @@ private fun ChatListNormal(
                     }
                 }
             }
-            val health = streamHealth
             // The live line stays until the reply's last word is on screen, then leaves with the
             // finish beat (it used to vanish when the network ended, mid-reveal).
-            if (health != null && settings.displaySetting.showTokenUsage && (loading || (replySettling && !lastReplyRevealed))) {
+            if (hasStreamHealth && settings.displaySetting.showTokenUsage && (loading || (replySettling && !lastReplyRevealed))) {
                 item(StreamHealthKey) {
+                    val health = streamHealth ?: return@item
                     me.rerere.rikkahub.ui.components.message.StreamHealthLine(
                         health = health,
                         modifier = Modifier
@@ -1399,7 +1420,8 @@ private fun BoxScope.MessageSelectionBar(
             ) {
                 IconButton(
                     onClick = {
-                        val next = selectAllResult(selectedItems, conversation.messageNodes.map { it.id })
+                        // Only what the chat shows: hidden app-written turns went into the export too.
+                        val next = selectAllResult(selectedItems, shareSelectableIds(conversation.messageNodes))
                         selectedItems.clear()
                         selectedItems.addAll(next)
                     }
@@ -1937,6 +1959,20 @@ internal const val PIN_WAIT_MS = 4_000L
 
 /** What Share in a message's menu selects first: that message alone. */
 internal fun shareSelection(nodeId: kotlin.uuid.Uuid): List<kotlin.uuid.Uuid> = listOf(nodeId)
+
+/** A sent question is pinned to the top while its answer comes in (the pin below). */
+internal fun pinsQuestionOnSend(display: me.rerere.rikkahub.data.datastore.DisplaySetting): Boolean =
+    display.enableAutoScroll && display.pinQuestionOnSend
+
+/**
+ * Whether a send jumps to the end. Not when the pin moves the new question up: the jump, about
+ * 100 ms in, cut the pin's move short and the question snapped back (two jumps per send). A
+ * message sent while a reply runs waits its turn, and the jump still shows where it went.
+ */
+internal fun sendScrollsToEnd(pinOnSend: Boolean, replyRunning: Boolean): Boolean = !pinOnSend || replyRunning
+
+/** What "Select all" in the share bar picks from: the messages the chat shows (not app-written turns). */
+internal fun shareSelectableIds(nodes: List<MessageNode>): List<Uuid> = nodes.visibleInChat().map { it.id }
 
 /** "Select all" in the share bar: every message, or none once every one already is. */
 internal fun selectAllResult(selected: Collection<Uuid>, all: List<Uuid>): List<Uuid> {

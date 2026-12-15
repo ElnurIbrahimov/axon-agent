@@ -50,6 +50,7 @@ import me.rerere.rikkahub.ui.components.richtext.LocalImageEditAction
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -188,6 +189,14 @@ fun ChatPage(id: Uuid, text: String?, files: List<Uri>, nodeId: Uuid? = null) {
         storedSetting.forConversation(conversation.chatModelId)
     }
     val loadingJob by vm.conversationJob.collectAsStateWithLifecycle()
+    // The living paper waits for the reply to finish before it changes colour: a new colour
+    // rebuilds every paragraph and code block on screen, a hitch mid-reply.
+    val replyStreaming = loadingJob != null
+    androidx.compose.runtime.DisposableEffect(replyStreaming) {
+        val holder = Any()
+        if (replyStreaming) me.rerere.rikkahub.ui.theme.PaperHold.hold(holder)
+        onDispose { me.rerere.rikkahub.ui.theme.PaperHold.release(holder) }
+    }
     // A light tick when the visible chat's answer finishes - not on stop or error.
     val finishHaptic = LocalHapticFeedback.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -368,36 +377,48 @@ fun ChatPage(id: Uuid, text: String?, files: List<Uri>, nodeId: Uuid? = null) {
     ) {
         Text(stringResource(R.string.reply_bubble_offer_text))
     }
-    LaunchedEffect(nodeId, conversation.messageNodes.size) {
-        if (!vm.chatListInitialized && conversation.messageNodes.isNotEmpty()) {
-            if (nodeId != null) {
-                // Map the node through the compaction grouping the list uses;
-                // the raw node index landed past its group in compacted conversations.
-                val groupIndex = conversation.messageNodes.compactionGroupIndexOf(nodeId)
-                if (groupIndex >= 0) {
-                    chatListState.scrollToItem(groupIndex)
-                }
+    // The chat opens at its place in the frame its messages arrive. The read marks and the reading
+    // spot are read as the screen is made (ChatVM), and the long replies around the place are
+    // parsed first, so they show in full; until then the list is held out of sight (it drew the
+    // oldest messages first, then jumped, and a long last reply then grew past the bottom).
+    LaunchedEffect(nodeId, conversation.messageNodes.isNotEmpty()) {
+        if (vm.chatListInitialized || vm.conversation.value.messageNodes.isEmpty()) return@LaunchedEffect
+        if (nodeId == null && !vm.unreadKnown) {
+            kotlinx.coroutines.withTimeoutOrNull(UNREAD_MARKS_WAIT_MS) { snapshotFlow { vm.unreadKnown }.first { it } }
+        }
+        val opening = vm.conversation.value
+        val target = openingScrollTarget(opening.messageNodes, nodeId, vm.unreadSinceMs, vm.openingSpot)
+        val groups = opening.messageNodes.visibleInChat().groupAutomaticCompactionMessages()
+        val around = target?.first ?: groups.lastIndex
+        // Only a reply near the place that needs getting ready (long, or with math) is waited
+        // for; without one the chat opens in this frame. Rooms draw a reply's text their own way.
+        val warm: (suspend () -> Unit)? =
+            if (opening.roomMode.isRoom || repliesToWarm(groups, first = around, last = around) { _, text -> text }.isEmpty()) {
+                null
             } else {
-                // U6 - replies came while it was away: it opens on the first of them, under its
-                // "N new" line. The read marks arrive as the chat opens; wait for them briefly.
-                if (!vm.unreadKnown) {
-                    kotlinx.coroutines.withTimeoutOrNull(UNREAD_MARKS_WAIT_MS) { snapshotFlow { vm.unreadKnown }.first { it } }
-                }
-                val unreadRow = unreadMark(conversation.messageNodes, vm.unreadSinceMs)
-                    ?.let { conversation.messageNodes.compactionGroupIndexOf(it.nodeId) }
-                    ?.takeIf { it >= 0 }
-                // Reopens where it was left; read to the end (or never opened) means the bottom.
-                val spot = unreadRow?.let { it to 0 } ?: me.rerere.rikkahub.data.chat.readingSpotTarget(
-                    readingSpots.get(conversation.id.toString()),
-                ) { conversation.messageNodes.compactionGroupIndexOf(it) }
-                if (spot != null) {
-                    chatListState.scrollToItem(spot.first, spot.second)
-                } else {
-                    chatListState.requestScrollToItem(conversation.currentMessages.size + 5)
+                val assistant = setting.getAssistantById(opening.assistantId)
+                suspend {
+                    warmReplyParses {
+                        repliesToWarm(groups, first = around, last = around) { message, text ->
+                            me.rerere.rikkahub.ui.components.message.messageDisplayText(
+                                text,
+                                MessageRole.ASSISTANT,
+                                assistant,
+                                me.rerere.rikkahub.ui.components.message.citationSourcesOf(message.parts),
+                            )
+                        }
+                    }
                 }
             }
-            vm.chatListInitialized = true
-        }
+        placeChatOnOpen(
+            listState = chatListState,
+            target = target,
+            bottomIndex = opening.currentMessages.size + 5,
+            scope = this,
+            capMs = OPENING_WARM_WAIT_MS,
+            warm = warm,
+        )
+        vm.chatListInitialized = true
     }
 
     CompositionLocalProvider(LocalSettings provides setting) {
@@ -661,15 +682,6 @@ private fun ChatPageContent(
     val deleteHaptic = LocalHapticFeedback.current
     val regenDiffState by vm.regenDiff.collectAsStateWithLifecycle()
     val deleteUndoState by vm.deleteUndo.collectAsStateWithLifecycle()
-    // A restored draft says so (it used to appear silently).
-    val draftRestored by vm.draftRestored.collectAsStateWithLifecycle()
-    val draftRestoredLabel = stringResource(R.string.chat_page_draft_restored)
-    LaunchedEffect(draftRestored) {
-        if (draftRestored) {
-            toaster.show(draftRestoredLabel)
-            vm.consumeDraftRestored()
-        }
-    }
     val panelState by vm.panelState.collectAsStateWithLifecycle()
     var showRegenDiffSheet by rememberSaveable { mutableStateOf(false) }
     // Message delete gets an explicit confirm step (one-tap permanent delete
@@ -799,6 +811,11 @@ private fun ChatPageContent(
             conversationWallpaper = conversation.wallpaper,
             modifier = Modifier.hazeSource(hazeState),
         )
+        // The long-chat line above the composer. Its token side is window-relative, so the chat's
+        // model window is resolved first.
+        val sizeModel = conversation.chatModelId?.let { id -> setting.findModelById(id) } ?: setting.getCurrentChatModel()
+        val sizeInfo = rememberConversationSizeInfo(conversation, sizeModel?.let { setting.resolveContextLength(it) })
+        var longChatPutAway by remember(conversation.id) { mutableStateOf(!LongChatWarnings.shouldShow(conversation.id)) }
         Scaffold(
             topBar = {
                 Column {
@@ -933,6 +950,23 @@ private fun ChatPageContent(
                             onDismiss = {},
                         )
                     }
+                    if (subAgentLog == null && longChatBannerShows(sizeInfo, putAway = longChatPutAway)) {
+                        LongChatBanner(
+                            sizeInfo = sizeInfo,
+                            onDismiss = {
+                                LongChatWarnings.markShown(conversation.id)
+                                longChatPutAway = true
+                            },
+                            onShrink = {
+                                val window = setting.getCurrentChatModel()?.let { setting.resolveContextLength(it) }
+                                vm.handleCompressContext(
+                                    additionalPrompt = "",
+                                    targetTokens = setting.getContextCompactionTargetTokens(window),
+                                    keepRecentMessages = 32,
+                                )
+                            },
+                        )
+                    }
                     me.rerere.rikkahub.ui.components.ai.LongTaskBar(conversation)
                     TermuxStatusBars(conversation.id)
                     OutsideTextBar(conversation.currentMessages, idle = loadingJob == null, onTrust = { vm.trustOutsideText() })
@@ -1045,20 +1079,36 @@ private fun ChatPageContent(
                                     messageId = inputState.editingMessage!!,
                                 )
                             } else {
+                                val replyRunning = vm.conversationJob.value != null
                                 sendNewMessage()
-                                scope.launch {
-                                    delay(100.milliseconds)
-                                    chatListState.requestScrollToItem(latestConversation.currentMessages.size + 5)
+                                // With the question pin on, the list's pin moves the question up; this
+                                // jump to the end cut that move short and it snapped back (two jumps).
+                                if (sendScrollsToEnd(pinOnSend = pinsQuestionOnSend(setting.displaySetting), replyRunning = replyRunning)) {
+                                    scope.launch {
+                                        delay(100.milliseconds)
+                                        chatListState.requestScrollToItem(latestConversation.currentMessages.size + 5)
+                                    }
                                 }
                             }
                             inputState.clearInput()
                         },
                         onSteerClick = {
-                            if (!inputState.isEditing()) {
+                            when (
+                                me.rerere.rikkahub.ui.components.ai.composerArrowAction(
+                                    editing = inputState.isEditing(),
+                                    room = latestConversation.roomMode.isRoom,
+                                )
+                            ) {
+                                // The service stops the running reply before it applies the edit.
+                                me.rerere.rikkahub.ui.components.ai.ComposerArrow.SEND_EDIT -> vm.handleMessageEdit(
+                                    parts = inputState.getContents(),
+                                    messageId = inputState.editingMessage!!,
+                                )
                                 // A room never steers (ChatService refuses): it sends, with its mode and reply.
-                                if (latestConversation.roomMode.isRoom) sendNewMessage() else vm.handleSteer(inputState.getContents())
-                                inputState.clearInput()
+                                me.rerere.rikkahub.ui.components.ai.ComposerArrow.SEND -> sendNewMessage()
+                                me.rerere.rikkahub.ui.components.ai.ComposerArrow.STEER -> vm.handleSteer(inputState.getContents())
                             }
+                            inputState.clearInput()
                         },
                         onLongSendClick = {
                             if (inputState.isEditing()) {
@@ -1215,7 +1265,10 @@ private fun ChatPageContent(
             }
             // U7 - a new chat's start screen leads with what waits, is due or runs.
             val startRows = if (conversation.messageNodes.isEmpty()) rememberStartRows(conversation.id) else emptyList()
+            val hasMessages = conversation.messageNodes.isNotEmpty()
             ChatList(
+                // Out of sight until the chat is at its place (read in the draw phase, no recomposition).
+                modifier = Modifier.heldOutOfSight { openingListHeld(hasMessages, positioned = vm.chatListInitialized) },
                 onReplySettled = onReplySettled,
                 innerPadding = innerPadding,
                 conversation = conversation,
@@ -1247,15 +1300,6 @@ private fun ChatPageContent(
                 onContinue = { if (!logRefuses()) vm.continueLastReply() },
                 onScheduleIt = {
                     if (!logRefuses()) vm.handleMessageSend(listOf(me.rerere.ai.ui.UIMessagePart.Text(scheduleItRequest)))
-                },
-                onShrinkNow = {
-                    if (logRefuses()) return@ChatList
-                    val window = setting.getCurrentChatModel()?.let { setting.resolveContextLength(it) }
-                    vm.handleCompressContext(
-                        additionalPrompt = "",
-                        targetTokens = setting.getContextCompactionTargetTokens(window),
-                        keepRecentMessages = 32,
-                    )
                 },
                 onAskPanel = { message ->
                     // Phase 7 - ask the panel about any message (cap mirrors the service).
@@ -1601,11 +1645,11 @@ private fun TopBar(
     val childCost = me.rerere.rikkahub.ui.components.subagent.rememberSubAgentChildCost(conversation.id, costKey) { id ->
         settings.findModelById(id)
     }
-    val chatCost = remember(costKey, settings, childCost) {
+    // Priced message by message and kept, so a usage change prices that message alone.
+    val costTally = remember(settings) { ChatCostTally { id -> settings.findModelById(id) } }
+    val chatCost = remember(costKey, costTally, childCost) {
         // Every version of every message: a regenerated answer was paid for too.
-        val own = me.rerere.rikkahub.data.ai.cost.conversationCost(conversation.messageNodes.flatMap { it.messages }) { id ->
-            settings.findModelById(id)
-        }
+        val own = costTally.price(conversation.messageNodes)
         me.rerere.rikkahub.ui.components.subagent.plusChildCost(own, childCost)?.takeIf { it.usd > 0.0 }
     }
     // "~" marks a cost worked out from list prices rather than reported.
@@ -1967,6 +2011,34 @@ private fun RegenDiffDialog(chunks: List<DiffChunk>, onDismiss: () -> Unit) {
 
 /** U6 - how long the first scroll waits for the read marks before it opens without them. */
 private const val UNREAD_MARKS_WAIT_MS = 500L
+
+/** How long the opening waits for the long replies around its place to be parsed before it shows. */
+private const val OPENING_WARM_WAIT_MS = 300L
+
+/**
+ * Where a chat opens, as a list row and offset: the message it was opened for; else the first
+ * reply that came while it was away (under its "N new" line); else where it was left reading.
+ * Null is the bottom: read to the end, never opened, or that message is gone.
+ */
+internal fun openingScrollTarget(
+    nodes: List<me.rerere.rikkahub.data.model.MessageNode>,
+    nodeId: Uuid?,
+    unreadSinceMs: Long?,
+    spot: me.rerere.rikkahub.data.chat.ReadingSpot?,
+): Pair<Int, Int>? {
+    if (nodeId != null) return nodes.compactionGroupIndexOf(nodeId).takeIf { it >= 0 }?.let { it to 0 }
+    val unreadRow = unreadMark(nodes, unreadSinceMs)
+        ?.let { nodes.compactionGroupIndexOf(it.nodeId) }
+        ?.takeIf { it >= 0 }
+    return unreadRow?.let { it to 0 }
+        ?: me.rerere.rikkahub.data.chat.readingSpotTarget(spot) { nodes.compactionGroupIndexOf(it) }
+}
+
+/** The list stays out of sight while a chat with messages has not been put at its place yet. */
+internal fun openingListHeld(hasMessages: Boolean, positioned: Boolean): Boolean = hasMessages && !positioned
+
+/** Out of sight while [held]; read when drawn, so letting go recomposes nothing. */
+internal fun Modifier.heldOutOfSight(held: () -> Boolean): Modifier = graphicsLayer { alpha = if (held()) 0f else 1f }
 
 /** How long the finish haptic waits for the list's finish beat before it ticks anyway. */
 private const val REPLY_SETTLED_WAIT_MS = 4_000L

@@ -6,7 +6,6 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
@@ -53,6 +52,15 @@ internal suspend fun <T> importPicked(copy: () -> T): Result<T> = try {
 }
 
 /**
+ * [importPicked] for files copied into the chat: nothing copied is a failure too. The copy skips a
+ * file it cannot read, and an empty result used to count as done: nothing attached, no message.
+ */
+internal suspend fun <T> importAttachments(copy: () -> List<T>): Result<List<T>> =
+    importPicked(copy).mapCatching { copied ->
+        copied.ifEmpty { throw java.io.IOException("no picked file could be copied") }
+    }
+
+/**
  * Attaches photos picked in the "+" sheet's recent strip: copied into the chat off the main thread
  * (no crop: a strip pick is the quick way), then [onAttached]. A copy that fails says so.
  */
@@ -67,7 +75,7 @@ internal fun rememberAttachPhotos(inputState: ChatInputState, onAttached: () -> 
         { uris: List<Uri> ->
             if (uris.isNotEmpty()) {
                 scope.launch {
-                    importPicked { filesManager.createChatFilesByContents(uris) }
+                    importAttachments { filesManager.createChatFilesByContents(uris) }
                         .onSuccess {
                             inputState.addImages(it)
                             latestOnAttached.value()
@@ -91,64 +99,68 @@ internal fun rememberChatAttachmentPickerActions(
     val filesManager: FilesManager = koinInject()
     // Every copy into the chat runs off the main thread: a big video or photo used to freeze the app.
     val importScope = androidx.compose.runtime.rememberCoroutineScope()
+    // Copies into the chat and returns once the copy is done, so what it was copied from can go after.
+    suspend fun attachNow(uris: List<Uri>, add: (List<Uri>) -> Unit) {
+        importAttachments { filesManager.createChatFilesByContents(uris) }
+            .onSuccess {
+                add(it)
+                onAttachmentAdded()
+            }
+            .onFailure { toaster.show(resources.getString(R.string.chat_input_file_read_failed, ""), type = ToastType.Error) }
+    }
     fun attach(uris: List<Uri>, add: (List<Uri>) -> Unit, after: () -> Unit = {}) {
         importScope.launch {
-            importPicked { filesManager.createChatFilesByContents(uris) }
-                .onSuccess {
-                    add(it)
-                    onAttachmentAdded()
-                }
-                .onFailure { toaster.show(resources.getString(R.string.chat_input_file_read_failed, ""), type = ToastType.Error) }
-            after()
+            try {
+                attachNow(uris, add)
+            } finally {
+                after()
+            }
         }
     }
     val cameraPermission = rememberPermissionState(PermissionCamera)
     PermissionManager(permissionState = cameraPermission)
 
-    var cameraOutputUri by remember { mutableStateOf<Uri?>(null) }
-    var cameraOutputFile by remember { mutableStateOf<File?>(null) }
+    // The shot's file outlives a process death while the camera is in front (see rememberPendingFile).
+    var cameraOutputPath by rememberPendingFile()
+    fun cameraUriOf(path: String): Uri =
+        FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", File(path))
     val (_, launchCameraCrop) = useCropLauncher(
-        onCroppedImageReady = { croppedUri -> attach(listOf(croppedUri), inputState::addImages) },
+        onCroppedImageReady = { croppedUri -> attachNow(listOf(croppedUri), inputState::addImages) },
         onCleanup = {
-            cameraOutputFile?.delete()
-            cameraOutputFile = null
-            cameraOutputUri = null
+            cameraOutputPath?.let { File(it).delete() }
+            cameraOutputPath = null
         }
     )
     val cameraLauncher = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { captureSuccessful ->
-        if (captureSuccessful && cameraOutputUri != null) {
+        val shot = cameraOutputPath
+        if (captureSuccessful && shot != null) {
             if (setting.displaySetting.skipCropImage) {
-                val shot = cameraOutputFile
-                attach(listOf(cameraOutputUri!!), inputState::addImages) { shot?.delete() }
-                cameraOutputFile = null
-                cameraOutputUri = null
+                cameraOutputPath = null
+                attach(listOf(cameraUriOf(shot)), inputState::addImages) { File(shot).delete() }
             } else {
-                launchCameraCrop(cameraOutputUri!!)
+                launchCameraCrop(cameraUriOf(shot))
             }
         } else {
-            cameraOutputFile?.delete()
-            cameraOutputFile = null
-            cameraOutputUri = null
+            shot?.let { File(it).delete() }
+            cameraOutputPath = null
         }
     }
     val onTakePicture: () -> Unit = {
         if (cameraPermission.allRequiredPermissionsGranted) {
-            cameraOutputFile = context.cacheDir.resolve("camera_${Uuid.random()}.jpg")
-            cameraOutputUri = FileProvider.getUriForFile(
-                context, "${context.packageName}.fileprovider", cameraOutputFile!!
-            )
-            cameraLauncher.launch(cameraOutputUri!!)
+            val shot = context.cacheDir.resolve("camera_${Uuid.random()}.jpg")
+            cameraOutputPath = shot.path
+            cameraLauncher.launch(cameraUriOf(shot.path))
         } else {
             cameraPermission.requestPermissions()
         }
     }
 
-    var preCropTempFile by remember { mutableStateOf<File?>(null) }
+    var preCropTempPath by rememberPendingFile()
     val (_, launchImageCrop) = useCropLauncher(
-        onCroppedImageReady = { croppedUri -> attach(listOf(croppedUri), inputState::addImages) },
+        onCroppedImageReady = { croppedUri -> attachNow(listOf(croppedUri), inputState::addImages) },
         onCleanup = {
-            preCropTempFile?.delete()
-            preCropTempFile = null
+            preCropTempPath?.let { File(it).delete() }
+            preCropTempPath = null
         }
     )
     val imagePickerLauncher =
@@ -171,7 +183,7 @@ internal fun rememberChatAttachmentPickerActions(
                                 }
                             }
                         }.onSuccess {
-                            preCropTempFile = tempFile
+                            preCropTempPath = tempFile.path
                             launchImageCrop(tempFile.toUri())
                         }.onFailure {
                             Log.e("ImagePickButton", "Failed to copy image to temp, falling back", it)

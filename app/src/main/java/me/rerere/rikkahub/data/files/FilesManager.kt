@@ -118,16 +118,17 @@ class FilesManager(
             dir.mkdirs()
         }
         uris.forEach { uri ->
+            var partial: java.io.File? = null
             runCatching {
                 val sourceName = getFileNameFromUri(uri) ?: uri.lastPathSegment ?: "file"
                 val sourceMime = getFileMimeType(uri)
                 val fileName = buildUuidFileName(displayName = sourceName, mimeType = sourceMime)
-                val file = dir.resolve(fileName)
-                if (!file.exists()) {
-                    file.createNewFile()
-                }
+                // Opened before the copy is created: an unreadable source used to leave an empty
+                // file behind in upload/.
                 val inputStream = context.contentResolver.openInputStream(uri)
                     ?: error("Failed to open input stream for $uri")
+                val file = dir.resolve(fileName)
+                partial = file
                 inputStream.use { input ->
                     file.outputStream().use { output ->
                         input.copyTo(output)
@@ -142,6 +143,8 @@ class FilesManager(
                 )
                 newUris.add(file.toUri())
             }.onFailure {
+                // A copy cut short is not left half-written in upload/.
+                partial?.delete()
                 it.printStackTrace()
                 Log.e(TAG, "createChatFilesByContents: Failed to save file from $uri", it)
                 Logging.log(

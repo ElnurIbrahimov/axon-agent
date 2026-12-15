@@ -1,6 +1,7 @@
 package me.rerere.rikkahub.ui.components.ai
 
 import java.io.File
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -40,11 +41,11 @@ class ChatInputImeSendRoutingTest {
 
     @Test
     fun `the button keeps its deliberate stop-when-running behavior`() {
+        // Behaviour, not text: the routing the button's sender follows (a tap is Stop while a
+        // reply runs, Send otherwise; see SendStopGuardTest for the guard right after a send).
+        assertEquals(PrimaryTap.STOP, primaryTapAction(loading = true, msSinceSend = 60_000L))
+        assertEquals(PrimaryTap.SEND, primaryTapAction(loading = false, msSinceSend = 60_000L))
         val src = repoFile("app/src/main/java/me/rerere/rikkahub/ui/components/ai/ChatInput.kt").readText().replace("\r\n", "\n")
-        assertTrue(
-            "button keeps tap-to-stop routing",
-            src.contains("if (loading) onCancelClick() else onSendClick()"),
-        )
         assertTrue("button uses the shared sender", src.contains("onPrimary = { sendMessage() }"))
     }
 }

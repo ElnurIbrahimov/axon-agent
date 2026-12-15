@@ -180,17 +180,7 @@ fun conversationCost(
     var estimated = false
     for (message in messages) {
         val usage = message.usage ?: continue
-        val estimate = CostEngine.estimate(
-            CostTokens(
-                promptTokens = usage.promptTokens.toLong(),
-                completionTokens = usage.completionTokens.toLong(),
-                cachedTokens = usage.cachedTokens.toLong(),
-                cacheWriteTokens = usage.cacheWriteTokens.toLong(),
-                cacheWrite1hTokens = usage.cacheWrite1hTokens.toLong(),
-                providerReportedCostUsd = usage.cost ?: 0.0,
-            ),
-            modelFor(message.modelId),
-        )
+        val estimate = usageCost(usage, modelFor(message.modelId))
         if (estimate == null) {
             // Paid for, but its model has no price now: the total is a floor.
             estimated = true
@@ -202,3 +192,16 @@ fun conversationCost(
     }
     return if (priced) CostEstimate(usd, estimated) else null
 }
+
+/** One message's usage priced with [model] (the provider's own figure when it gave one); null when it has no price. */
+fun usageCost(usage: TokenUsage, model: Model?): CostEstimate? = CostEngine.estimate(
+    CostTokens(
+        promptTokens = usage.promptTokens.toLong(),
+        completionTokens = usage.completionTokens.toLong(),
+        cachedTokens = usage.cachedTokens.toLong(),
+        cacheWriteTokens = usage.cacheWriteTokens.toLong(),
+        cacheWrite1hTokens = usage.cacheWrite1hTokens.toLong(),
+        providerReportedCostUsd = usage.cost ?: 0.0,
+    ),
+    model,
+)

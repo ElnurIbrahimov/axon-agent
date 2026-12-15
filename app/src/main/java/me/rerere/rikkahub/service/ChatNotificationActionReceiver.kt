@@ -97,12 +97,17 @@ class ChatNotificationActionReceiver : BroadcastReceiver(), KoinComponent {
                 // Approve-from-shade is ONE-SHOT only, and refuses while
                 // the device is locked: a glance at the lock screen must not grant a tool.
                 val keyguard = context.getSystemService(android.app.KeyguardManager::class.java)
-                if (keyguard?.isKeyguardLocked == true) return
                 val toolCallId = intent.getStringExtra(EXTRA_TOOL_CALL_ID) ?: return
                 val toolName = intent.getStringExtra(EXTRA_TOOL_NAME)
                 val pending = goAsync()
                 scope.launch {
                     try {
+                        // Android 12+ sends it as the unlock succeeds, a moment before the keyguard
+                        // is gone: wait that out, then refuse with a notice rather than silently.
+                        if (!awaitUnlocked { keyguard?.isKeyguardLocked == true }) {
+                            postUnlockToApproveNotice(context, me.rerere.rikkahub.CHAT_COMPLETED_NOTIFICATION_CHANNEL_ID)
+                            return@launch
+                        }
                         // Never touch the DB while a staged restore install is pending.
                         bootRestoreGate.await()
                         if (!stillWaits(context, conversationId, toolCallId)) return@launch

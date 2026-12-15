@@ -43,6 +43,7 @@ import me.rerere.rikkahub.ui.components.ui.AppConfirmDialog
 import me.rerere.rikkahub.ui.components.ui.AppPage
 import me.rerere.rikkahub.ui.components.ui.AppRowIcon
 import me.rerere.rikkahub.ui.context.LocalNavController
+import me.rerere.rikkahub.ui.context.LocalSettings
 import me.rerere.rikkahub.ui.theme.SourceSerif
 import me.rerere.rikkahub.utils.openUrl
 import me.rerere.rikkahub.utils.plus
@@ -51,14 +52,41 @@ import me.rerere.rikkahub.utils.plus
 private const val AGPL_URL = "https://www.gnu.org/licenses/agpl-3.0.html"
 
 /**
- * About: the Axon Agent wordmark and mark, what it is, the build, who made it, and the three
- * things worth opening from here (licence and credit, request logs, Diagnose & fix). A long
- * press on the version opens Debug.
+ * Whether the Debug page may open: its unlabelled buttons point the chat model at nothing, crash
+ * the app and fill the database, so a release build opens it in developer mode only.
+ */
+internal fun debugPageAllowed(developerMode: Boolean, debugBuild: Boolean = BuildConfig.DEBUG): Boolean =
+    developerMode || debugBuild
+
+/**
+ * The Debug route, however it was reached (a restored stack included): [content] when
+ * [debugPageAllowed], else [onRefused] once. While [settings] are still the pre-load placeholder
+ * the answer is not known yet, so it waits: a restored Debug page in developer mode used to close
+ * itself on the placeholder's developerMode = false.
  */
 @Composable
-fun SettingAboutPage() {
+internal fun DebugPageGate(
+    settings: me.rerere.rikkahub.data.datastore.Settings,
+    debugBuild: Boolean = BuildConfig.DEBUG,
+    onRefused: () -> Unit,
+    content: @Composable () -> Unit,
+) {
+    when {
+        debugPageAllowed(settings.developerMode, debugBuild) -> content()
+        !settings.init -> androidx.compose.runtime.LaunchedEffect(Unit) { onRefused() }
+    }
+}
+
+/**
+ * About: the Axon Agent wordmark and mark, what it is, the build, who made it, and the three
+ * things worth opening from here (licence and credit, request logs, Diagnose & fix). A long
+ * press on the version opens Debug, in a debug build or in developer mode only.
+ */
+@Composable
+fun SettingAboutPage(debugBuild: Boolean = BuildConfig.DEBUG) {
     val context = LocalContext.current
     val navController = LocalNavController.current
+    val debugOpens = debugPageAllowed(LocalSettings.current.developerMode, debugBuild)
     var showLicence by remember { mutableStateOf(false) }
 
     AppConfirmDialog(
@@ -115,7 +143,7 @@ fun SettingAboutPage() {
                     item(
                         modifier = Modifier.combinedClickable(
                             onClick = {},
-                            onLongClick = { navController.navigate(Screen.Debug) },
+                            onLongClick = { if (debugOpens) navController.navigate(Screen.Debug) },
                         ),
                         leadingContent = { AppRowIcon(icon = HugeIcons.Code, tint = 7) },
                         supportingContent = {

@@ -325,6 +325,36 @@ internal class RecentParseCache<V : Any>(private val maxChars: Int) {
 
 private val markdownParseCache = RecentParseCache<ShownMarkdown>(maxChars = 1_000_000)
 
+/**
+ * Gets a finished reply ready before it is shown (call it off the main thread), so its first frame
+ * is the finished one. Its parse goes into the parse cache: a reply longer than the sync limit used
+ * to come in empty and grow. Its formulas are typeset into the formula caches, in the styles the
+ * chat's formulas are drawn in ([LatexStyles]): typeset as it came in, a formula drew as its source
+ * first and the row changed height a frame later.
+ */
+internal fun warmMarkdownParse(content: String) {
+    val shown = markdownParseCache.get(content)
+        ?: parseShown(content, null, false, MarkdownStreamState(), SettleMemo(), SystemClock.uptimeMillis())
+            .also { result -> if (result.settled == null) markdownParseCache.put(content, result.withoutStream()) }
+    val inline = ArrayList<String>()
+    val display = ArrayList<String>()
+    shown.blocks.fastForEach { block -> block.nodes.fastForEach { collectFormulas(it, block.content, inline, display) } }
+    if (inline.isNotEmpty() || display.isNotEmpty()) warmFormulas(inline, display)
+}
+
+/** The formulas under [node] as the renderer reads them: inline ones and display (block) ones. */
+private fun collectFormulas(node: ASTNode, content: String, inline: MutableList<String>, display: MutableList<String>) {
+    when (node.type) {
+        GFMElementTypes.INLINE_MATH -> inline += node.getTextInNode(content).toString()
+        GFMElementTypes.BLOCK_MATH -> display += node.getTextInNode(content).toString()
+        else -> node.children.fastForEach { collectFormulas(it, content, inline, display) }
+    }
+}
+
+/** True when [content] draws in full on its first frame: short enough to parse there, or parsed before. */
+internal fun markdownShowsAtOnce(content: String): Boolean =
+    content.length <= MARKDOWN_MAX_SYNC_CHARS || markdownParseCache.get(content) != null
+
 /** What a block last rendered, kept outside composition so onDispose can cache it. */
 private class LastParse(var content: String? = null, var result: ShownMarkdown? = null)
 
@@ -561,31 +591,90 @@ fun MarkdownBlock(
             streamTail.length == current.sourceLength -> streamTail
             else -> current.tail
         }
-        ProvideTextStyle(style) {
-            Column(
-                modifier = modifier
-            ) {
-                // One call site for every block, finished or still being written, keyed by where
-                // it starts (B1): the block that finishes keeps its composition when the next one
-                // starts - an expanded code block stays expanded, math is not typeset again, the
-                // paragraph is not rebuilt. Finished blocks are drawn from their own text and parse
-                // and are skipped while they stay the same.
-                val blocks = current.blocks
-                blocks.fastForEachIndexed { index, block ->
-                    key(block.start) {
-                        ShownMarkdownBlock(
-                            block = block,
-                            stream = if (streamFx == null) null else blockStreamFor(block, drawTail, current.offsets, current.settled),
-                            place = BlockPlace(
-                                previous = blocks.getOrNull(index - 1)?.leadType(),
-                                hasNext = index < blocks.lastIndex,
-                            ),
-                            onClickCitation = onClickCitation,
-                        )
-                    }
+        ShownMarkdownColumn(
+            shown = current,
+            modifier = modifier,
+            style = style,
+            onClickCitation = onClickCitation,
+            streamOf = { block -> if (streamFx == null) null else blockStreamFor(block, drawTail, current.offsets, current.settled) },
+        )
+    }
+}
+
+/** The blocks of [shown], parsed already, one under the other. */
+@Composable
+private fun ShownMarkdownColumn(
+    shown: ShownMarkdown,
+    style: TextStyle,
+    modifier: Modifier = Modifier,
+    onClickCitation: (String) -> Unit,
+    streamOf: (ShownBlock) -> BlockStream?,
+) {
+    ProvideTextStyle(style) {
+        Column(
+            modifier = modifier
+        ) {
+            // One call site for every block, finished or still being written, keyed by where
+            // it starts (B1): the block that finishes keeps its composition when the next one
+            // starts - an expanded code block stays expanded, math is not typeset again, the
+            // paragraph is not rebuilt. Finished blocks are drawn from their own text and parse
+            // and are skipped while they stay the same.
+            val blocks = shown.blocks
+            blocks.fastForEachIndexed { index, block ->
+                key(block.start) {
+                    ShownMarkdownBlock(
+                        block = block,
+                        stream = streamOf(block),
+                        place = BlockPlace(
+                            previous = blocks.getOrNull(index - 1)?.leadType(),
+                            hasNext = index < blocks.lastIndex,
+                        ),
+                        onClickCitation = onClickCitation,
+                    )
                 }
             }
         }
+    }
+}
+
+/**
+ * A table cell's Markdown, parsed already by its table ([CellParseMemo]). Each cell used to be a
+ * full [MarkdownBlock]: a parse in composition, its own parse coroutine and a second parse off
+ * the main thread, per cell.
+ */
+@Composable
+private fun ParsedCell(shown: ShownMarkdown, content: String, style: TextStyle) {
+    if (shown.hasHtml) {
+        MarkdownNew(content = content, style = style)
+    } else {
+        ShownMarkdownColumn(shown = shown, modifier = Modifier, style = style, onClickCitation = {}, streamOf = { null })
+    }
+}
+
+/** A cell's Markdown parsed as a block of its own (cells carry no stream: A1). */
+private fun parseCell(text: String): ShownMarkdown =
+    parseShown(text, null, false, MarkdownStreamState(), SettleMemo(), SystemClock.uptimeMillis())
+
+/**
+ * A table's cells, each parsed once and kept while it stays the same: a streaming table changes
+ * only its last cell, and only that cell is parsed again.
+ */
+internal class CellParseMemo<T>(private val parse: (String) -> T) {
+    private var parsed = HashMap<String, T>()
+
+    /** How many cells were parsed so far. */
+    var parses = 0
+        private set
+
+    /** Every text's parse, from what is kept where it can be; texts no longer shown are let go. */
+    fun cells(texts: Collection<String>): Map<String, T> {
+        val next = HashMap<String, T>(texts.size)
+        for (text in texts) {
+            if (text in next) continue
+            next[text] = parsed[text] ?: parse(text).also { parses++ }
+        }
+        parsed = next
+        return next
     }
 }
 
@@ -1202,9 +1291,11 @@ private fun Paragraph(
     val blockStream = if (streamFx == null) null else LocalBlockStream.current
     // Typography follows the reply, not the fade clock (G13): `--` and `...` are set once it ends.
     val replyStreaming = LocalReplyStreaming.current
-    // While a reply streams, a formula not typeset yet is typeset off the main thread (G12).
-    val typesetLater = replyStreaming || streamFx != null
+    // A formula not typeset yet is typeset off the main thread (G12), in history too: scrolling a
+    // math-heavy chat used to typeset every formula of a reply on the frame it came in. One that
+    // comes in after the paragraph first showed (or while a reply streams) fades in.
     var latexReady by remember { mutableIntStateOf(0) }
+    val fadeLatexIn = replyStreaming || streamFx != null || latexReady > 0
     val caretColor = MaterialTheme.colorScheme.primary
     // Per-paragraph direction: an Arabic/Hebrew paragraph renders RTL, a Latin
     // one stays LTR, even within the same message. Derived from the first strong
@@ -1225,7 +1316,7 @@ private fun Paragraph(
             enableLatexRendering,
             latexColorArgb,
             replyStreaming,
-            typesetLater,
+            fadeLatexIn,
             latexReady,
             colorScheme,
             linkColor,
@@ -1245,7 +1336,7 @@ private fun Paragraph(
                 latexColorArgb = latexColorArgb,
                 onClickCitation = onClickCitation,
                 finished = !replyStreaming,
-                typesetLater = typesetLater,
+                fadeLatexIn = fadeLatexIn,
             )
         }
         if (built.pendingLatex.isNotEmpty()) {
@@ -1358,26 +1449,27 @@ private fun TableNode(node: ASTNode, content: String, modifier: Modifier = Modif
     val cellStyle = tableCellStyle()
     // The header row is bold on the card itself, with the rule under it: no tinted band.
     val headerStyle = tableHeaderStyle(cellStyle)
+    // One parse for the whole table, kept across its updates: only a new or changed cell is parsed.
+    val cellParses = remember { CellParseMemo(::parseCell) }
+    val headerTexts = List(columnCount) { columnIndex -> if (columnIndex < headerCells.size) headerCells[columnIndex] else "" }
+    val rowTexts = rows.map { rowData -> List(columnCount) { columnIndex -> if (columnIndex < rowData.size) rowData[columnIndex] else "" } }
+    val parsedCells = cellParses.cells(headerTexts + rowTexts.flatten())
     val headers = List(columnCount) { columnIndex ->
         @Composable {
             TableCellBox(rightAligned = numericColumns[columnIndex]) {
-                MarkdownBlock(
-                    content = if (columnIndex < headerCells.size) headerCells[columnIndex] else "",
-                    style = headerStyle,
-                )
+                val text = headerTexts[columnIndex]
+                ParsedCell(shown = parsedCells.getValue(text), content = text, style = headerStyle)
             }
         }
     }
 
     // 创建行数据composable列表
-    val rowComposables = rows.map { rowData ->
+    val rowComposables = rowTexts.map { rowData ->
         List(columnCount) { columnIndex ->
             @Composable {
                 TableCellBox(rightAligned = numericColumns[columnIndex]) {
-                    MarkdownBlock(
-                        content = if (columnIndex < rowData.size) rowData[columnIndex] else "",
-                        style = cellStyle,
-                    )
+                    val text = rowData[columnIndex]
+                    ParsedCell(shown = parsedCells.getValue(text), content = text, style = cellStyle)
                 }
             }
         }
@@ -1623,10 +1715,10 @@ private fun AnnotatedString.Builder.appendMarkdownNodeContent(
                 // 将过长的行内公式按顶层运算符水平拆分为多段，每段最大宽度限制为字号的两倍，
                 // 使其能在文本流中换行，避免单体公式超出可用宽度被挤出屏幕
                 val latexKey = LatexKey(formula, fontSizePx, latexColorArgb, maxWidthPx = fontSizePx * 2)
-                // Typeset once for the whole app (G12). While a reply streams, a formula not
-                // typeset yet is typeset off the main thread and its source stands in, quiet.
-                val typesetLater = build?.typesetLater == true
-                val drawables = if (typesetLater) inlineLatexCache.peek(latexKey)?.value else inlineLatexCache.get(latexKey)
+                LatexStyles.sawInline(fontSizePx, latexColorArgb)
+                // Typeset once for the whole app (G12), never here: a formula not typeset yet is
+                // typeset off the main thread and its source stands in, quiet.
+                val drawables = inlineLatexCache.peek(latexKey)?.value
                 if (drawables == null) {
                     build?.pendingLatex?.add(latexKey)
                     withStyle(
@@ -1675,7 +1767,7 @@ private fun AnnotatedString.Builder.appendMarkdownNodeContent(
                                     height = height,
                                     placeholderVerticalAlign = PlaceholderVerticalAlign.TextCenter
                                 ), children = {
-                                    FadingLatexDrawable(drawable = drawable, semanticsLabel = formula, fadeIn = typesetLater)
+                                    FadingLatexDrawable(drawable = drawable, semanticsLabel = formula, fadeIn = build?.fadeLatexIn == true)
                                 })
                         )
                     }
@@ -1761,7 +1853,7 @@ private fun AnnotatedString.Builder.appendInlineLink(
 }
 
 /** What a paragraph's build collects besides its text: where its source landed, and formulas to typeset off the main thread. */
-private class InlineBuild(val sources: SourceMap, val typesetLater: Boolean) {
+private class InlineBuild(val sources: SourceMap, val fadeLatexIn: Boolean) {
     val pendingLatex = ArrayList<LatexKey>()
 
     fun record(srcStart: Int, srcEnd: Int, drawnStart: Int, drawnEnd: Int) = sources.add(srcStart, srcEnd, drawnStart, drawnEnd)
@@ -1791,11 +1883,11 @@ private fun buildParagraph(
     latexColorArgb: Int,
     onClickCitation: (String) -> Unit,
     finished: Boolean,
-    typesetLater: Boolean,
+    fadeLatexIn: Boolean,
 ): BuiltParagraph {
     paragraphBuildCount++
     val inline = mutableStateMapOf<String, InlineTextContent>()
-    val build = InlineBuild(SourceMap(base = node.startOffset), typesetLater)
+    val build = InlineBuild(SourceMap(base = node.startOffset), fadeLatexIn)
     val text = buildAnnotatedString {
         appendInlineChildren(node.children, content, colorScheme) { child ->
             appendMarkdownNodeContent(

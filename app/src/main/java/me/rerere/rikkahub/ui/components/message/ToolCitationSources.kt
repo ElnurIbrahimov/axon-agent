@@ -50,7 +50,21 @@ internal data class ToolCitationSource(
     val host: String,
 )
 
+/** How many times the tool sources were collected (tests check a streamed answer does not redo it). */
+internal var toolSourceCollections = 0
+    private set
+
+/**
+ * The tool sources under a reply, kept while the executed search and research calls stay the
+ * same. Keyed on the whole parts list, every streamed chunk of the answer after a deep research
+ * re-parsed the research envelope (tens of KB) on the main thread.
+ */
+@Composable
+internal fun rememberToolCitationSources(parts: List<UIMessagePart>): List<ToolCitationSource> =
+    remember(citationToolKey(parts)) { collectToolCitationSources(parts) }
+
 internal fun collectToolCitationSources(parts: List<UIMessagePart>): List<ToolCitationSource> {
+    toolSourceCollections++
     val out = LinkedHashMap<String, ToolCitationSource>()
     for (part in parts) {
         if (part !is UIMessagePart.Tool || !part.isExecuted) continue
@@ -74,14 +88,15 @@ internal fun collectToolCitationSources(parts: List<UIMessagePart>): List<ToolCi
             val title = (row["title"] as? JsonPrimitive)?.content?.takeIf { it.isNotBlank() } ?: host
             // "Sources (N)" counted every gathered id, including pages the
             // engine never read (a fetch failure, a timeout, a recency drop). Those have a
-            // readError and no text: they are search hits, not sources the report drew on. Search
-            // results carry no readError, so search_web is exempt.
+            // read_error and no snippet: they are search hits, not sources the report drew on.
+            // The keys are the envelope's (deepResearchEnvelope); search results carry no
+            // read_error, so search_web is exempt.
             if (part.toolName != "search_web") {
                 // contentOrNull (not content) so an explicit JSON null reads as absent: a
                 // JsonNull primitive's content is the string "null", which is not blank.
-                val readError = (row["readError"] as? JsonPrimitive)
+                val readError = (row["read_error"] as? JsonPrimitive)
                     ?.contentOrNull?.takeIf { it.isNotBlank() }
-                val text = (row["text"] as? JsonPrimitive)?.contentOrNull
+                val text = (row["snippet"] as? JsonPrimitive)?.contentOrNull
                 if (readError != null && text.isNullOrBlank()) continue
             }
             out.putIfAbsent(

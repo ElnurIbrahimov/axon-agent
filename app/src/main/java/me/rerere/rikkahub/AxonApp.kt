@@ -75,6 +75,42 @@ private const val TAG = "AxonApp"
  */
 internal val bootRestoreGate = kotlinx.coroutines.CompletableDeferred<Unit>()
 
+/**
+ * The launch's staged-restore pass: installs it ([restore]) and tells him how it went in his own
+ * language (a string resource, never a hard-coded message). Whatever it came to (installed, none
+ * staged, dropped as stale, refused or rolled back), [keepPreUpgradeCopy] runs before this returns,
+ * so the caller opens [bootRestoreGate] only after Room's older database has a restorable copy.
+ */
+internal suspend fun applyStagedRestoreAtLaunch(
+    restore: suspend () -> Boolean,
+    toastOnMain: (Int) -> Unit,
+    keepPreUpgradeCopy: () -> Unit,
+) {
+    try {
+        if (restore()) toastOnMain(R.string.backup_page_restore_success)
+    } catch (e: me.rerere.rikkahub.data.sync.RestoreDroppedException) {
+        Log.e(TAG, "A staged restore older than a day was dropped", e)
+        toastOnMain(R.string.backup_restore_dropped_stale)
+    } catch (e: RestoreNotAppliedException) {
+        // Refused before anything was installed: still staged, the next launch tries again.
+        Log.e(TAG, "Backup restore not applied; still staged", e)
+        toastOnMain(R.string.backup_restore_not_applied)
+    } catch (e: RestoreFailedException) {
+        Log.e(TAG, "Backup restore rolled back", e)
+        toastOnMain(R.string.backup_restore_rolled_back)
+    } catch (e: Exception) {
+        // Nothing about a bad staged restore may take down the launch
+        // before the UI (and Koin) exist; degrade to the same recovery message.
+        Log.e(TAG, "Backup restore failed unexpectedly", e)
+        toastOnMain(R.string.backup_restore_rolled_back)
+    } finally {
+        // Before Room upgrades an older database (every DB user waits on the gate, so the file is
+        // closed): keep a restorable copy of it, whatever the restore came to.
+        runCatching { keepPreUpgradeCopy() }
+            .onFailure { Log.w(TAG, "pre-upgrade database copy failed", it) }
+    }
+}
+
 const val CHAT_COMPLETED_NOTIFICATION_CHANNEL_ID = "chat_completed"
 const val CHAT_LIVE_UPDATE_NOTIFICATION_CHANNEL_ID = "chat_live_update"
 const val WEB_SERVER_NOTIFICATION_CHANNEL_ID = "web_server"
@@ -92,12 +128,6 @@ class AxonApp : Application() {
         }
     }
 
-    private fun toastOnMainText(text: String) {
-        android.os.Handler(android.os.Looper.getMainLooper()).post {
-            Toast.makeText(this, text, Toast.LENGTH_LONG).show()
-        }
-    }
-
     override fun onCreate() {
         super.onCreate()
         // The staged restore used to runBlocking the MAIN thread, even though
@@ -108,29 +138,13 @@ class AxonApp : Application() {
         val bootScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         bootScope.launch {
             try {
-                val restored = BackupManager.applyPendingRestore(this@AxonApp, JsonInstant)
-                if (restored) toastOnMain(R.string.backup_page_restore_success)
-            } catch (e: me.rerere.rikkahub.data.sync.RestoreDroppedException) {
-                Log.e(TAG, "A staged restore older than a day was dropped", e)
-                toastOnMain(R.string.backup_restore_dropped_stale)
-            } catch (e: RestoreNotAppliedException) {
-                // Refused before anything was installed: still staged, the next launch tries again.
-                Log.e(TAG, "Backup restore not applied; still staged", e)
-                toastOnMain(R.string.backup_restore_not_applied)
-            } catch (e: RestoreFailedException) {
-                Log.e(TAG, "Backup restore rolled back", e)
-                toastOnMainText("备份恢复失败，已保留原数据。请重新导入备份。")
-            } catch (e: Exception) {
-                // Nothing about a bad staged restore may take down the launch
-                // before the UI (and Koin) exist; degrade to the same recovery message.
-                Log.e(TAG, "Backup restore failed unexpectedly", e)
-                toastOnMainText("备份恢复失败，已保留原数据。请重新导入备份。")
+                applyStagedRestoreAtLaunch(
+                    restore = { BackupManager.applyPendingRestore(this@AxonApp, JsonInstant) },
+                    toastOnMain = this@AxonApp::toastOnMain,
+                    keepPreUpgradeCopy = this@AxonApp::keepPreUpgradeCopy,
+                )
             } finally {
-                // Before Room upgrades an older database (every DB user waits on the gate below, so
-                // the file is closed): keep a restorable copy of it, whatever the restore came to
-                // (installed, none staged, dropped as stale, refused or rolled back).
-                runCatching { keepPreUpgradeCopy() }
-                    .onFailure { Log.w(TAG, "pre-upgrade database copy failed", it) }
+                // Every DB user waits on this gate; the pre-upgrade copy above is already kept.
                 bootRestoreGate.complete(Unit)
             }
         }

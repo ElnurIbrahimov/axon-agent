@@ -368,6 +368,14 @@ class TelegramBotClient(
             })
         }).jsonPrimitive.boolean
 
+    /** Takes the bot's reaction off a message (an empty reaction list). Throws when Telegram refuses it. */
+    suspend fun clearMessageReaction(chatId: Long, messageId: Long): Boolean =
+        call(shortClient, "setMessageReaction", buildJsonObject {
+            put("chat_id", chatId)
+            put("message_id", messageId)
+            put("reaction", buildJsonArray {})
+        }).jsonPrimitive.boolean
+
     suspend fun deleteMessage(chatId: Long, messageId: Long): Boolean = try {
         call(shortClient, "deleteMessage", buildJsonObject {
             put("chat_id", chatId)
@@ -493,6 +501,8 @@ data class TelegramIncomingMessage(
     val attachments: List<TelegramAttachment> = emptyList(),
     /** Who wrote it ([telegramSenderName]); null when Telegram names nobody. */
     val senderName: String? = null,
+    /** The album this message is one piece of (Bot API `media_group_id`); null outside an album. */
+    val mediaGroupId: String? = null,
 )
 
 /** Kind of a non-photo inbound Telegram attachment. */
@@ -561,8 +571,8 @@ fun parseIncoming(update: JsonObject): TelegramIncomingMessage? {
     val senderId = msg["from"]?.jsonObject?.get("id")?.jsonPrimitive?.longOrNull
 
     // Telegram sends photo as an array of PhotoSize entries, ordered smallest -> largest.
-    // Take the last entry (highest resolution) from a single inbound photo. Multi-photo
-    // messages arrive as separate "media group" updates, so this single-array shape is enough.
+    // Take the last entry (highest resolution) from a single inbound photo. An album arrives as
+    // one update per piece sharing a media_group_id; the bot merges them (TelegramInboundBatcher).
     val photoFileIds = msg["photo"]?.jsonArray?.lastOrNull()?.jsonObject
         ?.get("file_id")?.jsonPrimitive?.contentOrNull?.let { listOf(it) }
         ?: emptyList()
@@ -640,6 +650,7 @@ fun parseIncoming(update: JsonObject): TelegramIncomingMessage? {
     return TelegramIncomingMessage(
         updateId, messageId, chatId, senderId, shown, photoFileIds, attachments,
         senderName = telegramSenderName(msg["from"] as? JsonObject),
+        mediaGroupId = (msg["media_group_id"] as? JsonPrimitive)?.contentOrNull,
     )
 }
 

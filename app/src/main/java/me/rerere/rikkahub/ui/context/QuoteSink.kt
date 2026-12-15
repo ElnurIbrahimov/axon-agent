@@ -1,8 +1,8 @@
 package me.rerere.rikkahub.ui.context
 
-import android.content.ClipboardManager
-import android.content.Context
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.platform.ClipEntry
+import androidx.compose.ui.platform.Clipboard
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.withTimeoutOrNull
 
@@ -45,24 +45,46 @@ fun composeQuotedText(quote: String, typed: String): String =
     if (typed.isBlank()) "$quote\n\n" else "$quote\n\n$typed"
 
 /**
- * Runs the selection menu's own Copy and reads back what it put on the clipboard: Compose has
- * no public way to read the selected text. Android shows its small "Copied" bubble, and the
- * text stays on the clipboard. Null when the copy did not land in time: the clipboard then
- * still held what was copied before (a password, say), which Explain used to send to the model.
+ * Reads a text selection without touching the system clipboard. Compose has no public way to read
+ * the selected text, so Quote, Explain and Read from here run the selection menu's own Copy; that
+ * Copy writes to the clipboard the selection finds in composition, and this one, provided around
+ * the reply, takes it while [capture] waits for it. They used to put the selection on the system
+ * clipboard over whatever he had copied (a password, say). Every other write (his own Copy, a code
+ * block's copy button) goes through to [system].
  */
-suspend fun copySelectionText(context: Context, copy: () -> Unit): String? {
-    val clipboard = context.getSystemService(ClipboardManager::class.java) ?: return null
-    val changed = CompletableDeferred<Unit>()
-    val listener = ClipboardManager.OnPrimaryClipChangedListener { changed.complete(Unit) }
-    clipboard.addPrimaryClipChangedListener(listener)
-    val copied = try {
-        copy()
-        withTimeoutOrNull(600) { changed.await() } != null
-    } finally {
-        clipboard.removePrimaryClipChangedListener(listener)
+class SelectionCapture(private val system: Clipboard) : Clipboard {
+    private var waiting: CompletableDeferred<String?>? = null
+
+    override suspend fun getClipEntry(): ClipEntry? = system.getClipEntry()
+
+    override suspend fun setClipEntry(clipEntry: ClipEntry?) {
+        val taker = waiting
+        if (taker == null) {
+            system.setClipEntry(clipEntry)
+            return
+        }
+        waiting = null
+        val clip = clipEntry?.clipData
+        taker.complete(if (clip == null || clip.itemCount == 0) null else clip.getItemAt(0).text?.toString())
     }
-    if (!copied) return null
-    val clip = clipboard.primaryClip ?: return null
-    if (clip.itemCount == 0) return null
-    return clip.getItemAt(0).coerceToText(context)?.toString()
+
+    @Deprecated("Use platform-specific extension to get platform reference")
+    @Suppress("DEPRECATION")
+    override val nativeClipboard: android.content.ClipboardManager
+        get() = system.nativeClipboard
+
+    /**
+     * Runs [copy] (the selection menu's Copy) and returns what it copied. Null when nothing came
+     * within [timeoutMs]: the caller says so instead of quietly doing nothing.
+     */
+    suspend fun capture(timeoutMs: Long = 600, copy: () -> Unit): String? {
+        val taker = CompletableDeferred<String?>()
+        waiting = taker
+        return try {
+            copy()
+            withTimeoutOrNull(timeoutMs) { taker.await() }
+        } finally {
+            if (waiting === taker) waiting = null
+        }
+    }
 }

@@ -37,20 +37,8 @@ class BootRestoreGateCoverageTest {
         assertEquals(2, Regex(Regex.escape("deferUntilRestoredOnMain {")).findAll(app).count())
     }
 
-    /**
-     * Wave 4: the pre-upgrade copy of an older database is kept whatever the staged restore came to
-     * (installed, nothing staged, dropped as stale, refused or rolled back), before the gate opens
-     * and Room upgrades the file. It used to run only when the restore step returned normally.
-     */
-    @Test
-    fun `the pre-upgrade copy is kept whatever the restore came to`() {
-        val app = src("app/src/main/java/me/rerere/rikkahub/AxonApp.kt")
-        val boot = app.substringAfter("BackupManager.applyPendingRestore(this@AxonApp, JsonInstant)").substringBefore("bootRestoreGate.complete(Unit)")
-        val tryBody = boot.substringBefore("} catch (")
-        val afterCatches = boot.substringAfterLast("} finally {")
-        assertTrue("not only on a normal return:\n$tryBody", !tryBody.contains("keepPreUpgradeCopy()"))
-        assertTrue("after every outcome, before the gate:\n$afterCatches", afterCatches.contains("keepPreUpgradeCopy()"))
-    }
+    // Wave 4 (the pre-upgrade copy is kept whatever the staged restore came to) is behaviour-tested
+    // through applyStagedRestoreAtLaunch in data/sync/RestoreRolledBackNoticeTest.
 
     @Test
     fun `fresh-process entries await the restore gate`() {

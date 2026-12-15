@@ -63,6 +63,11 @@ internal fun ReplyVersionPages(
     modifier: Modifier = Modifier,
     content: @Composable (page: Int) -> Unit,
 ) {
+    if (!pagesVersions(count)) {
+        // One version, the usual case: no transition, no size animation and no swipe to carry.
+        VersionPage(index, alignEnd, modifier.fillMaxWidth(), content)
+        return
+    }
     val reducedMotion = rememberReducedMotion()
     val haptics = rememberAppHaptics()
     val scope = rememberCoroutineScope()
@@ -143,13 +148,21 @@ internal fun ReplyVersionPages(
         contentAlignment = if (alignEnd) Alignment.TopEnd else Alignment.TopStart,
         label = "replyVersion",
     ) { page ->
-        Column(
-            modifier = Modifier.fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
-            horizontalAlignment = if (alignEnd) Alignment.End else Alignment.Start,
-        ) {
-            content(page)
-        }
+        VersionPage(page, alignEnd, Modifier.fillMaxWidth(), content)
+    }
+}
+
+/** A message's versions are drawn as turnable pages only when it has more than one. */
+internal fun pagesVersions(count: Int): Boolean = count > 1
+
+@Composable
+private fun VersionPage(page: Int, alignEnd: Boolean, modifier: Modifier = Modifier, content: @Composable (page: Int) -> Unit) {
+    Column(
+        modifier = modifier,
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+        horizontalAlignment = if (alignEnd) Alignment.End else Alignment.Start,
+    ) {
+        content(page)
     }
 }
 

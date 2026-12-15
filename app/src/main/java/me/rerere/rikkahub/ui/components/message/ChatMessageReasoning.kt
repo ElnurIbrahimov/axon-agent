@@ -253,7 +253,7 @@ fun ChainOfThoughtScope.ChatMessageReasoningStep(
     interrupted: Boolean = false,
 ) {
     val (state, loading) = rememberReasoningState(reasoning, interrupted)
-    val thinkingTitle = reasoning.reasoning.extractThinkingTitle()
+    val thinkingTitle = remember(reasoning.reasoning) { reasoning.reasoning.extractThinkingTitle() }
     // One line in the steps line's grammar: a dot, quiet sans words, a chevron. "Thought for 12 s"
     // once done; while it thinks, its newest title (or "Thinking") and the seconds so far.
     val lineStyle = MaterialTheme.typography.labelLarge

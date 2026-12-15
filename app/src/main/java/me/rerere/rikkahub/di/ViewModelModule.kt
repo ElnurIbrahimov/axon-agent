@@ -61,6 +61,7 @@ val viewModelModule = module {
             memoryRepository = get(),
             draftStore = get(),
             roomSeen = get(),
+            readingSpots = get(),
             savedStateHandle = get(),
         )
     }

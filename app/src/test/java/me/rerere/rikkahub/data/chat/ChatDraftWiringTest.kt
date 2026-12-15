@@ -24,8 +24,6 @@ class ChatDraftWiringTest {
         val vm = repoFile("app/src/main/java/me/rerere/rikkahub/ui/pages/chat/ChatVM.kt").readText().replace("\r\n", "\n")
         assertTrue(vm.contains("draftStore.getDraft(_conversationId.toString())"))
         assertTrue(vm.contains("inputState.setMessageText(draft.text)"))
-        // improve-10 M24 - the restore also raises the "Draft restored" signal.
-        assertTrue(vm.contains("_draftRestored.value = true"))
         assertTrue(vm.contains(".debounce(DRAFT_SAVE_DEBOUNCE_MS)"))
         // improve-10 M39 - the debounce save also skips incognito conversations.
         assertTrue(vm.contains("if (!inputState.isEditing() && !conversation.value.isEphemeral) {"))

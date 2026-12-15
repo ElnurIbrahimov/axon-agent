@@ -910,6 +910,11 @@ class SettingsStore(
                         description = defaultProvider.description,
                         shortDescription = defaultProvider.shortDescription,
                     )
+                } else if (provider.builtIn) {
+                    // Built in means one of the seeded defaults, by id. builtIn is not stored, so a
+                    // kind that defaults to it (Codex, Grok...) imported under its own id came back
+                    // built in on every launch: a name he could not edit, a delete that hid a default.
+                    provider.copyProvider(builtIn = false)
                 } else provider
             }.toMutableList()
             var assistants = seedAssistants(it.assistants).toMutableList()
@@ -1123,8 +1128,9 @@ class SettingsStore(
      * back on the next app launch.
      */
     private suspend fun updateInternal(settings: Settings) {
-        lastWritten = persistSettings(dataStore, settings)
-        settingsFlow.value = settings
+        val unique = settings.withUniqueProviderIds(stored = settingsFlow.value)
+        lastWritten = persistSettings(dataStore, unique)
+        settingsFlow.value = unique
     }
 
     /** Serialises every settings write: both transform-based `update {fn}` calls and
@@ -1751,6 +1757,23 @@ fun Settings.withoutConversationModel(stored: Settings, chatModelId: Uuid?): Set
             edited
         }
     })
+}
+
+/**
+ * One provider per id in a settings write. Two providers with one id (an import that kept the
+ * sender's id: a built-in provider has the same id on every phone) crashed the provider list on its
+ * duplicate key, and the next decode kept the first copy, dropping the owner's key and models. The
+ * copy [stored] already holds under that id wins; with none stored, the first.
+ */
+internal fun Settings.withUniqueProviderIds(stored: Settings): Settings {
+    if (providers.distinctBy { it.id }.size == providers.size) return this
+    val before = stored.providers.associateBy { it.id }
+    val keep = providers.groupBy { it.id }.mapValues { (id, copies) ->
+        val old = before[id]
+        copies.firstOrNull { it === old } ?: copies.firstOrNull { it == old } ?: copies.first()
+    }
+    val seen = HashSet<Uuid>()
+    return copy(providers = providers.filter { it === keep[it.id] && seen.add(it.id) })
 }
 
 private const val FALLBACK_CONTEXT_COMPACTION_TARGET_TOKENS = 2_000

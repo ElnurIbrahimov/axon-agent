@@ -265,6 +265,9 @@ internal suspend fun TelegramBotService.handleResetCommand(chatId: Long, forOwne
     }
     // Cancel the parked handleLlmTurn coroutine if any so the per-chat mutex
     // releases. Without this, the user's next message bounces off tryLock forever.
+    // Messages still waiting (behind it, or held for the rest of an album) belong to the old
+    // conversation: they go too.
+    dropQueuedTurns(chatId)
     turnJobs.remove(chatId)?.cancelAndJoin()
     // Edit dead approval keyboards in place so the user knows tapping them won't
     // do anything. Then drop the registry entries.
@@ -288,6 +291,9 @@ internal suspend fun TelegramBotService.handleResetCommand(chatId: Long, forOwne
 }
 
 internal suspend fun TelegramBotService.handleStopCommand(chatId: Long) {
+    // Messages still waiting (held for the rest of an album, or behind a running turn) are stopped
+    // too, as the app's Stop holds its queue; that holds even before the chat has a conversation.
+    dropQueuedTurns(chatId)
     val mapping = chatRepo.getByChatId(chatId)
     if (mapping == null) {
         try { client.sendMessage(chatId, "🛑 Nothing to stop — no active conversation in this chat.") } catch (_: Throwable) {}

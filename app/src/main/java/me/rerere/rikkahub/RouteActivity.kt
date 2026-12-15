@@ -209,9 +209,10 @@ class RouteActivity : ComponentActivity() {
     private val databaseSetAside = androidx.compose.runtime.mutableStateOf<String?>(null)
     // State, so the damaged-database notice can see which screens are open (setAsideNoticeShows).
     // The back stack is itself snapshot state (NavBackStack is a StateObject): this holds the
-    // reference, set once it exists, not a plain mutable list.
+    // reference, set once it exists, not a plain mutable list. Internal so a test can stand in a
+    // stack and drive real intents through handleIntent without composing every page.
     @Suppress("MutableCollectionMutableState")
-    private var navStack: NavBackStack<NavKey>? by mutableStateOf(null)
+    internal var navStack: NavBackStack<NavKey>? by mutableStateOf(null)
     private val pendingIntents = ArrayDeque<Intent>()
 
     // Volume key listener registry — last registered handler wins
@@ -469,10 +470,9 @@ class RouteActivity : ComponentActivity() {
                 // EXTRA_STREAM is a Parcelable Uri, not a String; reading
                 // it with getStringExtra silently dropped every real image/audio/video share.
                 // The camera shortcut's own photo arrives with the in-process nonce; nothing else
-                // may hand over one of this app's own files.
-                streamUris = intent.sharedStreamUris(
-                    ownShare = QuickActionHandoff.claim(intent.action, intent.getStringExtra(QuickActionHandoff.EXTRA_NONCE)),
-                ),
+                // may hand over one of this app's own files. The nonce is single-shot and was
+                // claimed above: a second claim here always failed and dropped the photo.
+                streamUris = intent.sharedStreamUris(ownShare = ownSurfaceLaunch),
             )
             Intent.ACTION_SEND_MULTIPLE -> Screen.ShareHandler(
                 text = intent.getStringExtra(Intent.EXTRA_TEXT).orEmpty(),
@@ -1037,7 +1037,10 @@ class RouteActivity : ComponentActivity() {
                             }
 
                             entry<Screen.Debug> {
-                                DebugPage()
+                                me.rerere.rikkahub.ui.pages.setting.DebugPageGate(
+                                    settings = settings,
+                                    onRefused = { navigator.popBackStack() },
+                                ) { DebugPage() }
                             }
 
                             entry<Screen.Log> {

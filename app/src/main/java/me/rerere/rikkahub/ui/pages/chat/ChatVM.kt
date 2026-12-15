@@ -113,6 +113,10 @@ internal fun buildImageEditParts(imageUrl: String, prompt: String): List<UIMessa
 // The undo window after a message deletion.
 private const val DELETE_UNDO_WINDOW_MS = 6_000L
 
+/** When the chat was last read, if a reply finished after that (the "N new" line); else null. */
+internal fun unreadSince(marks: me.rerere.rikkahub.data.db.dao.ConversationReadMarks?): Long? =
+    marks?.takeIf { it.replyDoneAt > it.lastReadAt }?.lastReadAt
+
 class ChatVM(
     id: String,
     private val context: Application,
@@ -125,6 +129,7 @@ class ChatVM(
     private val memoryRepository: MemoryRepository,
     private val draftStore: ChatDraftStore,
     private val roomSeen: me.rerere.rikkahub.data.chat.RoomSeenStore,
+    private val readingSpots: me.rerere.rikkahub.data.chat.ReadingSpotStore,
     savedStateHandle: androidx.lifecycle.SavedStateHandle,
 ) : ViewModel() {
     private val _conversationId: Uuid = Uuid.parse(id)
@@ -141,9 +146,32 @@ class ChatVM(
     var unreadSinceMs by mutableStateOf<Long?>(null)
         private set
 
-    /** True once [unreadSinceMs] is known, so the first scroll can wait for it. */
+    /** True once [unreadSinceMs] and [openingSpot] are known, so the first scroll can wait for them. */
     var unreadKnown by mutableStateOf(false)
         private set
+
+    /** Where this chat was left reading, read as the chat opens (null: never left mid-chat). */
+    var openingSpot by mutableStateOf<me.rerere.rikkahub.data.chat.ReadingSpot?>(null)
+        private set
+
+    /**
+     * The read marks and the reading spot, read as soon as the chat's screen is made, so the list
+     * can open at its place in the frame the messages arrive (they used to be read after the
+     * screen showed, and the chat drew its oldest messages first, then jumped).
+     */
+    private val openingMarks: Job = viewModelScope.launch(Dispatchers.IO) {
+        val marks = runCatching { conversationRepo.readMarks(_conversationId) }
+            .onFailure { android.util.Log.w("ChatVM", "read marks unreadable", it) }
+            .getOrNull()
+        val spot = runCatching { readingSpots.get(_conversationId.toString()) }
+            .onFailure { android.util.Log.w("ChatVM", "reading spot unreadable", it) }
+            .getOrNull()
+        kotlinx.coroutines.withContext(Dispatchers.Main) {
+            unreadSinceMs = unreadSince(marks)
+            openingSpot = spot
+            unreadKnown = true
+        }
+    }
 
     /** C4 - this visit to the room: where its seen mark stood when he came back ("Since you left"). */
     var roomCatchUp by mutableStateOf<me.rerere.rikkahub.room.RoomCatchUpVisit?>(null)
@@ -203,16 +231,8 @@ class ChatVM(
         seeRoom(onScreen)
         if (onScreen) {
             viewModelScope.launch(Dispatchers.IO) {
-                if (!unreadKnown) {
-                    val marks = runCatching { conversationRepo.readMarks(_conversationId) }
-                        .onFailure { android.util.Log.w("ChatVM", "read marks unreadable", it) }
-                        .getOrNull()
-                    val since = marks?.takeIf { it.replyDoneAt > it.lastReadAt }?.lastReadAt
-                    kotlinx.coroutines.withContext(Dispatchers.Main) {
-                        unreadSinceMs = since
-                        unreadKnown = true
-                    }
-                }
+                // The "N new" line is read from the marks before this visit clears them.
+                openingMarks.join()
                 runCatching { conversationRepo.markRead(_conversationId) }
                     .onFailure { android.util.Log.w("ChatVM", "read mark failed", it) }
             }
@@ -274,8 +294,8 @@ class ChatVM(
                 if (inputState.isEmpty()) {
                     inputState.setMessageText(draft.text)
                     inputState.messageContent = me.rerere.rikkahub.data.chat.decodeDraftParts(draft.parts)
-                    // Surface the restore instead of it appearing silently.
-                    _draftRestored.value = true
+                    // No "Draft restored" toast: the text is in the composer, where he left it, and
+                    // the toast greeted him on every open of a chat he had left a draft in.
                 }
             }
             }
@@ -563,14 +583,6 @@ class ChatVM(
 
     /** SOTA plan 4.3 - session-scoped diff between a regenerated answer and its predecessor. */
     val regenDiff = MutableStateFlow<RegenDiff?>(null)
-
-    // One-shot signal that a stored draft was restored into the composer.
-    private val _draftRestored = MutableStateFlow(false)
-    val draftRestored: StateFlow<Boolean> = _draftRestored
-
-    fun consumeDraftRestored() {
-        _draftRestored.value = false
-    }
 
     /** SOTA plan 6.1 - "ask the panel" state (null = sheet hidden). */
     data class PanelState(

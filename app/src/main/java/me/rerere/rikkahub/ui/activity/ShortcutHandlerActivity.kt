@@ -1,6 +1,7 @@
 package me.rerere.rikkahub.ui.activity
 
 import android.Manifest
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -53,6 +54,21 @@ internal fun homeAppPackages(packageManager: PackageManager): Set<String> {
     }.getOrDefault(emptySet())
 }
 
+/** The camera shortcut's hand-over of the [photo] it took to the Share screen. */
+internal fun cameraShareIntent(context: Context, photo: Uri): Intent =
+    Intent(context, RouteActivity::class.java).apply {
+        action = Intent.ACTION_SEND
+        // A Uri, as RouteActivity reads it: the String it used to be read back as null
+        // and the photo was silently dropped.
+        putExtra(Intent.EXTRA_STREAM, photo)
+        // The photo lives in this app's own FileProvider, which a share from any other
+        // app may not name; the in-process nonce proves this launch is ours.
+        putExtra(
+            me.rerere.rikkahub.QuickActionHandoff.EXTRA_NONCE,
+            me.rerere.rikkahub.QuickActionHandoff.arm(Intent.ACTION_SEND),
+        )
+    }
+
 class ShortcutHandlerActivity : ComponentActivity() {
     private var photoURI: Uri? = null
 
@@ -69,21 +85,7 @@ class ShortcutHandlerActivity : ComponentActivity() {
 
     private val takePictureLauncher = registerForActivityResult(ActivityResultContracts.TakePicture()) { success ->
         if (success) {
-            photoURI?.let {
-                val intent = Intent(this, RouteActivity::class.java).apply {
-                    action = Intent.ACTION_SEND
-                    // A Uri, as RouteActivity reads it: the String it used to be read back as null
-                    // and the photo was silently dropped.
-                    putExtra(Intent.EXTRA_STREAM, it)
-                    // The photo lives in this app's own FileProvider, which a share from any other
-                    // app may not name; the in-process nonce proves this launch is ours.
-                    putExtra(
-                        me.rerere.rikkahub.QuickActionHandoff.EXTRA_NONCE,
-                        me.rerere.rikkahub.QuickActionHandoff.arm(Intent.ACTION_SEND),
-                    )
-                }
-                startActivity(intent)
-            }
+            photoURI?.let { startActivity(cameraShareIntent(this, it)) }
         }
         finish()
     }

@@ -39,6 +39,7 @@ import androidx.compose.runtime.movableContentOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -834,39 +835,7 @@ private fun MessagePartsBlock(
                         // recomposition (i.e. every streamed token) for every text part;
                         // memoize per text + configured regexes.
                         val displayText = remember(part.text, assistant?.regexes, role, citationSources, roomSpeakerName, roomRosterForText, roomMayChange) {
-                            val source = if (roomMayChange) me.rerere.rikkahub.room.RoomMindChange.withoutMarker(part.text, roomSpeakerName.orEmpty()) else part.text
-                            // Replies saved before the DSML filter: never show DeepSeek's raw tool markup.
-                            (if (role == MessageRole.ASSISTANT) me.rerere.ai.provider.providers.openai.stripDsmlMarkup(source) else source).replaceRegexes(
-                                assistant = assistant,
-                                scope = if (role == MessageRole.USER) {
-                                    AssistantAffectScope.USER
-                                } else {
-                                    AssistantAffectScope.ASSISTANT
-                                },
-                                visual = true,
-                            ).let { replaced ->
-                                // Verify model-authored citation
-                                // chips against the tool results: real host wins, fabricated
-                                // ids read as unverified instead of looking clickable.
-                                if (role == MessageRole.ASSISTANT) {
-                                    normalizeCitationMarkers(replaced, citationSources)
-                                } else {
-                                    replaced
-                                }
-                            }.let { shown ->
-                                // Rooms: an agent's own leaked "[Name]:" label is not shown, and
-                                // @mentions take each agent's colour.
-                                if (roomSpeakerName != null && role == MessageRole.ASSISTANT && roomRosterForText != null) {
-                                    me.rerere.rikkahub.room.RoomText.linkifyMentions(
-                                        text = me.rerere.rikkahub.room.RoomText.stripSpeakerPrefix(shown, roomSpeakerName),
-                                        members = roomRosterForText.members.map { it.id },
-                                        names = roomRosterForText.members.associate { it.id to it.name },
-                                        inkArgb = { id -> roomRosterForText.peer(id)?.ink?.ink?.toArgb() },
-                                    )
-                                } else {
-                                    shown
-                                }
-                            }
+                            messageDisplayText(part.text, role, assistant, citationSources, roomSpeakerName, roomRosterForText, roomMayChange)
                         }
                         // Replies grow at a steady pace and fresh words fade in; a room's held
                         // reply types in from nothing when it is shown.
@@ -885,6 +854,16 @@ private fun MessagePartsBlock(
                         // shape wait for the last word, and the message hears when it lands.
                         val revealDone = paced?.revealComplete ?: true
                         val revealing = loading || !revealDone
+                        // A long reply not parsed yet is drawn empty first. Its arrival is not
+                        // animated (it opened under his finger as he scrolled up); the size
+                        // animation starts from the first measure that shows it.
+                        var sizedOnce by remember { mutableStateOf(me.rerere.rikkahub.ui.components.richtext.markdownShowsAtOnce(assistantText)) }
+                        val animateSize = !revealing && sizedOnce
+                        val sizeWatch = if (sizedOnce) {
+                            Modifier
+                        } else {
+                            Modifier.onSizeChanged { if (it.height > 0) sizedOnce = true }
+                        }
                         if (revealParts != null) {
                             androidx.compose.runtime.DisposableEffect(revealParts, block.index, revealDone) {
                                 revealParts[block.index] = revealDone
@@ -916,7 +895,7 @@ private fun MessagePartsBlock(
                                     Surface(
                                         // See the MarkdownBlock modifier
                                         // below: animate on settle, not while streaming.
-                                        modifier = if (revealing) Modifier else Modifier.animateContentSize(),
+                                        modifier = if (animateSize) Modifier.animateContentSize() else Modifier,
                                         shape = AssistantBubbleShape,
                                         // One tier above the page: a reply bubble reads as a soft
                                         // panel, not a grey slab (black mode: barely off-black).
@@ -928,6 +907,7 @@ private fun MessagePartsBlock(
                                                 MarkdownBlock(
                                                     content = assistantText,
                                                     onClickCitation = handleClickCitation,
+                                                    modifier = sizeWatch,
                                                 )
                                             }
                                         }
@@ -942,7 +922,7 @@ private fun MessagePartsBlock(
                                             // animation on every chunk fights the scroll position and
                                             // costs a layout animation per token. Not until the
                                             // last word is on screen (the flush clipped it).
-                                            modifier = if (revealing) Modifier else Modifier.animateContentSize()
+                                            modifier = sizeWatch.then(if (animateSize) Modifier.animateContentSize() else Modifier)
                                         )
                                     }
                                 }
@@ -1241,7 +1221,7 @@ private fun MessagePartsBlock(
             }
         }
     }
-    val toolSources = remember(partsKey) { collectToolCitationSources(parts) }
+    val toolSources = rememberToolCitationSources(parts)
     if (toolSources.isNotEmpty() || citationAnnotations.isNotEmpty() || recalledMemories.isNotEmpty()) {
         Column(
             modifier = Modifier.animateContentSize(),
@@ -1448,13 +1428,63 @@ internal fun CollapsibleLongText(content: @Composable () -> Unit) {
     }
 }
 
+/**
+ * A text part as it is drawn, before the reveal paces it: what [MarkdownBlock] is given. The chat
+ * parses long finished replies ahead with this same text (warmReplyParses), so it must stay the
+ * one place that decides it.
+ */
+internal fun messageDisplayText(
+    text: String,
+    role: MessageRole,
+    assistant: Assistant?,
+    citationSources: Map<String, CitationSource>,
+    roomSpeakerName: String? = null,
+    roomRoster: me.rerere.rikkahub.ui.components.room.RoomRoster? = null,
+    roomMayChange: Boolean = false,
+): String {
+    val source = if (roomMayChange) me.rerere.rikkahub.room.RoomMindChange.withoutMarker(text, roomSpeakerName.orEmpty()) else text
+    // Replies saved before the DSML filter: never show DeepSeek's raw tool markup.
+    return (if (role == MessageRole.ASSISTANT) me.rerere.ai.provider.providers.openai.stripDsmlMarkup(source) else source).replaceRegexes(
+        assistant = assistant,
+        scope = if (role == MessageRole.USER) {
+            AssistantAffectScope.USER
+        } else {
+            AssistantAffectScope.ASSISTANT
+        },
+        visual = true,
+    ).let { replaced ->
+        // Verify model-authored citation
+        // chips against the tool results: real host wins, fabricated
+        // ids read as unverified instead of looking clickable.
+        if (role == MessageRole.ASSISTANT) {
+            normalizeCitationMarkers(replaced, citationSources)
+        } else {
+            replaced
+        }
+    }.let { shown ->
+        // Rooms: an agent's own leaked "[Name]:" label is not shown, and
+        // @mentions take each agent's colour.
+        if (roomSpeakerName != null && role == MessageRole.ASSISTANT && roomRoster != null) {
+            me.rerere.rikkahub.room.RoomText.linkifyMentions(
+                text = me.rerere.rikkahub.room.RoomText.stripSpeakerPrefix(shown, roomSpeakerName),
+                members = roomRoster.members.map { it.id },
+                names = roomRoster.members.associate { it.id to it.name },
+                inkArgb = { id -> roomRoster.peer(id)?.ink?.ink?.toArgb() },
+            )
+        } else {
+            shown
+        }
+    }
+}
+
 private val QuoteMenuKey = Any()
 private val ExplainMenuKey = Any()
 private val ReadFromMenuKey = Any()
 
 /**
  * Adds Quote and Explain to the menu of a text selection in a message. Both take the selected
- * text through the menu's own Copy (see [copySelectionText]); outside the chat page there is no
+ * text through the menu's own Copy, caught before it reaches the system clipboard (see
+ * [me.rerere.rikkahub.ui.context.SelectionCapture]); outside the chat page there is no
  * [LocalQuoteSink] and the menu is left as it is.
  */
 @Composable
@@ -1468,13 +1498,18 @@ private fun QuotableSelection(
         content()
         return
     }
-    val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val toaster = me.rerere.rikkahub.ui.context.LocalToaster.current
+    // The selection's Copy writes to the clipboard it finds in composition: this one, which hands
+    // the text to the action instead of the system clipboard while an action waits for it.
+    val systemClipboard = androidx.compose.ui.platform.LocalClipboard.current
+    val capture = remember(systemClipboard) { me.rerere.rikkahub.ui.context.SelectionCapture(systemClipboard) }
     // The menu's Copy action, captured each time the menu is built.
     val copyAction = remember { arrayOfNulls<(androidx.compose.foundation.text.contextmenu.data.TextContextMenuSession) -> Unit>(1) }
     val quoteLabel = stringResource(R.string.chat_quote_action)
     val explainLabel = stringResource(R.string.chat_explain_action)
     val readFromLabel = stringResource(R.string.chat_read_from_here)
+    val unreadable = stringResource(R.string.chat_selection_unreadable)
     fun takeSelection(
         session: androidx.compose.foundation.text.contextmenu.data.TextContextMenuSession,
         use: (String) -> Unit,
@@ -1482,11 +1517,13 @@ private fun QuotableSelection(
         val copy = copyAction[0]
         if (copy == null) {
             session.close()
+            toaster.show(unreadable)
             return
         }
         scope.launch {
-            val text = me.rerere.rikkahub.ui.context.copySelectionText(context) { copy(session) }
-            if (!text.isNullOrBlank()) use(text)
+            val text = capture.capture { copy(session) }
+            // Never a silent no-op: a selection that could not be read says so.
+            if (text.isNullOrBlank()) toaster.show(unreadable) else use(text)
         }
     }
     Box(
@@ -1507,7 +1544,9 @@ private fun QuotableSelection(
                 }
             },
     ) {
-        content()
+        CompositionLocalProvider(androidx.compose.ui.platform.LocalClipboard provides capture) {
+            content()
+        }
     }
 }
 
