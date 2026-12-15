@@ -26,6 +26,8 @@ internal class PendingRestore(
     private val root: File,
     private val databaseFile: File,
     private val filesDir: File,
+    /** Reads the staged settings.json (restore stages it sealed; an older build's is plain JSON). */
+    private val openSettings: (ByteArray) -> String = { it.toString(Charsets.UTF_8) },
 ) {
     private val pending get() = File(root, "pending")
 
@@ -135,7 +137,7 @@ internal class PendingRestore(
                 }
             }
             val settings = File(pending, "settings.json")
-            if (settings.isFile) restoreSettings(settings.readText())
+            if (settings.isFile) restoreSettings(openSettings(settings.readBytes()))
         } catch (e: Exception) {
             try {
                 rollback(entries)
@@ -252,14 +254,31 @@ internal class PendingRestore(
             File(quarantined, "payload/database").takeIf { it.isDirectory }?.deleteRecursively()
         }
 
-        fun writeDurably(file: File, text: String) {
+        fun writeDurably(file: File, text: String) = writeDurably(file, text.toByteArray(Charsets.UTF_8))
+
+        fun writeDurably(file: File, bytes: ByteArray) {
             val temporary = File(file.parentFile, file.name + ".tmp")
             FileOutputStream(temporary).use { output ->
-                output.write(text.toByteArray(Charsets.UTF_8))
+                output.write(bytes)
                 output.fd.sync()
             }
             move(temporary, file)
         }
+
+        /**
+         * What completed restores replaced and still keep (the database the restore set aside, with
+         * the chats written since the backup), newest first. A copy without a database is left out.
+         */
+        fun replacedCopies(root: File): List<ReplacedCopy> =
+            root.listFiles().orEmpty()
+                .filter { it.isDirectory && it.name.startsWith(REPLACED_PREFIX) }
+                .mapNotNull { dir ->
+                    val at = dir.name.removePrefix(REPLACED_PREFIX).toLongOrNull() ?: return@mapNotNull null
+                    val database = File(dir, "originals/database")
+                    if (!File(database, me.rerere.rikkahub.data.db.SQLiteConfiguration.DATABASE_NAME).isFile) return@mapNotNull null
+                    ReplacedCopy(databaseFolder = database, replacedAtMs = at)
+                }
+                .sortedByDescending { it.replacedAtMs }
 
         private fun move(source: File, target: File) {
             val parent = requireNotNull(target.parentFile)
@@ -277,6 +296,9 @@ internal class PendingRestore(
         }
     }
 }
+
+/** A database a restore replaced, kept a week in [databaseFolder] (its rikka_hub file and WAL). */
+internal data class ReplacedCopy(val databaseFolder: File, val replacedAtMs: Long)
 
 /** Only thrown when original files are intact and the failed import has been isolated. */
 internal class RestoreFailedException(cause: Exception) : Exception("Backup restore failed; original files restored", cause)

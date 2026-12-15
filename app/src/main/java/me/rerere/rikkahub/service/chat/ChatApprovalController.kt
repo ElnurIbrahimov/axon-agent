@@ -4,7 +4,6 @@ import android.util.Log
 import kotlin.uuid.Uuid
 import kotlinx.coroutines.Dispatchers
 import me.rerere.rikkahub.data.model.Conversation
-import me.rerere.rikkahub.service.PENDING_TOOL_JSON_MARKER
 import me.rerere.rikkahub.service.closeStaleApprovedTools
 import me.rerere.rikkahub.service.afterPreviousGeneration
 import me.rerere.ai.ui.finishPendingTools
@@ -754,7 +753,7 @@ internal class ChatApprovalController(private val service: ChatService) {
      */
     suspend fun repairOrphanedPendingToolsOnBoot() {
         runCatching {
-            val pendingIds = service.conversationRepo.getConversationIdsWithPendingTool(PENDING_TOOL_JSON_MARKER)
+            val pendingIds = service.conversationRepo.getConversationIdsWithPendingTool()
             for (rawId in pendingIds) {
                 val conversationId = runCatching { Uuid.parse(rawId) }
                     .onFailure { Log.w(TAG, "pending-tool repair: bad id $rawId") }

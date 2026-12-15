@@ -121,4 +121,58 @@ class MemoryOpsApplierTest {
         assertTrue(isSuspectStale(rows.single { it.id == old }.tags))
         assertFalse(isSuspectStale(new.tags))
     }
+
+    @Test
+    fun `his fact and his sister's in one batch stay two rows, his first`() = runBlocking {
+        apply(
+            listOf(
+                MemoryOp.Add("User lives in Lisbon.", slot = "owner.home_city"),
+                MemoryOp.Add("User's sister lives in Lisbon.", slot = "sister.home_city"),
+            ),
+        )
+        val rows = repo.getMemoriesOfAssistant(scope).associateBy { it.content }
+        assertEquals(setOf("User lives in Lisbon.", "User's sister lives in Lisbon."), rows.keys)
+        assertEquals("owner.home_city", memorySlotOf(rows.getValue("User lives in Lisbon.").tags))
+        assertEquals("sister.home_city", memorySlotOf(rows.getValue("User's sister lives in Lisbon.").tags))
+        assertTrue(rows.values.none { isSuspectStale(it.tags) })
+    }
+
+    @Test
+    fun `his fact and his sister's in one batch stay two rows, hers first`() = runBlocking {
+        apply(
+            listOf(
+                MemoryOp.Add("User's sister lives in Lisbon.", slot = "sister.home_city"),
+                MemoryOp.Add("User lives in Lisbon.", slot = "owner.home_city", entities = listOf("Lisbon")),
+            ),
+        )
+        val rows = repo.getMemoriesOfAssistant(scope).associateBy { it.content }
+        assertEquals(setOf("User lives in Lisbon.", "User's sister lives in Lisbon."), rows.keys)
+        val sister = rows.getValue("User's sister lives in Lisbon.")
+        assertEquals("sister.home_city", memorySlotOf(sister.tags))
+        assertTrue(repo.entitiesForMemory(sister.id).isEmpty())
+        assertEquals("owner.home_city", memorySlotOf(rows.getValue("User lives in Lisbon.").tags))
+    }
+
+    @Test
+    fun `a paraphrase dropped into its sibling leaves its marks behind`() = runBlocking {
+        val result = apply(
+            listOf(
+                MemoryOp.Add("User's sister Nigar lives in Baku now"),
+                MemoryOp.Add(
+                    "User's sister Nigar lives in Baku",
+                    slot = "nigar.home_city",
+                    kind = "person",
+                    eventDate = java.time.LocalDate.of(2026, 12, 3),
+                    entities = listOf("Nigar"),
+                ),
+            ),
+        )
+        val row = repo.getMemoriesOfAssistant(scope).single()
+        assertEquals("User's sister Nigar lives in Baku now", row.content)
+        assertEquals(listOf(row.id), result.added)
+        assertEquals(null, memorySlotOf(row.tags))
+        assertEquals(null, memoryKindOf(row.tags))
+        assertEquals(null, memoryEventDate(row.tags))
+        assertTrue(repo.entitiesForMemory(row.id).isEmpty())
+    }
 }

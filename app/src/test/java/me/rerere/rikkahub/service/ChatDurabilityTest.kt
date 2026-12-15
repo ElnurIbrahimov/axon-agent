@@ -54,9 +54,9 @@ class ChatDurabilityTest {
     @Test
     fun `boot sweep is query-based and evicts what it hydrated`() {
         val svc = svc()
-        // I8.4 - the boot sweep moved to ChatApprovalController.
+        // I8.4 - the boot sweep moved to ChatApprovalController. Which chats it finds (the newest
+        // shown node holds a pending call) is behaviour, tested in PendingToolFlagTest.
         val approval = approval()
-        assertTrue(approval.contains("conversationRepo.getConversationIdsWithPendingTool(PENDING_TOOL_JSON_MARKER)"))
         // A conversation already live in this process is skipped (its pending approval may be a
         // card or a Telegram keyboard waiting for a tap); a session the sweep created is evicted.
         assertTrue(approval.contains("if (service.sessions.containsKey(conversationId)) continue"))
@@ -65,11 +65,6 @@ class ChatDurabilityTest {
             "the newest-N scan must be gone (01-F2)",
             approval.contains("getRecentConversations(assistant.id"),
         )
-        val dao = File("src/main/java/me/rerere/rikkahub/data/db/dao/MessageNodeDAO.kt").readText().replace("\r\n", "\n")
-        assertTrue(dao.contains("conversationIdsWithPendingTool(pendingMarker: String)"))
-        assertTrue(dao.contains("MAX(m2.node_index)"))
-        val repo = File("src/main/java/me/rerere/rikkahub/data/repository/ConversationRepository.kt").readText().replace("\r\n", "\n")
-        assertTrue(repo.contains("getConversationIdsWithPendingTool(pendingMarker: String)"))
     }
 
     @Test

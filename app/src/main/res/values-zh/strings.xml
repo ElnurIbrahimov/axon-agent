@@ -253,7 +253,6 @@
   <string name="backup_page_restoring">恢复中...</string>
   <string name="backup_page_s3_access_key_id">访问密钥 ID</string>
   <string name="backup_page_s3_backup">S3备份</string>
-  <string name="backup_page_cloud_unencrypted">云备份会以未加密的形式上传你的对话、记忆和设置（从不包含 API 密钥）。请使用只有你能读取的服务器，或使用备份页上的加密每日备份。</string>
   <string name="backup_page_s3_backup_files">S3备份文件</string>
   <string name="backup_page_s3_bucket">Bucket</string>
   <string name="backup_page_s3_endpoint">端点</string>

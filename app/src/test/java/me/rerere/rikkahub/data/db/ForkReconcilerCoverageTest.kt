@@ -73,6 +73,8 @@ class ForkReconcilerCoverageTest {
         "chat_bin", "chat_bin_node",
         // v65 - pinned approvals, notification history, media ledger.
         "pinned_grants", "notification_history", "media_ledger",
+        // v66 - a binned chat's side rows.
+        "chat_bin_link",
     )
 
     /**

@@ -122,6 +122,12 @@ internal fun memorySubjectTokens(text: String): Set<String> =
 internal const val MEMORY_MERGE_TOKEN_OVERLAP = 0.6
 
 /**
+ * The words a paraphrase merge target must share with the new text: its content words without
+ * the house style ("user", "prefers"), which nearly every row shares.
+ */
+private fun mergeCandidateWords(text: String): Set<String> = memoryTokens(text) - MEMORY_SUBJECT_STOPWORDS
+
+/**
  * Words that introduce someone other than the owner. A fact that differs from another only by
  * one of these is about a different person. English, Russian and Azerbaijani (the app's
  * languages), lower case, 3+ letters (shorter tokens never reach [memoryContentsShareSubject]).
@@ -203,6 +209,21 @@ class MemoryRepository(
 
         /** Serving cap on the non-pinned half of a recall scan. */
         internal const val RECALL_SCAN_CAP = 2_000
+
+        /** Ids per vector read, under SQLite's bound-variable limit. */
+        private const val VECTOR_READ_CHUNK = 500
+
+        /**
+         * An archived memory comes back into a turn only on a match this strong by meaning (or on
+         * a name the message says); weaker ones stay in the archive.
+         */
+        const val ARCHIVED_RECALL_MIN_SIMILARITY = 0.5
+
+        /** Archived memories one turn may bring back. */
+        const val ARCHIVED_RECALL_EXTRAS = 2
+
+        /** Rows wiped this close to an assistant pool's newest wipe went with the assistant. */
+        private const val ASSISTANT_WIPE_SPAN_MS = 10L * 60 * 1000
 
         /**
          * Per-memory write cap shared by the repository, the memory tool
@@ -467,8 +488,9 @@ class MemoryRepository(
     suspend fun pinnedMemories(scope: String, limit: Int = PINNED_PROMPT_LIMIT): List<AssistantMemory> =
         memoryDAO.recallScan(scope, limit).filter { it.pinned }.map { it.toAssistantMemory() }
 
+    /** A pool's memories. Their vectors are never read here: a memory as the app shows it has none. */
     suspend fun getMemoriesOfAssistant(assistantId: String): List<AssistantMemory> {
-        return memoryDAO.getMemoriesOfAssistant(assistantId)
+        return memoryDAO.memoriesWithoutVectors(assistantId)
             .map { it.toAssistantMemory() }
     }
 
@@ -476,10 +498,7 @@ class MemoryRepository(
         memoryDAO.getMemoriesOfAssistantFlow(GLOBAL_MEMORY_ID)
             .map { entities -> entities.map { it.toAssistantMemory() } }
 
-    suspend fun getGlobalMemories(): List<AssistantMemory> {
-        return memoryDAO.getMemoriesOfAssistant(GLOBAL_MEMORY_ID)
-            .map { it.toAssistantMemory() }
-    }
+    suspend fun getGlobalMemories(): List<AssistantMemory> = getMemoriesOfAssistant(GLOBAL_MEMORY_ID)
 
     /**
      * SOTA round - resolves the ids a turn's recall annotation carries to live rows (the
@@ -704,6 +723,8 @@ class MemoryRepository(
         // Per-row recall signals ride along: which arm carried each served
         // row; the loop persists them on the turn's annotation and the debug log prints them.
         val floor = recallFloorFor(embeddingService?.currentModelId())
+        // True once the query was embedded in time (its vector is cached for the archive check).
+        var rankedByMeaning = false
         val (selected, servedSignals) = withContext(computeDispatcher) {
             val ranked = rankForQueryRanked(
                 rest, query, limit,
@@ -714,6 +735,7 @@ class MemoryRepository(
                 embedBudgetMs = RECALL_EMBED_BUDGET_MS,
             )
             if (ranked != null) {
+                rankedByMeaning = true
                 // Serve only rows with a real arm signal; no-signal filler
                 // rows used to be stamped by the turn and inflated usage into a
                 // self-reinforcing loop. An empty result hands over to the recency path.
@@ -775,10 +797,28 @@ class MemoryRepository(
                 .getOrDefault(emptyList())
         }
         val selectedIds = selected.mapTo(HashSet()) { it.id }
-        val extras = graphMatches
+        // A name the message says brings its memories in, archived ones too: an archived fact
+        // otherwise came back only through memory_search or his "bring back".
+        val graphExtras = graphMatches
             .filterNot { it.first in selectedIds }
-            .mapNotNull { (id, _) -> all.firstOrNull { it.id == id && !isArchivedMemory(it.tags) } }
+            .mapNotNull { (id, _) -> all.firstOrNull { it.id == id } }
             .take(GRAPH_RECALL_EXTRAS)
+        // ...and so does a strong match by meaning. The query's vector is cached from the ranking
+        // above, so this makes no new call; without it in time, the archive stays shut this turn.
+        val archivedBack = if (!rankedByMeaning) {
+            emptyList()
+        } else {
+            val taken = selectedIds + graphExtras.map { it.id }
+            try {
+                strongArchivedMatches(all.filter { !it.pinned && isArchivedMemory(it.tags) && it.id !in taken }, query)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "archived recall arm failed", e)
+                emptyList()
+            }
+        }
+        val extras = graphExtras + archivedBack
         // D3 - one hop through what the best matches are about: "my sister is Sarah" matched,
         // so "Sarah works as a nurse" comes along, though it shares no word with the question.
         val hopExtras = runCatching { secondHop(selected, servedSignals, all, selectedIds + extras.map { it.id }) }
@@ -800,6 +840,7 @@ class MemoryRepository(
         // pinned rows, ENTITY (+ the matched name) for graph top-ups.
         val signalMap = servedSignals.toMutableMap()
         pinned.forEach { signalMap.putIfAbsent(it.id, RecallSignal(RecallArm.PINNED)) }
+        archivedBack.forEach { signalMap.putIfAbsent(it.id, RecallSignal(RecallArm.SIMILARITY, ScoreBucket.STRONG)) }
         val extraNameById = graphMatches.toMap()
         extras.forEach { entity ->
             signalMap.putIfAbsent(
@@ -819,7 +860,7 @@ class MemoryRepository(
             RecallSignalCache.shared.recordDebug(debugLines)
             Log.d(TAG, "recall served ${debugLines.size} rows:\n" + debugLines.joinToString("\n"))
         }
-        RecallSignalCache.shared.record(conversationKey ?: RecallSignalCache.DEFAULT_KEY, signalMap)
+        RecallSignalCache.shared.record(conversationKey ?: RecallSignalCache.DEFAULT_KEY, signalMap, pool = assistantId)
         // No stamping here: GenerationLoop stamps exactly the rows the
         // capped prompt carries.
         return (pinned + selected + extras + hopExtras.map { it.first } + timeExtras).distinctBy { it.id }.map { it.toAssistantMemory() }
@@ -857,6 +898,26 @@ class MemoryRepository(
         return found.values.take(SECOND_HOP_EXTRAS)
     }
 
+    /**
+     * Of [archived], the rows [query] matches strongly by meaning ([ARCHIVED_RECALL_MIN_SIMILARITY],
+     * moved like the recall floor for the model's scale), best first, at most
+     * [ARCHIVED_RECALL_EXTRAS]. Empty without a vector for the query in time.
+     */
+    private suspend fun strongArchivedMatches(archived: List<MemoryEntity>, query: String): List<MemoryEntity> {
+        if (archived.isEmpty()) return emptyList()
+        val service = embeddingService ?: return emptyList()
+        val modelId = service.currentModelId() ?: return emptyList()
+        val vector = kotlinx.coroutines.withTimeoutOrNull(RECALL_EMBED_BUDGET_MS) { service.embedText(query) } ?: return emptyList()
+        val floor = ARCHIVED_RECALL_MIN_SIMILARITY + (mergeThresholdFor(modelId) - MERGE_SIMILARITY_THRESHOLD)
+        return withContext(computeDispatcher) {
+            archived.mapNotNull { row ->
+                val blob = row.embedding?.takeIf { row.embeddingModel == modelId } ?: return@mapNotNull null
+                val own = decodeFloats(blob).takeIf { it.size == vector.size } ?: return@mapNotNull null
+                cosineSimilarity(vector, own).takeIf { it >= floor }?.let { row to it }
+            }.sortedByDescending { it.second }.take(ARCHIVED_RECALL_EXTRAS).map { it.first }
+        }
+    }
+
     suspend fun getGlobalMemoriesForInjectionSemantic(
         query: String,
         limit: Int = SEMANTIC_RECALL_LIMIT,
@@ -864,10 +925,22 @@ class MemoryRepository(
         conversationKey: String? = null,
     ): List<AssistantMemory> = getMemoriesForInjectionSemantic(GLOBAL_MEMORY_ID, query, limit, secondaryQuery, conversationKey)
 
-    /** Stamp lastUsedAt for exactly the rows that were injected. */
+    /**
+     * Stamp lastUsedAt for exactly the rows that were injected. An archived row among them is
+     * back in use, so it leaves the archive now rather than at the next night's decay.
+     */
     suspend fun markMemoriesUsed(ids: List<Int>) {
         if (ids.isEmpty()) return
         runCatching { memoryDAO.markUsed(ids, System.currentTimeMillis()) }
+        try {
+            ids.distinct().chunked(VECTOR_READ_CHUNK).flatMap { memoryDAO.getByIds(it) }
+                .filter { isArchivedMemory(it.tags) }
+                .forEach { setArchived(it.id, false) }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "used memories not taken out of the archive", e)
+        }
     }
 
     /**
@@ -881,12 +954,23 @@ class MemoryRepository(
             .getOrDefault(emptyList())
             .groupBy({ it.memoryId }, { it.entityName })
         return rankForQuery(
-            memoryDAO.getMemoriesOfAssistant(assistantId),
+            rankableRows(assistantId),
             query,
             limit,
             minSimilarity = SEARCH_MIN_SIMILARITY,
             entityNamesByMemoryId = entityNames,
         )?.map { it.toAssistantMemory() }
+    }
+
+    /**
+     * [assistantId]'s rows for ranking by meaning, in one read: the vectors of the current model
+     * only (one of another model was read and thrown away before), pinned and newest first up to
+     * [RECALL_SCAN_CAP] like recall, none at all without a model. A row past the cap still ranks
+     * by its words.
+     */
+    private suspend fun rankableRows(assistantId: String): List<MemoryEntity> {
+        val modelId = embeddingService?.currentModelId() ?: return memoryDAO.memoriesWithoutVectors(assistantId)
+        return memoryDAO.rankingRows(assistantId, modelId, RECALL_SCAN_CAP)
     }
 
     /**
@@ -955,7 +1039,8 @@ class MemoryRepository(
         val capped = limit.coerceIn(1, SEARCH_TOOL_LIMIT_MAX)
         val ranked = searchMemoriesRanked(assistantId, query, capped)
         if (ranked != null) return ranked
-        val all = memoryDAO.getMemoriesOfAssistant(assistantId)
+        // Words only from here on: no vectors read.
+        val all = memoryDAO.memoriesWithoutVectors(assistantId)
         val entityNames = runCatching { memoryDAO.entityNamesByMemory(assistantId) }
             .getOrDefault(emptyList())
             .groupBy({ it.memoryId }, { it.entityName })
@@ -987,7 +1072,7 @@ class MemoryRepository(
         sourceConversationId: String? = null,
         provenance: Provenance? = null,
     ): AssistantMemory {
-        val merged = runCatching { mergeIfParaphrase(assistantId, content) }.onFailure { me.rerere.rikkahub.data.ai.tools.logReadbackFailure(it) }.getOrNull()
+        val merged = runCatching { mergeIfParaphrase(assistantId, content, provenance) }.onFailure { me.rerere.rikkahub.data.ai.tools.logReadbackFailure(it) }.getOrNull()
         if (merged != null) {
             saidAgain(merged, provenance, sourceConversationId)
             return merged
@@ -997,44 +1082,64 @@ class MemoryRepository(
         return row
     }
 
-    private suspend fun mergeIfParaphrase(assistantId: String, content: String): AssistantMemory? =
+    private suspend fun mergeIfParaphrase(assistantId: String, content: String, provenance: Provenance? = null): AssistantMemory? =
         withContext(computeDispatcher) {
-            val rows = memoryDAO.getMemoriesOfAssistant(assistantId)
+            // Every merge below needs a word of the same subject in both texts, so only rows that
+            // share one can be a target, and only their vectors are read (a pool's vectors are
+            // most of its bytes, and this runs once per new fact).
+            val words = mergeCandidateWords(content)
+            val rows = memoryDAO.memoriesWithoutVectors(assistantId).filter { row ->
+                val own = mergeCandidateWords(row.content)
+                own.isEmpty() || own.any { it in words }
+            }
             if (rows.isEmpty()) return@withContext null
             val service = embeddingService
             val currentModelId = service?.currentModelId()
             val vector = if (service != null && currentModelId != null) service.embedText(content) else null
-            var best: MemoryEntity? = null
-            var bestScore = 0.0
-            var bestIsLexical = false
+            val vectors: Map<Int, FloatArray> = if (vector == null) {
+                emptyMap()
+            } else {
+                rows.filter { it.embeddingModel == currentModelId }.map { it.id }
+                    .chunked(VECTOR_READ_CHUNK)
+                    .flatMap { memoryDAO.getByIds(it) }
+                    .mapNotNull { row ->
+                        val blob = row.embedding?.takeIf { row.embeddingModel == currentModelId } ?: return@mapNotNull null
+                        // A vector of another length is from another space: the row counts as un-embedded.
+                        decodeFloats(blob).takeIf { it.size == vector.size }?.let { row.id to it }
+                    }
+                    .toMap()
+            }
+            // Each scale keeps its own best: a cosine 0.90 that then misses its 0.93 used to hide a
+            // lexical 0.86 that passes its own bar, and the duplicate was stored.
+            var bestCosine: MemoryEntity? = null
+            var bestCosineScore = 0.0
+            var bestLexical: MemoryEntity? = null
+            var bestLexicalScore = 0.0
             for (row in rows) {
-                val aligned = if (vector != null && currentModelId != null && row.embeddingModel == currentModelId) {
-                    row.embedding?.let { blob -> decodeFloats(blob) }
-                } else {
-                    null
-                }
-                if (aligned != null) {
-                    val score = cosineSimilarity(vector!!, aligned)
-                    if (score > bestScore) {
-                        bestScore = score
-                        best = row
-                        bestIsLexical = false
+                val aligned = vectors[row.id]
+                if (vector != null && aligned != null) {
+                    val score = cosineSimilarity(vector, aligned)
+                    if (score > bestCosineScore) {
+                        bestCosineScore = score
+                        bestCosine = row
                     }
                 } else {
                     // L06-1 - rows the cosine arm cannot see (blob pending / failed embed /
                     // stale model / no embedding path at all) are still checked lexically so
                     // a paraphrase cannot stack while the embed is in flight or broken.
                     val score = memoryLexicalOverlap(row.content, content)
-                    if (score >= MERGE_LEXICAL_THRESHOLD && score > bestScore) {
-                        bestScore = score
-                        best = row
-                        bestIsLexical = true
+                    if (score >= MERGE_LEXICAL_THRESHOLD && score > bestLexicalScore) {
+                        bestLexicalScore = score
+                        bestLexical = row
                     }
                 }
             }
-            val target = best ?: return@withContext null
-            val threshold = if (bestIsLexical) MERGE_LEXICAL_THRESHOLD else mergeThresholdFor(currentModelId)
-            if (bestScore < threshold) return@withContext null
+            val cosineTarget = bestCosine?.takeIf { bestCosineScore >= mergeThresholdFor(currentModelId) }
+            val bestIsLexical = cosineTarget == null
+            val target = (if (bestIsLexical) bestLexical else cosineTarget) ?: return@withContext null
+            // Axon's own inference (a journal page) never rewrites a row he said or wrote, nor is
+            // appended to one: it becomes its own row (the weekly check-up may offer the merge).
+            val inferredOntoHis = provenance?.source == BeliefSource.INFERRED && !isInferredRow(target.id)
             // A different date, number, name or negation is a different fact, whatever the score:
             // "Dentist appointment March 3" and "... March 5" share every word of 3+ letters, and
             // the new day used to be dropped below as a duplicate. The new text gets its own row.
@@ -1059,6 +1164,7 @@ class MemoryRepository(
                 // must also talk about the SAME subject/object as the stored row, otherwise
                 // appending it fabricates a compound fact. See sharesMergeAnchor.
                 if (novel >= 2 && sharesMergeAnchor(target.content, content)) {
+                    if (inferredOntoHis) return@withContext null
                     // Bounded by the memory cap, not by twice the
                     // EXTRACTION budget: the old take(400 * 2) cut a stored memory that may hold
                     // 2,000 characters, losing its tail AND the nuance this branch exists to keep.
@@ -1089,7 +1195,19 @@ class MemoryRepository(
             if (!sameSubject) return@withContext null
             // Overwriting must not lose a date, number or name only the stored text holds.
             if (!anchorsCover(newAnchors, storedAnchors)) return@withContext null
+            if (inferredOntoHis) return@withContext null
             updateContentIfUnchanged(target.id, expected = target.content, content = content, scopeId = assistantId, reason = "merge")
+        }
+
+    /** True when the row's belief says it is Axon's own inference; a row with no belief is taken as his. */
+    internal suspend fun isInferredRow(id: Int): Boolean =
+        try {
+            beliefs?.view(id)?.source == BeliefSource.INFERRED
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "belief of #$id unreadable; the merge treats the row as his", e)
+            false
         }
 
     /**
@@ -1224,6 +1342,26 @@ class MemoryRepository(
             require(old.assistantId == scopeId) { "Memory record #$id is outside this scope" }
         }
         memoryDAO.setPinned(id, pinned)
+        // Pinned by hand: a pin suggestion waiting for it is answered yes.
+        if (pinned) beliefWrite("pin #$id") { it.settlePinSuggestion(id, pinned = true) }
+    }
+
+    /**
+     * The ids of [assistantId]'s memories a failed hypercorrection probe suggests pinning, for the
+     * owner's memory check-up; empty without the real database.
+     */
+    suspend fun pinSuggestions(assistantId: String): Set<Int> {
+        val ids = beliefs?.pinSuggestionIds().orEmpty()
+        if (ids.isEmpty()) return emptySet()
+        return ids.chunked(VECTOR_READ_CHUNK).flatMap { memoryDAO.getByIds(it) }
+            .filter { it.assistantId == assistantId && !it.pinned }
+            .mapTo(HashSet()) { it.id }
+    }
+
+    /** His answer to a pin suggestion: [pin] pins the row; either way it is not asked again. */
+    suspend fun answerPinSuggestion(id: Int, pin: Boolean, scopeId: String? = null) {
+        if (pin) setPinned(id, true, scopeId)
+        beliefWrite("pin answer #$id") { it.answerPinSuggestion(id, pin) }
     }
 
     /**
@@ -1389,6 +1527,91 @@ class MemoryRepository(
         return restored
     }
 
+    /**
+     * The memory pools waiting in "Recently deleted" whose assistant is gone: a pool named by an
+     * assistant id that [listedAssistantIds] no longer holds. Each with how many memories it holds
+     * (its profile row not counted) and when the newest went. A deleted assistant's memories used
+     * to sit there under its id, where no screen looked, until the bin emptied.
+     */
+    suspend fun deletedAssistantPoolsInBin(listedAssistantIds: Set<String>): List<me.rerere.rikkahub.data.db.dao.MemoryTrashPool> =
+        memoryDAO.trashPools().filter { pool ->
+            pool.assistantId != GLOBAL_MEMORY_ID &&
+                !pool.assistantId.startsWith(PROFILE_SCOPE_PREFIX) &&
+                pool.assistantId !in listedAssistantIds &&
+                isAssistantId(pool.assistantId)
+        }.mapNotNull { pool ->
+            // Only what went with the assistant counts: a row he deleted, merged away or settled
+            // in a conflict before was his decision and stays in the bin.
+            val wiped = wipedWithAssistant(memoryDAO.trashFor(listOf(pool.assistantId)))
+            if (wiped.isEmpty()) null else me.rerere.rikkahub.data.db.dao.MemoryTrashPool(pool.assistantId, wiped.size, wiped.maxOf { it.deletedAt })
+        }
+
+    /**
+     * The rows of [rows], all of one pool, that went with their assistant: wiped
+     * ([MemoryTrashReason.WIPED]) within [ASSISTANT_WIPE_SPAN_MS] of that pool's newest wipe. Rows
+     * he deleted one by one, merged away or lost in a conflict are not, and neither is an earlier
+     * "forget everything" of that assistant.
+     */
+    private fun wipedWithAssistant(
+        rows: List<me.rerere.rikkahub.data.db.entity.MemoryTrashEntity>,
+    ): List<me.rerere.rikkahub.data.db.entity.MemoryTrashEntity> {
+        val wiped = rows.filter { it.reason == me.rerere.rikkahub.data.db.entity.MemoryTrashReason.WIPED.wire }
+        val newest = wiped.maxOfOrNull { it.deletedAt } ?: return emptyList()
+        return wiped.filter { it.deletedAt >= newest - ASSISTANT_WIPE_SPAN_MS }
+    }
+
+    /** An assistant's pool is named by its id; other pools (the shared one, profiles) are not. */
+    private fun isAssistantId(pool: String): Boolean =
+        try {
+            kotlin.uuid.Uuid.parse(pool)
+            true
+        } catch (e: IllegalArgumentException) {
+            false
+        }
+
+    /**
+     * Brings back the memories of pool [deadPool] that went with its assistant
+     * ([wipedWithAssistant]) into [into]: its own pool when its assistant is listed again (its
+     * "About the user" row comes back too), else the shared pool, each row tagged [note] so he can
+     * tell where it came from (that profile row stays in the bin: the shared pool has its own).
+     * Text, pin and tags come back as they were, with the revision trail and the belief; links to
+     * people and places follow by name. Returns how many memories came back.
+     */
+    suspend fun restorePoolFromBin(deadPool: String, into: String, note: String? = null): Int {
+        val ownPool = into == deadPool
+        val names = memoryDAO.allEntities().associate { it.id to it.name }
+        // Each pool's own newest wipe, as the bin lists it: a deletion resumed later may wipe the
+        // profile row long after the memories, and must not leave them out.
+        val profile = if (ownPool) wipedWithAssistant(memoryDAO.trashFor(listOf(profileScopeOf(deadPool)))) else emptyList()
+        val batch = wipedWithAssistant(memoryDAO.trashFor(listOf(deadPool))) + profile
+        var restored = 0
+        for (row in batch) {
+            val entityIds = row.entityIds.split(',').mapNotNull { it.trim().toLongOrNull() }
+            val back = restoreDeleted(
+                assistantId = if (row.assistantId == deadPool) into else row.assistantId,
+                memory = AssistantMemory(
+                    id = row.originalId,
+                    content = row.content,
+                    createdAt = row.createdAt,
+                    sourceConversationId = row.sourceConversationId,
+                    pinned = row.pinned,
+                    tags = row.tags,
+                ),
+                // Entities belong to a pool: into another pool they are found or made by name there.
+                entityIds = if (ownPool) entityIds else emptyList(),
+            )
+            memoryDAO.deleteTrash(row.id)
+            if (!ownPool) {
+                val linked = entityIds.mapNotNull { names[it] }
+                if (linked.isNotEmpty()) attachEntities(back.id, into, linked)
+                // First, so a row that already has five tags of his keeps this one.
+                if (!note.isNullOrBlank()) writeMutex.withLock { setTags(back.id, listOf(note) + tagsOf(memoryDAO.getMemoryById(back.id)?.tags)) }
+            }
+            if (!row.assistantId.startsWith(PROFILE_SCOPE_PREFIX)) restored++
+        }
+        return restored
+    }
+
     /** Empties the bin of anything older than [TRASH_KEEP_MS]. */
     suspend fun pruneTrash(nowMs: Long = System.currentTimeMillis()): Int =
         memoryDAO.pruneTrash(nowMs - TRASH_KEEP_MS)
@@ -1474,6 +1697,8 @@ class MemoryRepository(
         val deleted = writeMutex.withLock { deleteMemoryLocked(id, scopeId) }
         // A deleted idea's weekly research watch stops with it (a restore from the bin leaves it off).
         if (deleted) ideas?.stopWatching(id)
+        // A pin suggestion for it goes too: it must not hold one of the places.
+        if (deleted) beliefWrite("pin suggestion of #$id") { it.settlePinSuggestion(id, pinned = false) }
         return deleted
     }
 

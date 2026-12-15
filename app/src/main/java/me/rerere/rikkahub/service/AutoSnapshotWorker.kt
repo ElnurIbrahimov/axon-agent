@@ -6,9 +6,12 @@ import android.util.Log
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.sync.withLock
 import me.rerere.rikkahub.bootRestoreGate
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.sync.AutoSnapshotRunner
+import me.rerere.rikkahub.data.sync.RestoreTest
+import me.rerere.rikkahub.data.sync.SafeBackupRunner
 import org.koin.core.component.KoinComponent
 import org.koin.core.component.get
 import org.koin.core.component.inject
@@ -30,48 +33,6 @@ class AutoSnapshotWorker(
 
     private val settingsStore: SettingsStore by inject()
 
-    /** Once a week, the newest snapshot is unpacked and checked; a failure is posted. */
-    private suspend fun runRestoreTestIfDue() {
-        val ctx = applicationContext
-        if (!me.rerere.rikkahub.data.sync.RestoreTest.isDue(ctx)) return
-        val newest = AutoSnapshotRunner.listSnapshots(AutoSnapshotRunner.snapshotDirectory(ctx.noBackupFilesDir))
-            .firstOrNull { it.name.startsWith(me.rerere.rikkahub.data.sync.AutoSnapshotPolicy.FILE_PREFIX) } ?: return
-        val outcome = me.rerere.rikkahub.data.sync.RestoreTest.run(ctx, newest)
-        me.rerere.rikkahub.data.sync.RestoreTest.save(ctx, outcome)
-        if (!outcome.ok) postRestoreTestFailed(outcome)
-    }
-
-    private fun postRestoreTestFailed(outcome: me.rerere.rikkahub.data.sync.RestoreTest.Outcome) {
-        val ctx = applicationContext
-        val nm = ctx.getSystemService(android.app.NotificationManager::class.java)
-        if (nm.getNotificationChannel(RESTORE_TEST_CHANNEL) == null) {
-            nm.createNotificationChannel(
-                android.app.NotificationChannel(
-                    RESTORE_TEST_CHANNEL,
-                    ctx.getString(R.string.safe_backup_channel),
-                    android.app.NotificationManager.IMPORTANCE_DEFAULT,
-                ),
-            )
-        }
-        val open = android.app.PendingIntent.getActivity(
-            ctx,
-            RESTORE_TEST_NOTIFICATION_ID,
-            android.content.Intent(ctx, me.rerere.rikkahub.RouteActivity::class.java).apply {
-                action = me.rerere.rikkahub.ACTION_OPEN_BACKUP
-                flags = android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP or android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP
-            },
-            android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE,
-        )
-        me.rerere.rikkahub.utils.NotificationUtil.notify(ctx, RESTORE_TEST_CHANNEL, RESTORE_TEST_NOTIFICATION_ID) {
-            title = ctx.getString(R.string.restore_test_failed_title)
-            content = ctx.getString(R.string.restore_test_failed_text, outcome.snapshot, outcome.detail.orEmpty())
-            category = androidx.core.app.NotificationCompat.CATEGORY_STATUS
-            autoCancel = true
-            useBigTextStyle = true
-            contentIntent = open
-        }
-    }
-
     override suspend fun doWork(): Result {
         // A WorkManager-only wakeup must not race a staged restore install.
         bootRestoreGate.await()
@@ -91,7 +52,7 @@ class AutoSnapshotWorker(
             // The restore test first: the re-arm below replaces the work running under this
             // name, which cancelled this worker before the test ever ran.
             try {
-                runRestoreTestIfDue()
+                runRestoreTestIfDue(applicationContext) { get<SafeBackupRunner>().restoreTest() }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -106,6 +67,56 @@ class AutoSnapshotWorker(
             )
         }
         return Result.success()
+    }
+}
+
+/**
+ * The weekly restore test, run by whichever worker gets there first once it is due (this one
+ * after an auto snapshot, [SafeBackupWorker] after the nightly backup): the newest auto snapshot
+ * and, through [safeBackup], the newest nightly safe backup are each restored into a scratch
+ * copy. Auto snapshots are off by default, so the safe backup is often the only copy tested.
+ * The week's result is kept for Today and the Backup page; a failure is posted.
+ */
+internal suspend fun runRestoreTestIfDue(context: Context, safeBackup: suspend () -> RestoreTest.Outcome?) {
+    RestoreTest.running.withLock {
+        if (!RestoreTest.isDue(context)) return
+        val newest = AutoSnapshotRunner.listSnapshots(AutoSnapshotRunner.snapshotDirectory(context.noBackupFilesDir))
+            .firstOrNull { it.name.startsWith(me.rerere.rikkahub.data.sync.AutoSnapshotPolicy.FILE_PREFIX) }
+        val outcomes = listOfNotNull(newest?.let { RestoreTest.run(context, it) }, safeBackup())
+        val outcome = RestoreTest.verdict(outcomes) ?: return
+        RestoreTest.save(context, outcome)
+        if (!outcome.ok) postRestoreTestFailed(context, outcome)
+    }
+}
+
+/** A copy that failed its restore test: posted with the other backup alerts, opens Backup. */
+internal fun postRestoreTestFailed(ctx: Context, outcome: RestoreTest.Outcome) {
+    val nm = ctx.getSystemService(android.app.NotificationManager::class.java)
+    if (nm.getNotificationChannel(RESTORE_TEST_CHANNEL) == null) {
+        nm.createNotificationChannel(
+            android.app.NotificationChannel(
+                RESTORE_TEST_CHANNEL,
+                ctx.getString(R.string.safe_backup_channel),
+                android.app.NotificationManager.IMPORTANCE_DEFAULT,
+            ),
+        )
+    }
+    val open = android.app.PendingIntent.getActivity(
+        ctx,
+        RESTORE_TEST_NOTIFICATION_ID,
+        android.content.Intent(ctx, me.rerere.rikkahub.RouteActivity::class.java).apply {
+            action = me.rerere.rikkahub.ACTION_OPEN_BACKUP
+            flags = android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP or android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP
+        },
+        android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE,
+    )
+    me.rerere.rikkahub.utils.NotificationUtil.notify(ctx, RESTORE_TEST_CHANNEL, RESTORE_TEST_NOTIFICATION_ID) {
+        title = ctx.getString(R.string.restore_test_failed_title)
+        content = ctx.getString(R.string.restore_test_failed_text, outcome.snapshot, outcome.detail.orEmpty())
+        category = androidx.core.app.NotificationCompat.CATEGORY_STATUS
+        autoCancel = true
+        useBigTextStyle = true
+        contentIntent = open
     }
 }
 

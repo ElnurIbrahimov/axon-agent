@@ -10,22 +10,24 @@ import me.rerere.rikkahub.data.db.entity.ChatBinEntity
 import me.rerere.rikkahub.data.db.entity.ConversationEntity
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.room.RoomMode
+import me.rerere.rikkahub.service.PENDING_TOOL_JSON_MARKER
 import me.rerere.rikkahub.utils.JsonInstant
 import kotlin.uuid.Uuid
 
 /**
  * "Recently deleted" chats. The delete itself stays a hard delete; this parks a copy of the
- * header and of every node row (shown and stashed) next to it, so no reader of the live tables
- * needs a deleted filter.
+ * header, of every node row (shown and stashed) and of its side rows in other tables (see
+ * [ChatBinLinks]) next to it, so no reader of the live tables needs a deleted filter.
  */
 internal class ChatBinStore(private val db: AppDatabase) {
     private val dao get() = db.chatBinDao()
 
     /**
-     * Inside the delete's transaction, BEFORE the conversation row goes (its nodes cascade with it).
-     * An older entry under the same id (an imported or ghost twin deleted before) is kept beside
-     * it under a fresh id, which is returned; binned rows that share a node id with this chat keep
-     * their place under fresh node ids. Nothing already in the bin is replaced.
+     * Inside the delete's transaction, BEFORE the conversation row goes (its nodes and its
+     * compaction summary cascade with it). An older entry under the same id (an imported or ghost
+     * twin deleted before) is kept beside it under a fresh id, which is returned; binned rows that
+     * share a node id with this chat keep their place under fresh node ids. Nothing already in the
+     * bin is replaced.
      */
     suspend fun keep(entry: ChatBinEntity): String? {
         val id = entry.conversationId
@@ -33,41 +35,56 @@ internal class ChatBinStore(private val db: AppDatabase) {
             Uuid.random().toString().also { fresh ->
                 dao.rekeyEntry(id, fresh)
                 dao.rekeyNodes(id, fresh)
+                dao.rekeyLinks(id, fresh)
             }
         } else {
             null
         }
-        dao.nodeIdsClashingWith(id).forEach { dao.renameNode(it, Uuid.random().toString()) }
+        dao.nodeIdsClashingWith(id).forEach { old ->
+            val fresh = Uuid.random().toString()
+            val entry = dao.entryOfNode(old)
+            dao.renameNode(old, fresh)
+            // That entry's parked star and summary name the node too.
+            if (entry != null) dao.renameNodeInLinks(entry, old, fresh)
+        }
         dao.insert(entry)
         dao.copyNodesIn(id)
+        ChatBinLinks.park(db, id)
         return movedTo
     }
 
     /**
-     * Header first (message_node's FK needs it), then rows. A live chat holding the id again: comes
-     * back beside it under fresh ids; nodes whose ids a live chat uses come back under fresh ones too.
-     * Returns the id it is back under, or null when there is no such entry.
+     * Header first (message_node's FK needs it), then rows, then its side rows. A live chat holding
+     * the id again: comes back beside it under fresh ids; nodes whose ids a live chat uses come back
+     * under fresh ones too, and its stars and summary follow them. Returns the id it is back under,
+     * or null when there is no such entry.
      */
     suspend fun putBack(id: String, header: (target: String) -> ConversationEntity): String? = db.withTransaction {
         dao.byId(id) ?: return@withTransaction null
         val target = if (db.conversationDao().existsById(id)) Uuid.random().toString() else id
         db.conversationDao().insert(header(target))
-        if (target == id && !dao.nodeIdsInUse(id)) {
-            dao.copyNodesOut(id)
+        val renamed = if (target == id && !dao.nodeIdsInUse(id)) {
+            dao.copyNodesOut(id, PENDING_TOOL_JSON_MARKER)
+            emptyMap<String, String>()
         } else {
-            dao.nodeIds(id).forEach { old -> dao.copyNodeOutAs(old, Uuid.random().toString(), target) }
+            dao.nodeIds(id).associateWith { Uuid.random().toString() }.onEach { (old, new) ->
+                dao.copyNodeOutAs(old, new, target, PENDING_TOOL_JSON_MARKER)
+            }
         }
+        ChatBinLinks.putBack(db, id, target, renamed)
+        dao.deleteLinks(id)
         dao.deleteNodes(id)
         dao.delete(id)
         target
     }
 
     /**
-     * Drops the entry and returns its file urls. Its room board goes too, unless a live chat holds
-     * the id again (an undo put the room back): nothing else can bring the board back.
+     * Drops the entry, its side rows, and returns its file urls. Its room board goes too, unless a
+     * live chat holds the id again (an undo put the room back): nothing else can bring the board back.
      */
     suspend fun forget(id: String): List<String> = db.withTransaction {
         val row = dao.byId(id) ?: return@withTransaction emptyList()
+        dao.deleteLinks(id)
         dao.deleteNodes(id)
         dao.delete(id)
         if (!db.conversationDao().existsById(id)) {

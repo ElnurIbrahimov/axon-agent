@@ -37,6 +37,26 @@ class MemorySemanticRepositoryTest {
         override suspend fun contentsOfAssistant(assistantId: String) =
             rows.filter { it.assistantId == assistantId }.map { me.rerere.rikkahub.data.db.dao.MemoryContentRow(it.id, it.content) }
 
+        override suspend fun memoriesWithoutVectors(assistantId: String): List<MemoryEntity> =
+            rows.filter { it.assistantId == assistantId }.map { it.copy(embedding = null) }
+
+        override suspend fun adoptLegacyEmbeddings(legacyKey: String, key: String, bytes: Int): Int = 0
+
+        override suspend fun firstEmbeddedUnder(legacyKey: String): MemoryEntity? =
+            rows.filter { it.embeddingModel == legacyKey && it.embedding != null }.minByOrNull { it.id }
+
+        override suspend fun rankingRows(assistantId: String, model: String, cap: Int): List<MemoryEntity> {
+            val pool = rows.filter { it.assistantId == assistantId }
+            val kept = pool.filter { it.embeddingModel == model && it.embedding != null }
+                .sortedWith(compareByDescending<MemoryEntity> { it.pinned }.thenByDescending { it.updatedAt ?: it.createdAt ?: 0L }.thenByDescending { it.id })
+                .take(cap)
+                .mapTo(HashSet()) { it.id }
+            return pool.map { if (it.id in kept) it else it.copy(embedding = null) }
+        }
+
+        override suspend fun trashPools(): List<me.rerere.rikkahub.data.db.dao.MemoryTrashPool> =
+            trash.groupBy { it.assistantId }.map { (pool, rows) -> me.rerere.rikkahub.data.db.dao.MemoryTrashPool(pool, rows.size, rows.maxOf { it.deletedAt }) }
+
         override suspend fun getMemoriesOfAssistant(assistantId: String): List<MemoryEntity> =
             rows.filter { it.assistantId == assistantId }
 
@@ -903,5 +923,142 @@ class MemorySemanticRepositoryTest {
         assertTrue(row.pinned)
         assertEquals(0, repo.pruneTrash(nowMs = row.deletedAt + 1))
         assertEquals(1, repo.pruneTrash(nowMs = row.deletedAt + MemoryRepository.TRASH_KEEP_MS + 1))
+    }
+
+    @Test
+    fun `an archived memory comes back on a strong match by meaning, not a weak one`() = runBlocking {
+        val dao = FakeMemoryDAO()
+        seed(dao, 1, floatArrayOf(1f, 0f), updatedAt = 1L) // archived, the same meaning as the question
+        seed(dao, 2, floatArrayOf(0.4f, 0.9165f), updatedAt = 2L) // archived, only loosely related
+        seed(dao, 3, floatArrayOf(0.8f, 0.6f), updatedAt = 3L) // live
+        dao.rows.replaceAll { if (it.id != 3) it.copy(tags = "archived") else it }
+        val repo = MemoryRepository(dao, FakeGateway(queryVector = floatArrayOf(1f, 0f)))
+
+        val picked = repo.getMemoriesForInjectionSemantic("a1", "tea?", conversationKey = "archive-back")
+
+        assertEquals(listOf(3, 1), picked.map { it.id })
+        assertEquals(
+            me.rerere.rikkahub.data.ai.memory.RecallArm.SIMILARITY,
+            me.rerere.rikkahub.data.ai.memory.RecallSignalCache.shared.signalFor("archive-back", 1)?.arm,
+        )
+        // Shown in the reply and stamped: it is in use again, so it leaves the archive now.
+        repo.markMemoriesUsed(listOf(1))
+        assertFalse(me.rerere.rikkahub.data.ai.memory.isArchivedMemory(dao.rows.single { it.id == 1 }.tags))
+        assertTrue(me.rerere.rikkahub.data.ai.memory.isArchivedMemory(dao.rows.single { it.id == 2 }.tags))
+    }
+
+    @Test
+    fun `an archived memory comes back when the message names who it is about`() = runBlocking {
+        val dao = FakeMemoryDAO()
+        seed(dao, 1, floatArrayOf(0f, 1f), updatedAt = 1L)
+        dao.rows.replaceAll { it.copy(content = "Kamran plays the oud", tags = "archived") }
+        val kamran = dao.insertEntity(
+            MemoryEntityRow(assistantId = "a1", name = "Kamran", normalizedName = "kamran", createdAt = 1L, updatedAt = 1L),
+        )
+        dao.insertEntityLink(MemoryEntityLinkEntity(memoryId = 1, entityId = kamran))
+        val repo = MemoryRepository(dao, FakeGateway(queryVector = floatArrayOf(1f, 0f)))
+
+        val picked = repo.getMemoriesForInjectionSemantic("a1", "what does Kamran play", conversationKey = "archive-name")
+
+        assertEquals(listOf(1), picked.map { it.id })
+    }
+
+    @Test
+    fun `a turn's own-pool and shared-pool recalls both keep their signals`() = runBlocking {
+        val dao = FakeMemoryDAO()
+        dao.rows.add(MemoryEntity(id = 1, assistantId = "a1", content = "User plays chess on Sundays", createdAt = 1, updatedAt = 1))
+        dao.rows.add(
+            MemoryEntity(id = 2, assistantId = MemoryRepository.GLOBAL_MEMORY_ID, content = "User's chess club meets downtown", createdAt = 1, updatedAt = 1),
+        )
+        val repo = MemoryRepository(dao, FakeGateway(modelId = null))
+
+        // A room member recalls its own pool, then the shared one, for the same turn.
+        repo.getMemoriesForInjectionSemantic("a1", "chess tonight?", conversationKey = "room-turn")
+        repo.getGlobalMemoriesForInjectionSemantic("chess tonight?", conversationKey = "room-turn")
+
+        assertNotNull(me.rerere.rikkahub.data.ai.memory.RecallSignalCache.shared.signalFor("room-turn", 1))
+        assertNotNull(me.rerere.rikkahub.data.ai.memory.RecallSignalCache.shared.signalFor("room-turn", 2))
+    }
+
+    @Test
+    fun `a lexical match is not lost to a closer cosine row that misses its own bar`() = runBlocking {
+        val dao = FakeMemoryDAO()
+        // Row 1: 0.90 by meaning, under the 0.93 merge bar.
+        seed(dao, 1, floatArrayOf(0.9f, 0.43589f), updatedAt = 1L)
+        dao.rows[0] = dao.rows[0].copy(content = "User drinks black coffee at night")
+        // Row 2: no vector yet; the same subject by its words (7 of 8 shared).
+        dao.rows.add(
+            MemoryEntity(
+                id = 2, assistantId = "a1", createdAt = 2, updatedAt = 2,
+                content = "User drinks green tea, lemon, honey, ginger and mint in the evening from cups",
+            ),
+        )
+        val repo = MemoryRepository(dao, FakeGateway(queryVector = floatArrayOf(1f, 0f)))
+
+        val kept = repo.reconcileExtracted("a1", "User drinks green tea, lemon, honey, ginger and mint daily")
+
+        assertEquals(2, kept.id)
+        assertEquals("no duplicate stored", 2, dao.rows.size)
+    }
+
+    /** Counts the reads that carry vectors: the whole-pool scan and the by-id reads. */
+    private class CountingDao(private val real: MemoryDAO) : MemoryDAO by real {
+        var fullScans = 0
+        var rankingReads = 0
+        var rankingCap = -1
+        val vectorReads = mutableListOf<Int>()
+
+        override suspend fun getMemoriesOfAssistant(assistantId: String): List<MemoryEntity> {
+            fullScans++
+            return real.getMemoriesOfAssistant(assistantId)
+        }
+
+        override suspend fun rankingRows(assistantId: String, model: String, cap: Int): List<MemoryEntity> {
+            rankingReads++
+            rankingCap = cap
+            return real.rankingRows(assistantId, model, cap).also { rows -> vectorReads += rows.filter { it.embedding != null }.map { it.id } }
+        }
+
+        override suspend fun getByIds(ids: List<Int>): List<MemoryEntity> {
+            vectorReads += ids
+            return real.getByIds(ids)
+        }
+    }
+
+    @Test
+    fun `per-turn paths read only the vectors they rank with`() = runBlocking {
+        val fake = FakeMemoryDAO()
+        seed(fake, 1, floatArrayOf(1f, 0f), updatedAt = 1L)
+        seed(fake, 2, floatArrayOf(0f, 1f), updatedAt = 2L)
+        seed(fake, 3, floatArrayOf(1f, 0f), updatedAt = 3L, model = "old-model")
+        fake.rows.replaceAll {
+            when (it.id) {
+                1 -> it.copy(content = "User drinks green tea", tags = "slot:owner.drink")
+                2 -> it.copy(content = "The car is red")
+                else -> it.copy(content = "User owns a green bike")
+            }
+        }
+        val dao = CountingDao(fake)
+        val repo = MemoryRepository(dao, FakeGateway(queryVector = floatArrayOf(1f, 0f)))
+
+        // The memory list and the slot pass never rank: no vectors at all.
+        assertEquals(3, repo.getMemoriesOfAssistant("a1").size)
+        repo.markOlderSlotValues("a1", "owner.drink", newId = 99)
+        assertEquals(0, dao.fullScans)
+        assertTrue(dao.vectorReads.isEmpty())
+
+        // Search by meaning (every turn's extraction offer): one read of the pool, with the current
+        // model's vectors only.
+        repo.searchMemoriesRanked("a1", "tea")
+        assertEquals(1, dao.rankingReads)
+        assertEquals("vectors capped like recall", MemoryRepository.RECALL_SCAN_CAP, dao.rankingCap)
+        assertEquals(setOf(1, 2), dao.vectorReads.toSet())
+        assertEquals(0, dao.fullScans)
+        dao.vectorReads.clear()
+
+        // A new fact reads the vectors of the rows that share a word with it, nothing else.
+        repo.reconcileExtracted("a1", "User drinks green tea with lemon")
+        assertEquals(listOf(1), dao.vectorReads)
+        assertEquals(0, dao.fullScans)
     }
 }

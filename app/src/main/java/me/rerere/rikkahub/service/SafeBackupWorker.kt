@@ -77,6 +77,14 @@ class SafeBackupWorker(
             } else {
                 NotificationUtil.cancel(applicationContext, NOTIFICATION_ID)
             }
+            // Once a week the newest copy in his folder is opened the way a restore would open it.
+            try {
+                runRestoreTestIfDue(ctx) { runner.restoreTest() }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w("SafeBackupWorker", "restore test did not run", e)
+            }
         }
         // A failure is recorded and retried by the next daily run, not in a retry loop.
         return Result.success()

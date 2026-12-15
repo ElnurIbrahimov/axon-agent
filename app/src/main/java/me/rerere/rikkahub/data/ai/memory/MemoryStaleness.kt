@@ -22,13 +22,20 @@ internal object MemoryStaleness {
 
     private fun touched(row: AssistantMemory): Long = maxOf(row.updatedAt ?: 0L, row.createdAt ?: 0L)
 
+    /** Which text of the row a verdict was about: it changes whenever the row is written. */
+    fun versionOf(row: AssistantMemory): Long = touched(row)
+
     /** Rows the pass may judge or be judged by: not archived, not an insight summary. */
     private fun live(row: AssistantMemory): Boolean =
         !isArchivedMemory(row.tags) && INSIGHT_TAG !in tagList(row.tags)
 
-    /** The rows saved or changed since the last night, newest first, at most [MAX_NEW_PER_NIGHT]. */
-    fun freshRows(rows: List<AssistantMemory>, nowMs: Long): List<AssistantMemory> =
-        rows.filter { live(it) && touched(it) >= nowMs - WINDOW_MS }
+    /**
+     * The rows saved or changed since the last night, newest first, at most [MAX_NEW_PER_NIGHT].
+     * [skip] rows never set the pass off (Axon's own inferences, rows already judged at this text)
+     * and take none of the places.
+     */
+    fun freshRows(rows: List<AssistantMemory>, nowMs: Long, skip: (AssistantMemory) -> Boolean = { false }): List<AssistantMemory> =
+        rows.filter { live(it) && touched(it) >= nowMs - WINDOW_MS && !skip(it) }
             .sortedByDescending(::touched)
             .take(MAX_NEW_PER_NIGHT)
 
@@ -81,7 +88,9 @@ internal object MemoryStaleness {
 
     /**
      * Runs the pass over one pool: [related] finds the rows nearest a new one (the extraction
-     * candidate search), [ask] is the model, [mark] marks a row stale. Returns how many were marked.
+     * candidate search), [ask] is the model, [mark] marks a row stale. [skip] rows do not set the
+     * pass off; [judged] is told of each row the model answered about, so a rerun (the system
+     * stopped the night) does not pay for it again. Returns how many were marked.
      */
     suspend fun run(
         rows: List<AssistantMemory>,
@@ -89,18 +98,22 @@ internal object MemoryStaleness {
         related: suspend (AssistantMemory) -> List<AssistantMemory>,
         ask: suspend (String) -> String?,
         mark: suspend (Int) -> Unit,
+        skip: (AssistantMemory) -> Boolean = { false },
+        judged: suspend (AssistantMemory) -> Unit = {},
     ): Int {
         var marked = 0
         val alreadyMarked = HashSet<Int>()
-        for (fresh in freshRows(rows, nowMs)) {
+        for (fresh in freshRows(rows, nowMs, skip)) {
             val older = olderOf(fresh, related(fresh)).filterNot { it.id in alreadyMarked }
             if (older.isEmpty()) continue
-            val stale = staleIds(ask(prompt(fresh, older)), older.mapTo(HashSet()) { it.id })
+            val reply = ask(prompt(fresh, older)) ?: continue
+            val stale = staleIds(reply, older.mapTo(HashSet()) { it.id })
             stale.forEach { id ->
                 mark(id)
                 alreadyMarked += id
                 marked++
             }
+            judged(fresh)
         }
         return marked
     }

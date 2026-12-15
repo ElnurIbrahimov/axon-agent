@@ -23,6 +23,7 @@ import kotlinx.coroutines.launch
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.ai.memory.MemoryReceipts
 import me.rerere.rikkahub.data.ai.memory.NotedMemory
+import me.rerere.rikkahub.data.ai.memory.editNoted
 import me.rerere.rikkahub.data.ai.memory.ideas.ReinventionNote
 import me.rerere.rikkahub.data.ai.memory.undoNoted
 import me.rerere.rikkahub.data.repository.MemoryRepository
@@ -119,7 +120,7 @@ fun NotedReceipt(messageId: String, modifier: Modifier = Modifier) {
                     onClick = {
                         val saved = text.trim()
                         scope.launch {
-                            runCatching { repo.updateContent(item.id, saved) }
+                            runCatching { editNoted(repo, item, saved) }
                                 .onFailure { android.util.Log.w("NotedReceipt", "edit failed for #${item.id}", it) }
                             MemoryReceipts.dismiss(messageId)
                         }

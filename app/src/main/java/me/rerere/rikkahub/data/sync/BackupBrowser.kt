@@ -29,6 +29,7 @@ import me.rerere.rikkahub.data.model.MessageNode
 import me.rerere.rikkahub.data.model.rebuildBranches
 import me.rerere.rikkahub.data.repository.ConversationRepository
 import me.rerere.rikkahub.data.repository.placed
+import me.rerere.rikkahub.data.lock.LockedChats
 import me.rerere.rikkahub.utils.JsonInstant
 import java.io.File
 import java.io.FileOutputStream
@@ -52,6 +53,8 @@ class BackupBrowser(
     private val database: AppDatabase,
     private val conversationRepository: ConversationRepository,
     private val settingsStore: SettingsStore,
+    /** Room to unpack into a folder; the phone's own count unless a test passes one. */
+    private val freeSpace: ((File) -> Long)? = null,
 ) {
 
     data class ConversationItem(
@@ -61,6 +64,8 @@ class BackupBrowser(
         val updateAt: Long,
         val messageCount: Int,
         val exists: Boolean,
+        /** Locked now or when the archive was made: its title shows only while locked chats are unlocked. */
+        val locked: Boolean = false,
     )
 
     data class AssistantItem(
@@ -130,13 +135,31 @@ class BackupBrowser(
             else -> emptyList()
         }
 
+        // A lock list that could not be read counts every chat as locked.
+        val liveLocked = if (LockedChats.awaitLoaded()) LockedChats.ids.value else null
+        val archivedLocked = readArchivedLocks(archive)
         ArchiveInfo(
             createdAtEpochMs = manifest?.createdAtEpochMs?.takeIf { it > 0L } ?: archive.lastModified(),
             hasDatabase = hasDatabase,
             manifest = manifest,
-            conversations = conversations.sortedByDescending { it.updateAt },
+            conversations = conversations
+                .map { it.copy(locked = browserLocked(it.id, liveLocked, archivedLocked)) }
+                .sortedByDescending { it.updateAt },
             assistants = assistantItems,
         )
+    }
+
+    /** The chats the archive's own settings had locked. */
+    private fun readArchivedLocks(archive: File): Set<String> = runCatching {
+        ZipFile(archive).use { zip ->
+            val entry = zip.getEntry("settings.json") ?: return@use emptySet()
+            val text = readZipEntryBounded(zip, entry, BACKUP_MAX_JSON_BYTES)?.decodeToString() ?: return@use emptySet()
+            json.parseToJsonElement(text).jsonObject["lockedChatIds"]?.jsonArray
+                ?.mapNotNull { it.jsonPrimitive.contentOrNull }?.toSet() ?: emptySet()
+        }
+    }.getOrElse {
+        Log.w(TAG, "Could not read the archive's locked chats; only the current ones stay hidden", it)
+        emptySet()
     }
 
     private val chatService: me.rerere.rikkahub.service.ChatService by lazy {
@@ -432,33 +455,31 @@ class BackupBrowser(
             var found = false
             var iteratedEntries = 0
             var totalBytes = 0L
-            val limits = BackupSizeLimits.forFreeSpace(
-                runCatching {
-                    val storage = context.getSystemService(android.os.storage.StorageManager::class.java)
-                    storage.getAllocatableBytes(storage.getUuidForPath(staging))
-                }.getOrElse { 0L },
-            )
+            val limits = BackupSizeLimits.forFreeSpace(freeSpace?.invoke(staging) ?: allocatableBytesOf(context, staging))
             ZipFile(archive).use { zip ->
                 for (entry in zip.entries()) {
                     iteratedEntries++
-                    backupArchiveLimitViolation(iteratedEntries, entry.size, totalBytes, limits)?.let { message ->
-                        throw IllegalArgumentException(message)
-                    }
                     val destination = when (entry.name) {
-                        DatabaseBackup.ARCHIVE_DATABASE -> target.also { found = true }
+                        DatabaseBackup.ARCHIVE_DATABASE -> target
                         DatabaseBackup.WAL -> wal
                         else -> null
-                    } ?: continue
+                    }
+                    // A big backup opened on a nearly full phone used to unpack until the disk was
+                    // full. Only what is unpacked here counts against the room: its photos, videos
+                    // and workspace files stay in the archive.
+                    backupArchiveLimitViolation(
+                        iteratedEntries, entry.size, totalBytes, limits,
+                        writtenBytes = totalBytes + if (destination != null) entry.size.coerceAtLeast(0) else 0L,
+                    )?.let { message ->
+                        throw IllegalArgumentException(message)
+                    }
+                    if (destination == null) continue
+                    if (destination == target) found = true
                     zip.getInputStream(entry).use { input ->
                         FileOutputStream(destination).use { output ->
-                            // Count actual decompressed bytes.
-                            totalBytes += input.copyToWithLimit(
-                                output = output,
-                                maxBytes = minOf(
-                                    limits.entryBytes,
-                                    limits.totalBytes - totalBytes,
-                                ),
-                            ) { "Backup archive exceeds its size ceiling." }
+                            // Count actual decompressed bytes, within the room left as well.
+                            val (cap, overCap) = limits.nextEntryCap(totalBytes)
+                            totalBytes += input.copyToWithLimit(output = output, maxBytes = cap) { overCap }
                         }
                     }
                 }
@@ -592,3 +613,14 @@ private fun copyEntryCapped(zip: ZipFile, entry: java.util.zip.ZipEntry, destina
     destination.delete()
     throw e
 }
+
+/**
+ * Whether the browser treats [id] as a locked chat: locked now ([liveLocked]; null when that list
+ * could not be read, and then every chat is), or locked when the archive was made ([archivedLocked]).
+ */
+internal fun browserLocked(id: String, liveLocked: Set<String>?, archivedLocked: Set<String>): Boolean =
+    liveLocked == null || id in liveLocked || id in archivedLocked
+
+/** The title the browser shows and searches for [item], or null while it is locked and locked chats are not open. */
+internal fun browsableTitle(item: BackupBrowser.ConversationItem, unlocked: Boolean): String? =
+    if (item.locked && !unlocked) null else item.title

@@ -26,12 +26,20 @@ data class ResearchFact(
     /** Other sources that stated the same fact (found while de-duplicating). */
     val alsoIn: List<String> = emptyList(),
     /**
+     * Each [alsoIn] source's own verified quote of the fact: its page's words. A restating page
+     * used to be shown with the first page's quote, which is not on it.
+     */
+    val alsoQuotes: Map<String, String> = emptyMap(),
+    /**
      * R4 - the page text around [quote] (about [QUOTE_CONTEXT_CHARS] each side). The sentence
      * check and the writer read it: a 12-400 character quote alone misses the qualifiers and the
      * subject the sentence around it supplies. Not saved: a resumed run reads the quote only.
      */
     @kotlinx.serialization.Transient val context: String? = null,
-)
+) {
+    /** The words page [sourceId] itself states this fact in; null for a page that does not (or, from an older run, has none kept). */
+    fun quoteFor(sourceId: String): String? = if (sourceId == this.sourceId) quote else alsoQuotes[sourceId]
+}
 
 /** R4 - characters of page text kept on each side of a fact's quote. */
 internal const val QUOTE_CONTEXT_CHARS = 300
@@ -215,7 +223,10 @@ internal class FactTable(
                 // A restatement still counts as another source when the table is full.
                 val existing = facts[earlier]
                 if (existing.sourceId != source.id && source.id !in existing.alsoIn) {
-                    facts[earlier] = existing.copy(alsoIn = existing.alsoIn + source.id)
+                    facts[earlier] = existing.copy(
+                        alsoIn = existing.alsoIn + source.id,
+                        alsoQuotes = existing.alsoQuotes + (source.id to candidate.quote),
+                    )
                 }
                 return@forEach
             }

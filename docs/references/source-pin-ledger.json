@@ -2,11 +2,11 @@
   "generatedBy": "tools/classify-source-pins.mjs",
   "notes": "Frozen baseline for P2.4.1. Counts may only go DOWN; raising one is a reviewed diff. Target: pinFiles < 60. assertions = contains( / containsMatchIn( tokens per pin file (rule in the script header); the total and each file's count may only go down.",
   "targetPinFiles": 60,
-  "totalTestFiles": 1857,
+  "totalTestFiles": 1893,
   "pinFiles": 251,
-  "totalAssertions": 2669,
+  "totalAssertions": 2653,
   "categories": {
-    "behavior": 1603,
+    "behavior": 1639,
     "mixed": 179,
     "source": 64,
     "other-pin": 5,
@@ -43,7 +43,7 @@
     {
       "path": "app/src/test/java/me/rerere/rikkahub/BootRestoreGateCoverageTest.kt",
       "category": "mixed",
-      "assertions": 19
+      "assertions": 17
     },
     {
       "path": "app/src/test/java/me/rerere/rikkahub/browser/RenderReaderGuardTest.kt",
@@ -138,7 +138,7 @@
     {
       "path": "app/src/test/java/me/rerere/rikkahub/data/ai/memory/MemoryCurationWiringTest.kt",
       "category": "mixed",
-      "assertions": 11
+      "assertions": 10
     },
     {
       "path": "app/src/test/java/me/rerere/rikkahub/data/ai/memory/MemoryDigestTest.kt",
@@ -353,7 +353,7 @@
     {
       "path": "app/src/test/java/me/rerere/rikkahub/data/chat/ChatDraftWiringTest.kt",
       "category": "mixed",
-      "assertions": 10
+      "assertions": 9
     },
     {
       "path": "app/src/test/java/me/rerere/rikkahub/data/codex/CodexGenerateTextStreamingTest.kt",
@@ -453,7 +453,7 @@
     {
       "path": "app/src/test/java/me/rerere/rikkahub/data/repository/ConversationReadPathBatchingTest.kt",
       "category": "mixed",
-      "assertions": 10
+      "assertions": 6
     },
     {
       "path": "app/src/test/java/me/rerere/rikkahub/data/repository/EntityGraphArmTest.kt",
@@ -713,7 +713,7 @@
     {
       "path": "app/src/test/java/me/rerere/rikkahub/service/ChatDurabilityTest.kt",
       "category": "source",
-      "assertions": 16
+      "assertions": 12
     },
     {
       "path": "app/src/test/java/me/rerere/rikkahub/service/ChatLifecycleGuardTest.kt",
@@ -758,7 +758,7 @@
     {
       "path": "app/src/test/java/me/rerere/rikkahub/service/DeleteCancellationWiringTest.kt",
       "category": "mixed",
-      "assertions": 30
+      "assertions": 28
     },
     {
       "path": "app/src/test/java/me/rerere/rikkahub/service/EmbeddingResolutionTest.kt",
@@ -953,7 +953,7 @@
     {
       "path": "app/src/test/java/me/rerere/rikkahub/ui/components/ai/ChatInputImeSendRoutingTest.kt",
       "category": "mixed",
-      "assertions": 5
+      "assertions": 4
     },
     {
       "path": "app/src/test/java/me/rerere/rikkahub/ui/components/ai/completion/ComposerCompletionWiringTest.kt",
@@ -1008,7 +1008,7 @@
     {
       "path": "app/src/test/java/me/rerere/rikkahub/ui/pages/chat/DeleteUndoWiringTest.kt",
       "category": "source",
-      "assertions": 70
+      "assertions": 69
     },
     {
       "path": "app/src/test/java/me/rerere/rikkahub/ui/pages/chat/PanelWiringTest.kt",

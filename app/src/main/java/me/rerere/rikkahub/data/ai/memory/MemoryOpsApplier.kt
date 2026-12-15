@@ -6,6 +6,7 @@ import kotlinx.coroutines.withContext
 import me.rerere.rikkahub.data.repository.MERGE_LEXICAL_THRESHOLD
 import me.rerere.rikkahub.data.repository.MemoryRepository
 import me.rerere.rikkahub.data.repository.RevisionRecorder
+import me.rerere.rikkahub.data.repository.memoryContentsShareSubject
 import me.rerere.rikkahub.data.repository.memoryLexicalOverlap
 
 private const val TAG = "MemoryOps"
@@ -86,10 +87,16 @@ private suspend fun applyBatch(
                 // Memory plan 3.4 - an idea never merges into another row: an idea he had before
                 // is linked to it (IdeaMemory.record), so both stay and the receipt can say so.
                 val isIdea = op.kind == IDEA_KIND
+                // The same subject too, as mergeIfParaphrase and the duplicate scan require: "User
+                // lives in Lisbon" and "User's sister lives in Lisbon" share every word that counts.
                 val batchSibling = if (isIdea) null else batchAdds.firstOrNull { (_, earlier) ->
-                    memoryLexicalOverlap(earlier, op.content) >=
-                        MERGE_LEXICAL_THRESHOLD && siblingMergeKeepsAnchors(earlier, op.content)
+                    memoryLexicalOverlap(earlier, op.content) >= MERGE_LEXICAL_THRESHOLD &&
+                        memoryContentsShareSubject(earlier, op.content) &&
+                        siblingMergeKeepsAnchors(earlier, op.content)
                 }
+                // False when this op's text was dropped into a sibling that keeps its own wording:
+                // the kept row then takes none of this op's marks (slot, kind, entities, day).
+                var textKept = true
                 val savedId: Int = if (isIdea) {
                     repo.addMemory(
                         assistantId = memoryAssistantId,
@@ -101,12 +108,10 @@ private suspend fun applyBatch(
                     ).id
                 } else if (batchSibling != null) {
                     val (id, earlier) = batchSibling
-                    if (op.content.length > earlier.length) {
-                        runCatching {
-                            repo.updateContent(id, op.content, memoryAssistantId, reason = "merge")
-                        }.onFailure { Log.w(TAG, "in-batch paraphrase merge failed (#$id)", it) }
-                        batchAdds[batchAdds.indexOf(batchSibling)] = id to op.content
-                    }
+                    textKept = op.content.length > earlier.length && runCatching {
+                        repo.updateContent(id, op.content, memoryAssistantId, reason = "merge")
+                    }.onFailure { Log.w(TAG, "in-batch paraphrase merge failed (#$id)", it) }.isSuccess
+                    if (textKept) batchAdds[batchAdds.indexOf(batchSibling)] = id to op.content
                     id
                 } else {
                     val saved = repo.reconcileExtracted(
@@ -121,27 +126,29 @@ private suspend fun applyBatch(
                     saved.id
                 }
                 added += savedId
-                // Memory SOTA program - entities + tags ride the same op.
-                if (op.entities.isNotEmpty()) {
-                    runCatching {
-                        repo.attachEntities(savedId, memoryAssistantId, op.entities)
-                    }.onFailure { Log.w(TAG, "entity attach failed", it) }
+                if (textKept) {
+                    // Memory SOTA program - entities + tags ride the same op.
+                    if (op.entities.isNotEmpty()) {
+                        runCatching {
+                            repo.attachEntities(savedId, memoryAssistantId, op.entities)
+                        }.onFailure { Log.w(TAG, "entity attach failed", it) }
+                    }
+                    if (op.tags.isNotEmpty()) {
+                        runCatching { repo.mergeTags(savedId, op.tags) }
+                            .onFailure { Log.w(TAG, "tag merge failed", it) }
+                    }
+                    // Phase 4 - the declared type rides the same op.
+                    op.kind?.let { kind ->
+                        runCatching { repo.setKind(savedId, kind) }
+                            .onFailure { Log.w(TAG, "kind tag failed", it) }
+                    }
+                    op.importance?.let { level ->
+                        runCatching { repo.setImportance(savedId, level) }
+                            .onFailure { Log.w(TAG, "importance tag failed", it) }
+                    }
+                    runCatching { applyMarks(repo, savedId, memoryAssistantId, op.slot, op.eventDate, op.fromAssistant) }
+                        .onFailure { Log.w(TAG, "slot/event marks failed (#$savedId)", it) }
                 }
-                if (op.tags.isNotEmpty()) {
-                    runCatching { repo.mergeTags(savedId, op.tags) }
-                        .onFailure { Log.w(TAG, "tag merge failed", it) }
-                }
-                // Phase 4 - the declared type rides the same op.
-                op.kind?.let { kind ->
-                    runCatching { repo.setKind(savedId, kind) }
-                        .onFailure { Log.w(TAG, "kind tag failed", it) }
-                }
-                op.importance?.let { level ->
-                    runCatching { repo.setImportance(savedId, level) }
-                        .onFailure { Log.w(TAG, "importance tag failed", it) }
-                }
-                runCatching { applyMarks(repo, savedId, memoryAssistantId, op.slot, op.eventDate, op.fromAssistant) }
-                    .onFailure { Log.w(TAG, "slot/event marks failed (#$savedId)", it) }
                 if (isIdea) recordIdea(repo, savedId, op.idea, sourceConversationId)
                 // An anchor-changing update saved as this add: its old row stays, marked possibly outdated.
                 if (anchorAdd != null && supersededId != null && supersededId != savedId) {

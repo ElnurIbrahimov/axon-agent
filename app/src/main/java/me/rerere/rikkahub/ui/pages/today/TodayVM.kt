@@ -204,7 +204,10 @@ class TodayVM(
                 val duplicates = runCatching { memories.suggestDuplicates(pool) }
                     .onFailure { Log.w(TAG, "today: duplicate scan failed", it) }
                     .getOrNull().orEmpty()
-                weeklyReviewPicks(memories.getMemoriesOfAssistant(pool), conflicts, System.currentTimeMillis(), duplicates).isNotEmpty()
+                val pins = runCatching { memories.pinSuggestions(pool) }
+                    .onFailure { Log.w(TAG, "today: pin suggestions unreadable", it) }
+                    .getOrDefault(emptySet())
+                weeklyReviewPicks(memories.getMemoriesOfAssistant(pool), conflicts, System.currentTimeMillis(), duplicates, pinSuggestions = pins).isNotEmpty()
             }.onFailure { Log.w(TAG, "memory review check failed", it) }.getOrDefault(false)
         }
         viewModelScope.launch(Dispatchers.IO) {

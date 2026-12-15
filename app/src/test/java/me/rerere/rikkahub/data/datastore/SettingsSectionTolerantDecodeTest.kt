@@ -109,4 +109,28 @@ class SettingsSectionTolerantDecodeTest {
         store.settingsFlowRaw.first()
         assertEquals(emptyList<String>(), store.takeRescueNotice())
     }
+
+    /**
+     * These four read as empty on a decode error with no copy kept, and the next write saved the
+     * empty value: deleted built-in providers came back and research watches were gone for good.
+     */
+    @Test
+    fun `deleted providers, search domains and research watches keep a rescue copy when unreadable`() = runBlocking {
+        val kept = "6f2c1a54-0d0b-4f0e-9a51-2a3c4d5e6f70"
+        val store = store(
+            "deleted_builtin_provider_ids" to """["$kept","not-a-uuid"]""",
+            "search_blocked_domains" to "spam.example",
+            "search_boosted_domains" to """["docs.example",{"domain":"x"}]""",
+            "research_watches" to """{"topic":"solar panel prices"}""",
+        )
+
+        val settings = store.settingsFlowRaw.first()
+
+        assertEquals("the readable entries stay", setOf(kotlin.uuid.Uuid.parse(kept)), settings.deletedBuiltInProviderIds)
+        assertEquals(listOf("docs.example"), settings.searchBoostedDomains)
+        assertEquals(emptyList<String>(), settings.searchBlockedDomains)
+        val rescued = listOf("deleted_builtin_provider_ids", "research_watches", "search_blocked_domains", "search_boosted_domains")
+        assertEquals(rescued, rescueDir.listFiles().orEmpty().map { it.name.substringBeforeLast('-') }.sorted())
+        assertEquals(rescued, store.takeRescueNotice())
+    }
 }

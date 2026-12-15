@@ -25,8 +25,8 @@ import org.robolectric.annotation.Config
 
 /**
  * Plan 1.6 - a correction of a memory Axon was sure of is probed again: recall with his correcting
- * words must bring the corrected row up and no row still saying the old thing. A failure pins the
- * row (at most five such pins) or raises its importance.
+ * words must bring the corrected row up and no row still saying the old thing. A failure suggests a
+ * pin for him to approve (at most five such pins) or raises its importance.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], application = Application::class)
@@ -105,7 +105,7 @@ class HypercorrectionProbeTest {
     }
 
     @Test
-    fun `a failed probe pins the row and records the pin`() = runBlocking {
+    fun `a failed probe suggests a pin and pins nothing itself`() = runBlocking {
         val id = repo.addMemory(scope, "User lives in Berlin").id
         val now = System.currentTimeMillis()
         val due = dueBelief(id, now, meta = """{"hyper_cue":"No, I live in Berlin now"}""")
@@ -114,11 +114,42 @@ class HypercorrectionProbeTest {
 
         assertEquals(1, night.failed)
         assertEquals("No, I live in Berlin now", cueSeen)
-        assertTrue(repo.getByIds(listOf(id)).single().pinned)
+        assertFalse("a pin is his to give", repo.getByIds(listOf(id)).single().pinned)
         val belief = db.beliefDao().getBelief(id)!!
-        assertTrue(BeliefMeta.has(belief.metaJson, BeliefMeta.HYPER_PIN))
-        // The cue the ledger stored survives the pin note.
+        assertTrue(BeliefMeta.has(belief.metaJson, BeliefMeta.HYPER_PIN_SUGGESTED))
+        // The cue the ledger stored survives the suggestion note.
         assertEquals("No, I live in Berlin now", BeliefLedger.hyperCueOf(belief.metaJson))
+        // The memory check-up shows it as a pin card.
+        assertEquals(setOf(id), repo.pinSuggestions(scope))
+        val picks = me.rerere.rikkahub.data.ai.memory.weeklyReviewPicks(
+            repo.getMemoriesOfAssistant(scope), emptySet(), now, pinSuggestions = repo.pinSuggestions(scope),
+        )
+        assertEquals(me.rerere.rikkahub.data.ai.memory.ReviewReason.PIN, picks.single { it.memory.id == id }.reason)
+    }
+
+    @Test
+    fun `his yes pins the row and his no is not asked again`() = runBlocking {
+        val now = System.currentTimeMillis()
+        val yes = repo.addMemory(scope, "User lives in Berlin").id
+        val no = repo.addMemory(scope, "User works at Siemens").id
+        probe { _, _ -> emptyList() }.check(listOf(dueBelief(yes, now), dueBelief(no, now)), now)
+
+        repo.answerPinSuggestion(yes, pin = true)
+        repo.answerPinSuggestion(no, pin = false)
+
+        assertTrue(repo.getByIds(listOf(yes)).single().pinned)
+        assertTrue(BeliefMeta.has(db.beliefDao().getBelief(yes)!!.metaJson, BeliefMeta.HYPER_PIN))
+        assertFalse(repo.getByIds(listOf(no)).single().pinned)
+        assertTrue(repo.pinSuggestions(scope).isEmpty())
+
+        // He takes the pin off later, and both probes fail again: neither is suggested again.
+        repo.setPinned(yes, false)
+        val dueAgain = listOf(yes, no).map { id ->
+            db.beliefDao().getBelief(id)!!.copy(hyperStage = 1, hyperDueAt = now - 1).also { db.beliefDao().upsertBelief(it) }
+        }
+        probe { _, _ -> emptyList() }.check(dueAgain, now)
+        assertTrue(repo.pinSuggestions(scope).isEmpty())
+        assertFalse(repo.getByIds(listOf(yes)).single().pinned)
     }
 
     @Test
@@ -156,7 +187,33 @@ class HypercorrectionProbeTest {
         val night = probe { _, _ -> emptyList() }.check(listOf(dueBelief(id, now)), now)
 
         assertEquals(1, night.failed)
-        assertTrue(repo.getByIds(listOf(id)).single().pinned)
+        assertEquals(setOf(id), repo.pinSuggestions(scope))
+    }
+
+    @Test
+    fun `suggestions he can no longer be shown do not hold the places`() = runBlocking {
+        val now = System.currentTimeMillis()
+        // Six earlier suggestions: two still waiting, one deleted, one pinned by hand, two archived.
+        // Counting every mark (the archived two included) would fill all five places.
+        val earlier = (1..6).map { repo.addMemory(scope, "Earlier corrected fact number $it").id }
+        earlier.forEach { id ->
+            val belief = db.beliefDao().getBelief(id)!!
+            db.beliefDao().upsertBelief(belief.copy(metaJson = BeliefMeta.with(belief.metaJson, BeliefMeta.HYPER_PIN_SUGGESTED, JsonPrimitive(now))))
+        }
+        assertTrue(repo.deleteMemory(earlier[2]))
+        repo.setPinned(earlier[3], true)
+        repo.setArchived(earlier[4], true)
+        repo.setArchived(earlier[5], true)
+        val id = repo.addMemory(scope, "User lives in Berlin").id
+
+        val night = probe { _, _ -> emptyList() }.check(listOf(dueBelief(id, now)), now)
+
+        assertEquals(1, night.failed)
+        assertTrue("a place is free: a suggestion, not importance 3", id in repo.pinSuggestions(scope))
+        assertFalse("a deleted row's mark goes", BeliefMeta.has(db.beliefDao().getBelief(earlier[2])!!.metaJson, BeliefMeta.HYPER_PIN_SUGGESTED))
+        val handPinned = db.beliefDao().getBelief(earlier[3])!!.metaJson
+        assertFalse("pinning it by hand answers it", BeliefMeta.has(handPinned, BeliefMeta.HYPER_PIN_SUGGESTED))
+        assertTrue(BeliefMeta.has(handPinned, BeliefMeta.HYPER_PIN))
     }
 
     @Test

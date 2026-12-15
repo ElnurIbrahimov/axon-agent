@@ -138,6 +138,41 @@ class BehaviorBeliefTest {
     }
 
     @Test
+    fun `a habit he deleted is not written again once the bin has emptied`() = runBlocking {
+        (1..5).forEach { shorter("r$it", now - it * DAY) }
+        beliefs.update(now)
+        val habit = habits().single()
+        // A later memory, so the orphan prune knows the habit's id is not a newer one.
+        repo.addMemory(MemoryRepository.GLOBAL_MEMORY_ID, "User likes green tea")
+        assertTrue(repo.deleteMemory(habit.id))
+        beliefs.update(now + HOUR)
+
+        // Thirty days on: the bin empties and the daily upkeep prunes beliefs of memories gone for good.
+        repo.pruneTrash(System.currentTimeMillis() + MemoryRepository.TRASH_KEEP_MS + DAY)
+        repo.pruneBeliefOrphans()
+        val later = now + 31 * DAY
+        (6..10).forEach { shorter("s$it", later - it * HOUR) }
+        beliefs.update(later)
+
+        assertTrue("a deleted habit stays deleted", habits().isEmpty())
+    }
+
+    @Test
+    fun `a deleted habit he brings back from the bin is his again`() = runBlocking {
+        (1..5).forEach { shorter("r$it", now - it * DAY) }
+        beliefs.update(now)
+        assertTrue(repo.deleteMemory(habits().single().id))
+        beliefs.update(now + HOUR)
+
+        val restored = repo.restoreFromTrash(repo.recentlyDeleted(MemoryRepository.GLOBAL_MEMORY_ID).single().id)!!
+        beliefs.update(now + 2 * HOUR)
+
+        val belief = db.beliefDao().getBelief(restored.id)!!
+        assertFalse(me.rerere.rikkahub.data.ai.memory.belief.isHabitDismissed(belief))
+        assertFalse(belief.quiet)
+    }
+
+    @Test
     fun `behavior is an internal kind`() {
         assertFalse(BEHAVIOR_KIND in MEMORY_KINDS)
         assertEquals(BEHAVIOR_KIND, memoryKindOf("kind:behavior,research"))

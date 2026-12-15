@@ -73,7 +73,7 @@ import me.rerere.rikkahub.workflow.db.WorkflowRunEntity
  * restore guard can explain a newer-schema backup instead of surfacing Room's raw downgrade
  * error. Must equal the `version =` argument below (pinned by NewerBackupSchemaTest).
  */
-const val DATABASE_SCHEMA_VERSION = 65
+const val DATABASE_SCHEMA_VERSION = 66
 
 @Database(
     entities = [
@@ -136,8 +136,10 @@ const val DATABASE_SCHEMA_VERSION = 65
         me.rerere.rikkahub.data.db.entity.PinnedGrantEntity::class,
         me.rerere.rikkahub.data.db.entity.NotificationHistoryEntity::class,
         me.rerere.rikkahub.data.db.entity.MediaLedgerEntity::class,
+        // v66 - a binned chat's side rows (Migration_65_66 also adds message_node.has_pending_tool).
+        me.rerere.rikkahub.data.db.entity.ChatBinLinkEntity::class,
 ],
-    version = 65,
+    version = 66,
     autoMigrations = [
         AutoMigration(from = 1, to = 2),
         AutoMigration(from = 2, to = 3),
@@ -254,6 +256,8 @@ const val DATABASE_SCHEMA_VERSION = 65
         // v65: pinned_grants, notification_history, media_ledger (new tables) and the nullable
         // scheduled_jobs.deliverTo column; no existing row is rewritten.
         AutoMigration(from = 64, to = 65),
+        // v66: Migration_65_66 (registered in AppDatabaseMigrations) - the has_pending_tool
+        // backfill is an UPDATE, which an auto-migration cannot express.
 
     ]
 )

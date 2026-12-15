@@ -23,6 +23,35 @@ interface MemoryDAO {
     suspend fun contentsOfAssistant(assistantId: String): List<MemoryContentRow>
 
     /**
+     * A pool's rows with [MemoryEntity.embedding] left null: every column but the vector, which
+     * is most of a row's bytes. For readers that never rank by meaning (the memory list, the slot
+     * and staleness passes, keyword search); a ranking caller loads the vectors of its candidates
+     * with [getByIds].
+     */
+    @Query(
+        "SELECT id, assistant_id, content, created_at, updated_at, last_used_at, source_conversation_id, " +
+            "NULL AS embedding, embedding_model, pinned, used_count, reviewed_at, tags " +
+            "FROM memoryentity WHERE assistant_id = :assistantId",
+    )
+    suspend fun memoriesWithoutVectors(assistantId: String): List<MemoryEntity>
+
+    /**
+     * A pool's rows for ranking by meaning, in one read: every row, with its vector only when
+     * [model] made it (a vector of another model is never ranked, so it is not read) and only for
+     * the [cap] pinned and newest such rows, like recall; a row past the cap ranks by its words.
+     */
+    @Query(
+        "SELECT id, assistant_id, content, created_at, updated_at, last_used_at, source_conversation_id, " +
+            "CASE WHEN id IN (SELECT id FROM memoryentity WHERE assistant_id = :assistantId " +
+            "AND embedding_model = :model AND embedding IS NOT NULL " +
+            "ORDER BY pinned DESC, COALESCE(updated_at, created_at, 0) DESC, id DESC LIMIT :cap) " +
+            "THEN embedding ELSE NULL END AS embedding, " +
+            "embedding_model, pinned, used_count, reviewed_at, tags " +
+            "FROM memoryentity WHERE assistant_id = :assistantId",
+    )
+    suspend fun rankingRows(assistantId: String, model: String, cap: Int): List<MemoryEntity>
+
+    /**
      * The recall scan, bounded in SQL instead of after the fact.
      *
      * `getMemoriesOfAssistant` is `SELECT *` with no LIMIT and `embedding` is a float32 BLOB in
@@ -93,6 +122,22 @@ interface MemoryDAO {
             "AND (embedding_model IS NULL OR embedding_model != 'embed_failed:' || :model) ORDER BY id ASC LIMIT :limit",
     )
     suspend fun getMemoriesNeedingEmbedding(model: String, limit: Int): List<MemoryEntity>
+
+    /**
+     * Vectors stored under [legacyKey] (the bare model name older builds keyed them by) that are
+     * [bytes] long are relabelled [key], once the caller has checked one of them is in [key]'s
+     * space; they need no new call. A vector of another size stays under its old label and is
+     * embedded again.
+     */
+    @Query(
+        "UPDATE memoryentity SET embedding_model = :key WHERE embedding_model = :legacyKey " +
+            "AND embedding IS NOT NULL AND length(embedding) = :bytes",
+    )
+    suspend fun adoptLegacyEmbeddings(legacyKey: String, key: String, bytes: Int): Int
+
+    /** The oldest row with a vector stored under [legacyKey]: the one the adoption check embeds again. */
+    @Query("SELECT * FROM memoryentity WHERE embedding_model = :legacyKey AND embedding IS NOT NULL ORDER BY id ASC LIMIT 1")
+    suspend fun firstEmbeddedUnder(legacyKey: String): MemoryEntity?
 
     // ---- Memory SOTA program (v40) - revision trail ----
 
@@ -337,6 +382,13 @@ interface MemoryDAO {
     @Query("SELECT * FROM memory_trash WHERE id = :id")
     suspend fun trashById(id: Long): me.rerere.rikkahub.data.db.entity.MemoryTrashEntity?
 
+    /** Every pool with memories in "Recently deleted": how many, and the newest delete. */
+    @Query(
+        "SELECT assistant_id AS assistantId, COUNT(*) AS count, MAX(deleted_at) AS deletedAt " +
+            "FROM memory_trash GROUP BY assistant_id",
+    )
+    suspend fun trashPools(): List<MemoryTrashPool>
+
     @Query("DELETE FROM memory_trash WHERE id = :id")
     suspend fun deleteTrash(id: Long)
 
@@ -393,6 +445,9 @@ interface MemoryDAO {
 
 /** Projection row for [MemoryDAO.contentsOfAssistant]. */
 data class MemoryContentRow(val id: Int, val content: String)
+
+/** Projection row for [MemoryDAO.trashPools]. */
+data class MemoryTrashPool(val assistantId: String, val count: Int, val deletedAt: Long)
 
 /** Projection row for [MemoryDAO.decayRows] (Phase 4). */
 data class MemoryDecayRow(

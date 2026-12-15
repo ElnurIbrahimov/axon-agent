@@ -427,7 +427,7 @@ internal object ForecastPrompt {
 
 /**
  * Plan section 2, Surprise Loop - tonight's hidden forecasts about the day starting at 04:00
- * today. Made once a day between 03:00 and 08:00 (never later), from one fast-model call over
+ * today. Made once a day, at the night pass's first run of the day, from one fast-model call over
  * inputs code gathers; code checks every forecast ([ForecastRules]) and gives each a 14-day habit
  * baseline. Stored as open forecasts only: never a memory, never in any prompt, never shown
  * before [ForecastScorer] scores them.
@@ -446,9 +446,6 @@ class Forecasts(
     private val zone: ZoneId = ZoneId.systemDefault(),
 ) {
     companion object {
-        const val GENERATE_FROM_HOUR = 3
-        const val GENERATE_UNTIL_HOUR = 8
-
         /** The coverage of each channel is judged over this many last days. */
         const val COVERAGE_DAYS = 3
 
@@ -472,13 +469,13 @@ class Forecasts(
         private const val BEHAVIOR_TAG = KIND_TAG_PREFIX + "behavior"
     }
 
-    /** Makes the day's forecasts; returns how many were stored (0 outside 03:00-08:00 or when the day has some). */
+    /**
+     * Makes the day's forecasts at the night pass's first run of the local day; returns how many
+     * were stored (0 when the day has some). A 03:00-08:00 window used to stand here: the nightly
+     * worker drifts, and once it ran after 08:00 no forecast was made again.
+     */
     suspend fun generate(nowMs: Long): Int {
         val local = Instant.ofEpochMilli(nowMs).atZone(zone)
-        if (local.hour < GENERATE_FROM_HOUR || local.hour >= GENERATE_UNTIL_HOUR) {
-            Log.i(TAG, "forecasts are made between 03:00 and 08:00; now ${local.toLocalTime()}")
-            return 0
-        }
         val day = local.toLocalDate()
         if (forecastDao.forDay(day.toString()).isNotEmpty()) return 0
         val input = input(day, nowMs)
@@ -564,7 +561,10 @@ class Forecasts(
         } else {
             emptyList()
         }
-        val contacts = topContacts(nowMs - BASELINE_DAYS * DAY_MS, nowMs, watched)
+        // What he did is read up to the day's start only: a late first run (the night pass drifted
+        // into the day) would otherwise see the very calls and messages it forecasts.
+        val seenUntil = minOf(nowMs, window.first)
+        val contacts = topContacts(seenUntil - BASELINE_DAYS * DAY_MS, seenUntil, watched)
         val known = phoneLogDao.allPlaces()
         val places = if (ProbeChannels.PLACES in watched) {
             known.filter { !it.label.isNullOrBlank() && !ForecastHealth.mentions(it.label.orEmpty()) }

@@ -250,7 +250,13 @@
   <string name="backup_page_reminder_dismiss">Dismiss</string>
   <string name="backup_page_reminder_interval">Remind after</string>
   <string name="backup_page_restart_app">Restart app</string>
-  <string name="backup_page_restart_desc">The app needs to restart for the changes to take effect.</string>
+  <string name="backup_page_restart_desc">The backup is ready. Until the app restarts to install it, nothing new is saved.</string>
+  <string name="backup_page_restart_countdown">Restarting in %1$d s.</string>
+  <string name="backup_page_restart_now">Restart now</string>
+  <string name="backup_section_replaced">Replaced by a restore</string>
+  <string name="backup_replaced_row">The chats before the restore of %1$s</string>
+  <string name="backup_replaced_desc">Kept for a week. Opens the database that restore replaced, to merge chats back.</string>
+  <string name="backup_replaced_open_failed">That copy could not be opened.</string>
   <string name="backup_page_restart_followups">Some things never travel in a backup and need you again: sign in to Codex, Gemini or Grok if you used them, choose the safe-backup folder and its passphrase, and allow again any app that used external automation. API keys and SSH passwords come back only from a backup made with credentials.</string>
   <string name="backup_page_restore">Restore</string>
   <string name="backup_page_restore_failed">Restore failed: %s</string>
@@ -263,7 +269,9 @@
   <string name="backup_page_restoring">Restoring...</string>
   <string name="backup_page_s3_access_key_id">Access key ID</string>
   <string name="backup_page_s3_backup">S3 backup</string>
-  <string name="backup_page_cloud_unencrypted">Cloud backups upload your chats, memories and settings without encryption (API keys are never included). Use a server only you can read, or the encrypted daily backup on the Backup page.</string>
+  <string name="backup_page_cloud_encrypted">Backups sent here are encrypted with your safe-backup passphrase (set it under Automatic › Passphrase on the Backup and restore page) before they leave the phone; without one nothing is sent. API keys are never included. Older unencrypted backups on the server still restore.</string>
+  <string name="backup_sync_public_http">This server is on the internet and uses plain http://, which would send your server login unprotected, so Axon does not connect to it: no backup, list or restore. Change its address to https://.</string>
+  <string name="export_write_failed">Could not save the file: %s</string>
   <string name="backup_page_s3_backup_files">S3 backup files</string>
   <string name="backup_page_s3_bucket">Bucket</string>
   <string name="backup_page_s3_endpoint">Endpoint</string>
@@ -2009,6 +2017,10 @@
   <string name="memory_review_duplicate_of">Says the same as a newer memory: %1$s</string>
   <string name="memory_review_keep_both">Keep both</string>
   <string name="memory_review_merge">Merge</string>
+  <string name="memory_review_reason_pin">You corrected this, and I still missed it later. Pin it so every reply has it?</string>
+  <string name="memory_review_pin">Pin</string>
+  <string name="memory_dream_running_notice">Tidying memory overnight</string>
+  <string name="memory_review_dont_pin">Don\'t pin</string>
   <string name="memory_recently_deleted">Recently deleted</string>
   <string name="memory_recently_deleted_hint">Deleted memories stay here for 30 days.</string>
   <string name="memory_recently_deleted_empty">Nothing deleted in the last 30 days.</string>
@@ -4586,7 +4598,7 @@
   <string name="research_listen">Listen</string>
   <string name="research_watch_changed_title">A topic you watch has changed</string>
     <string name="backup_restore_confirm_title">Restore this backup?</string>
-    <string name="backup_restore_confirm_body">%1$s will replace the current data. The app restarts after staging.</string>
+    <string name="backup_restore_confirm_body">%1$s will replace the current data. When it is ready the app restarts by itself to install it; from then until the restart nothing new is saved.</string>
     <string name="backup_restore_this_backup">This backup</string>
     <string name="backup_restore_credentials_notice">OAuth sign-ins (Codex, Gemini, Grok) are not restored - sign in again in their settings afterwards. SSH passwords and keys come back only from a backup made with credentials.</string>
     <string name="backup_restore_no_copy_title">Restore without a safety copy?</string>
@@ -5343,6 +5355,20 @@
   <string name="chat_bin_with_assistant">deleted with its assistant</string>
   <string name="chat_bin_restored">Chat restored</string>
   <string name="chat_bin_locked_title">Locked chat</string>
+  <string name="chat_bin_memories_of">Memories of %1$s</string>
+  <string name="chat_bin_memories_unnamed">Memories of a deleted assistant</string>
+  <plurals name="chat_bin_memories_detail">
+    <item quantity="one">%1$d memory · deleted with its assistant %2$s</item>
+    <item quantity="other">%1$d memories · deleted with its assistant %2$s</item>
+  </plurals>
+  <plurals name="chat_bin_memories_restored">
+    <item quantity="one">%1$d memory restored</item>
+    <item quantity="other">%1$d memories restored</item>
+  </plurals>
+  <plurals name="chat_bin_memories_restored_shared">
+    <item quantity="one">%1$d memory restored to shared memory</item>
+    <item quantity="other">%1$d memories restored to shared memory</item>
+  </plurals>
   <!-- Files Axon made (make_document / make_slides / make_spreadsheet) under a reply -->
   <string name="made_file_open">Open</string>
   <string name="made_file_no_app">No app on this phone opens this kind of file.</string>

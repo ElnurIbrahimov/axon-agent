@@ -52,17 +52,71 @@ internal fun cosineSimilarity(a: FloatArray, b: FloatArray): Double {
 }
 
 /**
+ * What memories are embedded with right now: the key of the vector space, the bare model name
+ * older builds keyed vectors by, and the call that embeds texts into that space.
+ */
+internal class EmbeddingTarget(
+    /** Provider + model + dimensions ([embeddingSpaceKey]); a vector stored under another key is embedded again. */
+    val key: String,
+    /** The bare model id older builds stored; its vectors of the right size are adopted, not re-embedded. */
+    val legacyKey: String,
+    /** One vector per input, in order; throws on a provider error. */
+    val embed: suspend (List<String>) -> List<FloatArray>,
+)
+
+/**
+ * The key a memory vector is stored under. The model name alone let the same name on another
+ * provider, or another `dimensions` in the model's custom body, pass as the same space: the
+ * backfill never re-embedded, and rows of another size scored 0 at recall.
+ */
+internal fun embeddingSpaceKey(modelId: String, providerId: String, dimensions: String?): String =
+    buildString {
+        append(modelId).append('|').append(providerId)
+        if (!dimensions.isNullOrBlank()) append("|d=").append(dimensions)
+    }
+
+/** The output size the model's custom body asks for ("dimensions", Gemini's "outputDimensionality"), or null. */
+internal fun embeddingDimensionsOf(model: me.rerere.ai.provider.Model): String? =
+    model.customBodies.firstOrNull { it.key == "dimensions" || it.key == "outputDimensionality" || it.key == "output_dimensionality" }
+        ?.value?.toString()?.trim('"')
+
+/** The settings' embedding model and its provider as an [EmbeddingTarget]; null when none resolves. */
+private fun settingsTarget(settingsStore: SettingsStore, providerManager: ProviderManager): suspend () -> EmbeddingTarget? = {
+    // Load-guarded read (placeholder would resolve no model).
+    val settings = settingsStore.settingsFlowRaw.first()
+    resolveEmbeddingModel(settings)?.let { model ->
+        model.findProvider(settings.providers)?.let { provider ->
+            EmbeddingTarget(
+                key = embeddingSpaceKey(model.modelId, provider.id.toString(), embeddingDimensionsOf(model)),
+                legacyKey = model.modelId,
+                embed = { inputs ->
+                    providerManager.getProviderByType(provider)
+                        .generateEmbedding(provider, EmbeddingGenerationParams(model = model, input = inputs))
+                        .embeddings.map { it.toFloatArray() }
+                },
+            )
+        }
+    }
+}
+
+/**
  * Wire-up round - embeds memory content for semantic recall. Best-effort everywhere:
  * no embedding model configured = every call is a structured no-op (recency fallback
  * covers recall, writes skip embedding). Failures log and never break the caller.
  *
- * Reachable through [EmbeddingGateway]; JVM tests fake the interface instead.
+ * Reachable through [EmbeddingGateway]; JVM tests fake the interface, or pass their own
+ * [resolveTarget] to this class.
  */
-class MemoryEmbeddingService(
+class MemoryEmbeddingService internal constructor(
     private val memoryDAO: MemoryDAO,
-    private val settingsStore: SettingsStore,
-    private val providerManager: ProviderManager,
+    private val resolveTarget: suspend () -> EmbeddingTarget?,
 ) : EmbeddingGateway {
+    constructor(
+        memoryDAO: MemoryDAO,
+        settingsStore: SettingsStore,
+        providerManager: ProviderManager,
+    ) : this(memoryDAO, settingsTarget(settingsStore, providerManager))
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     /**
@@ -106,6 +160,9 @@ class MemoryEmbeddingService(
 
         /** Bounded pages so a large store heals over several launches. */
         private const val MAX_BOOT_BACKFILL_PAGES = 8
+
+        /** An older vector this close to a fresh one of the same text is from the same space. */
+        private const val ADOPT_MIN_COSINE = 0.99
     }
 
     /** Fire-and-forget: embed a freshly written/edited memory. */
@@ -130,19 +187,18 @@ class MemoryEmbeddingService(
 
     private suspend fun embedAndStoreOnce(memoryId: Int, content: String): Boolean {
         val target = resolveTarget() ?: return false
-        val vector = runCatching {
-            withTimeoutOrNull(EMBED_TIMEOUT_MS) {
-                providerManager.getProviderByType(target.second)
-                    .generateEmbedding(target.second, EmbeddingGenerationParams(model = target.first, input = listOf(content)))
-                    .embeddings.firstOrNull()?.toFloatArray()
-            }
+        // A new memory's text was usually embedded a moment ago (the paraphrase check before the
+        // insert): that vector is stored instead of paying the provider for the same text again.
+        val cached = synchronized(cacheLock) { queryCache[queryCacheKey(target.key, content)] }
+        val vector = cached ?: runCatching {
+            withTimeoutOrNull(EMBED_TIMEOUT_MS) { target.embed(listOf(content)).firstOrNull() }
         }.getOrElse { e ->
             if (e is kotlinx.coroutines.CancellationException) throw e
             Log.w(TAG, "embedding call failed", e)
             EmbeddingHealth.failed(e)
             null
         } ?: return false
-        EmbeddingHealth.succeeded()
+        if (cached == null) EmbeddingHealth.succeeded()
         // The row may have been edited (or deleted) while the embedding
         // call was in flight; a vector computed for replaced text must never be stored.
         // An edit clears the blob and enqueues a fresh job, so the skip hands ownership
@@ -152,7 +208,7 @@ class MemoryEmbeddingService(
             Log.i(TAG, "embed skipped for memory $memoryId: content changed while embedding")
             return false
         }
-        memoryDAO.updateEmbedding(memoryId, encodeFloats(vector), target.first.modelId)
+        memoryDAO.updateEmbedding(memoryId, encodeFloats(vector), target.key)
         return true
     }
 
@@ -160,14 +216,10 @@ class MemoryEmbeddingService(
     override suspend fun embedText(text: String): FloatArray? {
         if (text.isBlank()) return null
         val target = resolveTarget() ?: return null
-        val cacheKey = queryCacheKey(target.first.modelId, text)
+        val cacheKey = queryCacheKey(target.key, text)
         synchronized(cacheLock) { queryCache[cacheKey] }?.let { return it }
         val vector = runCatching {
-            withTimeoutOrNull(EMBED_TIMEOUT_MS) {
-                providerManager.getProviderByType(target.second)
-                    .generateEmbedding(target.second, EmbeddingGenerationParams(model = target.first, input = listOf(text)))
-                    .embeddings.firstOrNull()?.toFloatArray()
-            }
+            withTimeoutOrNull(EMBED_TIMEOUT_MS) { target.embed(listOf(text)).firstOrNull() }
         }.getOrElse { e ->
             // A recall that ran out of time cancels this call; that is not a failure to log.
             if (e is kotlinx.coroutines.CancellationException) throw e
@@ -183,8 +235,8 @@ class MemoryEmbeddingService(
     /** Composite cache key: vectors never outlive the model that made them. */
     private fun queryCacheKey(modelId: String, text: String): String = "$modelId\u0000$text"
 
-    /** The model id current recall/search vectors come from, null when none resolves. */
-    override suspend fun currentModelId(): String? = resolveTarget()?.first?.modelId
+    /** The key ([embeddingSpaceKey]) current recall/search vectors are stored under, null when none resolves. */
+    override suspend fun currentModelId(): String? = resolveTarget()?.key
 
     /**
      * Embed up to [batchSize] rows that need a vector - never-embedded, or embedded by a
@@ -223,22 +275,14 @@ class MemoryEmbeddingService(
     override suspend fun backfillDetailed(batchSize: Int): me.rerere.rikkahub.data.ai.memory.EmbeddingGateway.BackfillOutcome = backfillMutex.withLock {
         val target = resolveTarget()
             ?: return@withLock me.rerere.rikkahub.data.ai.memory.EmbeddingGateway.BackfillOutcome.NothingNeeded
-        val rows = memoryDAO.getMemoriesNeedingEmbedding(target.first.modelId, batchSize)
+        if (target.legacyKey != target.key) adoptLegacyVectors(target)
+        val rows = memoryDAO.getMemoriesNeedingEmbedding(target.key, batchSize)
         if (rows.isEmpty()) return@withLock me.rerere.rikkahub.data.ai.memory.EmbeddingGateway.BackfillOutcome.NothingNeeded
         var stored = 0
         val pass = bisectEmbed(
             rows,
             maxCalls = MAX_BACKFILL_CALLS,
-            call = { batch ->
-                withTimeoutOrNull(EMBED_TIMEOUT_MS) {
-                    providerManager.getProviderByType(target.second)
-                        .generateEmbedding(
-                            target.second,
-                            EmbeddingGenerationParams(model = target.first, input = batch.map { it.content }),
-                        )
-                        .embeddings.map { it.toFloatArray() }
-                }
-            },
+            call = { batch -> withTimeoutOrNull(EMBED_TIMEOUT_MS) { target.embed(batch.map { it.content }) } },
             onVectors = { batch, vectors ->
                 batch.forEachIndexed { index, row ->
                     // Same guard as embedAndStore: a row edited during the call gets its skip
@@ -246,7 +290,7 @@ class MemoryEmbeddingService(
                     // text it no longer carries.
                     val current = memoryDAO.getMemoryById(row.id)
                     if (!shouldStoreEmbedding(current?.content, row.content)) return@forEachIndexed
-                    memoryDAO.updateEmbedding(row.id, encodeFloats(vectors[index]), target.first.modelId)
+                    memoryDAO.updateEmbedding(row.id, encodeFloats(vectors[index]), target.key)
                     stored++
                 }
             },
@@ -260,17 +304,37 @@ class MemoryEmbeddingService(
         // refused for what they say: they are skipped until edited or the model changes.
         pass.refused.forEach { row ->
             Log.w(TAG, "embedding refused for memory ${row.id}; skipped until it is edited")
-            memoryDAO.updateEmbedding(row.id, null, embedRefusedMarker(target.first.modelId))
+            memoryDAO.updateEmbedding(row.id, null, embedRefusedMarker(target.key))
         }
         me.rerere.rikkahub.data.ai.memory.EmbeddingGateway.BackfillOutcome.Stored(stored)
     }
 
-    private suspend fun resolveTarget(): Pair<me.rerere.ai.provider.Model, me.rerere.ai.provider.ProviderSetting>? {
-        // Load-guarded read (placeholder would resolve no model).
-        val settings = settingsStore.settingsFlowRaw.first()
-        val model = resolveEmbeddingModel(settings) ?: return null
-        val provider = model.findProvider(settings.providers) ?: return null
-        return model to provider
+    /**
+     * Vectors an older build stored under the bare model name may be this space's or another
+     * provider's model of the same name. One of them is embedded again and compared: nearly the
+     * same vector means the same space, and every one of that size is relabelled without a call.
+     * Otherwise they stay as they are and the passes embed them again; the probe row keeps its new
+     * vector, so the call is never wasted. A failed call leaves everything for the next pass.
+     */
+    private suspend fun adoptLegacyVectors(target: EmbeddingTarget) {
+        val probe = memoryDAO.firstEmbeddedUnder(target.legacyKey) ?: return
+        val stored = probe.embedding?.let(::decodeFloats) ?: return
+        val fresh: FloatArray? = try {
+            withTimeoutOrNull(EMBED_TIMEOUT_MS) { target.embed(listOf(probe.content)).firstOrNull() }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "the check of older memory vectors failed; they are left for the next pass", e)
+            null
+        }
+        if (fresh == null) return
+        if (fresh.size == stored.size && cosineSimilarity(fresh, stored) >= ADOPT_MIN_COSINE) {
+            val adopted = memoryDAO.adoptLegacyEmbeddings(target.legacyKey, target.key, fresh.size * 4)
+            Log.i(TAG, "$adopted memory vectors kept under ${target.key}")
+        } else if (shouldStoreEmbedding(memoryDAO.getMemoryById(probe.id)?.content, probe.content)) {
+            memoryDAO.updateEmbedding(probe.id, encodeFloats(fresh), target.key)
+            Log.i(TAG, "memory vectors under ${target.legacyKey} are from another space; they are embedded again")
+        }
     }
 }
 

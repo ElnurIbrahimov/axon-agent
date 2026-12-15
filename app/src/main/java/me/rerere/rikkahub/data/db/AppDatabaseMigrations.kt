@@ -24,6 +24,7 @@ import me.rerere.rikkahub.data.db.migrations.Migration_48_49
 import me.rerere.rikkahub.data.db.migrations.Migration_51_52
 import me.rerere.rikkahub.data.db.migrations.Migration_52_53
 import me.rerere.rikkahub.data.db.migrations.Migration_54_55
+import me.rerere.rikkahub.data.db.migrations.Migration_65_66
 
 /**
  * The single source of truth for the migration chain.
@@ -51,6 +52,7 @@ internal val MANUAL_MIGRATIONS: List<Migration> = listOf(
     Migration_52_53,
     Migration_54_55,
     Migration_44_45,
+    Migration_65_66,
 )
 
 /** Instances of every `AutoMigration(spec = ...)` declared on AppDatabase. */
@@ -63,4 +65,4 @@ internal val AUTO_MIGRATION_SPECS: List<AutoMigrationSpec> = listOf(
 )
 
 /** Must equal AppDatabase's `version`; pinned against the annotation by MigrationChainTest. */
-internal const val LATEST_SCHEMA_VERSION = 65
+internal const val LATEST_SCHEMA_VERSION = 66

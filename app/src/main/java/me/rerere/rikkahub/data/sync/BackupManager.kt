@@ -27,6 +27,7 @@ import me.rerere.rikkahub.data.db.AppDatabase
 import me.rerere.rikkahub.data.db.ImportedDatabaseReconciler
 import me.rerere.rikkahub.data.db.SQLiteConfiguration
 import me.rerere.rikkahub.data.files.FileFolders
+import me.rerere.rikkahub.utils.AppRestart
 import me.rerere.rikkahub.utils.SecretRedaction
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -57,17 +58,31 @@ internal const val BACKUP_MAX_TOTAL_BYTES = 2L * 1024 * 1024 * 1024
 /**
  * Size ceilings for one archive. The fixed 1 GiB / 2 GiB pair made a backup stop working for
  * good once the chats database passed 1 GiB; when the phone has room, the ceilings follow the
- * free space instead (still bounded, so a crafted archive cannot fill the disk).
+ * free space instead (still bounded, so a crafted archive cannot fill the disk). [entryBytes] and
+ * [totalBytes] bound the unpacked content (what a restore writes); [diskBytes] is the room for one
+ * copy of what is written, and [freeBytes] the room for everything written at once.
  */
-internal data class BackupSizeLimits(val entryBytes: Long, val totalBytes: Long) {
+internal data class BackupSizeLimits(
+    val entryBytes: Long,
+    val totalBytes: Long,
+    val diskBytes: Long = Long.MAX_VALUE,
+    val freeBytes: Long = Long.MAX_VALUE,
+) {
     companion object {
         val FIXED = BackupSizeLimits(BACKUP_MAX_ENTRY_BYTES, BACKUP_MAX_TOTAL_BYTES)
-        private const val FREE_SPACE_RESERVE_BYTES = 512L * 1024 * 1024
+        /** Room a backup or a restore leaves free, so the app's own writes keep working. */
+        internal const val FREE_SPACE_RESERVE_BYTES = 512L * 1024 * 1024
 
-        /** [usableBytes] free where the archive is written; [copies] of it that exist there at once. */
+        /**
+         * [usableBytes] free where the archive is written; [copies] of it that exist there at once.
+         * The disk room never goes above what is free: on a nearly full phone a backup stops before
+         * it fills the disk under the chats being saved.
+         */
         fun forFreeSpace(usableBytes: Long, copies: Int = 1): BackupSizeLimits {
-            val room = (usableBytes - FREE_SPACE_RESERVE_BYTES) / copies.coerceAtLeast(1)
-            return if (room > BACKUP_MAX_TOTAL_BYTES) BackupSizeLimits(room, room) else FIXED
+            val free = (usableBytes - FREE_SPACE_RESERVE_BYTES).coerceAtLeast(0)
+            val room = free / copies.coerceAtLeast(1)
+            val ceilings = if (room > BACKUP_MAX_TOTAL_BYTES) BackupSizeLimits(room, room) else FIXED
+            return ceilings.copy(diskBytes = room, freeBytes = free)
         }
     }
 }
@@ -84,12 +99,39 @@ internal fun backupArchiveLimitViolation(
     entryBytes: Long,
     totalBytes: Long,
     limits: BackupSizeLimits = BackupSizeLimits.FIXED,
+    /** What reaches the disk; a restore writes the unpacked bytes, an export about its compressed size. */
+    writtenBytes: Long = totalBytes,
 ): String? = when {
     iteratedEntries > BACKUP_MAX_ENTRIES -> "Backup archive has too many entries"
     entryBytes > limits.entryBytes -> "Backup entry is too large"
     totalBytes > limits.totalBytes -> "Backup archive is too large"
+    writtenBytes > limits.diskBytes -> NOT_ENOUGH_SPACE
     else -> null
 }
+
+/** The limit hit when the free space, not a fixed ceiling, stopped the archive. */
+internal const val NOT_ENOUGH_SPACE = "Not enough free space"
+
+/**
+ * The most the next entry may unpack to after [unpackedSoFar] bytes, and what to say past it: the
+ * entry ceiling, what is left of the total, and what is left of the free room, whichever is least.
+ * Declared sizes can lie, so this bounds the bytes actually written.
+ */
+internal fun BackupSizeLimits.nextEntryCap(unpackedSoFar: Long): Pair<Long, String> {
+    val ceiling = minOf(entryBytes, totalBytes - unpackedSoFar)
+    val room = (diskBytes - unpackedSoFar).coerceAtLeast(0)
+    return if (room < ceiling) room to NOT_ENOUGH_SPACE else ceiling to "Backup archive exceeds its size ceiling"
+}
+
+/** Room to write into [dir], counting cache the system can clear; usable space if that fails. */
+@SuppressLint("UsableSpace") // the fallback only
+internal fun allocatableBytesOf(context: Context, dir: File): Long = runCatching {
+    val storage = context.getSystemService(StorageManager::class.java)
+    storage.getAllocatableBytes(storage.getUuidForPath(dir))
+}.getOrElse { dir.usableSpace }
+
+/** The share of its size a database or JSON entry is counted at on the disk; deflate does far better on chat text. */
+internal const val COMPRESSIBLE_SHARE = 0.6
 
 /**
  * Running tally for an export. Restore refuses an archive past [backupArchiveLimitViolation]'s
@@ -99,15 +141,39 @@ internal fun backupArchiveLimitViolation(
 internal class BackupExportBudget(private val limits: BackupSizeLimits = BackupSizeLimits.FIXED) {
     private var entries = 0
     private var totalBytes = 0L
+    private var writtenBytes = 0L
+    private var occupiedBytes = 0L
 
-    fun add(name: String, bytes: Long) {
+    /**
+     * An entry of [bytes] unpacked. A [compressible] one (the database, JSON) is counted on the
+     * disk at [COMPRESSIBLE_SHARE] of its size, which deflate beats by far on chat text; media is
+     * counted whole.
+     */
+    fun add(name: String, bytes: Long, compressible: Boolean = false) {
         entries++
         totalBytes += bytes
-        backupArchiveLimitViolation(entries, bytes, totalBytes, limits)?.let { reason ->
+        writtenBytes += if (compressible) (bytes * COMPRESSIBLE_SHARE).toLong() else bytes
+        refuse(name, backupArchiveLimitViolation(entries, bytes, totalBytes, limits, writtenBytes))
+    }
+
+    /** A file this export keeps on the same disk while the archive is written (the database copy). */
+    fun occupy(name: String, bytes: Long) {
+        occupiedBytes += bytes
+        refuse(name, null)
+    }
+
+    private fun refuse(name: String, violation: String?) {
+        val found = violation ?: NOT_ENOUGH_SPACE.takeIf { writtenBytes + occupiedBytes > limits.freeBytes }
+        found?.let { reason ->
             throw BackupTooLargeException(
                 reason,
-                "This backup could not be restored ($reason, at $name). " +
-                    "Leave out files or workspaces and export again.",
+                if (reason == NOT_ENOUGH_SPACE) {
+                    "There is not enough free space for this backup (at $name). " +
+                        "Free some space, or leave out files or workspaces, and try again."
+                } else {
+                    "This backup could not be restored ($reason, at $name). " +
+                        "Leave out files or workspaces and export again."
+                },
             )
         }
     }
@@ -283,6 +349,31 @@ internal fun mergeStagedWalForProbe(databaseFile: File): Boolean {
     }.getOrDefault(false)
 }
 
+/**
+ * Takes the safety copy with the database still open to writes (with files it can take minutes,
+ * and a write held that long would be lost at the restart), then closes [gate] and publishes the
+ * staged restore. What lands between the copy and the publish stays in the database the restore
+ * replaces, which the Backup page lists to merge back. From the publish on, the gate holds every
+ * write until the process restarts; a publish that fails opens it again.
+ */
+internal suspend fun publishBehindWriteGate(
+    gate: WriteGate,
+    keepCopy: suspend () -> String?,
+    allowWithoutSafetyCopy: Boolean,
+    publish: () -> Unit,
+) {
+    val safetyCopyFailure = keepCopy()
+    requireSafetyCopy(safetyCopyFailure, allowWithoutSafetyCopy)
+    currentCoroutineContext().ensureActive()
+    gate.close()
+    try {
+        publish()
+    } catch (e: Throwable) {
+        gate.open()
+        throw e
+    }
+}
+
 /** Shared archive format and restore lifecycle for local, WebDAV and S3 backups. */
 class BackupManager(
     private val context: Context,
@@ -299,8 +390,16 @@ class BackupManager(
     private val emailAccountStore: me.rerere.rikkahub.data.email.EmailAccountStore? = null,
     // Skill secrets (keys typed on a skill's page): the same, re-sealed per skill on the next launch.
     private val skillSecretsStore: me.rerere.rikkahub.skills.js.SkillSecretsStore? = null,
+    /** Room to write into a folder; the phone's own count unless a test passes one. */
+    private val freeSpace: ((File) -> Long)? = null,
 ) {
     private val restoreMutex = Mutex()
+
+    /** Holds the live database's writer once a restore is staged (see [publishBehindWriteGate]). */
+    private val writeGate = DatabaseWriteGate(
+        begin = { database.openHelper.writableDatabase.beginTransaction() },
+        end = { database.openHelper.writableDatabase.endTransaction() },
+    )
 
     suspend fun createBackup(
         includeDatabase: Boolean,
@@ -335,7 +434,7 @@ class BackupManager(
             var conversationRefs = emptyList<BackupConversationRef>()
             ZipOutputStream(FileOutputStream(archive)).use { zip ->
                 fun putEntry(name: String, bytes: ByteArray) {
-                    budget.add(name, bytes.size.toLong())
+                    budget.add(name, bytes.size.toLong(), compressible = true)
                     zip.putNextEntry(ZipEntry(name))
                     zip.write(bytes)
                     zip.closeEntry()
@@ -434,7 +533,9 @@ class BackupManager(
                     conversationRefs = runCatching { DatabaseBackup.conversationRefs(context, snapshot) }
                         .onFailure { Log.w("BackupManager", "Manifest conversation index failed", it) }
                         .getOrDefault(emptyList())
-                    addFile(zip, budget, snapshot, DatabaseBackup.ARCHIVE_DATABASE)
+                    // The copy stays in the cache while the zip is written beside it.
+                    budget.occupy(DatabaseBackup.ARCHIVE_DATABASE, snapshot.length())
+                    addFile(zip, budget, snapshot, DatabaseBackup.ARCHIVE_DATABASE, compressible = true)
                 }
                 if (includeFiles) {
                     val incognitoFiles = if (keepIncognito) emptySet() else incognitoFilePaths()
@@ -574,16 +675,14 @@ class BackupManager(
                     // but the staged database is judged after it closes; keep it reachable so
                     // a newer-schema error can name the archive's app version.
                     var archiveManifest: BackupManifest? = null
+                    var archiveHasManifest = false
                     ZipFile(archive).use { zip ->
                         // Read the manifest FIRST: it decides whether the
                         // archive's database is staged regardless of the sync/import
                         // checkboxes (a bandwidth knob that used to silently skip the DB).
-                        val manifest = zip.getEntry(BACKUP_MANIFEST_ENTRY)
-                            ?.let { entry ->
-                                readZipEntryBounded(zip, entry, MANIFEST_MAX_BYTES)
-                                    ?.let { bytes -> decodeBackupManifest(json, bytes) }
-                            }
+                        val (hasManifest, manifest) = readArchiveManifest(zip, json)
                         archiveManifest = manifest
+                        archiveHasManifest = hasManifest
                         val extractDatabase = effectiveIncludeDatabase(manifest?.includesDatabase, includeDatabase)
                         if (extractDatabase && !includeDatabase) {
                             Log.i(
@@ -621,7 +720,10 @@ class BackupManager(
                             // can lie; this pre-check is only a cheap early abort. The
                             // authoritative caps run on actually-decompressed bytes in
                             // copyToWithLimit below.
-                            backupArchiveLimitViolation(iteratedEntries, entry.size, totalBytes, limits)?.let { message ->
+                            backupArchiveLimitViolation(
+                                iteratedEntries, entry.size, totalBytes, limits,
+                                writtenBytes = totalBytes + entry.size.coerceAtLeast(0),
+                            )?.let { message ->
                                 throw IllegalArgumentException(message)
                             }
                             if (entry.isDirectory) continue
@@ -662,8 +764,8 @@ class BackupManager(
                                 "Cannot create backup staging directory"
                             }
                             // Count the bytes ACTUALLY decompressed (declared entry sizes can
-                            // lie); the remaining-total headroom is the second bound.
-                            val entryCap = minOf(limits.entryBytes, limits.totalBytes - totalBytes)
+                            // lie); the remaining total and the remaining free room bound them too.
+                            val (entryCap, overCap) = limits.nextEntryCap(totalBytes)
                             zip.getInputStream(entry).use { input ->
                                 if (isPortableCredentialEntry(entry.name)) {
                                     // Seal credential snapshots in memory before they are
@@ -683,9 +785,7 @@ class BackupManager(
                                     }
                                 } else {
                                     FileOutputStream(target).use { output ->
-                                        totalBytes += input.copyToWithLimit(output = output, maxBytes = entryCap) {
-                                            "Backup archive exceeds its size ceiling"
-                                        }
+                                        totalBytes += input.copyToWithLimit(output = output, maxBytes = entryCap) { overCap }
                                         output.fd.sync()
                                     }
                                 }
@@ -747,39 +847,19 @@ class BackupManager(
                     }
 
                     val settingsFile = File(staging, "settings.json")
-                    val secretsFile = File(staging, "secrets.json")
-                    // A credentials-included export stores the FULL document in secrets.json;
-                    // it wins over the always-present redacted settings.json.
-                    val settingsSource = if (secretsFile.isFile) secretsFile else settingsFile
-                    if (settingsSource.exists()) {
-                        val migratedSettingsJson = restorableSettingsJson(settingsSource.readText(), archiveManifest)
+                    // Settings that cannot be restored are reported; the chats and files still are.
+                    var settingsProblem: String? = null
+                    if (settingsFile.isFile || File(staging, "secrets.json").isFile) {
                         val live = runCatching { settingsStore.settingsFlowRaw.first() }.onFailure {
                             Log.w("BackupManager", "Live-settings read for the restore merge failed", it)
                         }.getOrNull()
-                        val decoded = if (settingsSource === secretsFile) {
-                            json.decodeFromString<Settings>(migratedSettingsJson)
-                        } else {
-                            // A default (credentials-less) export carries the
-                            // literal MASK in every credential-shaped field; applying it as-is
-                            // used to wipe the live keys with "***". Merge the masked spots
-                            // from the CURRENT settings instead: masked fields keep live
-                            // values, everything else restores from the backup.
-                            val backupElement = json.parseToJsonElement(migratedSettingsJson)
-                            val liveElement = live?.let {
-                                runCatching { json.parseToJsonElement(json.encodeToString(it)) }.getOrNull()
-                            }
-                            json.decodeFromString<Settings>(
-                                json.encodeToString(
-                                    JsonElement.serializer(),
-                                    mergeLiveCredentials(backupElement, liveElement),
-                                )
-                            )
+                        settingsProblem = stagePendingSettings(staging, json, archiveHasManifest, live) { plain ->
+                            PrefsFileCipher.wrap(plain, AndroidKeystoreSecretKeyProvider)
                         }
-                        // Providers added since the backup (and their keys) are not in the archive.
-                        val settings = keepLiveOnlyProviders(decoded, live)
-                        // Persist the migrated value once, including generated IDs, for restart/retry consistency.
-                        PendingRestore.writeDurably(settingsFile, json.encodeToString(settings))
-                        if (settingsSource === secretsFile) secretsFile.delete()
+                        if (settingsProblem != null) {
+                            Log.w("BackupManager", "the archive's settings stay out of this restore: $settingsProblem")
+                            restoredSettings = false
+                        }
                     }
                     if (sealedStores != null) {
                         // An undo: the stores as they were, keys included, win over the archive's
@@ -811,20 +891,27 @@ class BackupManager(
                         if (staged.any { it.name == "settings.preferences_pb" }) {
                             settingsFile.delete()
                             restoredSettings = true
+                            settingsProblem = null
                         }
                         if (staged.isNotEmpty()) restoredCredentials = true
                     }
-                    val safetyCopyFailure =
-                        keepPreRestoreSnapshot(includeFiles = restoredFiles > 0, includeWorkspace = restoredWorkspace > 0)
-                    requireSafetyCopy(safetyCopyFailure, allowWithoutSafetyCopy)
-                    currentCoroutineContext().ensureActive()
-                    restore.publish(staging)
+                    // From the publish on, the database this restore replaces takes no more writes
+                    // until the app restarts to install it: a Telegram turn or a cron run would
+                    // otherwise land in a file the restore sets aside.
+                    publishBehindWriteGate(
+                        gate = writeGate,
+                        keepCopy = { keepPreRestoreSnapshot(includeFiles = restoredFiles > 0, includeWorkspace = restoredWorkspace > 0) },
+                        allowWithoutSafetyCopy = allowWithoutSafetyCopy,
+                    ) { restore.publish(staging) }
+                    // The restore screen restarts sooner; this restarts the app even when that screen is gone.
+                    AppRestart.after(context, RESTART_FALLBACK_MS)
                     RestoreContents(
                         database = stagedDatabase.exists(),
                         settings = restoredSettings,
                         credentials = restoredCredentials,
                         files = restoredFiles,
                         workspace = restoredWorkspace,
+                        settingsProblem = settingsProblem,
                     )
                 } finally {
                     staging.deleteRecursively()
@@ -911,8 +998,8 @@ class BackupManager(
         return incognitoOnlyFiles(rows(1), rows(0))
     }
 
-    private fun addFile(zip: ZipOutputStream, budget: BackupExportBudget, file: File, name: String) {
-        budget.add(name, file.length())
+    private fun addFile(zip: ZipOutputStream, budget: BackupExportBudget, file: File, name: String, compressible: Boolean = false) {
+        budget.add(name, file.length(), compressible)
         zip.putNextEntry(ZipEntry(name))
         file.inputStream().use { it.copyTo(zip) }
         zip.closeEntry()
@@ -920,17 +1007,23 @@ class BackupManager(
 
 
     /** Room to unpack into [dir], counting cache the system can clear; usable space if that fails. */
-    @SuppressLint("UsableSpace") // the fallback only
-    internal fun allocatableBytes(dir: File): Long = runCatching {
-        val storage = context.getSystemService(StorageManager::class.java)
-        storage.getAllocatableBytes(storage.getUuidForPath(dir))
-    }.getOrElse { dir.usableSpace }
+    internal fun allocatableBytes(dir: File): Long = freeSpace?.invoke(dir) ?: allocatableBytesOf(context, dir)
     companion object {
         private fun pendingRestore(context: Context) = PendingRestore(
-            root = File(context.noBackupFilesDir, "backup-restore"),
+            root = restoreRoot(context),
             databaseFile = context.getDatabasePath(SQLiteConfiguration.DATABASE_NAME),
             filesDir = context.filesDir,
+            // Staged sealed, like the credential snapshots; a plain one from an older build passes through.
+            openSettings = { String(PrefsFileCipher.unwrap(it, AndroidKeystoreSecretKeyProvider), Charsets.UTF_8) },
         )
+
+        private fun restoreRoot(context: Context) = File(context.noBackupFilesDir, "backup-restore")
+
+        /** The databases completed restores replaced, kept a week, newest first. */
+        internal fun replacedCopies(context: Context): List<ReplacedCopy> = PendingRestore.replacedCopies(restoreRoot(context))
+
+        /** How long after staging the app restarts by itself when the restore screen did not. */
+        private const val RESTART_FALLBACK_MS = 15_000L
 
         /** File marker consumed by the post-start sweep that rebuilds message_fts. */
         internal const val FTS_REBUILD_MARKER = "fts-rebuild-pending"
@@ -1001,6 +1094,63 @@ internal fun keepLiveOnlyProviders(restored: Settings, live: Settings?): Setting
     val ids = restored.providers.mapTo(HashSet()) { it.id }
     val liveOnly = live.providers.filter { it.id !in ids }
     return if (liveOnly.isEmpty()) restored else restored.copy(providers = restored.providers + liveOnly)
+}
+
+/**
+ * Stages the archive's settings for the next start: [staging]'s secrets.json (a credentials
+ * backup's full document) or else its settings.json, whose masked credentials the [live] ones fill
+ * in. Returns null when they are staged, else why they stay out; the database and the files restore
+ * either way. The staged file is [seal]ed like the credential snapshots, and secrets.json never
+ * outlives this call.
+ */
+internal fun stagePendingSettings(
+    staging: File,
+    json: Json,
+    archiveHasManifest: Boolean,
+    live: Settings?,
+    seal: (ByteArray) -> ByteArray,
+): String? {
+    val settingsFile = File(staging, "settings.json")
+    val secretsFile = File(staging, "secrets.json")
+    // A credentials-included export stores the FULL document in secrets.json;
+    // it wins over the always-present redacted settings.json.
+    val settingsSource = if (secretsFile.isFile) secretsFile else settingsFile
+    if (!settingsSource.exists()) return null
+    return try {
+        val migratedSettingsJson = restorableSettingsJson(settingsSource.readText(), archiveHasManifest)
+        val decoded = if (settingsSource === secretsFile) {
+            json.decodeFromString<Settings>(migratedSettingsJson)
+        } else {
+            // A default (credentials-less) export carries the
+            // literal MASK in every credential-shaped field; applying it as-is
+            // used to wipe the live keys with "***". Merge the masked spots
+            // from the CURRENT settings instead: masked fields keep live
+            // values, everything else restores from the backup. The placeholder served while the
+            // store is unreadable is not his settings: merging it would blank every key.
+            check(live != null && !live.init) { "the current settings could not be read to keep your keys" }
+            val backupElement = json.parseToJsonElement(migratedSettingsJson)
+            val liveElement = live.let {
+                runCatching { json.parseToJsonElement(json.encodeToString(it)) }.getOrNull()
+            }
+            json.decodeFromString<Settings>(
+                json.encodeToString(
+                    JsonElement.serializer(),
+                    mergeLiveCredentials(backupElement, liveElement),
+                )
+            )
+        }
+        // Providers added since the backup (and their keys) are not in the archive.
+        val settings = keepLiveOnlyProviders(decoded, live)
+        // Persist the migrated value once, including generated IDs, for restart/retry consistency.
+        PendingRestore.writeDurably(settingsFile, seal(json.encodeToString(settings).toByteArray(Charsets.UTF_8)))
+        null
+    } catch (e: Exception) {
+        // Nothing half-staged: without a settings.json the live settings stay as they are.
+        settingsFile.delete()
+        e.message?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName
+    } finally {
+        if (settingsSource === secretsFile) secretsFile.delete()
+    }
 }
 
 /**
@@ -1264,31 +1414,38 @@ internal fun isWorkspaceEntry(name: String): Boolean {
     return parts.drop(3).all { it.isNotBlank() }
 }
 
-/** Space restore leaves free on top of what it unpacks, so the app's own writes keep working. */
-private const val RESTORE_SPACE_MARGIN_BYTES = 128L * 1024 * 1024
-
 /**
- * A refusal message when unpacking [neededBytes] would leave less than the margin free, else null.
+ * A refusal message when unpacking [neededBytes] would leave less than the reserve free, else null.
+ * The same reserve the unpack itself keeps ([BackupSizeLimits.forFreeSpace]), so a backup this lets
+ * through is not refused for space halfway.
  * Restore unpacks the archive (up to 2 GiB) into app storage; filling it mid-restore also breaks
  * the app's database writes.
  */
 internal fun restoreSpaceShortfall(neededBytes: Long, usableBytes: Long): String? {
-    if (neededBytes + RESTORE_SPACE_MARGIN_BYTES <= usableBytes) return null
+    if (neededBytes + BackupSizeLimits.FREE_SPACE_RESERVE_BYTES <= usableBytes) return null
     val mib = 1024 * 1024
     return "Not enough free space to restore this backup " +
         "(${neededBytes / mib} MB to unpack, ${usableBytes / mib} MB free)."
 }
 
-/** Cap for the manifest entry read (it is a small JSON document; anything larger is refused). */
-private const val MANIFEST_MAX_BYTES = 256 * 1024L
+/**
+ * The archive's manifest, read with the backup browser's cap (it lists every chat, so a big
+ * history outgrew the old 256 KiB one), and whether the archive carries a manifest at all, read
+ * or not.
+ */
+internal fun readArchiveManifest(zip: ZipFile, json: Json): Pair<Boolean, BackupManifest?> {
+    val entry = zip.getEntry(BACKUP_MANIFEST_ENTRY) ?: return false to null
+    return true to readZipEntryBounded(zip, entry, BACKUP_MAX_JSON_BYTES)?.let { bytes -> decodeBackupManifest(json, bytes) }
+}
 
 /**
  * Settings JSON as restore reads it. Every step in SettingsJsonMigrator dates from before archives
  * carried a manifest (2026-09-29); an archive with one is already in the current format, and
- * re-running the steps changed deliberate values (a 2K compaction target became "automatic").
+ * re-running the steps changed deliberate values (a 2K compaction target became "automatic"). The
+ * manifest entry being there is what counts, not whether its chat index could be read.
  */
-internal fun restorableSettingsJson(raw: String, manifest: BackupManifest?): String =
-    if (manifest == null) SettingsJsonMigrator.migrate(raw) else raw
+internal fun restorableSettingsJson(raw: String, archiveHasManifest: Boolean): String =
+    if (archiveHasManifest) raw else SettingsJsonMigrator.migrate(raw)
 
 /**
  * The upload/sync checklist is a bandwidth knob, but restore used to
@@ -1320,6 +1477,8 @@ data class RestoreContents(
     val credentials: Boolean = false,
     val files: Int = 0,
     val workspace: Int = 0,
+    /** Why the archive's settings stay out of this restore (the rest restores), or null. */
+    val settingsProblem: String? = null,
 ) {
     fun summary(): String = buildList {
         if (database) add("database")
@@ -1327,5 +1486,6 @@ data class RestoreContents(
         if (workspace > 0) add("workspace ($workspace)")
         if (settings) add("settings")
         if (credentials) add("credentials")
-    }.joinToString(", ").ifEmpty { "no data" }
+    }.joinToString(", ").ifEmpty { "no data" } +
+        (settingsProblem?.let { ". Settings were not restored: $it" } ?: "")
 }

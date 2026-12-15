@@ -66,13 +66,9 @@ interface ConversationDAO {
     )
     suspend fun recentOwnAll(limit: Int): List<ConversationEntity>
 
-    /**
-     * Snapshot read for deletion: the old path collected the
-     * conversation Flow and deleted row by row; one suspend list is enough and removes the
-     * Flow collection + per-row reload.
-     */
-    @Query("SELECT * FROM conversationentity WHERE assistant_id = :assistantId ORDER BY is_pinned DESC, update_at DESC")
-    suspend fun getConversationsOfAssistantOnce(assistantId: String): List<ConversationEntity>
+    /** The ids of an assistant's chats (locked and incognito ones too), for deleting them one by one. */
+    @Query("SELECT id FROM conversationentity WHERE assistant_id = :assistantId")
+    suspend fun idsOfAssistant(assistantId: String): List<String>
 
     /** SOTA plan 1.1 - timeline substrate: globally recent conversations across assistants. */
     @Query("SELECT * FROM ConversationEntity ORDER BY update_at DESC LIMIT :limit")

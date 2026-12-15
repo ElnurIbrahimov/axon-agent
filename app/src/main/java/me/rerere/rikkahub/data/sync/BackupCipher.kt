@@ -245,21 +245,20 @@ object BackupCipher {
 }
 
 /**
- * A cloud-synced archive is uploaded verbatim.
+ * No credentials in a WebDAV or S3 backup.
  *
- * S3Sync and WebDavSync both call createBackup(includeCredentials = ...) and push the resulting ZIP
- * to remote storage without ever passing it through this cipher, so selecting the CREDENTIALS item
- * uploaded every provider API key in cleartext to a bucket or WebDAV share (and the endpoint check
- * only logs when the transport is plain http). The encrypted export path is a different flow the
- * user has to choose explicitly.
+ * S3Sync and WebDavSync used to push the plain ZIP, so selecting the CREDENTIALS item uploaded
+ * every provider API key in cleartext to a bucket or WebDAV share. The encrypted export path is a
+ * different flow the user has to choose explicitly.
  *
- * Until cloud sync has a passphrase-bound encryption path, refuse rather than upload: a silent drop
- * would look like the credentials were backed up, and a warning-only log is invisible to the user.
+ * Cloud uploads are sealed with the safe-backup passphrase now ([uploadSealedBackup]), but a
+ * restore from the server never installs keys (it is not authenticated), so credentials there
+ * would only look backed up. Refuse rather than upload: a silent drop would look the same.
  */
 fun requireEncryptableCloudBackup(includeCredentials: Boolean) {
     if (!includeCredentials) return
     throw IllegalStateException(
-        "Cloud sync cannot include credentials: the archive is uploaded unencrypted. " +
+        "Cloud sync cannot include credentials: a backup restored from the server never brings keys back. " +
             "Use the encrypted manual export for credentials, or turn off the credentials item.",
     )
 }

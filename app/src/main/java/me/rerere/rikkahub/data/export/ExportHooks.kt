@@ -3,6 +3,8 @@ package me.rerere.rikkahub.data.export
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.util.Log
+import android.widget.Toast
 import androidx.activity.compose.ManagedActivityResultLauncher
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -15,11 +17,14 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.FileProvider
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import me.rerere.rikkahub.R
 import java.io.File
+import java.io.IOException
 
 @Stable
 class ExporterState<T>(
@@ -62,10 +67,35 @@ class ExporterState<T>(
         }
     }
 
+    /**
+     * Writes the export to the file he picked. The provider can refuse (SecurityException), fail
+     * to open it or run out of room; that used to escape this composition scope and crash the
+     * app. Now he is told and the app stays up.
+     */
     internal fun writeToUri(uri: Uri) {
-        scope.launch(Dispatchers.IO) {
-            context.contentResolver.openOutputStream(uri)?.use { output ->
-                output.write(value.toByteArray())
+        scope.launch {
+            val failure = withContext(Dispatchers.IO) {
+                try {
+                    val output = context.contentResolver.openOutputStream(uri)
+                        ?: throw IOException("the file could not be opened")
+                    output.use { it.write(value.toByteArray()) }
+                    null
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.w("ExporterState", "export to $uri failed", e)
+                    e
+                }
+            }
+            if (failure != null) {
+                // A toast needs the main thread, whatever dispatcher the scope resumed on.
+                withContext(Dispatchers.Main) {
+                    Toast.makeText(
+                        context,
+                        context.getString(R.string.export_write_failed, failure.message ?: failure.javaClass.simpleName),
+                        Toast.LENGTH_LONG,
+                    ).show()
+                }
             }
         }
     }

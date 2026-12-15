@@ -108,12 +108,20 @@ fun WebDavTab(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            // R8.9: cloud sync is not encrypted; say so where it is set up.
+            // What leaves the phone here, and what it needs first.
             Text(
-                text = stringResource(R.string.backup_page_cloud_unencrypted),
+                text = stringResource(R.string.backup_page_cloud_encrypted),
                 style = androidx.compose.material3.MaterialTheme.typography.bodySmall,
                 color = androidx.compose.material3.MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            // A saved server on the internet over plain http: Axon no longer connects to it.
+            if (me.rerere.rikkahub.data.sync.isPublicHttpSyncEndpoint(webDavConfig.url)) {
+                Text(
+                    text = stringResource(R.string.backup_sync_public_http),
+                    style = androidx.compose.material3.MaterialTheme.typography.bodySmall,
+                    color = androidx.compose.material3.MaterialTheme.colorScheme.error,
+                )
+            }
 
             AppCardGroup {
                 item(

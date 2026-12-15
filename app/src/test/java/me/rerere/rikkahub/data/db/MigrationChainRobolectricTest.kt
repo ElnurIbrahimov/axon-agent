@@ -326,6 +326,49 @@ class MigrationChainRobolectricTest {
         }
     }
 
+    @Test
+    fun `v65 to v66 flags the waiting rows exactly as the old full read found them and adds the bin's side table`() {
+        val chats = listOf(CONVERSATION, V1_CONVERSATION, FOLDER)
+        var waitingBefore = emptySet<String>()
+        createDatabase(65) {
+            chats.forEach { id ->
+                insert("ConversationEntity", "id" to id, "assistant_id" to ASSISTANT, "title" to "t", "nodes" to "[]", "create_at" to 1L, "update_at" to 2L)
+            }
+            // Waiting: the newest shown node holds the pending call.
+            insert("message_node", "id" to "a0", "conversation_id" to CONVERSATION, "node_index" to 0, "messages" to QUESTION, "select_index" to 0)
+            insert("message_node", "id" to "a1", "conversation_id" to CONVERSATION, "node_index" to 1, "messages" to PENDING_CALL, "select_index" to 0)
+            // An old pending call, a newer node after it: not waiting, but the row is flagged.
+            insert("message_node", "id" to "b0", "conversation_id" to V1_CONVERSATION, "node_index" to 0, "messages" to PENDING_CALL, "select_index" to 0)
+            insert("message_node", "id" to "b1", "conversation_id" to V1_CONVERSATION, "node_index" to 1, "messages" to QUESTION, "select_index" to 0)
+            // Pending only in a stashed version: not waiting.
+            insert("message_node", "id" to "c0", "conversation_id" to FOLDER, "node_index" to 0, "messages" to QUESTION, "select_index" to 0)
+            insert("message_node", "id" to "c1", "conversation_id" to FOLDER, "node_index" to 1, "messages" to PENDING_CALL, "select_index" to 0, "branch_owner" to "u1")
+            // The query "Waiting on you" ran before v66, over every row.
+            waitingBefore = rawQuery(
+                "SELECT DISTINCT mn.conversation_id FROM message_node mn WHERE mn.branch_owner IS NULL " +
+                    "AND mn.node_index = (SELECT MAX(m2.node_index) FROM message_node m2 WHERE m2.conversation_id = mn.conversation_id AND m2.branch_owner IS NULL) " +
+                    "AND instr(mn.messages, ?) > 0",
+                arrayOf(me.rerere.rikkahub.service.PENDING_TOOL_JSON_MARKER),
+            ).use { c -> buildSet { while (c.moveToNext()) add(c.getString(0)) } }
+        }
+        assertEquals("the fixture has one waiting chat", setOf(CONVERSATION), waitingBefore)
+
+        openWithRoom().use { db ->
+            val sql = db.openHelper.writableDatabase
+            assertEquals("migrated to the current version", LATEST_SCHEMA_VERSION, sql.version)
+            runBlocking {
+                assertEquals(waitingBefore, db.messageNodeDao().conversationIdsWithPendingTool().toSet())
+                assertEquals(listOf(QUESTION, PENDING_CALL), db.messageNodeDao().getNodesOfConversation(CONVERSATION).map { it.messages })
+            }
+            val flagged = sql.query("SELECT id FROM message_node WHERE has_pending_tool = 1 ORDER BY id").use { c ->
+                buildList { while (c.moveToNext()) add(c.getString(0)) }
+            }
+            assertEquals("every row holding a pending call is flagged, and only those", listOf("a1", "b0", "c1"), flagged)
+            val links = sql.query("SELECT count(*) FROM chat_bin_link").use { it.moveToFirst(); it.getLong(0) }
+            assertEquals("chat_bin_link exists and starts empty", 0L, links)
+        }
+    }
+
     private fun openWithRoom(): AppDatabase =
         Room.databaseBuilder(context, AppDatabase::class.java, NAME)
             .addMigrations(*MANUAL_MIGRATIONS.toTypedArray())
@@ -399,6 +442,9 @@ class MigrationChainRobolectricTest {
         const val CONVERSATION = "7d3c6a52-0c1e-4f53-9d55-3f0e8b1d2a10"
         const val FOLDER = "f0a1d2e3-0000-4000-8000-000000000001"
         const val QUESTION = """[{"id":"u1","role":"user","parts":[{"type":"text","text":"Where should I stay?"}]}]"""
+        /** A reply whose tool call waits on him, as the app stores it (PendingToolMarkerTest pins the marker). */
+        const val PENDING_CALL = """[{"id":"r1","role":"assistant","parts":[{"type":"tool","toolCallId":"call-1","toolName":"book_hotel",""" +
+            """"input":"{}","output":[],"approvalState":{"type":"pending"}}]}]"""
         const val ANSWERS = """[{"id":"a1","role":"assistant","parts":[{"type":"text","text":"Old town."}]},""" +
             """{"id":"a2","role":"assistant","parts":[{"type":"text","text":"Near the boulevard."}]}]"""
         const val V1_CONVERSATION = "3e9b7a14-6c2d-4f80-b1a5-0d4c8e2f7b36"

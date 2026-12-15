@@ -121,6 +121,35 @@ class MemoryStalenessTest {
     }
 
     @Test
+    fun `the journal's inferred text never rewrites or extends his own row`() = runBlocking {
+        val inferred = me.rerere.rikkahub.data.ai.memory.belief.Provenance(me.rerere.rikkahub.data.ai.memory.belief.BeliefSource.INFERRED)
+        val his = repo.addMemory(scope, "User lives in Baku").id
+        // Longer, same subject: the "richer text wins" merge used to put the model's words in his row.
+        repo.reconcileExtracted(scope, "User lives in Baku with a view of the sea", provenance = inferred)
+        // Shorter with two new words: the append branch used to add them to his row.
+        val long = repo.addMemory(scope, "User drinks coffee in the morning at home with milk").id
+        repo.reconcileExtracted(scope, "User drinks coffee only after the morning", provenance = inferred)
+
+        val rows = repo.getMemoriesOfAssistant(scope).associateBy { it.id }
+        assertEquals("User lives in Baku", rows.getValue(his).content)
+        assertEquals("User drinks coffee in the morning at home with milk", rows.getValue(long).content)
+        assertEquals(4, rows.size)
+        assertEquals(
+            me.rerere.rikkahub.data.ai.memory.belief.BeliefSource.SAID,
+            repo.beliefs!!.view(his)!!.source,
+        )
+    }
+
+    @Test
+    fun `the journal's inferred text still merges into its own earlier inference`() = runBlocking {
+        val inferred = me.rerere.rikkahub.data.ai.memory.belief.Provenance(me.rerere.rikkahub.data.ai.memory.belief.BeliefSource.INFERRED)
+        val first = repo.reconcileExtracted(scope, "Ongoing: planning the Lisbon trip", provenance = inferred).id
+        repo.reconcileExtracted(scope, "Ongoing: planning the Lisbon trip by train", provenance = inferred)
+
+        assertEquals("Ongoing: planning the Lisbon trip by train", repo.getMemoriesOfAssistant(scope).single { it.id == first }.content)
+    }
+
+    @Test
     fun `the app's marks ride on top of the owner's five tags`() = runBlocking {
         val id = apply(listOf(MemoryOp.Add("User's project Axon ships weekly", slot = "axon.release_cadence_for_the_phone_app"))).added.single()
         repo.mergeTags(id, listOf("one", "two", "three", "four", "five", "six"))

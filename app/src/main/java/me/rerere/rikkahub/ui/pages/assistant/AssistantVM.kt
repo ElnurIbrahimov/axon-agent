@@ -12,10 +12,8 @@ import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.files.FilesManager
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.Avatar
-import me.rerere.rikkahub.data.db.entity.ChatBinReason
-import me.rerere.rikkahub.data.repository.ChatBinNote
 import me.rerere.rikkahub.data.repository.MemoryRepository
-import me.rerere.rikkahub.service.ChatService
+import me.rerere.rikkahub.service.AssistantDeletion
 
 /** How long a deleted assistant can be brought back (the snackbar's long duration). */
 internal const val ASSISTANT_DELETE_UNDO_MS = 10_000L
@@ -24,7 +22,7 @@ class AssistantVM(
     private val settingsStore: SettingsStore,
     private val memoryRepository: MemoryRepository,
     private val filesManager: FilesManager,
-    private val chatService: ChatService,
+    private val assistantDeletion: AssistantDeletion,
     private val appScope: me.rerere.rikkahub.AppScope,
 ) : ViewModel() {
     /** A deletion waiting out its undo window; its chats, memories and files are still there. */
@@ -61,17 +59,27 @@ class AssistantVM(
     /**
      * Hides the assistant at once and deletes its chats, memories and files when the undo window
      * ends ([undoRemoveAssistant] brings it back untouched). The deletion runs on the app scope,
-     * so leaving the screen does not cancel it.
+     * so leaving the screen does not cancel it, and is recorded before the assistant leaves the
+     * list, so a restart in the middle finishes it ([AssistantDeletion]).
      */
     fun removeAssistant(assistant: Assistant) {
         lateinit var pending: PendingRemoval
         val job = appScope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
             kotlinx.coroutines.delay(ASSISTANT_DELETE_UNDO_MS)
-            if (pendingRemovals.remove(assistant.id, pending)) deleteAssistantData(assistant)
+            if (pendingRemovals.remove(assistant.id, pending)) {
+                try {
+                    assistantDeletion.finish(assistant)
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    android.util.Log.w("AssistantVM", "deleting assistant ${assistant.id} stopped midway; the next start goes on", e)
+                }
+            }
         }
         pending = PendingRemoval(assistant, job)
         pendingRemovals[assistant.id] = pending
         appScope.launch {
+            assistantDeletion.begin(assistant)
             var removed = false
             settingsStore.update { stored ->
                 pending.index = stored.assistants.indexOfFirst { it.id == assistant.id }
@@ -83,6 +91,7 @@ class AssistantVM(
             } else {
                 pendingRemovals.remove(assistant.id, pending)
                 job.cancel()
+                assistantDeletion.cancel(assistant.id)
             }
         }
     }
@@ -100,30 +109,8 @@ class AssistantVM(
                     stored.copy(assistants = stored.assistants.toMutableList().apply { add(at, pending.assistant) })
                 }
             }
-        }
-    }
-
-    private suspend fun deleteAssistantData(assistant: Assistant) {
-        cleanupAssistantFiles(assistant)
-        memoryRepository.deleteMemoriesOfAssistant(assistant.id.toString())
-        // The reserved profile row lives under its own scope; the old
-        // cleanup only wiped the assistant's pool, so a deleted assistant's profile
-        // (and its revision trail) leaked on disk forever.
-        memoryRepository.deleteMemoriesOfAssistant(
-            MemoryRepository.profileScopeOf(assistant.id.toString())
-        )
-        // Its chats wait 30 days in "Recently deleted".
-        chatService.deleteConversationsOfAssistant(assistant.id, ChatBinNote(ChatBinReason.ASSISTANT_DELETED, assistant.name))
-    }
-
-    private fun cleanupAssistantFiles(assistant: Assistant) {
-        val uris = buildList {
-            (assistant.avatar as? Avatar.Image)?.let { add(it.url.toUri()) }
-            assistant.background?.let { add(it.toUri()) }
-        }
-
-        if (uris.isNotEmpty()) {
-            filesManager.deleteChatFiles(uris)
+            // Back in the list first: a restart between the two then only drops a stale record.
+            assistantDeletion.cancel(assistantId)
         }
     }
 

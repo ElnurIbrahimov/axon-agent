@@ -108,6 +108,7 @@ fun MemoryReviewBody(
                 ReviewCard(
                     pick = pick,
                     onKeep = { vm.keep(pick) },
+                    onPin = { pin -> vm.answerPin(pick, pin) },
                     onMerge = { vm.merge(pick) },
                     onEdit = { editing = pick },
                     onForget = {
@@ -163,6 +164,7 @@ fun MemoryReviewBody(
 private fun ReviewCard(
     pick: ReviewPick,
     onKeep: () -> Unit,
+    onPin: (Boolean) -> Unit,
     onMerge: () -> Unit,
     onEdit: () -> Unit,
     onForget: () -> Unit,
@@ -202,6 +204,15 @@ private fun ReviewCard(
                     AppQuietButton(onClick = onKeep) { Text(stringResource(R.string.memory_review_keep_both)) }
                     AppPrimaryButton(onClick = onMerge) { Text(stringResource(R.string.memory_review_merge)) }
                 }
+            } else if (pick.reason == ReviewReason.PIN) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.End),
+                ) {
+                    AppQuietButton(onClick = onEdit) { Text(stringResource(R.string.edit)) }
+                    AppQuietButton(onClick = { onPin(false) }) { Text(stringResource(R.string.memory_review_dont_pin)) }
+                    AppPrimaryButton(onClick = { onPin(true) }) { Text(stringResource(R.string.memory_review_pin)) }
+                }
             } else {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -222,6 +233,7 @@ private fun ReviewCard(
 private fun reasonLabel(pick: ReviewPick): String = when (pick.reason) {
     ReviewReason.OUTDATED -> stringResource(R.string.memory_review_reason_outdated)
     ReviewReason.CONFLICT -> stringResource(R.string.memory_review_reason_conflict)
+    ReviewReason.PIN -> stringResource(R.string.memory_review_reason_pin)
     ReviewReason.DUPLICATE -> stringResource(R.string.memory_review_reason_duplicate)
     ReviewReason.NEW -> stringResource(R.string.memory_review_reason_new)
     ReviewReason.STALE -> stringResource(R.string.memory_review_reason_stale)

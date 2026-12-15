@@ -207,6 +207,9 @@ fun ChatDrawerContent(
         LockedChatsSheet(onDismiss = { showLockedChats = false }, onPick = pickChat)
     }
     val binCount by drawerVm.binCount.collectAsStateWithLifecycle()
+    // A deleted assistant's memories wait in the same bin, with or without chats of its own.
+    val memoryBins by drawerVm.memoryBins.collectAsStateWithLifecycle()
+    androidx.compose.runtime.LaunchedEffect(binCount) { drawerVm.loadMemoryBins() }
     var showChatBin by remember { mutableStateOf(false) }
     if (showChatBin) {
         ChatBinSheet(drawerVm = drawerVm, navController = navController, onDismiss = { showChatBin = false })
@@ -286,7 +289,7 @@ fun ChatDrawerContent(
                             onSearchEverything = { navController.navigate(Screen.MessageSearch(drawerSearch.trim())) },
                         )
                         LockedChatsRow(refreshKey = binCount, onOpen = { showLockedChats = true })
-                        ChatBinRow(count = binCount, onOpen = { showChatBin = true })
+                        ChatBinRow(count = binCount + memoryBins.size, onOpen = { showChatBin = true })
                         SidebarNavRows(navController = navController, onMore = { showMoreSheet = true })
                         // The current assistant's team (its sub-agents), live while they work.
                         if (drawerSearch.isBlank()) {

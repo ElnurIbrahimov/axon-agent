@@ -11,6 +11,7 @@ import me.rerere.rikkahub.data.ai.memory.belief.EvidenceChannel
 import me.rerere.rikkahub.data.ai.memory.belief.EvidenceInput
 import me.rerere.rikkahub.data.ai.memory.belief.EvidenceKeys
 import me.rerere.rikkahub.data.ai.memory.belief.Provenance
+import me.rerere.rikkahub.data.ai.memory.belief.isHabitDismissed
 import me.rerere.rikkahub.data.db.dao.BehaviorDao
 import me.rerere.rikkahub.data.db.entity.BehaviorEventEntity
 import me.rerere.rikkahub.data.db.entity.MemoryBeliefEntity
@@ -105,7 +106,7 @@ class BehaviorBeliefs(
             .mapValues { (_, votes) -> Tally(votes) }
         val rows = ledger.behaviorRows()
         val live = memoryRepository.getByIds(rows.map { it.memoryId }).associateBy { it.id }
-        // A habit row he deleted keeps its belief until the orphan prune: it is not written again meanwhile.
+        // Every habit with a belief is known, a deleted one included: it is not written again.
         val known = rows.mapNotNullTo(HashSet()) { row ->
             BeliefLedger.behaviorDirectionOf(row.metaJson)?.let { row.dimension to it }
         }
@@ -113,7 +114,15 @@ class BehaviorBeliefs(
         for (row in rows) {
             val dimension = row.dimension ?: continue
             val direction = BeliefLedger.behaviorDirectionOf(row.metaJson) ?: continue
-            val memory = live[row.memoryId] ?: continue
+            val memory = live[row.memoryId]
+            if (memory == null) {
+                // He deleted it: marked for good, so the belief outlives the bin emptying (the
+                // habit came back about 30 days later, once the orphan prune took its belief).
+                ledger.setHabitDismissed(row.memoryId, true)
+                continue
+            }
+            // Back from Recently deleted: his own undo, so the habit is his again.
+            if (isHabitDismissed(row)) ledger.setHabitDismissed(row.memoryId, false)
             val tally = tallies[dimension] ?: continue
             if (revise(ledger, row, memory, dimension, direction, tally, nowMs)) changed++
         }

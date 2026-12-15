@@ -3,6 +3,8 @@ package me.rerere.rikkahub.data.sync
 import android.content.Context
 import android.util.Log
 import androidx.sqlite.db.SupportSQLiteDatabase
+import android.database.sqlite.SQLiteDatabaseCorruptException
+import io.requery.android.database.DatabaseErrorHandler
 import io.requery.android.database.sqlite.SQLiteDatabase
 import io.requery.android.database.sqlite.SQLiteDatabaseConfiguration
 import me.rerere.rikkahub.data.db.SQLiteConfiguration
@@ -13,11 +15,71 @@ internal object DatabaseBackup {
     const val WAL = "rikka_hub-wal"
     const val SHM = "rikka_hub-shm"
 
-    /** VACUUM INTO includes committed WAL contents in a consistent, standalone snapshot. */
-    fun createSnapshot(database: SupportSQLiteDatabase, destination: File) {
+    /**
+     * VACUUM INTO includes committed WAL contents in a consistent, standalone snapshot. For a
+     * database in a file the copy runs on a read-only connection of its own ([vacuumOnOwnConnection]):
+     * on [database]'s connection it held the app's one writer for the whole copy, so every chat
+     * save, Telegram turn and cron run waited on it (and a restore's write gate would wait forever).
+     * VACUUM INTO needs only a read on the source, so app writes go on meanwhile.
+     */
+    fun createSnapshot(
+        database: SupportSQLiteDatabase,
+        destination: File,
+        vacuumOnOwnConnection: (source: String, destination: File) -> Unit = ::vacuumReadOnly,
+    ) {
         check(!destination.exists()) { "Backup snapshot already exists" }
-        database.execSQL("VACUUM main INTO ?", arrayOf(destination.absolutePath))
+        val source = database.path?.takeIf { it != IN_MEMORY && File(it).isFile }
+        if (source != null) {
+            vacuumOnOwnConnection(source, destination)
+        } else {
+            database.execSQL("VACUUM main INTO ?", arrayOf(destination.absolutePath))
+        }
     }
+
+    /**
+     * The copy on its own read-only connection to the LIVE file, opened with [KEEP_LIVE_DATABASE]:
+     * requery's default handler deletes a database it finds damaged, and VACUUM INTO reads every
+     * page. VACUUM INTO never runs the search index's tokenizer (virtual tables are copied as
+     * schema rows). [open] is requery's openDatabase; a test passes its own.
+     */
+    internal fun vacuumReadOnly(
+        source: String,
+        destination: File,
+        open: (path: String, flags: Int, onCorruption: DatabaseErrorHandler) -> SQLiteDatabase =
+            { path, flags, onCorruption -> SQLiteDatabase.openDatabase(path, null, flags, onCorruption) },
+    ) {
+        vacuumExplainingDamage(destination) {
+            open(source, SQLiteDatabase.OPEN_READONLY, KEEP_LIVE_DATABASE).use { connection ->
+                connection.execSQL("VACUUM main INTO ?", arrayOf<Any>(destination.absolutePath))
+            }
+        }
+    }
+
+    /** What the live database's own connections do on damage: say so, and nothing else (no delete, no set-aside). */
+    internal val KEEP_LIVE_DATABASE = DatabaseErrorHandler { database -> onLiveDatabaseDamage(database?.path) }
+
+    internal fun onLiveDatabaseDamage(path: String?) {
+        Log.e("DatabaseBackup", "SQLite reports damage in ${path ?: "the live database"} while it is copied for a backup; the file stays where it is")
+    }
+
+    /**
+     * Runs [vacuum]; damage it runs into fails the backup with [DAMAGED_LIVE_DATABASE], and a
+     * half-written copy is removed. The live file is never touched.
+     */
+    internal fun vacuumExplainingDamage(destination: File, vacuum: () -> Unit) {
+        try {
+            vacuum()
+        } catch (e: SQLiteDatabaseCorruptException) {
+            destination.delete()
+            throw IllegalStateException(DAMAGED_LIVE_DATABASE, e)
+        }
+    }
+
+    internal const val DAMAGED_LIVE_DATABASE =
+        "SQLite reports damage in the chat database, so this backup could not copy it. " +
+            "Nothing was deleted, and your earlier backups are untouched."
+
+    private const val IN_MEMORY = ":memory:"
 
     /**
      * Every table/column that can carry data derived from a conversation. The archive scrub
@@ -71,6 +133,8 @@ internal object DatabaseBackup {
         EphemeralScrubTarget("chat_bin_node", "conversation_id"),
         // v65 - a paid media call made in an incognito chat stays out of the archive.
         EphemeralScrubTarget("media_ledger", "conversation_id"),
+        // v66 - a binned chat's side rows. Like the bin itself, they never belong to an incognito chat.
+        EphemeralScrubTarget("chat_bin_link", "conversation_id"),
     )
 
     /**

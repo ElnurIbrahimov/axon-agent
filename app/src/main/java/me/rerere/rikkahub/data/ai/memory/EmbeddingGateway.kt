@@ -33,9 +33,10 @@ interface EmbeddingGateway {
     }
 
     /**
-     * The model id that [embedText] vectors come from right now, or null
-     * when no embedding model resolves. Used to exclude foreign-space blobs from ranking
-     * and to tell "nothing to re-index" apart from "no model configured".
+     * The key of the space [embedText] vectors come from right now (the real service: provider,
+     * model and dimensions), or null when no embedding model resolves. Used to exclude
+     * foreign-space blobs from ranking and to tell "nothing to re-index" apart from "no model
+     * configured".
      */
     suspend fun currentModelId(): String?
 }

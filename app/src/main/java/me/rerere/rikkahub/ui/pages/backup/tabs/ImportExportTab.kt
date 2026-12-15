@@ -66,6 +66,9 @@ import me.rerere.rikkahub.data.sync.AutoSnapshotPolicy
 import me.rerere.rikkahub.data.sync.AutoSnapshotRunner
 import me.rerere.rikkahub.data.sync.BackupCipher
 import me.rerere.rikkahub.data.sync.NoSafetyCopyException
+import me.rerere.rikkahub.data.sync.BackupManager
+import me.rerere.rikkahub.data.sync.ReplacedCopy
+import me.rerere.rikkahub.data.db.CorruptDatabaseQuarantine
 import me.rerere.rikkahub.data.sync.RestorePreview
 import me.rerere.rikkahub.data.sync.safeBackupHealthy
 import me.rerere.rikkahub.data.sync.safeBackupOffPhoneStale
@@ -222,6 +225,11 @@ fun BackupHome(
         )
     }
     LaunchedEffect(Unit) { refreshSnapshots() }
+    // What a completed restore replaced (the chats written since that backup) is kept a week.
+    var replacedCopies by remember { mutableStateOf<List<ReplacedCopy>>(emptyList()) }
+    LaunchedEffect(Unit) {
+        replacedCopies = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { BackupManager.replacedCopies(context) }
+    }
 
     // local = a backup of this app, chatbox / cherry = another app's export
     var importType by remember { mutableStateOf("local") }
@@ -445,6 +453,29 @@ fun BackupHome(
                 onDelete = { snapshotToDelete = it },
                 onBrowse = { snapshot -> navController.navigate(Screen.BackupBrowser(path = snapshot.absolutePath)) },
             )
+        }
+
+        if (replacedCopies.isNotEmpty()) {
+            item {
+                ReplacedCopiesSection(
+                    copies = replacedCopies,
+                    onMerge = { copy ->
+                        scope.launch {
+                            // His own database as it was: browsed like a set-aside copy, chats picked to merge back.
+                            val archive = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                runCatching { CorruptDatabaseQuarantine.salvageArchive(copy.databaseFolder, context.cacheDir) }
+                                    .onFailure { android.util.Log.w(TAG, "could not open a replaced database", it) }
+                                    .getOrNull()
+                            }
+                            if (archive == null) {
+                                toaster.show(resources.getString(R.string.backup_replaced_open_failed), type = ToastType.Error)
+                            } else {
+                                navController.navigate(Screen.BackupBrowser(path = archive.absolutePath, salvage = true))
+                            }
+                        }
+                    },
+                )
+            }
         }
 
         item {
@@ -1164,6 +1195,31 @@ internal fun SnapshotListSection(
                         onDelete = { onDelete(snapshot) },
                     )
                 },
+            )
+        }
+    }
+}
+
+/** The databases restores replaced, each with "Merge chats from it". */
+@Composable
+internal fun ReplacedCopiesSection(copies: List<ReplacedCopy>, onMerge: (ReplacedCopy) -> Unit) {
+    val locale = LocalConfiguration.current.locales[0]
+    val zone = ZoneId.systemDefault()
+    val dateFormat = DateTimeFormatter.ofPattern("d MMM, HH:mm", locale)
+    AppCardGroup(title = stringResource(R.string.backup_section_replaced)) {
+        copies.forEach { copy ->
+            item(
+                onClick = { onMerge(copy) },
+                headlineContent = {
+                    Text(
+                        stringResource(R.string.backup_replaced_row, Instant.ofEpochMilli(copy.replacedAtMs).atZone(zone).format(dateFormat)),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                },
+                supportingContent = { Text(stringResource(R.string.backup_replaced_desc)) },
+                leadingContent = { AppRowIcon(icon = HugeIcons.Clock01, tint = 2) },
+                trailingContent = { Text(stringResource(R.string.db_set_aside_merge)) },
             )
         }
     }

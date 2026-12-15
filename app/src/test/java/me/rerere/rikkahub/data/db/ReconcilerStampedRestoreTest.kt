@@ -286,6 +286,27 @@ class ReconcilerStampedRestoreTest {
         return v
     }
 
+    @Test
+    fun `a stamped v65 restore flags the rows that hold a call waiting on him`() {
+        val pending = """[{"id":"r1","role":"assistant","parts":[{"type":"tool","toolCallId":"c","toolName":"t","input":"{}",""" +
+            """"output":[],"approvalState":{"type":"pending"}}]}]"""
+        createDatabase(65) {
+            insert("ConversationEntity", "id" to "c1", "title" to "hello", "nodes" to "[]", "create_at" to 1_000L, "update_at" to 1_000L)
+            insert("message_node", "id" to "n0", "conversation_id" to "c1", "node_index" to 0, "messages" to "[]", "select_index" to 0)
+            insert("message_node", "id" to "n1", "conversation_id" to "c1", "node_index" to 1, "messages" to pending, "select_index" to 0)
+        }
+
+        ImportedDatabaseReconciler.reconcileDatabaseFile(context.getDatabasePath(NAME))
+
+        open { db ->
+            assertEquals(ImportedDatabaseReconciler.EXPECTED_VERSION, db.version)
+            val flags = db.rawQuery("SELECT id, has_pending_tool FROM message_node ORDER BY id", null).use { c ->
+                buildMap { while (c.moveToNext()) put(c.getString(0), c.getInt(1)) }
+            }
+            assertEquals("filled from the messages, not left at the default", mapOf("n0" to 0, "n1" to 1), flags)
+        }
+    }
+
     private fun <T> open(block: (SQLiteDatabase) -> T): T =
         SQLiteDatabase.openDatabase(context.getDatabasePath(NAME).absolutePath, null, SQLiteDatabase.OPEN_READONLY).use(block)
 

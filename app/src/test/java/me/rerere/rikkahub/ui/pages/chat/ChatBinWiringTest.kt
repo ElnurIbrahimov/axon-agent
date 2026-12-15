@@ -95,11 +95,7 @@ class ChatBinWiringTest {
         val stop = one.indexOf("stopResearchOf(listOf(conversation.id))")
         val delete = one.indexOf("conversationRepo.deleteConversation(conversation, bin)")
         assertTrue("the runs stop before the repo delete: $stop $delete", stop in 0 until delete)
-        val all = service.substringAfter("suspend fun deleteConversationsOfAssistant(assistantId: Uuid, bin: ChatBinNote? = null)")
-            .substringBefore("private suspend fun keepLockOnMovedEntries(")
-        val stopAll = all.indexOf("stopResearchOf(conversations.map { it.id })")
-        val deleteAll = all.indexOf("conversationRepo.deleteConversationOfAssistant(assistantId, bin)")
-        assertTrue("the assistant's chats' runs stop first: $stopAll $deleteAll", stopAll in 0 until deleteAll)
+        // An assistant's chats go one by one through the same delete (AssistantDeletionTest).
         // The same release a history delete makes, minus the row (the repo purge drops it): the work,
         // the notes, the checkpoint and the paused notification all go.
         val helper = service.substringAfter("private suspend fun stopResearchOf(").substringBefore("\n    }\n")

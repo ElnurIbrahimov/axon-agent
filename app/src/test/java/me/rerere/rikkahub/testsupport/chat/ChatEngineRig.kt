@@ -84,10 +84,15 @@ internal class ChatEngineRig(
      * buffer changes.
      */
     loopDispatcher: kotlinx.coroutines.CoroutineDispatcher = kotlinx.coroutines.Dispatchers.Main,
+    /** Keeps every SQL statement the database runs in [queries], for a test that checks what was read. */
+    recordQueries: Boolean = false,
     configure: (Settings) -> Settings = { it },
 ) : AutoCloseable {
 
     val app: Application = RuntimeEnvironment.getApplication()
+
+    /** The statements run so far, when the rig was made with recordQueries. */
+    val queries = CopyOnWriteArrayList<String>()
 
     /** Wall time already moved onto the looper's clock (see [waitUntil]); first, as init waits. */
     private var clockSyncedAtNs = System.nanoTime()
@@ -119,6 +124,7 @@ internal class ChatEngineRig(
                 )
             }
         })
+        .apply { if (recordQueries) setQueryCallback({ sql, _ -> queries += sql }, { task -> task.run() }) }
         .build()
 
     val provider = GatedScriptedProvider()

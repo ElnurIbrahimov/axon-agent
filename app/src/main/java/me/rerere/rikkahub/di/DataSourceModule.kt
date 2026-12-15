@@ -814,7 +814,8 @@ val dataSourceModule = module {
         WebDavSync(
             backupManager = get(),
             context = get(),
-            httpClient = get()
+            httpClient = get(),
+            passphraseStore = get(),
         )
     }
 
@@ -837,7 +838,8 @@ val dataSourceModule = module {
         S3Sync(
             backupManager = get(),
             context = get(),
-            httpClient = get()
+            httpClient = get(),
+            passphraseStore = get(),
         )
     }
 }

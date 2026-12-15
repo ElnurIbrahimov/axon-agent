@@ -133,6 +133,25 @@ class MemoryReceiptsTest {
     }
 
     @Test
+    fun `an edit from the receipt is recorded as his own words`() = runBlocking {
+        val since = System.currentTimeMillis()
+        val applied = apply(listOf(MemoryOp.Add("User moved to Munich")))
+        val noted = notedFrom(repo, applied, since).single()
+        assertEquals(me.rerere.rikkahub.data.ai.memory.belief.BeliefSource.SAID, repo.beliefs!!.view(noted.id)!!.source)
+
+        editNoted(repo, noted, "  User moved to Munich in October ")
+
+        assertEquals("User moved to Munich in October", repo.getMemoriesOfAssistant(scope).single().content)
+        assertEquals(me.rerere.rikkahub.data.ai.memory.belief.BeliefSource.OWNER, repo.beliefs!!.view(noted.id)!!.source)
+        assertTrue(
+            repo.beliefs!!.evidence(noted.id).any {
+                it.channel == me.rerere.rikkahub.data.ai.memory.belief.EvidenceChannel.CONTRADICTION &&
+                    it.note == "You corrected: User moved to Munich"
+            },
+        )
+    }
+
+    @Test
     fun `receipts are kept per reply and dismissed`() {
         MemoryReceipts.post("m1", listOf(NotedMemory(1, "x", updated = false)))
         MemoryReceipts.post("m2", emptyList())

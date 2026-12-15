@@ -5,6 +5,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.JsonPrimitive
 import me.rerere.rikkahub.data.ai.memory.IMPORTANCE_HIGH
 import me.rerere.rikkahub.data.ai.memory.MemoryAnchors
+import me.rerere.rikkahub.data.ai.memory.isArchivedMemory
 import me.rerere.rikkahub.data.ai.memory.memoryAnchorsOf
 import me.rerere.rikkahub.data.ai.memory.memoryKindOf
 import me.rerere.rikkahub.data.ai.memory.memorySlotOf
@@ -29,9 +30,9 @@ data class HyperNight(val checked: Int, val passed: Int, val failed: Int) {
  * Hypercorrection probes (plan section 2): a correction of a memory Axon used while sure of it is
  * checked again a day and a week later. The probe re-runs recall (the plain ranking, without the
  * relevance check) with his correcting message as the cue. It passes when the corrected row is in
- * the top [TOP_K] and no other live row still carrying the old, wrong anchor is. A failure pins the
- * row (at most [MAX_PINS] such pins, tracked in meta_json) or else raises it to importance 3, and
- * brings the re-tests of its neighbours forward. Content is never rewritten here.
+ * the top [TOP_K] and no other live row still carrying the old, wrong anchor is. A failure suggests
+ * a pin for him to approve (at most [MAX_PINS] such pins, tracked in meta_json) or else raises it
+ * to importance 3, and brings the re-tests of its neighbours forward. Content is never rewritten here.
  */
 class HypercorrectionProbe(
     private val repo: MemoryRepository,
@@ -104,26 +105,36 @@ class HypercorrectionProbe(
     }
 
     /**
-     * A failed probe: pin (while fewer than [MAX_PINS] probe pins are still pinned) or importance 3;
-     * neighbours re-tested soon. A pin he removed frees its place: its note stays in meta_json.
+     * A failed probe: a pin suggestion for him to approve in the memory check-up (while fewer than
+     * [MAX_PINS] probe pins are pinned or waiting for his answer) or importance 3; neighbours
+     * re-tested soon. A pin is his to give: the probe used to pin the row itself, and pinned it
+     * again after he had taken the pin off. A pin he removed frees its place (its note stays in
+     * meta_json); a suggestion he declined is not made again for that row.
      */
     private suspend fun remedy(memory: MemoryEntity, nowMs: Long) {
-        if (!memory.pinned) {
-            val probePinned = beliefDao.allBeliefs()
-                .filter { BeliefMeta.has(it.metaJson, BeliefMeta.HYPER_PIN) }
-                .map { it.memoryId }
+        val belief = beliefDao.getBelief(memory.id)
+        // Waiting for his answer, or already answered: no, or yes and he took the pin off later.
+        val answered = belief != null && (
+            BeliefMeta.has(belief.metaJson, BeliefMeta.HYPER_PIN_SUGGESTED) ||
+                BeliefMeta.has(belief.metaJson, BeliefMeta.HYPER_PIN_DECLINED) ||
+                BeliefMeta.has(belief.metaJson, BeliefMeta.HYPER_PIN)
+            )
+        if (!memory.pinned && belief != null && !answered) {
+            val all = beliefDao.allBeliefs()
+            val probePinned = all.filter { BeliefMeta.has(it.metaJson, BeliefMeta.HYPER_PIN) }.map { it.memoryId }
             val pins = probePinned.chunked(500).sumOf { ids -> memoryDao.getByIds(ids).count { it.pinned } }
-            if (pins < MAX_PINS) {
-                repo.setPinned(memory.id, true)
-                beliefDao.getBelief(memory.id)?.let { fresh ->
-                    beliefDao.upsertBelief(
-                        fresh.copy(
-                            metaJson = BeliefMeta.with(fresh.metaJson, BeliefMeta.HYPER_PIN, JsonPrimitive(nowMs)),
-                            updatedAt = nowMs,
-                        ),
-                    )
-                }
-                Log.i(TAG, "#${memory.id} pinned after a failed probe (${pins + 1} of $MAX_PINS)")
+            // Only suggestions he can still be shown hold a place: a deleted, pinned or archived
+            // row's mark used to count for good.
+            val waiting = all.filter { BeliefMeta.has(it.metaJson, BeliefMeta.HYPER_PIN_SUGGESTED) }.map { it.memoryId }
+                .chunked(500).sumOf { ids -> memoryDao.getByIds(ids).count { !it.pinned && !isArchivedMemory(it.tags) } }
+            if (pins + waiting < MAX_PINS) {
+                beliefDao.upsertBelief(
+                    belief.copy(
+                        metaJson = BeliefMeta.with(belief.metaJson, BeliefMeta.HYPER_PIN_SUGGESTED, JsonPrimitive(nowMs)),
+                        updatedAt = nowMs,
+                    ),
+                )
+                Log.i(TAG, "#${memory.id}: a pin is suggested after a failed probe (${pins + waiting + 1} of $MAX_PINS)")
             } else {
                 repo.setImportance(memory.id, IMPORTANCE_HIGH)
                 Log.i(TAG, "#${memory.id} raised to importance 3 after a failed probe (pins full)")

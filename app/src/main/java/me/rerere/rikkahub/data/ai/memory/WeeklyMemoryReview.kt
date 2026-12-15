@@ -6,7 +6,8 @@ import me.rerere.rikkahub.data.model.AssistantMemory
 
 /** Why a memory is in this week's review. */
 /** [OUTDATED]: a newer memory may have replaced this one (M2); the owner says which holds. */
-enum class ReviewReason { OUTDATED, CONFLICT, DUPLICATE, NEW, STALE, USED }
+/** [PIN]: he corrected it and recall still missed it; pinning keeps it in every reply, if he says so. */
+enum class ReviewReason { OUTDATED, CONFLICT, PIN, DUPLICATE, NEW, STALE, USED }
 
 /** [other] is the newer memory a [ReviewReason.DUPLICATE] card would be merged into. */
 data class ReviewPick(val memory: AssistantMemory, val reason: ReviewReason, val other: AssistantMemory? = null)
@@ -24,6 +25,8 @@ internal fun weeklyReviewPicks(
     nowMs: Long,
     duplicates: List<me.rerere.rikkahub.data.repository.DuplicateSuggestion> = emptyList(),
     max: Int = WeeklyMemoryReview.MAX_CARDS,
+    /** Rows a failed hypercorrection probe suggests pinning; shown even when checked lately (it is a new question). */
+    pinSuggestions: Set<Int> = emptySet(),
 ): List<ReviewPick> {
     val open = memories.filter { memory ->
         !memory.pinned &&
@@ -46,6 +49,10 @@ internal fun weeklyReviewPicks(
         picks[row.id] = ReviewPick(row, ReviewReason.OUTDATED, other = newer)
     }
     take(open.filter { it.id in conflictIds }, ReviewReason.CONFLICT)
+    take(
+        memories.filter { it.id in pinSuggestions && !it.pinned && !isArchivedMemory(it.tags) && it.content.isNotBlank() },
+        ReviewReason.PIN,
+    )
     val openIds = open.mapTo(HashSet()) { it.id }
     duplicates
         .filter { it.remove.id in openIds && it.keep.id in openIds && it.keep.id !in picks }

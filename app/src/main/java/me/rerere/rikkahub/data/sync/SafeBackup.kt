@@ -260,6 +260,13 @@ internal class DocumentTreeFolder(private val context: Context, treeUri: Uri) : 
     override fun delete(name: String): Boolean = tree.findFile(name)?.delete() == true
 
     override fun length(name: String): Long? = tree.findFile(name)?.length()
+
+    /** Copies [name] as it is stored into [target] (the weekly restore test reads it back). */
+    fun copyOut(name: String, target: File) {
+        val document = tree.findFile(name) ?: throw IOException("$name is not in the backup folder")
+        val input = context.contentResolver.openInputStream(document.uri) ?: throw IOException("could not open $name")
+        input.use { source -> target.outputStream().use { source.copyTo(it) } }
+    }
 }
 
 /**
@@ -460,6 +467,53 @@ class SafeBackupRunner(
                 }
             }
             error
+        }
+    }
+
+    /**
+     * The weekly restore test's look at the backup he relies on: the newest safe backup in his
+     * folder is copied out as stored and opened the way a restore would ([RestoreTest.runSafeBackup]).
+     * Null when there is nothing to test: the backup is off, there is no folder or no copy in it
+     * yet, or the passphrase cannot be opened (the nightly run reports those itself).
+     */
+    @android.annotation.SuppressLint("UsableSpace")
+    internal suspend fun restoreTest(nowMs: Long = System.currentTimeMillis()): RestoreTest.Outcome? = mutex.withLock {
+        withContext(Dispatchers.IO) {
+            val settings = settingsStore.settingsFlowRaw.first()
+            if (settings.init || !settings.safeBackupEnabled || settings.safeBackupTreeUri.isBlank()) return@withContext null
+            val uri = settings.safeBackupTreeUri.toUri()
+            if (context.contentResolver.persistedUriPermissions.none { it.uri == uri && it.isReadPermission }) {
+                return@withContext null
+            }
+            val (folder, newest) = try {
+                val tree = DocumentTreeFolder(context, uri)
+                tree to tree.names().filter { safeBackupStamp(it) != null }.maxByOrNull { safeBackupStamp(it).orEmpty() }
+            } catch (e: Exception) {
+                Log.w(TAG, "restore test: the backup folder could not be listed", e)
+                return@withContext null
+            }
+            if (newest == null) return@withContext null
+            val passphrase = passphraseStore.read() ?: return@withContext null
+            // Encrypted as stored; the "safe-verify-" name lets the launch sweep drop a leftover.
+            val copy = File.createTempFile("safe-verify-", ".zip", context.cacheDir)
+            try {
+                try {
+                    if (context.cacheDir.usableSpace < (folder.length(newest) ?: 0L) * 3) {
+                        return@withContext RestoreTest.Outcome(nowMs, true, -1, newest, RestoreTest.SKIPPED_NO_ROOM)
+                    }
+                    folder.copyOut(newest, copy)
+                } catch (e: Exception) {
+                    // IOException, or the provider's SecurityException.
+                    Log.w(TAG, "restore test: $newest could not be read back", e)
+                    return@withContext RestoreTest.Outcome(
+                        nowMs, false, 0, newest, "it could not be read back from the backup folder (${e.message})",
+                    )
+                }
+                RestoreTest.runSafeBackup(context, copy, newest, passphrase, nowMs)
+            } finally {
+                copy.delete()
+                passphrase.fill('\u0000')
+            }
         }
     }
 

@@ -189,6 +189,8 @@ class AssistActivity : ComponentActivity() {
         // conversation content and captured screen text and can stay visible over the
         // keyguard, so it must honor the same flag.
         lifecycleScope.launch {
+            // Not before a staged restore has swapped the settings file in (see RestoreGate).
+            me.rerere.rikkahub.bootRestoreGate.await()
             val secure = runCatching {
                 org.koin.java.KoinJavaComponent.getKoin()
                     .get<me.rerere.rikkahub.data.datastore.SettingsStore>()
@@ -207,9 +209,9 @@ class AssistActivity : ComponentActivity() {
             AxonTheme {
                 val assistContext by AssistContextHolder.latest.collectAsStateWithLifecycle()
                 // The answer renders through MarkdownBlock, which reads LocalSettings; this
-                // activity is outside RouteActivity's provider, so it supplies its own.
-                val settingsStore: SettingsStore = koinInject()
-                val settings by settingsStore.settingsFlow.collectAsStateWithLifecycle()
+                // activity is outside RouteActivity's provider, so it supplies its own. The
+                // store opens only once a staged restore has settled (rememberUserSettingsState).
+                val settings by me.rerere.rikkahub.ui.hooks.rememberUserSettingsState()
                 CompositionLocalProvider(LocalSettings provides settings) {
                     me.rerere.rikkahub.ui.context.OverlayChatLocals {
                     // The panel reaches the chat database: wait for a staged restore or the

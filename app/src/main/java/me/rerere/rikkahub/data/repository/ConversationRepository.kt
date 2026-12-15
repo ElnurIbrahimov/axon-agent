@@ -335,9 +335,9 @@ class ConversationRepository(
         }
     }
 
-    /** Conversation ids whose newest message node still carries the pending-tool marker. */
-    suspend fun getConversationIdsWithPendingTool(pendingMarker: String): List<String> =
-        messageNodeDAO.conversationIdsWithPendingTool(pendingMarker)
+    /** Conversation ids whose newest message node still holds a tool call waiting on him. */
+    suspend fun getConversationIdsWithPendingTool(): List<String> =
+        messageNodeDAO.conversationIdsWithPendingTool()
 
     fun searchConversations(titleKeyword: String): Flow<List<Conversation>> {
         return conversationDAO
@@ -628,6 +628,12 @@ class ConversationRepository(
         return restored
     }
 
+    /** The video tasks of [conversationId] still rendering (pending or running at the provider). */
+    suspend fun unfinishedVideoTasks(conversationId: Uuid): List<String> =
+        database.videoGenTaskDao().forConversation(conversationId.toString())
+            .filter { it.status == me.rerere.rikkahub.data.db.entity.VideoGenTaskEntity.STATUS_PENDING || it.status == me.rerere.rikkahub.data.db.entity.VideoGenTaskEntity.STATUS_RUNNING }
+            .map { it.id }
+
     /** Drops a bin entry; with [dropFiles] its files no other chat uses are deleted for good. */
     suspend fun forgetBinEntry(conversationId: Uuid, dropFiles: Boolean) {
         val urls = chatBin.forget(conversationId.toString())
@@ -720,20 +726,16 @@ class ConversationRepository(
         database.openHelper.writableDatabase.execSQL("REINDEX")
     }
 
-    /** Returns, per chat whose older bin entry was moved aside, the fresh id it moved to. */
-    suspend fun deleteConversationOfAssistant(assistantId: Uuid, bin: ChatBinNote? = null): Map<Uuid, Uuid> {
-        // One snapshot query + one batched node read, then delete
-        // with the nodes already populated (deleteConversation skips its own reload).
-        val entities = conversationDAO.getConversationsOfAssistantOnce(assistantId.toString())
-        if (entities.isEmpty()) return emptyMap()
-        val nodesByConversation = loadMessageNodesBatch(entities.map { it.id })
-        val moved = mutableMapOf<Uuid, Uuid>()
-        entities.forEach { entity ->
-            val chat = conversationEntityToConversation(entity, nodesByConversation[entity.id].orEmpty())
-            deleteConversation(chat, bin)?.let { moved[chat.id] = it }
+    /**
+     * The ids of [assistantId]'s chats, locked and incognito ones included. Deleting an assistant
+     * goes through them one by one, each chat loading only its own messages.
+     */
+    suspend fun conversationIdsOfAssistant(assistantId: Uuid): List<Uuid> =
+        conversationDAO.idsOfAssistant(assistantId.toString()).mapNotNull { id ->
+            runCatching { Uuid.parse(id) }
+                .onFailure { Logging.log(CONVERSATION_REPOSITORY_TAG, "chat \"$id\" is not a chat id; skipped: ${it.message}") }
+                .getOrNull()
         }
-        return moved
-    }
 
     fun conversationToConversationEntity(conversation: Conversation): ConversationEntity {
         require(conversation.messageNodes.none { it.messages.any { message -> message.hasBase64Part() } })

@@ -193,16 +193,18 @@ class BeliefLedger(
      * Deletes the belief, evidence and idea rows of memories in neither [liveIds] nor
      * [trashOriginalIds]. Ids above the highest id in either set are kept: memory ids are never
      * reused, so those belong to memories written (or restored) after the caller read the sets.
-     * Returns how many memories' rows went.
+     * A habit he dismissed keeps its belief row alone ([setHabitDismissed]). Returns how many
+     * memories' rows went.
      */
     suspend fun pruneOrphans(liveIds: Set<Int>, trashOriginalIds: Set<Int>): Int {
         val newestKnown = maxOf(liveIds.maxOrNull() ?: 0, trashOriginalIds.maxOrNull() ?: 0)
+        val dismissedHabits = dao.allBeliefs().filter(::isHabitDismissed).mapTo(HashSet()) { it.memoryId }
         val named = HashSet<Int>().apply {
             addAll(dao.beliefMemoryIds())
             addAll(dao.evidenceMemoryIds())
             addAll(dao.ideaMemoryIds())
         }
-        val orphans = named.filter { it <= newestKnown && it !in liveIds && it !in trashOriginalIds }
+        val orphans = named.filter { it <= newestKnown && it !in liveIds && it !in trashOriginalIds && it !in dismissedHabits }
         orphans.forEach { id ->
             dao.deleteBelief(id)
             dao.deleteEvidenceFor(id)
@@ -354,6 +356,82 @@ class BeliefLedger(
     /** Memory plan 2.2 - every belief learned from what he did (a row with a dimension), deleted memories' included. */
     suspend fun behaviorRows(): List<MemoryBeliefEntity> = dao.allBeliefs().filter { it.dimension != null }
 
+    /**
+     * He deleted the habit memory [memoryId] stood for (or, [dismissed] false, brought it back).
+     * The mark outlives the bin: [pruneOrphans] keeps a dismissed habit's belief, quiet and with no
+     * test or probe due, so the nightly habit writer never writes the same habit again.
+     */
+    suspend fun setHabitDismissed(memoryId: Int, dismissed: Boolean) {
+        val row = dao.getBelief(memoryId) ?: return
+        if (isHabitDismissed(row) == dismissed) return
+        val now = clock()
+        dao.upsertBelief(
+            if (dismissed) {
+                row.copy(
+                    metaJson = BeliefMeta.with(row.metaJson, BeliefMeta.HABIT_DISMISSED, JsonPrimitive(now)),
+                    quiet = true,
+                    nextTestAt = null,
+                    hyperStage = 0,
+                    hyperDueAt = null,
+                    labileUntil = null,
+                    updatedAt = now,
+                )
+            } else {
+                row.copy(metaJson = BeliefMeta.without(row.metaJson, BeliefMeta.HABIT_DISMISSED), quiet = false, updatedAt = now)
+            },
+        )
+    }
+
+    /** The ids of [ids] whose belief came from Axon's own inference (a journal page, an insight). */
+    suspend fun inferredIds(ids: Collection<Int>): Set<Int> =
+        ids.distinct().chunked(VIEW_CHUNK).flatMap { dao.beliefsFor(it) }
+            .filter { it.sourceType == BeliefSource.INFERRED.wire }
+            .mapTo(HashSet()) { it.memoryId }
+
+    /** For each of [ids] the staleness pass judged, the text version it judged ([markStaleJudged]). */
+    suspend fun staleJudged(ids: Collection<Int>): Map<Int, Long> =
+        ids.distinct().chunked(VIEW_CHUNK).flatMap { dao.beliefsFor(it) }
+            .mapNotNull { row -> BeliefMeta.long(row.metaJson, BeliefMeta.STALE_JUDGED)?.let { row.memoryId to it } }
+            .toMap()
+
+    /** Memories a failed hypercorrection probe suggests pinning that he has not answered yet. */
+    suspend fun pinSuggestionIds(): Set<Int> =
+        dao.allBeliefs().filter { BeliefMeta.has(it.metaJson, BeliefMeta.HYPER_PIN_SUGGESTED) }.mapTo(HashSet()) { it.memoryId }
+
+    /**
+     * His answer to a pin suggestion. Yes: the pin counts as a probe pin (its note stays when he
+     * unpins later). No: remembered, so the probe does not suggest it again.
+     */
+    suspend fun answerPinSuggestion(memoryId: Int, pinned: Boolean, nowMs: Long = clock()) {
+        val row = dao.getBelief(memoryId) ?: return
+        val meta = BeliefMeta.with(
+            BeliefMeta.without(row.metaJson, BeliefMeta.HYPER_PIN_SUGGESTED),
+            if (pinned) BeliefMeta.HYPER_PIN else BeliefMeta.HYPER_PIN_DECLINED,
+            JsonPrimitive(nowMs),
+        )
+        dao.upsertBelief(row.copy(metaJson = meta, updatedAt = nowMs))
+    }
+
+    /**
+     * A waiting pin suggestion settled outside the check-up: he pinned the row himself ([pinned],
+     * which counts as his yes) or deleted it (the mark goes). Nothing when none waits.
+     */
+    suspend fun settlePinSuggestion(memoryId: Int, pinned: Boolean, nowMs: Long = clock()) {
+        val row = dao.getBelief(memoryId) ?: return
+        if (!BeliefMeta.has(row.metaJson, BeliefMeta.HYPER_PIN_SUGGESTED)) return
+        if (pinned) {
+            answerPinSuggestion(memoryId, pinned = true, nowMs = nowMs)
+        } else {
+            dao.upsertBelief(row.copy(metaJson = BeliefMeta.without(row.metaJson, BeliefMeta.HYPER_PIN_SUGGESTED), updatedAt = nowMs))
+        }
+    }
+
+    /** The staleness pass judged [memoryId] at its text of [versionMs]; nothing for a row with no belief. */
+    suspend fun markStaleJudged(memoryId: Int, versionMs: Long) {
+        val row = dao.getBelief(memoryId) ?: return
+        dao.upsertBelief(row.copy(metaJson = BeliefMeta.with(row.metaJson, BeliefMeta.STALE_JUDGED, JsonPrimitive(versionMs))))
+    }
+
     /** Inserts a default belief from [BeliefDefaults] when the memory has none; true when inserted. */
     suspend fun seedDefault(view: BeliefView): Boolean {
         val now = clock()
@@ -414,6 +492,9 @@ private fun metaObject(metaJson: String?): JsonObject? {
         null
     }
 }
+
+/** A say-do habit he deleted ([BeliefLedger.setHabitDismissed]). */
+internal fun isHabitDismissed(row: MemoryBeliefEntity): Boolean = BeliefMeta.has(row.metaJson, BeliefMeta.HABIT_DISMISSED)
 
 /** [row] with confidence, support and against from [evidence]; an owner confirmation is an OWNER row with polarity +1. */
 internal fun beliefWithEvidence(row: MemoryBeliefEntity, evidence: List<MemoryEvidenceEntity>, nowMs: Long): MemoryBeliefEntity {

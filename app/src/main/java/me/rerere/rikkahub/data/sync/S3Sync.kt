@@ -25,13 +25,19 @@ class S3Sync(
     private val backupManager: BackupManager,
     private val context: Context,
     private val httpClient: HttpClient,
+    /** Locks "Back up now" and opens what Restore downloads (see [uploadSealedBackup]). */
+    private val passphraseStore: SafeBackupPassphraseStore,
 ) {
+    /**
+     * Every call signs with the access key and carries the archive or the listing: plain http to a
+     * server on the internet is refused for all of them, a server on his own network is fine.
+     */
     private fun getS3Client(config: S3Config): S3Client {
+        validateSyncEndpoint(config.endpoint)?.let { throw IllegalArgumentException(it) }
         return S3Client(config, httpClient)
     }
 
     suspend fun testS3(config: S3Config) = withContext(Dispatchers.IO) {
-        validateSyncEndpoint(config.endpoint)?.let { throw IllegalArgumentException(it) }
         val client = getS3Client(config)
         // Test by listing objects with max 1 result
         client.listObjects(maxKeys = 1).getOrThrow()
@@ -39,28 +45,19 @@ class S3Sync(
     }
 
     suspend fun backupToS3(config: S3Config) = withContext(Dispatchers.IO) {
-        validateSyncEndpoint(config.endpoint)?.let { throw IllegalArgumentException(it) }
-        if (!config.endpoint.startsWith("https://")) {
-            Log.w(TAG, "endpoint is not https; backup contents travel in cleartext")
-        }
-        val file = prepareBackupFile(config)
         val client = getS3Client(config)
-        val key = "rikkahub_backups/${file.name}"
-
-        try {
-            client.putObject(
-                key = key,
-                file = file,
-                contentType = "application/zip"
-            ).getOrThrow()
-
-            Log.i(TAG, "backupToS3: Uploaded ${file.name} (${file.length().fileSizeToString()})")
-        } finally {
-            // Clean up the temp file even when the upload failed - it may carry secrets.
-            if (file.exists() && !file.delete()) {
-                Log.w(TAG, "Could not delete temp backup ${file.name}")
-            }
-        }
+        uploadSealedBackup(
+            passphrases = passphraseStore,
+            build = { prepareBackupFile(config) },
+            upload = { file ->
+                client.putObject(
+                    key = "rikkahub_backups/${file.name}",
+                    file = file,
+                    contentType = "application/octet-stream"
+                ).getOrThrow()
+                Log.i(TAG, "backupToS3: Uploaded ${file.name} encrypted (${file.length().fileSizeToString()})")
+            },
+        )
         pruneOldBackups(config)
     }
 
@@ -72,7 +69,6 @@ class S3Sync(
      */
     suspend fun uploadSafeBackup(config: S3Config, file: File, name: String, keep: Int, rotate: Boolean) {
         withContext(Dispatchers.IO) {
-            validateSyncEndpoint(config.endpoint)?.let { throw IllegalArgumentException(it) }
             val client = getS3Client(config)
             val folder = object : RemoteSafeBackupFolder {
                 override suspend fun sizes(): Map<String, Long> {
@@ -157,7 +153,8 @@ class S3Sync(
 
             Log.i(TAG, "restoreFromS3: Downloaded ${backupFile.length().fileSizeToString()}")
 
-            // Restore from backup file
+            // Encrypted since backups were sealed; an older plain one opens as it is.
+            openRemoteBackup(backupFile, passphraseStore)
             restoreFromBackupFile(backupFile, config)
         } finally {
             // Clean up temp file

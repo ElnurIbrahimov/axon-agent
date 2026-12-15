@@ -41,29 +41,40 @@ internal fun memoryIdsToStamp(ids: Collection<Int>, signalOf: (Int) -> RecallSig
  */
 class RecallSignalCache {
     private val lock = Any()
-    private val signals = object : LinkedHashMap<String, Map<Int, RecallSignal>>(16, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Map<Int, RecallSignal>>): Boolean =
+
+    /**
+     * Per conversation, each memory pool's signals from its latest recall. One turn can recall
+     * several pools (an assistant's own and the shared one in a room, and every room member its
+     * own): one map per conversation let the second recall wipe the first's signals.
+     */
+    private val signals = object : LinkedHashMap<String, MutableMap<String, Map<Int, RecallSignal>>>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, MutableMap<String, Map<Int, RecallSignal>>>): Boolean =
             size > MAX_CONVERSATIONS
     }
     @Volatile
     private var debugLines: List<String> = emptyList()
 
-    fun record(conversationKey: String, map: Map<Int, RecallSignal>) {
-        synchronized(lock) { signals[conversationKey] = map }
+    /** [map] is [pool]'s recall for this conversation; it replaces that pool's last one only. */
+    fun record(conversationKey: String, map: Map<Int, RecallSignal>, pool: String = DEFAULT_POOL) {
+        synchronized(lock) { signals.getOrPut(conversationKey) { HashMap() }[pool] = map }
     }
 
     fun recordDebug(lines: List<String>) {
         debugLines = lines
     }
 
+    /** [id]'s signal in this conversation, from whichever pool's recall served it (ids are unique across pools). */
     fun signalFor(conversationKey: String, id: Int): RecallSignal? =
-        synchronized(lock) { signals[conversationKey]?.get(id) }
+        synchronized(lock) { signals[conversationKey]?.values?.firstNotNullOfOrNull { it[id] } }
 
     fun debugSnapshot(): List<String> = debugLines
 
     companion object {
         /** Bucket for callers without a conversation (single-chat flows keep working). */
         const val DEFAULT_KEY = "__conversation__"
+
+        /** Pool for callers that do not name one. */
+        const val DEFAULT_POOL = "__pool__"
         private const val MAX_CONVERSATIONS = 8
         val shared = RecallSignalCache()
     }

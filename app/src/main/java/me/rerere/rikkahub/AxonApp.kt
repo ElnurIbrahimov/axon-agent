@@ -398,6 +398,9 @@ class AxonApp : Application() {
         // Locked chats: mirror the setting for the readers without settings at hand, and lock
         // them again whenever the app leaves the screen.
         get<AppScope>().launch {
+            // An undo restore swaps the settings file at start: a store opened before that would
+            // keep the old one and write it back over the restored keys.
+            bootRestoreGate.await()
             get<SettingsStore>().settingsFlowRaw
                 // The placeholder served while the store is unreadable has no locked chats;
                 // applying it would show them until the store reads again.
@@ -444,6 +447,7 @@ class AxonApp : Application() {
             AppInitializer("schedule-memory-embedding-backfill") { scheduleMemoryEmbeddingBackfill() },
             AppInitializer("sweep-video-gen-tasks") { sweepVideoGenTasks() },
             AppInitializer("prune-chat-bin") { pruneChatBin() },
+            AppInitializer("finish-assistant-deletes") { finishAssistantDeletes() },
             AppInitializer("prune-notification-history") { pruneNotificationHistory() },
             AppInitializer("refresh-model-metadata-if-stale") { refreshModelMetadataIfStale() },
             AppInitializer("run-auto-snapshot-if-due") { runAutoSnapshotIfDue() },
@@ -1479,6 +1483,15 @@ class AxonApp : Application() {
             runCatching { get<me.rerere.rikkahub.service.ChatService>().pruneChatBin() }
                 .onSuccess { pruned -> if (pruned > 0) Log.i(TAG, "pruneChatBin: $pruned chats deleted for good") }
                 .onFailure { Log.w(TAG, "chat bin prune failed", it) }
+        }
+    }
+
+    /** An assistant deletion a restart cut short (its chats half gone) is finished. */
+    private fun finishAssistantDeletes() {
+        get<AppScope>().launch(Dispatchers.IO) {
+            bootRestoreGate.await()
+            runCatching { get<me.rerere.rikkahub.service.AssistantDeletion>().resumePending() }
+                .onFailure { Log.w(TAG, "finishing a cut-short assistant deletion failed; the next start tries again", it) }
         }
     }
 

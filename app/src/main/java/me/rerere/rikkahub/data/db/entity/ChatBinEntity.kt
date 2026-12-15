@@ -26,7 +26,10 @@ data class ChatBinEntity(
     @ColumnInfo("reason") val reason: String,
 )
 
-/** A binned chat's message_node row, column for column. */
+/**
+ * A binned chat's message_node row, column for column, except has_pending_tool: that one is
+ * worked out again from the messages when the row goes back.
+ */
 @Entity(tableName = "chat_bin_node", indices = [Index("conversation_id")])
 data class ChatBinNodeEntity(
     @PrimaryKey val id: String,
@@ -36,6 +39,22 @@ data class ChatBinNodeEntity(
     @ColumnInfo("select_index") val selectIndex: Int,
     @ColumnInfo("branch_owner") val branchOwner: String? = null,
     @ColumnInfo("branched", defaultValue = "0") val branched: Boolean = false,
+)
+
+/**
+ * A binned chat's side row from another table (a saved artifact, a research report, a video
+ * task, a star, the compaction summary, the Telegram binding), kept with its entry as the row's
+ * columns in JSON. The live table loses the row at the delete, so no reader there needs a
+ * deleted filter; a restore puts it back, and the row goes for good with the entry.
+ */
+@Entity(tableName = "chat_bin_link", indices = [Index("conversation_id")])
+data class ChatBinLinkEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    /** The bin entry it belongs to. */
+    @ColumnInfo("conversation_id") val conversationId: String,
+    @ColumnInfo("table_name") val tableName: String,
+    /** Column name to value, as SQLite stored it. */
+    @ColumnInfo("row_json") val rowJson: String,
 )
 
 /** Why a chat went to the bin (shown next to it in "Recently deleted"). */

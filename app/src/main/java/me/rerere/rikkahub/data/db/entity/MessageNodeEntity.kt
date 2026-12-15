@@ -22,6 +22,8 @@ import androidx.room.PrimaryKey
         Index(value = ["conversation_id", "node_index"]),
         // Stashed versions load apart from the shown chat.
         Index(value = ["conversation_id", "branch_owner"]),
+        // "Waiting on you" reads only the flagged rows, never the whole table.
+        Index("has_pending_tool"),
     ]
 )
 data class MessageNodeEntity(
@@ -41,4 +43,10 @@ data class MessageNodeEntity(
     /** Every version of this node owns its later messages (set by an edit or a regenerate). */
     @ColumnInfo("branched", defaultValue = "0")
     val branched: Boolean = false,
+    /**
+     * [messages] hold a tool call still waiting on him (the serialized Pending state). Derived
+     * from [messages] whenever a row is built, so every write keeps it in step.
+     */
+    @ColumnInfo("has_pending_tool", defaultValue = "0")
+    val hasPendingTool: Boolean = messages.contains(me.rerere.rikkahub.service.PENDING_TOOL_JSON_MARKER),
 )

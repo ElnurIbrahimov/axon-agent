@@ -66,6 +66,20 @@ internal suspend fun undoNoted(repo: MemoryRepository, noted: NotedMemory): Bool
     }
 
 /**
+ * His fix of a noted memory from the receipt's Edit: his own words, like every other edit surface
+ * (the belief re-anchors on what he typed) with a note of the text it replaced.
+ */
+internal suspend fun editNoted(repo: MemoryRepository, noted: NotedMemory, text: String) {
+    val before = repo.getByIds(listOf(noted.id)).firstOrNull()?.content ?: noted.content
+    repo.updateContent(
+        noted.id,
+        text.trim(),
+        provenance = me.rerere.rikkahub.data.ai.memory.belief.Provenance(me.rerere.rikkahub.data.ai.memory.belief.BeliefSource.OWNER),
+    )
+    if (text.trim() != before) me.rerere.rikkahub.data.ai.memory.belief.OwnerEvidence.edited(repo, noted.id, before)
+}
+
+/**
  * What an extraction batch that started at [sinceMs] really changed: rows it created (undo deletes
  * them) and rows it rewrote (undo restores the text before). An add merged into an older row
  * without changing it noted nothing, and an older row must never be offered for deletion.

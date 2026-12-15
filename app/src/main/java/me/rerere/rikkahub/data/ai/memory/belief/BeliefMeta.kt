@@ -25,6 +25,21 @@ internal object BeliefMeta {
     /** When the nightly "make testable" call last looked at this belief and found no test. */
     const val TESTABLE_CHECKED_AT = "testable_checked_at"
 
+    /** The text version (its last write, ms) the nightly staleness pass already judged this row at. */
+    const val STALE_JUDGED = "stale_judged"
+
+    /** Set (to the time) when a failed hypercorrection probe suggests pinning the row; he decides. */
+    const val HYPER_PIN_SUGGESTED = "hyper_pin_suggested"
+
+    /** Set (to the time) when he said no to that pin: it is not suggested for this row again. */
+    const val HYPER_PIN_DECLINED = "hyper_pin_declined"
+
+    /** On a say-do habit's belief: he deleted the habit, so it is never written again (kept after the bin empties). */
+    const val HABIT_DISMISSED = "habit_dismissed"
+
+    /** [metaJson] without [key]. */
+    fun without(metaJson: String?, key: String): String = JsonObject(parse(metaJson) - key).toString()
+
     fun parse(metaJson: String?): JsonObject {
         if (metaJson.isNullOrBlank()) return JsonObject(emptyMap())
         return try {

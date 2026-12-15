@@ -409,6 +409,16 @@ val appModule = module {
         )
     }
 
+    single {
+        me.rerere.rikkahub.service.AssistantDeletion(
+            context = get(),
+            settingsStore = get(),
+            chatService = get(),
+            memoryRepository = get(),
+            filesManager = get(),
+        )
+    }
+
     // ONE session list for the web server and the settings screen. Each used to build its own,
     // and the server's cached copy never saw a revoke from the phone (it even wrote the revoked
     // session back to disk on its next touch).

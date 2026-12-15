@@ -254,6 +254,52 @@ class ChatDrawerVM(
         }
     }
 
+    private val _memoryBins = MutableStateFlow<List<DeletedAssistantMemories>>(emptyList())
+
+    /** Deleted assistants' memories waiting in "Recently deleted", listed beside their chats. */
+    val memoryBins: StateFlow<List<DeletedAssistantMemories>> = _memoryBins.asStateFlow()
+
+    /** Reads [memoryBins] again (the bin sheet opens). */
+    fun loadMemoryBins() {
+        viewModelScope.launch {
+            try {
+                val listed = settingsStore.settingsFlowRaw.first().assistants.mapTo(HashSet()) { it.id.toString() }
+                // Its chats in the bin carry its name; an assistant without chats has none to show.
+                val names = conversationRepo.observeBin().first()
+                    .filter { ChatBinReason.of(it.reason) == ChatBinReason.ASSISTANT_DELETED && it.assistantName.isNotBlank() }
+                    .associate { it.assistantId to it.assistantName }
+                _memoryBins.value = chatService.memoryRepository.deletedAssistantPoolsInBin(listed).map { pool ->
+                    DeletedAssistantMemories(pool.assistantId, names[pool.assistantId], pool.count, pool.deletedAt)
+                }.sortedByDescending { it.deletedAt }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                android.util.Log.w("ChatDrawerVM", "deleted assistants' memories unreadable", e)
+            }
+        }
+    }
+
+    /**
+     * Brings [bin] back: into the assistant's own pool if it is listed again, else into the shared
+     * pool, each memory tagged with where it came from. [onDone] gets how many came back and
+     * whether they went to the shared pool.
+     */
+    fun restoreMemoryBin(bin: DeletedAssistantMemories, onDone: (count: Int, intoShared: Boolean) -> Unit) {
+        viewModelScope.launch {
+            try {
+                val listed = settingsStore.settingsFlowRaw.first().assistants.mapTo(HashSet()) { it.id.toString() }
+                val into = deletedAssistantMemoryTarget(bin.assistantId, listed)
+                val count = chatService.memoryRepository.restorePoolFromBin(bin.assistantId, into, note = deletedAssistantNote(bin.name))
+                _memoryBins.value = _memoryBins.value.filterNot { it.assistantId == bin.assistantId }
+                onDone(count, into != bin.assistantId)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                android.util.Log.w("ChatDrawerVM", "restoring the memories of ${bin.assistantId} failed", e)
+            }
+        }
+    }
+
     /** "Delete forever": the entry and the files only it used go. */
     fun deleteForever(id: Uuid) {
         viewModelScope.launch {
@@ -425,6 +471,22 @@ internal fun showsInDrawer(conversation: Conversation): Boolean =
  */
 internal fun undoAfterBinRestore(undo: Conversation?, restoredId: Uuid): Conversation? =
     undo?.takeIf { it.id != restoredId }
+
+/** A deleted assistant's memories in "Recently deleted": its pool, its name when known, how many, and when. */
+data class DeletedAssistantMemories(val assistantId: String, val name: String?, val count: Int, val deletedAt: Long)
+
+/**
+ * Where a deleted assistant's memories go back to. Its own pool when it is listed again (a restored
+ * backup brought it back). Otherwise the shared pool: the chat bin brings its chats back under the
+ * current assistant, not the assistant itself, and the shared pool is the one every memory page
+ * shows, so what he restores is never again in a pool nothing lists.
+ */
+internal fun deletedAssistantMemoryTarget(pool: String, listedAssistantIds: Set<String>): String =
+    if (pool in listedAssistantIds) pool else me.rerere.rikkahub.data.repository.MemoryRepository.GLOBAL_MEMORY_ID
+
+/** The tag a deleted assistant's memory carries in the shared pool: whose it was. */
+internal fun deletedAssistantNote(name: String?): String =
+    name?.trim()?.takeIf { it.isNotEmpty() }?.let { "from $it" } ?: "deleted assistant"
 
 /**
  * Whether the chat page's Undo opens the restored chat. Only from the new chat that took a

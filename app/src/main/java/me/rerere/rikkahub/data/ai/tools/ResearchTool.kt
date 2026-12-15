@@ -574,11 +574,11 @@ private fun persistedSourcesJson(sources: List<ResearchSource>, facts: List<Rese
 
 /**
  * The exact words the run's facts took from [source] (up to 12). Three were kept, so a sentence
- * resting on a source's fourth fact was checked against quotes that do not mention it.
+ * resting on a source's fourth fact was checked against quotes that do not mention it. A fact
+ * [source] restated gives its own words on that page, never the first page's.
  */
 internal fun sourceQuotes(facts: List<ResearchFact>, source: ResearchSource): List<String> =
-    facts.filter { it.sourceId == source.id || source.id in it.alsoIn }
-        .map { it.quote }
+    facts.mapNotNull { it.quoteFor(source.id) }
         .distinct()
         .take(SOURCE_QUOTES_KEPT)
 

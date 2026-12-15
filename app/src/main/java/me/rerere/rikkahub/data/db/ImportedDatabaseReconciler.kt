@@ -3,6 +3,8 @@ package me.rerere.rikkahub.data.db
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.util.Log
+import me.rerere.rikkahub.data.db.migrations.V66Schema
+import me.rerere.rikkahub.service.PENDING_TOOL_JSON_MARKER
 import java.io.File
 
 /**
@@ -64,8 +66,8 @@ object ImportedDatabaseReconciler {
      * newer *shared* conversation columns were added) or this reconciliation will silently stop
      * matching. `internal` so a JVM test can assert these stay in sync with the schema export.
      */
-    internal const val EXPECTED_VERSION = 65
-    internal const val EXPECTED_IDENTITY_HASH = "3365ee3b314e37896a17c484d518a53d"
+    internal const val EXPECTED_VERSION = 66
+    internal const val EXPECTED_IDENTITY_HASH = "587e0cda582c3b5d88151076ccca64e5"
 
     /**
      * P-4 - the exact ALTERs the fork's 24->27 auto-migrations run for the sentinel columns
@@ -430,6 +432,9 @@ object ImportedDatabaseReconciler {
         "CREATE INDEX IF NOT EXISTS `index_notification_history_key` ON `notification_history` (`key`)",
         "CREATE TABLE IF NOT EXISTS `media_ledger` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `conversation_id` TEXT, `kind` TEXT NOT NULL, `service` TEXT NOT NULL, `count` INTEGER NOT NULL, `day` TEXT NOT NULL, `at_ms` INTEGER NOT NULL)",
         "CREATE INDEX IF NOT EXISTS `index_media_ledger_day` ON `media_ledger` (`day`)",
+        // v66 - a binned chat's side rows (the same statements as Migration_65_66).
+        V66Schema.CHAT_BIN_LINK_TABLE,
+        V66Schema.CHAT_BIN_LINK_INDEX,
     )
 
     /**
@@ -653,6 +658,13 @@ object ImportedDatabaseReconciler {
                                 "UPDATE `MessageEmbeddingEntity` SET `effective_at` = COALESCE(`message_at`, `updated_at`)"
                             )
                         }
+                        // v66 - the pending-tool flag, filled from the messages like Migration_65_66
+                        // does: with the default 0 alone a restored chat waiting on him would not
+                        // show as waiting until its next save.
+                        if (tableExists(db, "message_node") && !hasColumn(db, "message_node", "has_pending_tool")) {
+                            db.execSQL(V66Schema.ADD_HAS_PENDING_TOOL)
+                            db.execSQL(V66Schema.FILL_HAS_PENDING_TOOL, arrayOf<Any>(PENDING_TOOL_JSON_MARKER))
+                        }
                         // Index additions on SHARED tables (not created
                         // by FORK_ONLY_DDL), guarded on the table so a pre-table legacy file
                         // cannot crash the reconcile transaction (folder_id precedent).
@@ -724,6 +736,11 @@ object ImportedDatabaseReconciler {
                         db.execSQL(
                             "CREATE INDEX IF NOT EXISTS `index_MessageEmbeddingEntity_model_effective_at` ON `MessageEmbeddingEntity` (`model`, `effective_at`)"
                         )
+                    }
+                    // The same for the v66 pending-tool index: its column comes from the stamp
+                    // path above or from Migration_65_66 on the legacy chain.
+                    if (tableExists(db, "message_node") && hasColumn(db, "message_node", "has_pending_tool")) {
+                        db.execSQL(V66Schema.HAS_PENDING_TOOL_INDEX)
                     }
                     db.setTransactionSuccessful()
                 } finally {

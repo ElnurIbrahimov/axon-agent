@@ -38,7 +38,7 @@ class AssistantSettingsSnapshotTest {
 
     @Test
     fun `adding an assistant keeps a chat locked meanwhile`() {
-        val vm = AssistantVM(rig.settings, rig.koin.get(), rig.koin.get(), rig.service, rig.koin.get())
+        val vm = AssistantVM(rig.settings, rig.koin.get(), rig.koin.get(), rig.koin.get(), rig.koin.get())
         idle()
         assertFalse("the screen has the stored settings", vm.settings.value.init)
 

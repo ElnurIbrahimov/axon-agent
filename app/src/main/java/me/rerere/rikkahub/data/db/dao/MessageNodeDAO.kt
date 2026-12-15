@@ -15,16 +15,16 @@ interface MessageNodeDAO {
     /**
      * Conversations whose NEWEST node still carries a Pending tool part:
      * the boot sweep used to scan only the newest 20 per assistant, leaving older wedged
-     * conversations unable to accept a send. [pendingMarker] is the serialized form of
-     * ToolApprovalState.Pending, pinned against serializer drift by PendingToolMarkerTest.
+     * conversations unable to accept a send. Only rows flagged has_pending_tool are read (the
+     * flag is set on save from the serialized Pending state, PENDING_TOOL_JSON_MARKER), so a
+     * chat start or stop no longer reads every message the phone holds.
      */
     @Query(
         "SELECT DISTINCT mn.conversation_id FROM message_node mn " +
-            "WHERE mn.branch_owner IS NULL " +
-            "AND mn.node_index = (SELECT MAX(m2.node_index) FROM message_node m2 WHERE m2.conversation_id = mn.conversation_id AND m2.branch_owner IS NULL) " +
-            "AND instr(mn.messages, :pendingMarker) > 0"
+            "WHERE mn.has_pending_tool = 1 AND mn.branch_owner IS NULL " +
+            "AND mn.node_index = (SELECT MAX(m2.node_index) FROM message_node m2 WHERE m2.conversation_id = mn.conversation_id AND m2.branch_owner IS NULL)"
     )
-    suspend fun conversationIdsWithPendingTool(pendingMarker: String): List<String>
+    suspend fun conversationIdsWithPendingTool(): List<String>
 
     /** The messages shown in the chat (stashed versions are left out). */
     @Query("SELECT * FROM message_node WHERE conversation_id = :conversationId AND branch_owner IS NULL ORDER BY node_index ASC")

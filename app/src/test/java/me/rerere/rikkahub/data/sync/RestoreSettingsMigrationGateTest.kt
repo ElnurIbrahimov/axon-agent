@@ -20,11 +20,11 @@ class RestoreSettingsMigrationGateTest {
 
     @Test
     fun `a current archive keeps its settings as written`() {
-        assertEquals("2", target(restorableSettingsJson(settings, BackupManifest(formatVersion = 1))).toString())
+        assertEquals("2", target(restorableSettingsJson(settings, archiveHasManifest = true)).toString())
     }
 
     @Test
     fun `an archive from before manifests is still migrated`() {
-        assertEquals(JsonNull, target(restorableSettingsJson(settings, manifest = null)))
+        assertEquals(JsonNull, target(restorableSettingsJson(settings, archiveHasManifest = false)))
     }
 }

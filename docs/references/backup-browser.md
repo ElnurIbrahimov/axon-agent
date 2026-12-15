@@ -66,7 +66,12 @@ automatic snapshots, so restoring an old backup can be undone.
   counts), the restore stops: the Backup page asks "Restore without a safety copy?" and runs
   it again only on his yes; a WebDAV or S3 restore just shows the reason.
 - Files a restore replaces are not deleted at once: they move to `replaced-<time>/originals`
-  and the first launch after 7 days drops them.
+  and the first launch after 7 days drops them. The Backup page lists each replaced database
+  under "Replaced by a restore"; tapping one opens it in the browser to merge chats back.
+- The safety copy is taken with the database still open to writes (with files it can take
+  minutes). From the publish on, the live database takes no more writes (`DatabaseWriteGate`
+  holds its writer) and the app restarts by itself a few seconds later; what was written between
+  the copy and the publish stays in the replaced database, listed above.
 
 ## Browse a backup
 
@@ -179,7 +184,7 @@ S3). Notes:
 
 Room stamps the database file's SQLite `user_version` with the room schema version. Upstream
 RikkaHub numbered *its* fork of the schema differently: an upstream 2.5.1 archive carries
-`user_version = 24` (its own counter) while this fork is at **v64**
+`user_version = 24` (its own counter) while this fork is at **v66**
 (`DATABASE_SCHEMA_VERSION`). A raw Room open would therefore treat a perfectly good upstream
 archive as "older than everything" and try to run a migration chain that does not exist for
 that layout.
@@ -196,13 +201,20 @@ file at the current version and not attempt its own chain. A copy that fails thi
 rejected before publishing; the live database is never touched until the staged payload is
 complete (`PendingRestore.publish`).
 
+So for restores the reconciler, not Room's migration chain, is what upgrades the file: every
+fork backup from v25 up (every one this app has written) takes the stamp path, and Room's
+chain (`AppDatabaseMigrations`, run on the phone's own database at an app update) never runs on
+a restored copy. Only a file older than v25 is left unstamped for the chain. Each schema bump
+therefore needs its reconciler DDL as much as its migration.
+
 Restore-compat matrix:
 
 | Archive origin | `user_version` in file | Result |
 |---|---|---|
-| This fork, current or older | ≤ 64 | staged, integrity-checked, reconciled, Room migrations run on the copy |
-| Upstream RikkaHub 2.5.1 (and earlier 2.4.x layouts) | 24 (upstream counter) | reconciled: missing fork tables/columns created, version/identity stamped to 64 |
-| This fork, **newer** app build | > 64 | rejected with `NewerBackupSchemaException`: "This backup was created by a newer version of Axon Agent …" — Room is never asked to downgrade |
+| This fork, v25 to current | 25 to 66 | staged, integrity-checked, reconciled: missing tables/columns created (with their backfills), version/identity stamped to 66; Room migrations do not run |
+| This fork, older than v25 | < 25 | staged, integrity-checked; the reconciler adds the fork tables in their first shape and Room's migration chain upgrades the copy |
+| Upstream RikkaHub 2.5.1 (and earlier 2.4.x layouts) | 24 (upstream counter) | reconciled: missing fork tables/columns created, version/identity stamped to 66 |
+| This fork, **newer** app build | > 66 | rejected with `NewerBackupSchemaException`: "This backup was created by a newer version of Axon Agent …" — Room is never asked to downgrade |
 | Corrupt / not a SQLite database | any | rejected by the integrity check before any schema logic |
 
 The version probe reads the 100-byte SQLite header (`user_version` at offset 60) rather than

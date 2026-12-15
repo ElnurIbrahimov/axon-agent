@@ -9,7 +9,10 @@ import me.rerere.rikkahub.data.sync.BackupManager
 import me.rerere.rikkahub.data.sync.MAX_REMOTE_BACKUPS
 import me.rerere.rikkahub.data.sync.RemoteSafeBackupFolder
 import me.rerere.rikkahub.data.sync.RestoreContents
+import me.rerere.rikkahub.data.sync.SafeBackupPassphraseStore
 import me.rerere.rikkahub.data.sync.copySafeBackupTo
+import me.rerere.rikkahub.data.sync.openRemoteBackup
+import me.rerere.rikkahub.data.sync.uploadSealedBackup
 import me.rerere.rikkahub.data.sync.validateSyncEndpoint
 import me.rerere.rikkahub.data.datastore.WebDavConfig
 import me.rerere.rikkahub.utils.fileSizeToString
@@ -22,13 +25,19 @@ class WebDavSync(
     private val backupManager: BackupManager,
     private val context: Context,
     private val httpClient: HttpClient,
+    /** Locks "Back up now" and opens what Restore downloads (see [uploadSealedBackup]). */
+    private val passphraseStore: SafeBackupPassphraseStore,
 ) {
+    /**
+     * Every call sends the server login (Basic auth), the folder listing included: plain http to a
+     * server on the internet is refused for all of them, a server on his own network is fine.
+     */
     private fun getClient(config: WebDavConfig): WebDavClient {
+        validateSyncEndpoint(config.url)?.let { throw IllegalArgumentException(it) }
         return WebDavClient(config, httpClient)
     }
 
     suspend fun testConnection(config: WebDavConfig) = withContext(Dispatchers.IO) {
-        validateSyncEndpoint(config.url)?.let { throw IllegalArgumentException(it) }
         val client = getClient(config)
         // Test by listing the root directory
         client.propfind(depth = 0).getOrThrow()
@@ -36,31 +45,21 @@ class WebDavSync(
     }
 
     suspend fun backup(config: WebDavConfig) = withContext(Dispatchers.IO) {
-        validateSyncEndpoint(config.url)?.let { throw IllegalArgumentException(it) }
-        if (!config.url.startsWith("https://")) {
-            Log.w(TAG, "endpoint is not https; backup contents travel in cleartext")
-        }
-        val file = prepareBackupFile(config)
         val client = getClient(config)
-
-        try {
-            // Ensure the backup directory exists
-            client.ensureCollectionExists().getOrThrow()
-
-            // Upload the backup file
-            client.put(
-                path = file.name,
-                file = file,
-                contentType = "application/zip"
-            ).getOrThrow()
-
-            Log.i(TAG, "backup: Uploaded ${file.name} (${file.length().fileSizeToString()})")
-        } finally {
-            // Clean up the temp file even when the upload failed - it may carry secrets.
-            if (file.exists() && !file.delete()) {
-                Log.w(TAG, "Could not delete temp backup ${file.name}")
-            }
-        }
+        uploadSealedBackup(
+            passphrases = passphraseStore,
+            build = { prepareBackupFile(config) },
+            upload = { file ->
+                // Ensure the backup directory exists
+                client.ensureCollectionExists().getOrThrow()
+                client.put(
+                    path = file.name,
+                    file = file,
+                    contentType = "application/octet-stream"
+                ).getOrThrow()
+                Log.i(TAG, "backup: Uploaded ${file.name} encrypted (${file.length().fileSizeToString()})")
+            },
+        )
         pruneOldBackups(config)
     }
 
@@ -72,7 +71,6 @@ class WebDavSync(
      */
     suspend fun uploadSafeBackup(config: WebDavConfig, file: File, name: String, keep: Int, rotate: Boolean) {
         withContext(Dispatchers.IO) {
-            validateSyncEndpoint(config.url)?.let { throw IllegalArgumentException(it) }
             val client = getClient(config)
             client.ensureCollectionExists().getOrThrow()
             val folder = object : RemoteSafeBackupFolder {
@@ -149,7 +147,8 @@ class WebDavSync(
 
             Log.i(TAG, "restore: Downloaded ${backupFile.length().fileSizeToString()}")
 
-            // Restore from backup file
+            // Encrypted since backups were sealed; an older plain one opens as it is.
+            openRemoteBackup(backupFile, passphraseStore)
             restoreFromBackupFile(backupFile, config, fromCloud = true)
         } finally {
             // Clean up temp file

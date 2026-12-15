@@ -53,9 +53,12 @@ internal fun ChatBinRow(count: Int, onOpen: () -> Unit) {
 @Composable
 internal fun ChatBinSheet(drawerVm: ChatDrawerVM, navController: Navigator, onDismiss: () -> Unit) {
     val rows by remember(drawerVm) { drawerVm.binEntries() }.collectAsStateWithLifecycle(initialValue = null)
+    val memoryBins by drawerVm.memoryBins.collectAsStateWithLifecycle()
+    androidx.compose.runtime.LaunchedEffect(drawerVm) { drawerVm.loadMemoryBins() }
     val locked by LockedChats.ids.collectAsStateWithLifecycle()
     val toaster = LocalToaster.current
     val restoredText = stringResource(R.string.chat_bin_restored)
+    val resources = androidx.compose.ui.platform.LocalResources.current
     val lockedTitle = stringResource(R.string.chat_bin_locked_title)
     // The drawer's name for an untitled chat, so the same chat is called the same here.
     val untitled = stringResource(R.string.chat_page_new_message)
@@ -84,7 +87,7 @@ internal fun ChatBinSheet(drawerVm: ChatDrawerVM, navController: Navigator, onDi
                 list == null -> Box(Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
                     androidx.compose.material3.LoadingIndicator()
                 }
-                list.isEmpty() -> Text(
+                list.isEmpty() && memoryBins.isEmpty() -> Text(
                     stringResource(R.string.chat_bin_empty),
                     style = MaterialTheme.typography.bodyMedium,
                     modifier = Modifier.padding(vertical = 24.dp),
@@ -93,6 +96,23 @@ internal fun ChatBinSheet(drawerVm: ChatDrawerVM, navController: Navigator, onDi
                     modifier = Modifier.fillMaxWidth().heightIn(max = 520.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
+                    // A deleted assistant's memories, next to its chats: nothing else lists them.
+                    items(memoryBins, key = { "memories-" + it.assistantId }) { bin ->
+                        MemoryBinCard(
+                            bin = bin,
+                            onRestore = {
+                                drawerVm.restoreMemoryBin(bin) { count, intoShared ->
+                                    toaster.show(
+                                        resources.getQuantityString(
+                                            if (intoShared) R.plurals.chat_bin_memories_restored_shared else R.plurals.chat_bin_memories_restored,
+                                            count,
+                                            count,
+                                        ),
+                                    )
+                                }
+                            },
+                        )
+                    }
                     items(list, key = { it.conversationId }) { row ->
                         ChatBinCard(
                             row = row,
@@ -125,6 +145,32 @@ internal fun ChatBinSheet(drawerVm: ChatDrawerVM, navController: Navigator, onDi
         onDismiss = { pendingForever = null },
     ) {
         pendingForever?.let { Text(stringResource(R.string.chat_bin_delete_forever_confirm, shownTitle(it))) }
+    }
+}
+
+/** A deleted assistant's memories: whose, how many, when; Restore brings them all back. */
+@Composable
+private fun MemoryBinCard(bin: DeletedAssistantMemories, onRestore: () -> Unit) {
+    val ago = android.text.format.DateUtils.getRelativeTimeSpanString(bin.deletedAt).toString()
+    val title = bin.name?.let { stringResource(R.string.chat_bin_memories_of, it) } ?: stringResource(R.string.chat_bin_memories_unnamed)
+    AppCard(modifier = Modifier.fillMaxWidth()) {
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(title, style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(
+                text = androidx.compose.ui.res.pluralStringResource(R.plurals.chat_bin_memories_detail, bin.count, bin.count, ago),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                AppQuietButton(onClick = onRestore) {
+                    Text(stringResource(R.string.chat_bin_restore))
+                }
+            }
+        }
     }
 }
 

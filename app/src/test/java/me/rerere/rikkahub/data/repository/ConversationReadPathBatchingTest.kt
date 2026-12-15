@@ -77,12 +77,8 @@ class ConversationReadPathBatchingTest {
         assertTrue("recent list batches nodes", recent.contains("loadMessageNodesBatch(entities.map { it.id })"))
         assertFalse("no per-conversation node load", recent.contains("loadMessageNodes(entity.id)"))
 
-        // deleteConversationOfAssistant: snapshot query + batch, no Flow collection.
-        val delete = src.substringAfter("suspend fun deleteConversationOfAssistant")
-            .substringBefore("fun conversationToConversationEntity")
-        assertTrue(delete.contains("getConversationsOfAssistantOnce("))
-        assertTrue(delete.contains("loadMessageNodesBatch("))
-        assertFalse(delete.contains(".first()"))
+        // Deleting an assistant's chats goes one chat at a time and never batch-loads them
+        // (AssistantDeletionTest reads the queries it runs).
 
         // loadMessageNodes: paged read stays, the read-path transaction is gone.
         val load = src.substringAfter("private suspend fun loadMessageNodes(")
@@ -94,7 +90,5 @@ class ConversationReadPathBatchingTest {
         val nodeDao = repoFile("app/src/main/java/me/rerere/rikkahub/data/db/dao/MessageNodeDAO.kt").readText().replace("\r\n", "\n")
         assertTrue(nodeDao.contains("getNodesOfConversations(conversationIds: List<String>)"))
         assertTrue(nodeDao.contains("IN (:conversationIds)"))
-        val convDao = repoFile("app/src/main/java/me/rerere/rikkahub/data/db/dao/ConversationDAO.kt").readText().replace("\r\n", "\n")
-        assertTrue(convDao.contains("suspend fun getConversationsOfAssistantOnce(assistantId: String)"))
     }
 }

@@ -157,6 +157,8 @@ class EphemeralScrubCoverageTest {
                 "chat_bin_node",
                 // v65 - the media spending ledger books a paid call under its chat.
                 "media_ledger",
+                // v66 - a binned chat's side rows.
+                "chat_bin_link",
             ),
             tables,
         )

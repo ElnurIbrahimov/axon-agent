@@ -57,9 +57,5 @@ class MemoryCurationWiringTest {
         assertTrue(vm.contains("_conflictScanFailed.value = result.isFailure || scan == null"))
     }
 
-    @Test
-    fun `assistant removal wipes the profile scope too`() {
-        val vm = repoFile("app/src/main/java/me/rerere/rikkahub/ui/pages/assistant/AssistantVM.kt").readText().replace("\r\n", "\n")
-        assertTrue(vm.contains("MemoryRepository.profileScopeOf(assistant.id.toString())"))
-    }
+    // An assistant's removal wiping its profile scope is behaviour now: AssistantDeletionTest.
 }

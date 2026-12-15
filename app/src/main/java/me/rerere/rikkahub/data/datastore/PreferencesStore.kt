@@ -755,14 +755,9 @@ class SettingsStore(
                     .coerceIn(0, 10),
                 assistantTags = preferences.decodeList<Tag>(ASSISTANT_TAGS) ?: emptyList(),
                 providers = preferences.decodeList<ProviderSetting>(PROVIDERS) ?: emptyList(),
-                deletedBuiltInProviderIds = preferences[DELETED_BUILTIN_PROVIDER_IDS]
-                    ?.let { raw ->
-                        runCatching {
-                            JsonInstant.decodeFromString<Set<String>>(raw)
-                                .mapNotNull { runCatching { Uuid.parse(it) }.getOrNull() }
-                                .toSet()
-                        }.getOrNull()
-                    } ?: emptySet(),
+                // An unreadable value keeps its rescue copy like the lists around it: read as
+                // empty, the next write saved it so, and every deleted built-in provider came back.
+                deletedBuiltInProviderIds = preferences.decodeList<Uuid>(DELETED_BUILTIN_PROVIDER_IDS)?.toSet() ?: emptySet(),
                 deletedBundledSkills = preferences[DELETED_BUNDLED_SKILLS]?.let { raw ->
                     runCatching { JsonInstant.decodeFromString<Set<String>>(raw) }.getOrElse {
                         Log.w(TAG, "Failed to decode deletedBundledSkills, using default", it)
@@ -803,17 +798,9 @@ class SettingsStore(
                 autoCompactionDefaultApplied = preferences[AUTO_COMPACTION_DEFAULT_APPLIED] == true,
                 legacyProviderRemoved = preferences[LEGACY_PROVIDER_REMOVED] == true,
                 providersTidied = preferences[PROVIDERS_TIDIED] == true,
-                searchBlockedDomains = preferences[SEARCH_BLOCKED_DOMAINS]?.let { raw ->
-                    runCatching { JsonInstant.decodeFromString<List<String>>(raw) }.getOrElse { emptyList() }
-                } ?: emptyList(),
-                searchBoostedDomains = preferences[SEARCH_BOOSTED_DOMAINS]?.let { raw ->
-                    runCatching { JsonInstant.decodeFromString<List<String>>(raw) }.getOrElse { emptyList() }
-                } ?: emptyList(),
-                researchWatches = preferences[RESEARCH_WATCHES]?.let { raw ->
-                    runCatching { JsonInstant.decodeFromString<List<String>>(raw) }
-                        .onFailure { android.util.Log.w("SettingsStore", "research watches unreadable; treating as none", it) }
-                        .getOrElse { emptyList() }
-                } ?: emptyList(),
+                searchBlockedDomains = preferences.decodeList<String>(SEARCH_BLOCKED_DOMAINS) ?: emptyList(),
+                searchBoostedDomains = preferences.decodeList<String>(SEARCH_BOOSTED_DOMAINS) ?: emptyList(),
+                researchWatches = preferences.decodeList<String>(RESEARCH_WATCHES) ?: emptyList(),
                 enableWebFetchTools = preferences[ENABLE_WEB_FETCH_TOOLS] != false,
                 mcpServers = preferences.decodeList<McpServerConfig>(MCP_SERVERS) ?: emptyList(),
                 // #36: key absent -> emptyList(), exactly like mcpServers above - the

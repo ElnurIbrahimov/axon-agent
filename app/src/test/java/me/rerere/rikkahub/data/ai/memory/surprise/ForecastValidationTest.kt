@@ -33,7 +33,7 @@ import org.robolectric.annotation.Config
 /**
  * Plan 2.3 - what code lets through of the forecast call's answer: known checks with valid params
  * on watched channels only, p clamped to [0.05, 0.95], at most two per area and seven in all,
- * based_on ids only from those offered, never health; and forecasts are only made 03:00-08:00.
+ * based_on ids only from those offered, never health; and forecasts are made once a day, at its first run.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], application = Application::class)
@@ -201,7 +201,7 @@ class ForecastValidationTest {
     private fun at(hour: Int, minute: Int = 0) = day.atTime(hour, minute).atZone(zone).toInstant().toEpochMilli()
 
     @Test
-    fun `forecasts are made only between 03 and 08, once a day, with a habit baseline`() = runBlocking {
+    fun `forecasts are made at the day's first run, whatever the hour, once a day, with a habit baseline`() = runBlocking {
         val db = Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(), AppDatabase::class.java)
             .allowMainThreadQueries()
             .build()
@@ -228,15 +228,11 @@ class ForecastValidationTest {
                 zone = zone,
             )
 
-            assertEquals(0, forecasts.generate(at(9)))
-            assertEquals(0, forecasts.generate(at(2, 30)))
-            assertEquals(0, forecasts.generate(at(8)))
-            assertEquals(0, prompts.size)
-
-            assertEquals(3, forecasts.generate(at(3, 30)))
+            // The night pass drifted to 09:00: its first run of the day still makes them.
+            assertEquals(3, forecasts.generate(at(9)))
             val rows = db.forecastDao().forDay(day.toString()).sortedBy { it.id }
             assertEquals(listOf("chat_topic", "commitment_done", "first_chat_before"), rows.map { it.type })
-            assertTrue(rows.all { it.status == ForecastStatus.OPEN && it.madeAt == at(3, 30) })
+            assertTrue(rows.all { it.status == ForecastStatus.OPEN && it.madeAt == at(9) })
             assertEquals(listOf("2026-11-23#1", "2026-11-23#2", "2026-11-23#3"), rows.map { it.id })
             // 3 true of 12 days it could see (two were not watched).
             assertEquals(0.25, rows[0].baseline!!, 1e-9)
@@ -249,9 +245,57 @@ class ForecastValidationTest {
             assertFalse(prompts.single().contains("- call_with "))
             assertTrue(prompts.single().length <= ForecastPrompt.PROMPT_MAX_CHARS)
 
-            // Once the day has its forecasts, no second call.
-            assertEquals(0, forecasts.generate(at(4)))
+            // Once the day has its forecasts, no second call, early or late.
+            assertEquals(0, forecasts.generate(at(3, 30)))
+            assertEquals(0, forecasts.generate(at(22)))
             assertEquals(1, prompts.size)
+        } finally {
+            db.close()
+        }
+    }
+
+    /** Calls he made, answered only for the range asked, like the phone's call log. */
+    private class Calls(private val log: List<CallRecord>) : PhoneRecordSource {
+        override fun callsBetween(fromMs: Long, toMs: Long, limit: Int): List<CallRecord> = log.filter { it.atMs in fromMs..toMs }
+        override fun smsBetween(fromMs: Long, toMs: Long, limit: Int): List<SmsRecord>? = null
+        override fun calendarBetween(fromMs: Long, toMs: Long, limit: Int): List<CalendarInstance>? = null
+    }
+
+    @Test
+    fun `a late first run does not see the day's own calls`() = runBlocking {
+        val db = Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(), AppDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        try {
+            (1..3).forEach { back ->
+                db.phoneLogDao().upsertCoverage(
+                    me.rerere.rikkahub.data.db.entity.ObservationCoverageEntity(day.minusDays(back.toLong()).toString(), ProbeChannels.CALLS, 1440),
+                )
+            }
+            val prompts = mutableListOf<String>()
+            val forecasts = Forecasts(
+                forecastDao = db.forecastDao(),
+                phoneLogDao = db.phoneLogDao(),
+                beliefDao = db.beliefDao(),
+                memoryDao = db.memoryDao(),
+                commitmentDao = db.commitmentDao(),
+                journal = JournalStore(folder.newFolder("journal")),
+                phone = Calls(
+                    listOf(
+                        CallRecord("+994 1", "Ilqar", "out", day.minusDays(1).atTime(12, 0).atZone(zone).toInstant().toEpochMilli(), 60),
+                        // Today at 15:00, before the night pass's late first run at 20:00.
+                        CallRecord("+994 2", "Nigar", "out", at(15), 60),
+                    ),
+                ),
+                probes = emptyMap(),
+                ask = { prompt -> prompts += prompt; null },
+                zone = zone,
+            )
+
+            forecasts.generate(at(20))
+
+            assertTrue(prompts.single().contains("Ilqar"))
+            assertFalse("the day being forecast is not an input", prompts.single().contains("Nigar"))
         } finally {
             db.close()
         }

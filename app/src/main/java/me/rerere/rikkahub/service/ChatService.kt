@@ -851,24 +851,16 @@ class ChatService(
         }
     }
 
-    /** Bulk variant of [deleteConversation] for assistant removal / "clear all". */
+    /**
+     * Bulk variant of [deleteConversation] for assistant removal: chat by chat (locked ones too),
+     * each torn down, read and deleted on its own, so a long history is never loaded at once. The
+     * first chat whose delete fails stops it there: that chat stays, unmarked and able to reply,
+     * and so do the ones after it, for the next try.
+     */
     suspend fun deleteConversationsOfAssistant(assistantId: Uuid, bin: ChatBinNote? = null) {
-        val conversations = conversationRepo.getConversationsOfAssistant(assistantId).first()
-        conversations.forEach { markDeletedAndTearDown(it.id) }
-        endTermuxSessionsOf(conversations.map { it.id.toString() })
-        stopResearchOf(conversations.map { it.id })
-        val moved = try {
-            conversationRepo.deleteConversationOfAssistant(assistantId, bin)
-        } catch (e: Throwable) {
-            // As for one chat: a chat the failed delete left in place must not stay marked, or it
-            // would drop every message he sends there until a restart.
-            withContext(NonCancellable) {
-                conversations.filter { conversationRepo.existsConversationById(it.id) }
-                    .forEach { deletedConversations.clear(it.id) }
-            }
-            throw e
+        for (id in conversationRepo.conversationIdsOfAssistant(assistantId)) {
+            deleteConversation(Conversation(id = id, assistantId = assistantId, messageNodes = emptyList()), bin)
         }
-        keepLockOnMovedEntries(moved)
     }
 
     /**
@@ -959,6 +951,14 @@ class ChatService(
         // Back beside a live chat under a fresh id: a locked chat stays locked.
         if (restored != conversationId && conversationId.toString() in settings.lockedChatIds) {
             settingsStore.update { if (restored.toString() in it.lockedChatIds) it else it.copy(lockedChatIds = it.lockedChatIds + restored.toString()) }
+        }
+        // A video still rendering at the provider is polled again, as the start-up sweep would.
+        try {
+            conversationRepo.unfinishedVideoTasks(restored).forEach { me.rerere.rikkahub.videogen.VideoGenPollWorker.enqueue(context, it) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "the restored chat's videos are polled at the next start instead", e)
         }
         return restored
     }
@@ -1111,7 +1111,7 @@ class ChatService(
     }
 
     private suspend fun collectWaitingOnOwner(): List<WaitingOnOwner> {
-        val stored = runCatching { conversationRepo.getConversationIdsWithPendingTool(PENDING_TOOL_JSON_MARKER) }
+        val stored = runCatching { conversationRepo.getConversationIdsWithPendingTool() }
             .onFailure { Log.w(TAG, "waiting chats unreadable", it) }
             .getOrDefault(emptyList())
             .mapNotNull { raw ->

@@ -237,6 +237,9 @@ class RouteActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         lifecycleScope.launch {
+            // A staged restore may still be swapping the settings file in: a store opened now
+            // would keep the old one and write it back over the restored settings.
+            bootRestoreGate.await()
             runCatching {
                 val secure = settingsStore.settingsFlowRaw.first().displaySetting.secureWindow
                 if (secure) {
@@ -303,13 +306,14 @@ class RouteActivity : ComponentActivity() {
                 // match it behind transitions and the keyboard, not only Clay's paper.
                 val pageBackground = MaterialTheme.colorScheme.background
                 LaunchedEffect(pageBackground) { window.setBackgroundDrawable(pageBackground.toArgb().toDrawable()) }
-                // Application-wide image infrastructure has its
-                // own home now (ui/AppImageLoader.kt); this activity only routes.
-                ConfigureAppImageLoader(okHttpClient)
                 // A staged restore renames the database file; composing the
                 // routes before it lands opens the old inode. RestoreGate holds the composition
                 // (and therefore every DAO it could reach) until the swap has settled.
                 RestoreGate {
+                    // Application-wide image infrastructure has its
+                    // own home now (ui/AppImageLoader.kt); this activity only routes. Inside the
+                    // gate: the HTTP client opens the settings store (proxy settings).
+                    ConfigureAppImageLoader(okHttpClient)
                     AppRoutes()
 
                     if (showAccessibilityDialog.value) {

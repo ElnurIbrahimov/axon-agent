@@ -52,6 +52,19 @@ class RecallSignalsTest {
     }
 
     @Test
+    fun `two pools recalled for one conversation keep both their signals`() {
+        val cache = RecallSignalCache()
+        cache.record("conv-a", mapOf(7 to RecallSignal(RecallArm.SIMILARITY, ScoreBucket.STRONG)), pool = "assistant-1")
+        cache.record("conv-a", mapOf(9 to RecallSignal(RecallArm.KEYWORD, ScoreBucket.WEAK)), pool = "__global__")
+        assertEquals(RecallArm.SIMILARITY, cache.signalFor("conv-a", 7)?.arm)
+        assertEquals(RecallArm.KEYWORD, cache.signalFor("conv-a", 9)?.arm)
+        // A pool's next recall replaces its own last one, not the other pool's.
+        cache.record("conv-a", mapOf(8 to RecallSignal(RecallArm.PINNED)), pool = "assistant-1")
+        assertNull(cache.signalFor("conv-a", 7))
+        assertEquals(RecallArm.KEYWORD, cache.signalFor("conv-a", 9)?.arm)
+    }
+
+    @Test
     fun `cache is bounded to the most recent conversations`() {
         val cache = RecallSignalCache()
         repeat(12) { i -> cache.record("c$i", mapOf(1 to RecallSignal(RecallArm.PINNED))) }
@@ -66,7 +79,6 @@ class RecallSignalsTest {
         val loop = java.io.File("src/main/java/me/rerere/rikkahub/data/ai/GenerationLoop.kt").readText().replace("\r\n", "\n")
         assertTrue(loop.contains("encodeSignal(memoryId, signal)"))
         val repo = java.io.File("src/main/java/me/rerere/rikkahub/data/repository/MemoryRepository.kt").readText().replace("\r\n", "\n")
-        assertTrue(repo.contains("RecallSignalCache.shared.record(conversationKey ?: RecallSignalCache.DEFAULT_KEY, signalMap)"))
         assertTrue(repo.contains("noSignalFallback(rest, limit)"))
         val sheet = java.io.File("src/main/java/me/rerere/rikkahub/ui/components/message/MemoryRecallSheet.kt").readText().replace("\r\n", "\n")
         assertTrue(sheet.contains("recallSignalLabel"))

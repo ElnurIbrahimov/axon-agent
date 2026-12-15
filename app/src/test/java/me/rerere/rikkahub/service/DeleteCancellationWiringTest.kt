@@ -82,9 +82,7 @@ class DeleteCancellationWiringTest {
         assertTrue(routes.contains("chatService.deleteConversation(conversation, "))
         assertFalse(routes.contains("conversationRepo.deleteConversation("))
 
-        val assistantVm = repoFile("app/src/main/java/me/rerere/rikkahub/ui/pages/assistant/AssistantVM.kt").readText().replace("\r\n", "\n")
-        assertTrue(assistantVm.contains("chatService.deleteConversationsOfAssistant(assistant.id, "))
-        assertFalse(assistantVm.contains("conversationRepo.deleteConversationOfAssistant"))
+        // An assistant's chats go through ChatService one by one (AssistantDeletionTest).
 
         val app = repoFile("app/src/main/java/me/rerere/rikkahub/AxonApp.kt").readText().replace("\r\n", "\n")
         assertTrue(app.contains("chatService.deleteConversation(conv)"))

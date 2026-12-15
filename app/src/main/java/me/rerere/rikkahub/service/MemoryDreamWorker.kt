@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.Intent
 import android.util.Log
 import androidx.core.app.NotificationCompat
+import androidx.core.content.edit
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingPeriodicWorkPolicy
@@ -60,6 +61,8 @@ internal const val EXTRA_OPEN_JOURNAL = "openJournal"
  *  4. lets old, unused memories fade to the archive and brings used ones back;
  *  5. tells the owner when journal calls have come due for checking.
  * Steps 1-3 follow the automatic-memory toggle; a manual run ignores it (explicit intent).
+ * The steps that call no model and must run (4, 5 and the self-model) go first ([nightOrder]); the
+ * pass runs in the foreground within a time budget ([runNightWithinBudget]), once a day.
  */
 class MemoryDreamWorker(
     appContext: Context,
@@ -120,11 +123,23 @@ class MemoryDreamWorker(
         val settings = settingsStore.settingsFlowRaw.first()
         if (!manual && automationsPaused(settings)) return Result.success()
         val today = LocalDate.now()
+        // One scheduled pass a day: the schedule re-aligns to 03:30 at each start, which may set a
+        // second run on a day that already had its pass.
+        if (!manual && NightPassLog.doneOn(applicationContext) == today) {
+            Log.i(TAG, "the night pass already ran today")
+            return Result.success()
+        }
+        // Up to some forty model calls: as a plain background job the system stopped the pass at
+        // ten minutes, so the last steps never ran and a rerun paid for the first ones again.
+        val foreground = runCatching {
+            setForeground(BackgroundRunForeground.foregroundInfo(applicationContext, applicationContext.getString(R.string.memory_dream_running_notice), id))
+        }.onFailure { Log.w(TAG, "the night pass could not run in the foreground; it keeps under the background limit", it) }
+            .isSuccess
         var pages: List<PageOutcome> = emptyList()
         // Each step on its own: a failed page (model error, an unreadable chat) used to skip the
         // decay and the due reminders for the night as well.
-        val failed = runNightlySteps(
-            listOf(
+        val outcome = runNightWithinBudget(
+            nightOrder(listOf(
                 "page" to {
                     if (manual || settings.memoryExtractionEnabled) {
                         pages = writeMissingPages(today, settings)
@@ -275,9 +290,13 @@ class MemoryDreamWorker(
                     val due = dueJournalEntries(journal.allEntries(), today)
                     if (due.isNotEmpty()) postDueNotification(due.size, due.first().statement)
                 },
-            ),
+            )),
+            budgetMs = nightBudgetMs(foreground),
         )
-        return Result.success(workDataOf(KEY_RESULT to dreamResult(pages, "page" in failed).name))
+        if (outcome.skipped.isNotEmpty()) Log.w(TAG, "the night's time ran out; left for tomorrow: ${outcome.skipped}")
+        if (!manual) NightPassLog.markDone(applicationContext, today)
+        val pageMissed = "page" in outcome.failed || "page" in outcome.skipped
+        return Result.success(workDataOf(KEY_RESULT to dreamResult(pages, pageMissed).name))
     }
 
     private suspend fun writeMissingPages(today: LocalDate, settings: me.rerere.rikkahub.data.datastore.Settings): List<PageOutcome> {
@@ -323,21 +342,7 @@ class MemoryDreamWorker(
             ).distinct()
         val ask = SkillEvaluator.judgeWith(settingsStore, providerManager)
         val now = System.currentTimeMillis()
-        return pools.sumOf { pool ->
-            val rows = memoryRepository.getMemoriesOfAssistant(pool)
-            me.rerere.rikkahub.data.ai.memory.MemoryStaleness.run(
-                rows = rows,
-                nowMs = now,
-                related = { row ->
-                    me.rerere.rikkahub.data.ai.memory.MemoryStaleness.relatedRows(
-                        memoryRepository.extractionCandidates(pool, row.content, me.rerere.rikkahub.data.ai.memory.MemoryStaleness.RELATED),
-                        rows,
-                    )
-                },
-                ask = ask,
-                mark = { id -> memoryRepository.setSuspectStale(id, true) },
-            )
-        }
+        return pools.sumOf { pool -> markStaleRowsIn(memoryRepository, pool, now, ask) }
     }
 
     private suspend fun notTheOwnersChats(
@@ -420,16 +425,8 @@ class MemoryDreamWorker(
         // with a private one selected the facts landed where no shared-pool assistant sees them.
         val pool = MemoryRepository.GLOBAL_MEMORY_ID
         items.forEach { item ->
-            runCatching {
-                // A model's summary of his day, not his words: it starts as inferred, not "he said it, sure".
-                val row = memoryRepository.reconcileExtracted(pool, item.text, provenance = Provenance(BeliefSource.INFERRED))
-                // Merged into a row that already has a kind (a person, a preference): leave it.
-                if (me.rerere.rikkahub.data.ai.memory.memoryKindOf(row.tags) == null) {
-                    val tags = row.tags?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() }.orEmpty() +
-                        (me.rerere.rikkahub.data.ai.memory.KIND_TAG_PREFIX + item.kind)
-                    memoryRepository.setTags(row.id, tags.distinct())
-                }
-            }.onFailure { Log.w(TAG, "journal memory not saved: ${item.kind}", it) }
+            runCatching { rememberJournalItem(memoryRepository, pool, item) }
+                .onFailure { Log.w(TAG, "journal memory not saved: ${item.kind}", it) }
         }
         Log.i(TAG, "page for ${episode.date}: ${items.size} memories from the journal")
     }
@@ -457,7 +454,7 @@ class MemoryDreamWorker(
     }
 
     companion object {
-        private const val WORK_NAME = "memory_dream_daily"
+        internal const val WORK_NAME = "memory_dream_daily"
         internal const val WORK_NAME_MANUAL = "memory_dream_manual"
         internal const val KEY_MANUAL = "manual"
         /** What a run did with the pages, a [DreamResult] name. */
@@ -484,11 +481,16 @@ class MemoryDreamWorker(
 
         /**
          * Daily registration; safe on every app start. The page needs the model, so the pass waits
-         * for a network. UPDATE (not KEEP) so an existing registration picks that constraint up.
+         * for a network. Periodic work is not tied to the clock: a night with low battery or no
+         * network pushed the run later, the next period counted from there, and the pass drifted
+         * into the day for good. UPDATE (KEEP left it so) with the next run set by [nextNightRun]
+         * brings it back to 03:30 at every start; a run on a day that already had its pass ends
+         * at once ([NightPassLog]), so the re-alignment never runs the night twice.
          */
-        fun schedule(context: Context) {
+        fun schedule(context: Context, now: LocalDateTime = LocalDateTime.now()) {
+            val next = nextNightRun(now, NightPassLog.doneOn(context))
             val request = PeriodicWorkRequestBuilder<MemoryDreamWorker>(24, TimeUnit.HOURS)
-                .setInitialDelay(minutesUntilNight(LocalDateTime.now()), TimeUnit.MINUTES)
+                .setNextScheduleTimeOverride(next.atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli())
                 .setConstraints(
                     Constraints.Builder()
                         .setRequiresBatteryNotLow(true)
@@ -496,9 +498,7 @@ class MemoryDreamWorker(
                         .build(),
                 )
                 .build()
-            // KEEP: called at every launch; the night-time slot never changes, so an armed pass is
-            // left exactly as it is instead of being rewritten each time.
-            WorkManager.getInstance(context).enqueueUniquePeriodicWork(WORK_NAME, ExistingPeriodicWorkPolicy.KEEP, request)
+            WorkManager.getInstance(context).enqueueUniquePeriodicWork(WORK_NAME, ExistingPeriodicWorkPolicy.UPDATE, request)
         }
 
         /** "Write yesterday's page now" from the Journal page. */
@@ -531,19 +531,167 @@ internal fun dreamResult(pages: List<PageOutcome>, pageStepFailed: Boolean): Dre
  * Runs each nightly step in order, each on its own: [steps] is (name, step). A failure is logged
  * and the next step still runs; cancellation stops the whole pass. Returns the names that failed.
  */
-internal suspend fun runNightlySteps(steps: List<Pair<String, suspend () -> Unit>>): List<String> {
+internal suspend fun runNightlySteps(steps: List<Pair<String, suspend () -> Unit>>): List<String> =
+    runNightWithinBudget(steps, budgetMs = Long.MAX_VALUE).failed
+
+/** What a night's pass came to: the steps that failed, and those its time budget left for the next night. */
+internal data class NightOutcome(val failed: List<String>, val skipped: List<String>)
+
+/**
+ * [runNightlySteps] within [budgetMs] of the start ([clock]): a step starts only while time is
+ * left, and one still running when it runs out is stopped there; it and the rest are
+ * [NightOutcome.skipped]. A failure is logged and the next step still runs; cancellation (the
+ * system stopping the work) stops the whole pass.
+ */
+internal suspend fun runNightWithinBudget(
+    steps: List<Pair<String, suspend () -> Unit>>,
+    budgetMs: Long,
+    clock: () -> Long = { android.os.SystemClock.elapsedRealtime() },
+): NightOutcome {
+    val start = clock()
     val failed = mutableListOf<String>()
-    for ((name, step) in steps) {
-        try {
-            step()
+    val unbounded = budgetMs == Long.MAX_VALUE
+    for ((index, entry) in steps.withIndex()) {
+        val (name, step) = entry
+        val left = if (unbounded) Long.MAX_VALUE else budgetMs - (clock() - start)
+        // False when the time ran out before the step or while it ran.
+        val finished = left > 0 && try {
+            if (unbounded) {
+                step()
+                true
+            } else {
+                kotlinx.coroutines.withTimeoutOrNull(left) {
+                    step()
+                    true
+                } ?: false
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             Log.w("MemoryDreamWorker", "nightly step '$name' failed", e)
             failed += name
+            true
+        }
+        if (!finished) {
+            Log.w("MemoryDreamWorker", "the night's time ran out at step '$name'")
+            return NightOutcome(failed, steps.drop(index).map { it.first })
         }
     }
-    return failed
+    return NightOutcome(failed, emptyList())
+}
+
+/**
+ * One of the journal page's decisions or themes, into [pool]: merged with a row that says the same,
+ * and tagged with its kind when it has none. A model's summary of his day, not his words: it
+ * starts as inferred. When it lands on a row of his own (his words already said it), his row keeps
+ * its tags: the inferred item's kind used to be written onto it.
+ */
+internal suspend fun rememberJournalItem(
+    repo: MemoryRepository,
+    pool: String,
+    item: me.rerere.rikkahub.data.ai.memory.JournalMemory,
+) {
+    val row = repo.reconcileExtracted(pool, item.text, provenance = Provenance(BeliefSource.INFERRED))
+    // Merged into a row that already has a kind (a person, a preference), or into his own: leave it.
+    if (me.rerere.rikkahub.data.ai.memory.memoryKindOf(row.tags) == null && repo.isInferredRow(row.id)) {
+        val tags = row.tags?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() }.orEmpty() +
+            (me.rerere.rikkahub.data.ai.memory.KIND_TAG_PREFIX + item.kind)
+        repo.setTags(row.id, tags.distinct())
+    }
+}
+
+/** The steps that never call a model and must run every night, first and in this order. */
+internal val NIGHT_MUST_RUN_FIRST = listOf("decay", "reminders", "self_model")
+
+/**
+ * The night's order: [NIGHT_MUST_RUN_FIRST] first (they used to run last, behind some forty model
+ * calls, and a long night never reached them), then the rest as given, then the self-model once
+ * more ("self_model_refresh"), so it also sees tonight's lessons and beliefs when time is left.
+ * Building it again is free when nothing it rests on changed.
+ */
+internal fun nightOrder(steps: List<Pair<String, suspend () -> Unit>>): List<Pair<String, suspend () -> Unit>> {
+    val first = NIGHT_MUST_RUN_FIRST.mapNotNull { name -> steps.firstOrNull { it.first == name } }
+    val rest = steps.filterNot { it.first in NIGHT_MUST_RUN_FIRST }
+    val refresh = steps.firstOrNull { it.first == "self_model" }?.let { listOf("self_model_refresh" to it.second) }.orEmpty()
+    return first + rest + refresh
+}
+
+/**
+ * How long a night's pass may take: longer in the foreground, under the system's ten-minute stop
+ * of a plain background job otherwise. What is left waits for the next night.
+ */
+internal fun nightBudgetMs(foreground: Boolean): Long = (if (foreground) 25L else 8L) * 60 * 1000
+
+/**
+ * When the night pass runs next: today's 03:30 while it is ahead; tomorrow's once today's pass
+ * ran ([lastDoneDay]); and soon when the day is past 03:30 and its pass has not run yet (the
+ * drifted run is not dropped for a day). With no pass on record (a new install, or the first
+ * start of this version, whose pass may well have run already) it waits for tomorrow's 03:30.
+ */
+internal fun nextNightRun(now: LocalDateTime, lastDoneDay: LocalDate?): LocalDateTime {
+    val tonight = now.toLocalDate().atTime(LocalTime.of(3, 30))
+    return when {
+        now.isBefore(tonight) -> tonight
+        lastDoneDay == null || lastDoneDay == now.toLocalDate() -> tonight.plusDays(1)
+        else -> now.plusMinutes(CATCH_UP_MINUTES)
+    }
+}
+
+/** How soon a day whose pass has not run gets it. */
+private const val CATCH_UP_MINUTES = 15L
+
+/** The day the scheduled night pass last finished, so a re-aligned schedule never runs it twice a day. */
+internal object NightPassLog {
+    private const val PREFS = "memory_dream"
+    private const val KEY_DONE_DAY = "done_day"
+
+    fun doneOn(context: Context): LocalDate? {
+        val stored = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_DONE_DAY, null) ?: return null
+        return try {
+            LocalDate.parse(stored)
+        } catch (e: java.time.format.DateTimeParseException) {
+            Log.w(TAG, "unreadable night pass day '$stored'; the pass runs", e)
+            null
+        }
+    }
+
+    fun markDone(context: Context, day: LocalDate) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit { putString(KEY_DONE_DAY, day.toString()) }
+    }
+}
+
+/**
+ * The staleness pass over one pool; returns how many rows it marked. Axon's own inferences
+ * (a journal page's "Ongoing: ...") never set it off: a model's summary made his own facts look
+ * outdated, and they then left the "About the user" profile. A row already judged at its current
+ * text is not asked about again: a rerun after the system stopped the night paid for every call
+ * again.
+ */
+internal suspend fun markStaleRowsIn(
+    repo: MemoryRepository,
+    pool: String,
+    nowMs: Long,
+    ask: suspend (String) -> String?,
+): Int {
+    val rows = repo.getMemoriesOfAssistant(pool)
+    val ledger = repo.beliefs
+    val ids = rows.map { it.id }
+    val inferred = ledger?.inferredIds(ids).orEmpty()
+    val judgedAt = ledger?.staleJudged(ids).orEmpty()
+    return me.rerere.rikkahub.data.ai.memory.MemoryStaleness.run(
+        rows = rows,
+        nowMs = nowMs,
+        related = { row ->
+            me.rerere.rikkahub.data.ai.memory.MemoryStaleness.relatedRows(
+                repo.extractionCandidates(pool, row.content, me.rerere.rikkahub.data.ai.memory.MemoryStaleness.RELATED),
+                rows,
+            )
+        },
+        ask = ask,
+        mark = { id -> repo.setSuspectStale(id, true) },
+        skip = { row -> row.id in inferred || judgedAt[row.id] == me.rerere.rikkahub.data.ai.memory.MemoryStaleness.versionOf(row) },
+        judged = { row -> ledger?.markStaleJudged(row.id, me.rerere.rikkahub.data.ai.memory.MemoryStaleness.versionOf(row)) },
+    )
 }
 
 /** Plan 1.4/1.6 - the belief steps, in the order the night runs them. */

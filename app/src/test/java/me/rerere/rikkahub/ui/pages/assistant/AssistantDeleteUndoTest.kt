@@ -43,7 +43,7 @@ class AssistantDeleteUndoTest {
 
     private fun memories(): MemoryRepository = rig.koin.get()
 
-    private fun vm() = AssistantVM(rig.settings, rig.koin.get(), rig.koin.get(), rig.service, rig.koin.get())
+    private fun vm() = AssistantVM(rig.settings, rig.koin.get(), rig.koin.get(), rig.koin.get(), rig.koin.get())
 
     private fun listed() = rig.settings.settingsFlow.value.assistants.any { it.id == helper.id }
 

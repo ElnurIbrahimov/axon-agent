@@ -27,6 +27,8 @@ import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import me.rerere.rikkahub.data.lock.LockSession
+import me.rerere.rikkahub.data.sync.browsableTitle
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.sync.BackupBrowser
 import me.rerere.rikkahub.room.RoomText
@@ -123,9 +125,11 @@ private fun BrowserContent(
     contentPadding: PaddingValues,
 ) {
     var query by remember { mutableStateOf("") }
-    val filtered = remember(info.conversations, query) {
+    // A locked chat's title stays hidden (and unsearchable) until he unlocks the locked chats.
+    val unlocked by LockSession.unlocked.collectAsStateWithLifecycle()
+    val filtered = remember(info.conversations, query, unlocked) {
         if (query.isBlank()) info.conversations
-        else info.conversations.filter { it.title.contains(query, ignoreCase = true) }
+        else info.conversations.filter { browsableTitle(it, unlocked)?.contains(query, ignoreCase = true) == true }
     }
     val selectedCount = selectedConversations.size + selectedAssistants.size
 
@@ -252,6 +256,7 @@ private fun BrowserContent(
             items(filtered, key = { it.id }) { conversation ->
                 ConversationRow(
                     conversation = conversation,
+                    title = browsableTitle(conversation, unlocked),
                     selected = conversation.id in selectedConversations,
                     onToggle = { onToggleConversation(conversation.id) },
                 )
@@ -287,6 +292,8 @@ private fun BrowserContent(
 @Composable
 private fun ConversationRow(
     conversation: BackupBrowser.ConversationItem,
+    /** Null while the chat is locked. */
+    title: String?,
     selected: Boolean,
     onToggle: () -> Unit,
 ) {
@@ -294,7 +301,12 @@ private fun ConversationRow(
         item(
             onClick = if (!conversation.exists) onToggle else null,
             headlineContent = {
-                Text(conversation.title.ifBlank { stringResource(R.string.stats_page_untitled) })
+                Text(
+                    when {
+                        title == null -> stringResource(R.string.locked_chat_title)
+                        else -> title.ifBlank { stringResource(R.string.stats_page_untitled) }
+                    },
+                )
             },
             supportingContent = {
                 Column {

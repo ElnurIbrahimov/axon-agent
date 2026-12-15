@@ -87,7 +87,11 @@ class MemoryReviewVM(
                 .onFailure { Log.w(TAG, "memory review: duplicate scan failed", it) }
                 .getOrNull()
                 .orEmpty()
-            val picked = weeklyReviewPicks(rows, conflicts, System.currentTimeMillis(), duplicates)
+            // A failed hypercorrection probe only suggests a pin; he answers it here.
+            val pins = runCatching { memories.pinSuggestions(pool) }
+                .onFailure { Log.w(TAG, "memory review: pin suggestions unreadable", it) }
+                .getOrDefault(emptySet())
+            val picked = weeklyReviewPicks(rows, conflicts, System.currentTimeMillis(), duplicates, pinSuggestions = pins)
             _twoPeople.value = runCatching { namesThatMayBeTwo(pool) }
                 .onFailure { Log.w(TAG, "memory review: same-name check failed", it) }
                 .getOrDefault(emptyList())
@@ -113,6 +117,12 @@ class MemoryReviewVM(
         if (pick.reason != me.rerere.rikkahub.data.ai.memory.ReviewReason.DUPLICATE) {
             me.rerere.rikkahub.data.ai.memory.belief.OwnerEvidence.confirmed(memories, pick.memory.id)
         }
+    }
+
+    /** Pin card: [pin] pins the memory; "Not pinned" keeps it as it is and the probe does not ask again. */
+    fun answerPin(pick: ReviewPick, pin: Boolean) = act(pick) {
+        memories.answerPinSuggestion(pick.memory.id, pin, scopeId = scope)
+        memories.markReviewed(pick.memory.id)
     }
 
     /** Duplicate card: this memory goes into the newer one (its tags join; it lands in Recently deleted). */

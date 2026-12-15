@@ -39,6 +39,26 @@ class MemoryRepositoryWritePathTest {
         override suspend fun contentsOfAssistant(assistantId: String) =
             rows.filter { it.assistantId == assistantId }.map { me.rerere.rikkahub.data.db.dao.MemoryContentRow(it.id, it.content) }
 
+        override suspend fun memoriesWithoutVectors(assistantId: String): List<MemoryEntity> =
+            rows.filter { it.assistantId == assistantId }.map { it.copy(embedding = null) }
+
+        override suspend fun adoptLegacyEmbeddings(legacyKey: String, key: String, bytes: Int): Int = 0
+
+        override suspend fun firstEmbeddedUnder(legacyKey: String): MemoryEntity? =
+            rows.filter { it.embeddingModel == legacyKey && it.embedding != null }.minByOrNull { it.id }
+
+        override suspend fun rankingRows(assistantId: String, model: String, cap: Int): List<MemoryEntity> {
+            val pool = rows.filter { it.assistantId == assistantId }
+            val kept = pool.filter { it.embeddingModel == model && it.embedding != null }
+                .sortedWith(compareByDescending<MemoryEntity> { it.pinned }.thenByDescending { it.updatedAt ?: it.createdAt ?: 0L }.thenByDescending { it.id })
+                .take(cap)
+                .mapTo(HashSet()) { it.id }
+            return pool.map { if (it.id in kept) it else it.copy(embedding = null) }
+        }
+
+        override suspend fun trashPools(): List<me.rerere.rikkahub.data.db.dao.MemoryTrashPool> =
+            trash.groupBy { it.assistantId }.map { (pool, rows) -> me.rerere.rikkahub.data.db.dao.MemoryTrashPool(pool, rows.size, rows.maxOf { it.deletedAt }) }
+
         override suspend fun getMemoriesOfAssistant(assistantId: String): List<MemoryEntity> =
             rows.filter { it.assistantId == assistantId }
 
@@ -327,7 +347,8 @@ class MemoryRepositoryWritePathTest {
         val found = search.execute(kotlinx.serialization.json.Json.parseToJsonElement("""{"query":"wifi password"}"""))
         assertTrue(found.toString(), found.toString().contains("blue notebook"))
 
-        assertEquals("found, so used: back from the archive", 0 to 1, repo.decayPass(now + 1_000))
+        assertFalse("found, so used: back from the archive at once", me.rerere.rikkahub.data.ai.memory.isArchivedMemory(dao.rows.single().tags))
+        assertEquals("and the night's decay leaves it there", 0 to 0, repo.decayPass(now + 1_000))
     }
 
     @Test

@@ -61,6 +61,24 @@ class ResearchEvidenceTest {
     }
 
     @Test
+    fun `a restating page keeps its own quote, never the first page's`() {
+        val table = FactTable()
+        val a = source("aaaaaa", "x")
+        val b = source("bbbbbb", "x")
+        table.add(a, listOf(RawFact(null, "the plan costs \$20 a month", "The basic plan costs 20 dollars a month")))
+        table.add(b, listOf(RawFact(null, "priced at \$20 per month", "The basic plan costs 20 dollars a month.")))
+        val fact = table.all.single()
+
+        assertEquals("the plan costs \$20 a month", fact.quoteFor("aaaaaa"))
+        assertEquals("priced at \$20 per month", fact.quoteFor("bbbbbb"))
+        // The citation sheet and "Verify with another model" read each page's quotes from here.
+        assertEquals(
+            listOf("priced at \$20 per month"),
+            me.rerere.rikkahub.data.ai.tools.sourceQuotes(table.all, b),
+        )
+    }
+
+    @Test
     fun `vitamin C and vitamin D are different facts`() {
         // R6.5: single letters were dropped from the words, so these merged into one fact.
         assertEquals(listOf(2, 2), mergedPairs(

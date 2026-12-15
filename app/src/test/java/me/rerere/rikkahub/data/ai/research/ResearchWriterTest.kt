@@ -12,9 +12,20 @@ class ResearchWriterTest {
         ResearchSource(id = "bb22bb", title = "B", url = "https://b.example/", domain = "b.example", text = "x"),
     )
     private val facts = listOf(
-        ResearchFact("F1", "aa11aa", "Prices fell to 152 USD/kWh in 2024.", "fell to 152 dollars", subQuestion = "price?", alsoIn = listOf("bb22bb")),
+        ResearchFact(
+            "F1", "aa11aa", "Prices fell to 152 USD/kWh in 2024.", "fell to 152 dollars", subQuestion = "price?",
+            alsoIn = listOf("bb22bb"), alsoQuotes = mapOf("bb22bb" to "packs cost 152 dollars per kWh"),
+        ),
         ResearchFact("F2", "bb22bb", "Cells last 6000 cycles.", "6000 cycles", subQuestion = "lifetime?"),
     )
+
+    @Test
+    fun `a corroborating page with none of its own words for the fact is not cited`() {
+        // A fact restored from an older run kept no quote for the page that restated it.
+        val older = listOf(facts[0].copy(alsoQuotes = emptyMap()))
+        val out = factMarkersToCitations("Prices fell [F1].", older, sources)
+        assertEquals("Prices fell [citation,a.example](aa11aa).", out)
+    }
 
     @Test
     fun `fact markers become citations for the pages behind each fact`() {

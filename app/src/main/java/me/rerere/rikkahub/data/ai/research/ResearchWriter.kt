@@ -71,7 +71,8 @@ internal fun factMarkersToCitations(report: String, facts: List<ResearchFact>, s
     val sourceById = sources.associateBy { it.id }
     return FACT_MARKER_RUN.replace(report) { match ->
         FACT_ID.findAll(match.value).mapNotNull { factById[it.value] }
-            .flatMap { fact -> (listOf(fact.sourceId) + fact.alsoIn.take(1)) }
+            // A corroborating page is cited only with its own quote of the fact (an older run kept none).
+            .flatMap { fact -> (listOf(fact.sourceId) + fact.alsoIn.filter { it in fact.alsoQuotes }.take(1)) }
             .distinct()
             .mapNotNull { sourceById[it] }
             .joinToString("") { "[citation,${it.domain}](${it.id})" }
