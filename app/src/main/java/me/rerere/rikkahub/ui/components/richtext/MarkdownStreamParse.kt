@@ -12,18 +12,27 @@ internal const val MARKDOWN_TAIL_PARSE_MIN_PREFIX = 512
  * list items / table rows / quotes (a split inside a loose list would restart numbering or
  * detach a loose continuation). Inside an open ```-fence there is no boundary: -1, unless
  * [beforeOpenFence], which returns the last boundary before the fence opened (the fence and
- * everything after it is then the tail). Returns -1 when no safe boundary exists.
+ * everything after it is then the tail). An HTML block that runs over blank lines (a comment,
+ * <pre>, <script>, <style>, <textarea>, `<?...?>`, `<!X...>`, CDATA) is the same as an open
+ * fence until its end marker: split inside it, its second half was drawn as a paragraph. Returns
+ * -1 when no safe boundary exists.
  */
 internal fun lastStableBoundary(content: String, beforeOpenFence: Boolean = false): Int {
     var fence = false
+    var rawHtmlEnd: Regex? = null
     var lastBoundary = -1
     var lineStart = 0
     var prevLine: String? = null
     while (lineStart <= content.length) {
         val nl = content.indexOf('\n', lineStart)
         val line = if (nl < 0) content.substring(lineStart) else content.substring(lineStart, nl)
-        if (line.trimStart().startsWith("```")) fence = !fence
-        if (!fence && line.isBlank() && nl >= 0) {
+        val htmlEnd = rawHtmlEnd
+        when {
+            htmlEnd != null -> if (htmlEnd.containsMatchIn(line)) rawHtmlEnd = null
+            line.trimStart().startsWith("```") -> fence = !fence
+            !fence -> rawHtmlEnd = rawHtmlBlockEnd(line)
+        }
+        if (!fence && rawHtmlEnd == null && line.isBlank() && nl >= 0) {
             val nextStart = nl + 1
             val nextNl = content.indexOf('\n', nextStart)
             val nextLine = if (nextNl < 0) content.substring(nextStart) else content.substring(nextStart, nextNl)
@@ -35,7 +44,26 @@ internal fun lastStableBoundary(content: String, beforeOpenFence: Boolean = fals
         if (nl < 0) break
         lineStart = nl + 1
     }
-    return if (fence && !beforeOpenFence) -1 else lastBoundary
+    return if ((fence || rawHtmlEnd != null) && !beforeOpenFence) -1 else lastBoundary
+}
+
+/** CommonMark HTML blocks of kinds 1 to 5: their start, and the end marker they run to (over blank lines). */
+private val RAW_HTML_BLOCKS: List<Pair<Regex, Regex>> = listOf(
+    Regex("^ {0,3}<(?:script|pre|style|textarea)(?:\\s|>|$)", RegexOption.IGNORE_CASE) to
+        Regex("</(?:script|pre|style|textarea)>", RegexOption.IGNORE_CASE),
+    Regex("^ {0,3}<!--") to Regex("-->"),
+    Regex("^ {0,3}<\\?") to Regex("\\?>"),
+    Regex("^ {0,3}<![A-Za-z]") to Regex(">"),
+    Regex("^ {0,3}<!\\[CDATA\\[") to Regex("\\]\\]>"),
+)
+
+/** The end marker of the HTML block of kind 1-5 that [line] starts and does not end; null when it starts none. */
+private fun rawHtmlBlockEnd(line: String): Regex? {
+    for ((start, end) in RAW_HTML_BLOCKS) {
+        val opened = start.find(line) ?: continue
+        return if (end.containsMatchIn(line.substring(opened.range.last + 1))) null else end
+    }
+    return null
 }
 
 private fun isContinuationLine(line: String?): Boolean {
@@ -72,11 +100,10 @@ internal class LiveMarkdown(val start: Int, val content: String, val nodes: List
 internal class MarkdownRender(
     val finished: List<MarkdownPiece>,
     val live: LiveMarkdown?,
-    val hasHtml: Boolean,
     val offsets: MarkdownOffsets = MarkdownOffsets.IDENTITY,
 ) {
     companion object {
-        val EMPTY = MarkdownRender(emptyList(), null, false)
+        val EMPTY = MarkdownRender(emptyList(), null)
     }
 }
 
@@ -87,7 +114,6 @@ internal class MarkdownRender(
 internal class MarkdownStreamState {
     var prefix: String = ""
     var pieces: List<MarkdownPiece> = emptyList()
-    var prefixHasHtml: Boolean = false
 }
 
 /** Parses of finished blocks by their text; a finished block's text never changes. */
@@ -134,7 +160,6 @@ internal fun parseMarkdownRender(
         }
         state.prefix = prefix
         state.pieces = pieces
-        state.prefixHasHtml = pieces.any { it.tree.containsHtmlIn(it.text) }
     }
     val tail = text.substring(boundary)
     val tailTree = parse(tail)
@@ -147,7 +172,6 @@ internal fun parseMarkdownRender(
     return MarkdownRender(
         finished = state.pieces + finishedTail,
         live = live,
-        hasHtml = state.prefixHasHtml || tailTree.containsHtmlIn(tail),
         offsets = processed.offsets,
     )
 }

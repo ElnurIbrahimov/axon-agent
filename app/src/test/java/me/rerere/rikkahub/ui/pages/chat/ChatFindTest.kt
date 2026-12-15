@@ -6,6 +6,7 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.withStyle
 import me.rerere.rikkahub.ui.components.richtext.highlightMatches
+import me.rerere.rikkahub.utils.stripMarkdown
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
@@ -24,6 +25,15 @@ class ChatFindTest {
         assertEquals(3, hits.size)
         assertEquals(listOf(0, 20, 0), hits.map { it.start })
         assertEquals(listOf(a, a, a), hits.map { it.nodeId })
+    }
+
+    @Test
+    fun `the search counts the words on screen, not the html around them`() {
+        // B6 fix round 1: the tags a reply draws as styles are hidden on screen, so "Press Ctrl"
+        // matched nothing and "color" matched inside style="color:red".
+        val shown = "Press <kbd>Ctrl</kbd> to copy. A <span style=\"color:red\">red</span> word.".stripMarkdown()
+        assertEquals(1, findHits(listOf(a to shown), "Press Ctrl").size)
+        assertTrue(findHits(listOf(a to shown), "color").isEmpty())
     }
 
     @Test

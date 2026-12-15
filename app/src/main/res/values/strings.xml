@@ -5086,6 +5086,9 @@
   <string name="nerd_stats_speed_value">%1$s tokens/s</string>
   <string name="nerd_stats_time_value">%1$s s</string>
   <string name="image_load_remote">Load image from %1$s</string>
+  <string name="markdown_details">Details</string>
+  <string name="markdown_details_show">Show details</string>
+  <string name="markdown_details_hide">Hide details</string>
   <string name="chat_input_voice_mode_hint">Tip: hold the mic for voice mode or to change its language</string>
   <string name="chat_input_close_editor">Close</string>
   <plurals name="chat_input_words">
