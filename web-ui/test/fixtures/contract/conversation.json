@@ -1,0 +1,709 @@
+{
+  "id": "c0000000-0000-4000-8000-000000000001",
+  "assistantId": "a0000000-0000-4000-8000-000000000001",
+  "title": "Trip to Gabala",
+  "messages": [
+    {
+      "id": "b0000000-0000-4000-8000-000000000001",
+      "messages": [
+        {
+          "id": "e0000000-0000-4000-8000-000000000001",
+          "role": "USER",
+          "parts": [
+            {
+              "type": "text",
+              "text": "Plan the trip to Gabala",
+              "metadata": null
+            },
+            {
+              "type": "image",
+              "url": "file:///data/user/0/app/files/upload/map.png",
+              "metadata": null
+            },
+            {
+              "type": "video",
+              "url": "file:///data/user/0/app/files/upload/clip.mp4",
+              "metadata": null
+            },
+            {
+              "type": "audio",
+              "url": "file:///data/user/0/app/files/upload/note.m4a",
+              "metadata": null
+            },
+            {
+              "type": "document",
+              "url": "file:///data/user/0/app/files/upload/notes.txt",
+              "fileName": "notes.txt",
+              "mime": "text/plain",
+              "metadata": null
+            }
+          ],
+          "annotations": [],
+          "createdAt": "2026-12-01T10:01:05",
+          "finishedAt": null,
+          "modelId": null,
+          "usage": null,
+          "translation": null,
+          "speakerId": null,
+          "appOrigin": null,
+          "researchDepth": "deep",
+          "stopReason": null,
+          "finishReason": null,
+          "stepUsages": [],
+          "hiddenInChat": false,
+          "foldedCopy": false,
+          "grantOffers": [],
+          "cost": null
+        }
+      ],
+      "selectIndex": 0,
+      "isFavorite": false
+    },
+    {
+      "id": "b0000000-0000-4000-8000-000000000002",
+      "messages": [
+        {
+          "id": "e0000000-0000-4000-8000-000000000002",
+          "role": "USER",
+          "parts": [
+            {
+              "type": "text",
+              "text": "[System] run the morning job",
+              "metadata": null
+            }
+          ],
+          "annotations": [],
+          "createdAt": "2026-12-01T10:02:05",
+          "finishedAt": null,
+          "modelId": null,
+          "usage": null,
+          "translation": null,
+          "speakerId": null,
+          "appOrigin": "scheduled_job",
+          "researchDepth": null,
+          "stopReason": null,
+          "finishReason": null,
+          "stepUsages": [],
+          "hiddenInChat": true,
+          "foldedCopy": false,
+          "grantOffers": [],
+          "cost": null
+        }
+      ],
+      "selectIndex": 0,
+      "isFavorite": false
+    },
+    {
+      "id": "b0000000-0000-4000-8000-000000000003",
+      "messages": [
+        {
+          "id": "e0000000-0000-4000-8000-000000000003",
+          "role": "ASSISTANT",
+          "parts": [
+            {
+              "type": "reasoning",
+              "reasoning": "Trains or flights?",
+              "createdAt": "2026-12-01T10:03:05Z",
+              "finishedAt": "2026-12-01T10:04:05Z",
+              "metadata": null,
+              "reasoningType": "reasoning_text"
+            },
+            {
+              "type": "tool",
+              "toolCallId": "call-search",
+              "toolName": "search_web",
+              "input": "{\"query\":\"gabala\"}",
+              "output": [
+                {
+                  "type": "text",
+                  "text": "{\"items\":[{\"id\":\"1\",\"url\":\"https://example.com/gabala\"}]}",
+                  "metadata": null
+                }
+              ],
+              "approvalState": {
+                "type": "auto"
+              },
+              "executionStartedAt": 1796119385000,
+              "metadata": null
+            },
+            {
+              "type": "server_tool",
+              "toolCallId": "srv-1",
+              "toolName": "web_search",
+              "input": {
+                "q": "gabala"
+              },
+              "output": {
+                "ok": true
+              },
+              "status": "completed",
+              "metadata": null
+            },
+            {
+              "type": "tool",
+              "toolCallId": "call-fetch",
+              "toolName": "web_fetch",
+              "input": "{\"url\":\"https://example.com\"}",
+              "output": [],
+              "approvalState": {
+                "type": "pending"
+              },
+              "executionStartedAt": null,
+              "metadata": null
+            },
+            {
+              "type": "tool",
+              "toolCallId": "call-delete",
+              "toolName": "calendar_delete_event",
+              "input": "{}",
+              "output": [],
+              "approvalState": {
+                "type": "denied",
+                "reason": "Not now",
+                "source": "user"
+              },
+              "executionStartedAt": null,
+              "metadata": null
+            },
+            {
+              "type": "tool",
+              "toolCallId": "call-ask",
+              "toolName": "ask_user",
+              "input": "{\"question\":\"Train?\"}",
+              "output": [],
+              "approvalState": {
+                "type": "answered",
+                "answer": "Yes"
+              },
+              "executionStartedAt": null,
+              "metadata": null
+            },
+            {
+              "type": "text",
+              "text": "Take the morning train [citation](1).",
+              "metadata": null
+            }
+          ],
+          "annotations": [
+            {
+              "type": "url_citation",
+              "title": "Gabala guide",
+              "url": "https://example.com/gabala"
+            },
+            {
+              "type": "recalled_memory",
+              "ids": [
+                1,
+                2
+              ],
+              "count": 2,
+              "signals": [
+                "1:SEM:hi:0.9"
+              ]
+            },
+            {
+              "type": "plan",
+              "steps": [
+                "Look",
+                "Book"
+              ],
+              "statuses": [
+                "done",
+                "running"
+              ]
+            },
+            {
+              "type": "reflection",
+              "gaveUp": false,
+              "note": "Try the train first"
+            },
+            {
+              "type": "steer",
+              "text": "use the blue one",
+              "partIndex": 1,
+              "atMs": 5
+            },
+            {
+              "type": "outside_text_cleared",
+              "atMs": 7
+            }
+          ],
+          "createdAt": "2026-12-01T10:03:05",
+          "finishedAt": "2026-12-01T10:04:05",
+          "modelId": "d0000000-0000-4000-8000-000000000001",
+          "usage": {
+            "promptTokens": 1000,
+            "completionTokens": 50,
+            "cachedTokens": 800,
+            "totalTokens": 1050,
+            "cacheWriteTokens": 120,
+            "cost": 0.0123,
+            "lastRequestPromptTokens": 700,
+            "reasoningTokens": 10,
+            "cacheWrite1hTokens": 0
+          },
+          "translation": "Prenez le train du matin.",
+          "speakerId": null,
+          "appOrigin": null,
+          "researchDepth": null,
+          "stopReason": null,
+          "finishReason": "stop",
+          "stepUsages": [
+            {
+              "prompt": 1000,
+              "cached": 800,
+              "completion": 50,
+              "miss": "idle"
+            }
+          ],
+          "hiddenInChat": false,
+          "foldedCopy": false,
+          "grantOffers": [
+            {
+              "toolCallId": "call-fetch",
+              "scope": "chat",
+              "host": null
+            }
+          ],
+          "cost": {
+            "usd": 0.0123,
+            "estimated": false
+          }
+        }
+      ],
+      "selectIndex": 0,
+      "isFavorite": false
+    },
+    {
+      "id": "b0000000-0000-4000-8000-000000000005",
+      "messages": [
+        {
+          "id": "e0000000-0000-4000-8000-000000000005",
+          "role": "USER",
+          "parts": [
+            {
+              "type": "text",
+              "text": "Sounds good",
+              "metadata": null
+            }
+          ],
+          "annotations": [
+            {
+              "type": "sender",
+              "name": "Sam"
+            }
+          ],
+          "createdAt": "2026-12-01T10:05:05",
+          "finishedAt": null,
+          "modelId": null,
+          "usage": null,
+          "translation": null,
+          "speakerId": null,
+          "appOrigin": null,
+          "researchDepth": null,
+          "stopReason": null,
+          "finishReason": null,
+          "stepUsages": [],
+          "hiddenInChat": false,
+          "foldedCopy": false,
+          "grantOffers": [],
+          "cost": null
+        }
+      ],
+      "selectIndex": 0,
+      "isFavorite": false
+    },
+    {
+      "id": "b0000000-0000-4000-8000-000000000006",
+      "messages": [
+        {
+          "id": "e0000000-0000-4000-8000-000000000006",
+          "role": "ASSISTANT",
+          "parts": [
+            {
+              "type": "text",
+              "text": "The train leaves at",
+              "metadata": null
+            }
+          ],
+          "annotations": [],
+          "createdAt": "2026-12-01T10:06:05",
+          "finishedAt": null,
+          "modelId": "d0000000-0000-4000-8000-000000000001",
+          "usage": {
+            "promptTokens": 1000,
+            "completionTokens": 500,
+            "cachedTokens": 0,
+            "totalTokens": 1500,
+            "cacheWriteTokens": 0,
+            "cost": null,
+            "lastRequestPromptTokens": 0,
+            "reasoningTokens": 0,
+            "cacheWrite1hTokens": 0
+          },
+          "translation": null,
+          "speakerId": null,
+          "appOrigin": null,
+          "researchDepth": null,
+          "stopReason": "truncated",
+          "finishReason": "length",
+          "stepUsages": [],
+          "hiddenInChat": false,
+          "foldedCopy": false,
+          "grantOffers": [],
+          "cost": {
+            "usd": 0.002,
+            "estimated": false
+          }
+        }
+      ],
+      "selectIndex": 0,
+      "isFavorite": false
+    },
+    {
+      "id": "b0000000-0000-4000-8000-000000000007",
+      "messages": [
+        {
+          "id": "e0000000-0000-4000-8000-000000000007",
+          "role": "ASSISTANT",
+          "parts": [
+            {
+              "type": "text",
+              "text": "First try",
+              "metadata": null
+            }
+          ],
+          "annotations": [],
+          "createdAt": "2026-12-01T10:07:05",
+          "finishedAt": null,
+          "modelId": null,
+          "usage": null,
+          "translation": null,
+          "speakerId": null,
+          "appOrigin": null,
+          "researchDepth": null,
+          "stopReason": null,
+          "finishReason": null,
+          "stepUsages": [],
+          "hiddenInChat": false,
+          "foldedCopy": false,
+          "grantOffers": [],
+          "cost": null
+        },
+        {
+          "id": "e0000000-0000-4000-8000-000000000008",
+          "role": "ASSISTANT",
+          "parts": [
+            {
+              "type": "text",
+              "text": "Booking...",
+              "metadata": null
+            }
+          ],
+          "annotations": [],
+          "createdAt": "2026-12-01T10:08:05",
+          "finishedAt": null,
+          "modelId": null,
+          "usage": null,
+          "translation": null,
+          "speakerId": null,
+          "appOrigin": null,
+          "researchDepth": null,
+          "stopReason": "cancelled",
+          "finishReason": null,
+          "stepUsages": [],
+          "hiddenInChat": false,
+          "foldedCopy": false,
+          "grantOffers": [],
+          "cost": null
+        }
+      ],
+      "selectIndex": 1,
+      "isFavorite": true
+    },
+    {
+      "id": "b0000000-0000-4000-8000-000000000009",
+      "messages": [
+        {
+          "id": "e0000000-0000-4000-8000-000000000009",
+          "role": "USER",
+          "parts": [
+            {
+              "type": "subagent_result",
+              "runId": "run-1",
+              "label": "Rex",
+              "status": "SUCCEEDED",
+              "result": "Two trains a day",
+              "error": null,
+              "requester": "a0000000-0000-4000-8000-000000000001",
+              "metadata": null
+            }
+          ],
+          "annotations": [],
+          "createdAt": "2026-12-01T10:09:05",
+          "finishedAt": null,
+          "modelId": null,
+          "usage": null,
+          "translation": null,
+          "speakerId": null,
+          "appOrigin": "crew_helper_results",
+          "researchDepth": null,
+          "stopReason": null,
+          "finishReason": null,
+          "stepUsages": [],
+          "hiddenInChat": true,
+          "foldedCopy": false,
+          "grantOffers": [],
+          "cost": null
+        }
+      ],
+      "selectIndex": 0,
+      "isFavorite": false
+    },
+    {
+      "id": "b0000000-0000-4000-8000-000000000010",
+      "messages": [
+        {
+          "id": "e0000000-0000-4000-8000-000000000010",
+          "role": "USER",
+          "parts": [
+            {
+              "type": "subagent_result",
+              "runId": "run-2",
+              "label": "Rex",
+              "status": "FAILED",
+              "result": null,
+              "error": "Timed out",
+              "requester": null,
+              "metadata": null
+            }
+          ],
+          "annotations": [],
+          "createdAt": "2026-12-01T10:10:05",
+          "finishedAt": null,
+          "modelId": null,
+          "usage": null,
+          "translation": null,
+          "speakerId": null,
+          "appOrigin": null,
+          "researchDepth": null,
+          "stopReason": null,
+          "finishReason": null,
+          "stepUsages": [],
+          "hiddenInChat": false,
+          "foldedCopy": false,
+          "grantOffers": [],
+          "cost": null
+        }
+      ],
+      "selectIndex": 0,
+      "isFavorite": false
+    },
+    {
+      "id": "b0000000-0000-4000-8000-000000000011",
+      "messages": [
+        {
+          "id": "e0000000-0000-4000-8000-000000000011",
+          "role": "ASSISTANT",
+          "parts": [
+            {
+              "type": "search"
+            },
+            {
+              "type": "tool_call",
+              "toolCallId": "old-1",
+              "toolName": "calc",
+              "arguments": "{}",
+              "approvalState": {
+                "type": "auto"
+              },
+              "metadata": null
+            },
+            {
+              "type": "tool_result",
+              "toolCallId": "old-1",
+              "toolName": "calc",
+              "content": "4",
+              "arguments": {},
+              "metadata": null
+            }
+          ],
+          "annotations": [],
+          "createdAt": "2026-12-01T10:11:05",
+          "finishedAt": null,
+          "modelId": null,
+          "usage": null,
+          "translation": null,
+          "speakerId": null,
+          "appOrigin": null,
+          "researchDepth": null,
+          "stopReason": null,
+          "finishReason": null,
+          "stepUsages": [],
+          "hiddenInChat": false,
+          "foldedCopy": false,
+          "grantOffers": [],
+          "cost": null
+        }
+      ],
+      "selectIndex": 0,
+      "isFavorite": false
+    },
+    {
+      "id": "b0000000-0000-4000-8000-000000000012",
+      "messages": [
+        {
+          "id": "e0000000-0000-4000-8000-000000000012",
+          "role": "ASSISTANT",
+          "parts": [
+            {
+              "type": "text",
+              "text": "Rex found two trains a day; booking is next.",
+              "metadata": null
+            }
+          ],
+          "annotations": [
+            {
+              "type": "team_report",
+              "taskId": "task-1",
+              "goal": "Plan the trip",
+              "proofs": [
+                {
+                  "ref": "i1",
+                  "title": "Find flights",
+                  "by": "Rex",
+                  "verdict": "verified",
+                  "tools": [
+                    "search_web"
+                  ]
+                },
+                {
+                  "ref": "i2",
+                  "title": "Book it",
+                  "by": null,
+                  "verdict": "not_done",
+                  "tools": []
+                }
+              ]
+            }
+          ],
+          "createdAt": "2026-12-01T10:12:05",
+          "finishedAt": null,
+          "modelId": null,
+          "usage": null,
+          "translation": null,
+          "speakerId": null,
+          "appOrigin": null,
+          "researchDepth": null,
+          "stopReason": null,
+          "finishReason": null,
+          "stepUsages": [],
+          "hiddenInChat": false,
+          "foldedCopy": false,
+          "grantOffers": [],
+          "cost": null
+        }
+      ],
+      "selectIndex": 0,
+      "isFavorite": false
+    }
+  ],
+  "chatSuggestions": [
+    "Book the 9:00 train"
+  ],
+  "isPinned": true,
+  "customSystemPrompt": null,
+  "modeInjectionIds": [],
+  "lorebookIds": [],
+  "workspaceCwd": null,
+  "folderId": "f0000000-0000-4000-8000-000000000001",
+  "createAt": 1796119205000,
+  "updateAt": 1796119925000,
+  "isGenerating": true,
+  "chatModelId": "d0000000-0000-4000-8000-000000000001",
+  "memoryEnabled": false,
+  "queue": {
+    "messages": [
+      {
+        "id": "90000000-0000-4000-8000-000000000001",
+        "parts": [
+          {
+            "type": "text",
+            "text": "Then book the hotel",
+            "metadata": null
+          }
+        ],
+        "restored": false,
+        "isEditing": false
+      }
+    ],
+    "paused": false,
+    "waitsForResume": false
+  },
+  "participants": [],
+  "roomMode": "",
+  "roomHostId": null,
+  "crew": {
+    "members": [
+      {
+        "id": "a0000000-0000-4000-8000-000000000001",
+        "name": "Lead",
+        "emoji": "🧭",
+        "imageUrl": null,
+        "role": "Plans and checks",
+        "lead": true,
+        "gone": false
+      },
+      {
+        "id": "a0000000-0000-4000-8000-000000000002",
+        "name": "Rex",
+        "emoji": "🦖",
+        "imageUrl": null,
+        "role": "Finds sources",
+        "lead": false,
+        "gone": false
+      }
+    ],
+    "mentions": [
+      {
+        "id": "a0000000-0000-4000-8000-000000000002",
+        "name": "Rex",
+        "detail": "Finds sources"
+      }
+    ],
+    "everyone": false,
+    "kind": "work",
+    "capUsd": null,
+    "spentUsd": 0.0,
+    "overBudget": false,
+    "task": {
+      "id": "task-1",
+      "goal": "Plan the trip",
+      "phase": "running",
+      "lead": "a0000000-0000-4000-8000-000000000001",
+      "question": null,
+      "turnsUsed": 1,
+      "turnCap": 8,
+      "items": [
+        {
+          "id": "i1",
+          "title": "Find flights",
+          "status": "claimed",
+          "assignee": "a0000000-0000-4000-8000-000000000002",
+          "kind": "read",
+          "runId": "run-1"
+        },
+        {
+          "id": "i2",
+          "title": "Book it",
+          "status": "open",
+          "assignee": "a0000000-0000-4000-8000-000000000001",
+          "kind": "act",
+          "runId": null
+        }
+      ]
+    },
+    "crewGone": false,
+    "speakers": []
+  }
+}

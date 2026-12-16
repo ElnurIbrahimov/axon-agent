@@ -12,7 +12,8 @@
     "lint": "oxlint app --fix",
     "fmt": "oxfmt app",
     "fmt:check": "oxfmt app --check",
-    "test": "vitest run"
+    "test": "vitest run",
+    "test:e2e": "react-router build && playwright test"
   },
   "dependencies": {
     "@react-router/node": "7.13.0",
@@ -54,6 +55,7 @@
     "zustand": "^5.0.11"
   },
   "devDependencies": {
+    "@playwright/test": "1.66.0",
     "@react-router/dev": "7.13.0",
     "@tailwindcss/vite": "^4.1.13",
     "@testing-library/dom": "10.4.2",

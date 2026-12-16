@@ -1,6 +1,4 @@
-import type { Conversation, MessageNode } from "./conversation";
 import type { MessageDto, MessageNodeDto } from "./dto";
-import type { UIMessage } from "./message";
 import type {
   DocumentPart,
   ImagePart,
@@ -10,16 +8,8 @@ import type {
   UIMessagePart,
 } from "./parts";
 
-export function getCurrentMessage(node: MessageNode): UIMessage {
-  return node.messages[node.selectIndex] ?? node.messages[0];
-}
-
 export function getCurrentMessageDto(node: MessageNodeDto): MessageDto {
   return node.messages[node.selectIndex] ?? node.messages[0];
-}
-
-export function getCurrentMessages(conversation: Conversation): UIMessage[] {
-  return conversation.messageNodes.map(getCurrentMessage);
 }
 
 export function isTextPart(part: UIMessagePart): part is TextPart {

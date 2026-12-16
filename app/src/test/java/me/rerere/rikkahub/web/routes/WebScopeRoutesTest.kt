@@ -99,7 +99,7 @@ class WebScopeRoutesTest {
                 install(StatusPages) { webApiErrorResponses() }
                 routing {
                     route("/api") {
-                        conversationRoutes(rig.service, rig.repo, folders, rig.settings, rig.app, guard)
+                        conversationRoutes(rig.service, rig.repo, folders, rig.settings, rig.app, guard, rig.koin.get())
                         folderRoutes(rig.service, folders, rig.settings)
                         eventsRoutes(rig.service, rig.repo, folders, rig.settings, guard)
                     }

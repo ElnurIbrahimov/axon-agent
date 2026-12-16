@@ -92,6 +92,17 @@ export const createChatInputSlice: StateCreator<AppStoreState, [], [], ChatInput
       };
     });
   },
+  setDraftCrewTo: (conversationId, to) => {
+    set((state) => {
+      const draft = getDraft(state.drafts, conversationId);
+      return {
+        drafts: {
+          ...state.drafts,
+          [conversationId]: { ...draft, crewTo: to ?? undefined },
+        },
+      };
+    });
+  },
   getPromptInjectionIds: (conversationId) => {
     const draft = get().drafts[conversationId];
     return {

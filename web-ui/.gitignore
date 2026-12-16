@@ -5,3 +5,6 @@
 # React Router
 /.react-router/
 /build/
+# Playwright (pnpm test:e2e)
+/test-results/
+/playwright-report/

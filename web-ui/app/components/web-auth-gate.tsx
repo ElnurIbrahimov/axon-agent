@@ -2,7 +2,12 @@ import * as React from "react";
 import { useTranslation } from "react-i18next";
 
 import { extractErrorMessage } from "~/lib/error";
-import { onWebAuthRequired, pairWebSession, requestWebAuthToken } from "~/services/api";
+import {
+  onWebAuthGranted,
+  onWebAuthRequired,
+  pairWebSession,
+  requestWebAuthToken,
+} from "~/services/api";
 import { Button } from "~/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "~/components/ui/card";
 import { Input } from "~/components/ui/input";
@@ -22,6 +27,8 @@ export function WebAuthGate() {
   const [error, setError] = React.useState<string | null>(null);
   const inputRef = React.useRef<HTMLInputElement | null>(null);
   const openRef = React.useRef(false);
+  /** This form is the one signing in (its own submit reloads the page). */
+  const signingInRef = React.useRef(false);
 
   React.useEffect(() => {
     return onWebAuthRequired(() => {
@@ -35,6 +42,17 @@ export function WebAuthGate() {
       setPassword("");
       setPairingCode("");
       setMode("password");
+    });
+  }, []);
+
+  React.useEffect(() => {
+    // Signed in from another tab: this form is not needed any more, and the page starts again
+    // with the new sign-in, as after signing in here.
+    return onWebAuthGranted(() => {
+      if (!openRef.current || signingInRef.current) return;
+      openRef.current = false;
+      setOpen(false);
+      window.location.reload();
     });
   }, []);
 
@@ -56,6 +74,7 @@ export function WebAuthGate() {
       }
 
       setSubmitting(true);
+      signingInRef.current = true;
       setError(null);
       try {
         if (mode === "password") {
@@ -75,6 +94,7 @@ export function WebAuthGate() {
         );
       } finally {
         setSubmitting(false);
+        signingInRef.current = false;
       }
     },
     [mode, pairingCode, password, t],

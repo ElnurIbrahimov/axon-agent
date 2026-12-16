@@ -1,105 +1,41 @@
+import type { z } from "zod";
+
+import type * as S from "./schemas";
+
 /**
  * Tool approval state
  * @see ai/src/main/java/me/rerere/ai/ui/Message.kt - ToolApprovalState
  */
-export type ToolApprovalState =
-  | { type: "auto" }
-  | { type: "pending" }
-  | { type: "approved" }
-  | { type: "denied"; reason: string }
-  | { type: "answered"; answer: string };
+export type ToolApprovalState = z.infer<typeof S.ToolApprovalStateSchema>;
 
-interface BaseMessagePart {
-  metadata?: Record<string, unknown> | null;
-}
-
-export interface TextPart extends BaseMessagePart {
-  type: "text";
-  text: string;
-}
-
-export interface ImagePart extends BaseMessagePart {
-  type: "image";
-  url: string;
-}
-
-export interface VideoPart extends BaseMessagePart {
-  type: "video";
-  url: string;
-}
-
-export interface AudioPart extends BaseMessagePart {
-  type: "audio";
-  url: string;
-}
-
-export interface DocumentPart extends BaseMessagePart {
-  type: "document";
-  url: string;
-  fileName: string;
-  mime: string;
-}
-
-export interface ReasoningPart extends BaseMessagePart {
-  type: "reasoning";
-  reasoning: string;
-  createdAt?: string;
-  finishedAt?: string | null;
-}
-
-export interface ToolPart extends BaseMessagePart {
-  type: "tool";
-  toolCallId: string;
-  toolName: string;
-  input: string;
-  output: UIMessagePart[];
-  approvalState: ToolApprovalState;
-}
+export type TextPart = z.infer<typeof S.TextPartSchema>;
+export type ImagePart = z.infer<typeof S.ImagePartSchema>;
+export type VideoPart = z.infer<typeof S.VideoPartSchema>;
+export type AudioPart = z.infer<typeof S.AudioPartSchema>;
+export type DocumentPart = z.infer<typeof S.DocumentPartSchema>;
+export type ReasoningPart = z.infer<typeof S.ReasoningPartSchema>;
+export type ToolPart = z.infer<typeof S.ToolPartSchema>;
 
 /**
  * @see ai/src/main/java/me/rerere/ai/ui/UIMessagePart.kt - ServerToolStatus
  */
-export type ServerToolStatus = "in_progress" | "completed" | "failed";
+export type ServerToolStatus = z.infer<typeof S.ServerToolStatusSchema>;
 
 /**
  * A tool the provider ran on its own side (its web search, code run, file search).
  * It never asks for approval; input and output are the provider's own JSON.
  */
-export interface ServerToolPart extends BaseMessagePart {
-  type: "server_tool";
-  toolCallId: string;
-  toolName: string;
-  input?: unknown;
-  output?: unknown;
-  status: ServerToolStatus;
-}
+export type ServerToolPart = z.infer<typeof S.ServerToolPartSchema>;
 
 /**
- * The finished result of a background helper (sub-agent). `status` is the run's final
+ * The finished result of a background helper (a crew helper). `status` is the run's final
  * state name, such as SUCCEEDED, FAILED, TIMED_OUT or CANCELLED.
  */
-export interface SubAgentResultPart extends BaseMessagePart {
-  type: "subagent_result";
-  runId: string;
-  label: string;
-  status: string;
-  result?: string | null;
-  error?: string | null;
-  requester?: string | null;
-}
+export type SubAgentResultPart = z.infer<typeof S.SubAgentResultPartSchema>;
 
 /**
- * Union type for all message parts the server still sends. The retired search, tool_call
- * and tool_result types are not listed: the renderers show them as unsupported content.
+ * Union type for all message parts the app draws. The retired search, tool_call and tool_result
+ * types are not listed: the renderers show them as unsupported content.
  * @see ai/src/main/java/me/rerere/ai/ui/UIMessagePart.kt - UIMessagePart
  */
-export type UIMessagePart =
-  | TextPart
-  | ImagePart
-  | VideoPart
-  | AudioPart
-  | DocumentPart
-  | ReasoningPart
-  | ToolPart
-  | ServerToolPart
-  | SubAgentResultPart;
+export type UIMessagePart = z.infer<typeof S.UIMessagePartSchema>;

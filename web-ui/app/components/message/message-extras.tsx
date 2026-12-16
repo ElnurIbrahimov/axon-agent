@@ -190,17 +190,39 @@ export function ReflectionCard({ reflection }: { reflection: ReflectionAnnotatio
   );
 }
 
-/** "N memories used": the memories this turn's prompt carried. */
-export function MemoryChip({ memories }: { memories: RecalledMemoryAnnotation[] }) {
+/** "N memories used": the memories this turn's prompt carried; with [onOpen] a tap lists them. */
+export function MemoryChip({
+  memories,
+  onOpen,
+}: {
+  memories: RecalledMemoryAnnotation[];
+  onOpen?: () => void;
+}) {
   const count = memories.reduce((sum, memory) => sum + memory.count, 0);
   if (count <= 0) return null;
-  return (
-    <span
-      data-chip="memories"
-      className="inline-flex items-center gap-1 rounded-full border border-border bg-background px-2 py-1 text-xs text-muted-foreground"
-    >
+  const className =
+    "inline-flex items-center gap-1 rounded-full border border-border bg-background px-2 py-1 text-xs text-muted-foreground";
+  const label = (
+    <>
       <Brain className="size-3" />
       {count === 1 ? "1 memory used" : `${count} memories used`}
+    </>
+  );
+  if (onOpen) {
+    return (
+      <button
+        type="button"
+        data-chip="memories"
+        className={cn(className, "transition-colors hover:border-primary/40 hover:text-foreground")}
+        onClick={onOpen}
+      >
+        {label}
+      </button>
+    );
+  }
+  return (
+    <span data-chip="memories" className={className}>
+      {label}
     </span>
   );
 }

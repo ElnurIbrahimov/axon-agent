@@ -1,0 +1,54 @@
+{
+  "token": {
+    "token": "header.payload.signature",
+    "expiresAt": 1796122805000
+  },
+  "accepted": {
+    "status": "accepted"
+  },
+  "deviceConfirmation": {
+    "error": "Device confirmation required on your phone",
+    "code": 428,
+    "confirmationId": "confirm-1",
+    "action": "Delete conversation"
+  },
+  "generationInProgress": {
+    "error": "generation_in_progress"
+  },
+  "notPending": {
+    "error": "not_pending"
+  },
+  "approveInApp": {
+    "error": "approve_in_app"
+  },
+  "noChatGrant": {
+    "error": "no_chat_grant"
+  },
+  "noCrewTask": {
+    "error": "no_crew_task"
+  },
+  "ended": {
+    "status": "ended"
+  },
+  "deleted": {
+    "status": "deleted"
+  },
+  "upload": {
+    "files": [
+      {
+        "id": 7,
+        "url": "/api/files/id/7",
+        "fileName": "note.txt",
+        "mime": "text/plain",
+        "size": 12
+      }
+    ]
+  },
+  "updated": {
+    "status": "updated"
+  },
+  "error": {
+    "error": "Conversation not found",
+    "code": 404
+  }
+}

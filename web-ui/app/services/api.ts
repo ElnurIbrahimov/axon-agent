@@ -37,6 +37,7 @@ export class ApiError extends Error {
 const WEB_AUTH_STORAGE_KEY = "rikkahub:web-auth";
 const WEB_AUTH_REQUIRED_EVENT = "rikkahub:web-auth-required";
 const WEB_AUTH_GRANTED_EVENT = "rikkahub:web-auth-granted";
+const WEB_AUTH_CLEARED_EVENT = "rikkahub:web-auth-cleared";
 const WEB_AUTH_EXPIRY_SKEW_MILLIS = 10_000;
 
 /**
@@ -236,6 +237,39 @@ export function setWebAuthToken(token: string, expiresAt: number): void {
 export function clearWebAuthToken(): void {
   if (!isBrowser()) return;
   window.localStorage.removeItem(WEB_AUTH_STORAGE_KEY);
+  window.dispatchEvent(new CustomEvent(WEB_AUTH_CLEARED_EVENT));
+}
+
+/**
+ * Fires when this browser's sign-in is dropped (signed out, refused, expired), in this tab or in
+ * another one: the tab holding the shared events connection stops it, as for a 401.
+ */
+export function onWebAuthCleared(listener: () => void): () => void {
+  if (!isBrowser()) return () => {};
+  const onStorage = (event: StorageEvent) => {
+    if (event.key === WEB_AUTH_STORAGE_KEY && event.newValue === null) listener();
+  };
+  window.addEventListener(WEB_AUTH_CLEARED_EVENT, listener);
+  window.addEventListener("storage", onStorage);
+  return () => {
+    window.removeEventListener(WEB_AUTH_CLEARED_EVENT, listener);
+    window.removeEventListener("storage", onStorage);
+  };
+}
+
+/**
+ * A short fingerprint of the sign-in this browser holds now ("" for none), so tabs can tell they
+ * are on the same one without passing the token around.
+ */
+export function webAuthSessionKey(): string {
+  const token = readStoredWebAuth()?.token;
+  if (!token) return "";
+  let hash = 0x811c9dc5;
+  for (let index = 0; index < token.length; index += 1) {
+    hash ^= token.charCodeAt(index);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return (hash >>> 0).toString(36);
 }
 
 /**
@@ -267,19 +301,26 @@ export async function revokeWebSession(): Promise<boolean> {
 }
 
 /**
+ * How "Sign out" went on the phone: `ended` (this browser's session is over), `not_ended` (the
+ * sign-in predates per-browser sessions: the phone cannot end it alone, so it stays valid until it
+ * expires or every browser is signed out) or `unconfirmed` (the phone did not answer).
+ */
+export type SignOutOutcome = "ended" | "not_ended" | "unconfirmed";
+
+/**
  * "Sign out" of this browser only: the server ends this browser's own session (its token stops
  * working, its cookie expires) and every other signed-in browser keeps working. The local token
  * goes even when the request fails.
- *
- * Returns true when the server confirmed it.
  */
-export async function signOutWebSession(): Promise<boolean> {
-  if (!isBrowser()) return false;
+export async function signOutWebSession(): Promise<SignOutOutcome> {
+  if (!isBrowser()) return "unconfirmed";
   try {
-    await kyInstance.post("auth/logout", SIGN_OUT_REQUEST).json();
-    return true;
+    const answer = await kyInstance
+      .post("auth/logout", SIGN_OUT_REQUEST)
+      .json<{ sessionEnded?: boolean }>();
+    return answer.sessionEnded === false ? "not_ended" : "ended";
   } catch {
-    return false;
+    return "unconfirmed";
   } finally {
     clearWebAuthToken();
   }
@@ -310,12 +351,19 @@ export function onWebAuthRequired(
   };
 }
 
-/** Fires when this browser signs in (a new token is stored). */
+/** Fires when this browser signs in (a new token is stored), in this tab or in another one. */
 export function onWebAuthGranted(listener: () => void): () => void {
   if (!isBrowser()) return () => {};
+  // Another tab's sign-in reaches this one as a storage event: the tab that holds the shared
+  // events connection may not be the one the password was typed in.
+  const onStorage = (event: StorageEvent) => {
+    if (event.key === WEB_AUTH_STORAGE_KEY && event.newValue) listener();
+  };
   window.addEventListener(WEB_AUTH_GRANTED_EVENT, listener);
+  window.addEventListener("storage", onStorage);
   return () => {
     window.removeEventListener(WEB_AUTH_GRANTED_EVENT, listener);
+    window.removeEventListener("storage", onStorage);
   };
 }
 
@@ -341,6 +389,27 @@ function withExtraHeaders(
   return { ...options, headers: { ...merged, ...extra } };
 }
 
+/** The phone takes files up to 20 MB each (FilesRoutes.kt); a bigger one is refused before it is sent. */
+export const MAX_UPLOAD_FILE_BYTES = 20 * 1024 * 1024;
+/** ...and up to 64 MB in one upload. */
+export const MAX_UPLOAD_TOTAL_BYTES = 64 * 1024 * 1024;
+
+/**
+ * How long an upload may take: a minute, plus 10 s for every started megabyte (about 100 KB/s, a
+ * phone on a busy Wi-Fi).
+ */
+export function uploadTimeoutMs(totalBytes: number): number {
+  return 60_000 + Math.ceil(Math.max(0, totalBytes) / (1024 * 1024)) * 10_000;
+}
+
+function formDataBytes(formData: FormData): number {
+  let total = 0;
+  formData.forEach((value) => {
+    if (typeof value !== "string") total += value.size;
+  });
+  return total;
+}
+
 /**
  * API client with unwrapped response data
  */
@@ -364,10 +433,12 @@ const api = {
     }
   },
   async postMultipart<T>(url: string, formData: FormData, options?: Options): Promise<T> {
+    // The 30 s every other request gets cut a large upload off midway.
+    const timeout = options?.timeout ?? uploadTimeoutMs(formDataBytes(formData));
     try {
       return await withDeviceConfirmation(async (extraHeaders) =>
         kyInstance
-          .post(url, { ...withExtraHeaders(options, extraHeaders), body: formData })
+          .post(url, { ...withExtraHeaders(options, extraHeaders), body: formData, timeout })
           .json<T>(),
       );
     } catch (error) {
@@ -458,6 +529,15 @@ export interface SSERetryOptions {
  * (this browser signed out or revoked, every browser signed out, or the password changed).
  */
 export const SIGNED_OUT_EVENT = "signed_out";
+
+/**
+ * Clears the token and opens this page's sign-in form, as a 401 does. A tab whose shared events
+ * connection lives in another tab learns it was signed out from that tab and opens its form here.
+ */
+export function requireWebSignIn(message = "Signed out"): void {
+  clearWebAuthToken();
+  dispatchWebAuthRequired({ message, code: 401 });
+}
 
 /** Clears the token and opens the sign-in form, as any other 401 does. */
 function signedOut(): ApiError {
@@ -589,6 +669,8 @@ async function sse<T>(
     };
 
     let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+    // The sign-in this attempt goes out with: a `signed_out` for it must not drop a newer one.
+    const openedWith = webAuthSessionKey();
     try {
       stillAlive();
       const response = await kyInstance.get(url, {
@@ -614,7 +696,12 @@ async function sse<T>(
 
       const decoder = new TextDecoder();
       const parser = createSseParser<T>((event) => {
-        if (event.event === SIGNED_OUT_EVENT) throw signedOut();
+        if (event.event === SIGNED_OUT_EVENT) {
+          // Signed in again meanwhile (here or in another tab): only this stream's sign-in ended.
+          // Reconnect with the new one instead of clearing it and asking for a sign-in.
+          if (webAuthSessionKey() !== openedWith) throw new ApiError("Signed in again", 0);
+          throw signedOut();
+        }
         if (event.id) lastEventId = event.id;
         callbacks.onMessage(event);
         // Only a delivered event proves the stream works again.

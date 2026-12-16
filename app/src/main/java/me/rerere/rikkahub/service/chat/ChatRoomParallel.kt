@@ -1037,7 +1037,7 @@ internal class ChatRoomParallel(private val engine: RoomHost, private val rooms:
                 // reply it repeats, so its "agrees" can say "after reading" or "independently".
                 val target = decision.targetId
                 val mark = UIMessageAnnotation.RoomTurn(
-                    reason = "duplicate",
+                    reason = me.rerere.rikkahub.room.ROOM_FOLDED_REASON,
                     target = target.toString(),
                     blind = !turn.read(target),
                 )

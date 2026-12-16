@@ -4,6 +4,7 @@ import dayjs from "dayjs";
 import { LogOut } from "lucide-react";
 import { toast } from "sonner";
 
+import { confirmAction } from "~/components/app-dialogs";
 import { Badge } from "~/components/ui/badge";
 import { Button } from "~/components/ui/button";
 import {
@@ -16,6 +17,7 @@ import {
   DialogTrigger,
 } from "~/components/ui/dialog";
 import { describeError, toastError } from "~/lib/error";
+import { noticeAfterReload } from "~/lib/reload-notice";
 import api, { revokeWebSession, signOutWebSession, type WebSessionInfo } from "~/services/api";
 
 function reloadPage() {
@@ -52,25 +54,46 @@ export function WebSessionMenu({ onSignedOut = reloadPage }: { onSignedOut?: () 
 
   const handleSignOut = React.useCallback(async () => {
     setBusy("sign-out");
-    const confirmed = await signOutWebSession();
-    if (confirmed) {
-      toast.success("Signed out of this browser");
+    const outcome = await signOutWebSession();
+    // Said on the page that loads next: the reload took a toast shown now with it.
+    if (outcome === "ended") {
+      noticeAfterReload({ kind: "success", title: "Signed out of this browser" });
+    } else if (outcome === "not_ended") {
+      // A sign-in from before per-browser sessions: the phone cannot end it on its own.
+      noticeAfterReload({
+        kind: "warning",
+        title: "Signed out here, but the phone could not end this sign-in",
+        description:
+          "It is older than per-browser sign-out and stays valid until it expires (within a day). Sign in and use Sign out everywhere to end it now.",
+      });
     } else {
-      toast.error("Could not reach the phone; this browser is signed out locally");
+      noticeAfterReload({
+        kind: "error",
+        title: "Could not reach the phone; this browser is signed out locally",
+      });
     }
     onSignedOut();
   }, [onSignedOut]);
 
   const handleSignOutEverywhere = React.useCallback(async () => {
-    if (!window.confirm("Sign out every browser, this one included?")) return;
+    const confirmed = await confirmAction({
+      title: "Sign out every browser, this one included?",
+      description: "Every browser signed in to the phone has to sign in again.",
+      confirmLabel: "Sign out everywhere",
+      destructive: true,
+    });
+    if (!confirmed) return;
     setBusy("everywhere");
     // Rotates the phone's token salt and expires the cookie: every browser has to sign in again.
     const revoked = await revokeWebSession();
-    if (revoked) {
-      toast.success("Signed out everywhere");
-    } else {
-      toast.error("Could not revoke the server sessions; this browser is signed out locally");
-    }
+    noticeAfterReload(
+      revoked
+        ? { kind: "success", title: "Signed out everywhere" }
+        : {
+            kind: "error",
+            title: "Could not revoke the server sessions; this browser is signed out locally",
+          },
+    );
     onSignedOut();
   }, [onSignedOut]);
 

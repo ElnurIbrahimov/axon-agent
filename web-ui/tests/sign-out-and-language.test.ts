@@ -10,22 +10,22 @@ describe("signing out with a phone that does not answer", () => {
     vi.useRealTimers();
   });
 
-  for (const [name, signOut] of [
-    ["Sign out", signOutWebSession],
-    ["Sign out everywhere", revokeWebSession],
+  for (const [name, signOut, unconfirmed] of [
+    ["Sign out", signOutWebSession, "unconfirmed"],
+    ["Sign out everywhere", revokeWebSession, false],
   ] as const) {
     test(`${name} gives up after a short wait and signs out locally`, async () => {
       vi.useFakeTimers();
       storeToken();
       mockFetch(() => new Promise<Response>(() => {}));
-      let outcome: boolean | "pending" = "pending";
+      let outcome: boolean | string = "pending";
       void signOut().then((confirmed) => {
         outcome = confirmed;
       });
 
       await vi.advanceTimersByTimeAsync(SIGN_OUT_TIMEOUT_MS);
 
-      expect(outcome).toBe(false);
+      expect(outcome).toBe(unconfirmed);
       expect(window.localStorage.getItem("rikkahub:web-auth")).toBeNull();
     });
   }

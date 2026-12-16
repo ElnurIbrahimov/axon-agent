@@ -1,188 +1,70 @@
-import type { MessageRole, StepUsage, TokenUsage } from "./core";
-import type { UIMessageAnnotation } from "./annotations";
-import type { UIMessagePart } from "./parts";
+import type { z } from "zod";
 
-export interface ConversationListDto {
-  id: string;
-  assistantId: string;
-  title: string;
-  isPinned: boolean;
-  folderId?: string | null;
-  createAt: number;
-  updateAt: number;
-  isGenerating: boolean;
-}
+import type * as S from "./schemas";
 
-/**
- * Folder (conversation grouping within an assistant)
- * @see app/src/main/java/me/rerere/rikkahub/web/dto/WebDto.kt - FolderDto
- */
-export interface FolderDto {
-  id: string;
-  assistantId: string;
-  name: string;
-  sortIndex: number;
-  createAt: number;
-}
+// The server's bodies, as the schemas in schemas.ts describe them (WT2 checks those against the
+// fixtures the Kotlin side writes).
+// @see app/src/main/java/me/rerere/rikkahub/web/dto/WebDto.kt, WebCrewDto.kt
 
-/**
- * Folder list change event (pushed on the shared `/api/events` stream)
- * @see app/src/main/java/me/rerere/rikkahub/web/dto/WebDto.kt - FolderListEvent
- */
-export interface FolderListEventDto {
-  assistantId: string;
-  folders: FolderDto[];
-}
+export type ConversationListDto = z.infer<typeof S.ConversationListDtoSchema>;
 
-export interface PagedResult<T> {
-  items: T[];
-  nextOffset?: number | null;
-  hasMore: boolean;
-}
+/** Folder (conversation grouping within an assistant). */
+export type FolderDto = z.infer<typeof S.FolderDtoSchema>;
 
-export interface UploadedFileDto {
-  id: number;
-  url: string;
-  fileName: string;
-  mime: string;
-  size: number;
-}
+/** Folder list change event (pushed on the shared `/api/events` stream). */
+export type FolderListEventDto = z.infer<typeof S.FolderListEventDtoSchema>;
 
-export interface UploadFilesResponseDto {
-  files: UploadedFileDto[];
-}
+/** One page of a paged list (`pagedResultSchema(item)`). */
+export type PagedResult<T> = Omit<z.infer<ReturnType<typeof S.pagedResultSchema>>, "items"> & { items: T[] };
 
-export interface ConversationListInvalidateEventDto {
-  type: "invalidate";
-  assistantId: string;
-  timestamp: number;
-}
+export type UploadedFileDto = z.infer<typeof S.UploadedFileDtoSchema>;
 
-/**
- * Message DTO (for API response)
- * @see app/src/main/java/me/rerere/rikkahub/web/dto/WebDto.kt - MessageDto
- */
-export interface MessageDto {
-  id: string;
-  role: MessageRole;
-  parts: UIMessagePart[];
-  annotations?: UIMessageAnnotation[];
-  createdAt: string;
-  finishedAt?: string | null;
-  modelId?: string | null;
-  usage?: TokenUsage | null;
-  translation?: string | null;
-  /** Crew: the assistant that wrote this turn; null = the chat's own. */
-  speakerId?: string | null;
-  /** Set when the app wrote this message itself (a job's task, a helper's brief...). */
-  appOrigin?: string | null;
-  /** The research depth picked for this message ("research" | "deep"). */
-  researchDepth?: string | null;
-  /** Why the turn ended early (turn_budget, loop_guard, truncated, cancelled...); null = it finished. */
-  stopReason?: string | null;
-  /** The provider's own end reason (length, max_tokens, content_filter...). */
-  finishReason?: string | null;
-  stepUsages?: StepUsage[];
-  /** The chat does not show it: the phone's own rule, decided on the server. */
-  hiddenInChat?: boolean;
-  /** For each tool waiting for approval: the standing grant its card offers. */
-  grantOffers?: GrantOfferDto[];
-  /** What it cost, priced on the phone as the app prices it; null when it cannot be priced. */
-  cost?: CostDto | null;
-}
+export type UploadFilesResponseDto = z.infer<typeof S.UploadFilesResponseDtoSchema>;
+
+export type ConversationListInvalidateEventDto = z.infer<typeof S.ConversationListInvalidateEventDtoSchema>;
+
+/** The crew chats (listed across assistants) changed. */
+export type CrewListInvalidateEventDto = z.infer<typeof S.CrewListInvalidateEventDtoSchema>;
+
+/** One message as the web companion reads it. */
+export type MessageDto = z.infer<typeof S.MessageDtoSchema>;
 
 /** A price in USD; `estimated` when worked out from list prices rather than reported. */
-export interface CostDto {
-  usd: number;
-  estimated: boolean;
-}
+export type CostDto = z.infer<typeof S.CostDtoSchema>;
 
 /**
  * The second Allow button of an approval card: "chat" (Allow in this chat), "task" (a shell
  * tool: for this task) or "host" (`host` for this task).
  */
-export interface GrantOfferDto {
-  toolCallId: string;
-  scope: "chat" | "task" | "host";
-  host?: string | null;
-}
+export type GrantOfferDto = z.infer<typeof S.GrantOfferDtoSchema>;
 
-export interface MessageNodeDto {
-  id: string;
-  messages: MessageDto[];
-  selectIndex: number;
-  /** Starred in the app. */
-  isFavorite?: boolean;
-}
+export type MessageNodeDto = z.infer<typeof S.MessageNodeDtoSchema>;
 
-export interface QueuedMessageDto {
-  id: string;
-  parts: UIMessagePart[];
-  /** Kept from before the app closed: waits for Resume. */
-  restored?: boolean;
-  /** Being edited on the phone. */
-  isEditing?: boolean;
-}
+export type QueuedMessageDto = z.infer<typeof S.QueuedMessageDtoSchema>;
 
 /** Messages waiting to be sent after the running reply. */
-export interface MessageQueueDto {
-  messages: QueuedMessageDto[];
-  paused: boolean;
-  /** A paused queue, or messages kept from before the app closed: only Resume sends them. */
-  waitsForResume: boolean;
-}
+export type MessageQueueDto = z.infer<typeof S.MessageQueueDtoSchema>;
 
-export interface ConversationDto {
-  id: string;
-  assistantId: string;
-  title: string;
-  messages: MessageNodeDto[];
-  chatSuggestions: string[];
-  isPinned: boolean;
-  customSystemPrompt?: string | null;
-  modeInjectionIds?: string[];
-  lorebookIds?: string[];
-  workspaceCwd?: string | null;
-  folderId?: string | null;
-  createAt: number;
-  updateAt: number;
-  isGenerating: boolean;
-  /** The model picked for this chat only; null = the assistant's default. */
-  chatModelId?: string | null;
-  /** Memory recall for this chat only; null = the assistant's setting. */
-  memoryEnabled?: boolean | null;
-  queue?: MessageQueueDto;
-}
+/** One crew member: a name and a face. */
+export type CrewMemberDto = z.infer<typeof S.CrewMemberDtoSchema>;
 
-export interface ConversationSnapshotEventDto {
-  type: "snapshot";
-  seq: number;
-  conversation: ConversationDto;
-  serverTime: number;
-}
+/** A name the `@` palette offers. */
+export type CrewMentionDto = z.infer<typeof S.CrewMentionDtoSchema>;
 
-export interface ConversationNodeUpdateEventDto {
-  type: "node_update";
-  seq: number;
-  conversationId: string;
-  nodeId: string;
-  nodeIndex: number;
-  node: MessageNodeDto;
-  updateAt: number;
-  isGenerating: boolean;
-  serverTime: number;
-}
+export type CrewTaskItemDto = z.infer<typeof S.CrewTaskItemDtoSchema>;
 
-export interface ConversationErrorEventDto {
-  type: "error";
-  message: string;
-}
+/** The crew task the card shows. */
+export type CrewTaskDto = z.infer<typeof S.CrewTaskDtoSchema>;
 
-export interface MessageSearchResultDto {
-  nodeId: string;
-  messageId: string;
-  conversationId: string;
-  title: string;
-  updateAt: number;
-  snippet: string;
-}
+/** A crew chat, or a 1:1 chat with a lead whose crew can work. */
+export type CrewDto = z.infer<typeof S.CrewDtoSchema>;
+
+export type ConversationDto = z.infer<typeof S.ConversationDtoSchema>;
+
+export type ConversationSnapshotEventDto = z.infer<typeof S.ConversationSnapshotEventDtoSchema>;
+
+export type ConversationNodeUpdateEventDto = z.infer<typeof S.ConversationNodeUpdateEventDtoSchema>;
+
+export type ConversationErrorEventDto = z.infer<typeof S.ConversationErrorEventDtoSchema>;
+
+export type MessageSearchResultDto = z.infer<typeof S.MessageSearchResultDtoSchema>;

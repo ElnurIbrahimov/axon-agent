@@ -15,6 +15,7 @@ import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.MessageNode
 import me.rerere.rikkahub.data.model.hiddenInChat
+import me.rerere.rikkahub.data.model.isFoldedCopy
 import me.rerere.rikkahub.service.MessageQueueState
 
 // ========== Request DTOs ==========
@@ -31,6 +32,12 @@ data class SendMessageRequest(
     val assistantId: String? = null,
     /** The model this browser picked for the chat before its first message (see [UpdateConversationModelRequest]). */
     val chatModelId: String? = null,
+    /** Crew chats: the member this message answers (its id), as the phone's reply bar sets it. */
+    val replyTo: String? = null,
+    /** Crew chats: only [replyTo] sees this message and its answer (the phone's whisper). */
+    val whisper: Boolean = false,
+    /** Crew chats: "Hear X out": [replyTo] makes its case first, then each other member answers it. */
+    val hearOut: Boolean = false,
 )
 
 /** A note typed while a reply runs: it goes into the running task, as the phone's steer arrow does. */
@@ -201,7 +208,9 @@ data class ConversationListDto(
     val folderId: String? = null,
     val createAt: Long,
     val updateAt: Long,
-    val isGenerating: Boolean = false
+    val isGenerating: Boolean = false,
+    /** A crew chat (the phone lists them in their own Crew section). */
+    val isCrew: Boolean = false,
 )
 
 @Serializable
@@ -256,6 +265,14 @@ data class ConversationDto(
     val memoryEnabled: Boolean? = null,
     /** Messages waiting to be sent after the running reply, as the phone's queue panel shows them. */
     val queue: MessageQueueDto = MessageQueueDto(),
+    /** Crew chats: the members (assistant ids); empty in a 1:1 chat. */
+    val participants: List<String> = emptyList(),
+    /** Crew chats: how the chat picks who answers ("mention", ...); "" = a 1:1 chat. */
+    val roomMode: String = "",
+    /** Crew chats: the lead. */
+    val roomHostId: String? = null,
+    /** Who the crew is and what it is doing ([CrewDto]); null for a chat with no crew. */
+    val crew: CrewDto? = null,
 )
 
 @Serializable
@@ -297,6 +314,8 @@ data class MessageDto(
     val stepUsages: List<StepUsage> = emptyList(),
     /** The chat does not show it ([hiddenInChat], the same rule as the phone). */
     val hiddenInChat: Boolean = false,
+    /** Crew chats: a near-copy folded under the reply it repeats ([isFoldedCopy], the phone's rule). */
+    val foldedCopy: Boolean = false,
     /** For each tool waiting for approval whose card offers a standing grant: which one. */
     val grantOffers: List<GrantOfferDto> = emptyList(),
     /**
@@ -451,7 +470,8 @@ fun Conversation.toListDto(isGenerating: Boolean = false) = ConversationListDto(
     folderId = folderId?.toString(),
     createAt = createAt.toEpochMilli(),
     updateAt = updateAt.toEpochMilli(),
-    isGenerating = isGenerating
+    isGenerating = isGenerating,
+    isCrew = roomMode.isRoom,
 )
 
 fun me.rerere.rikkahub.data.model.Folder.toDto() = FolderDto(
@@ -467,6 +487,8 @@ fun Conversation.toDto(
     queue: MessageQueueState? = null,
     /** The model a message names, to price it (see [webModelLookup]); none = only reported costs. */
     modelFor: (Uuid?) -> Model? = { null },
+    /** The chat's crew ([webCrew]); null = none. */
+    crew: CrewDto? = null,
 ) = ConversationDto(
     id = id.toString(),
     assistantId = assistantId.toString(),
@@ -485,6 +507,10 @@ fun Conversation.toDto(
     chatModelId = chatModelId?.toString(),
     memoryEnabled = memoryEnabled,
     queue = queue?.toDto() ?: MessageQueueDto(),
+    participants = participants.map { it.toString() },
+    roomMode = roomMode.wire,
+    roomHostId = roomHostId?.toString(),
+    crew = crew,
 )
 
 fun MessageNode.toDto(modelFor: (Uuid?) -> Model? = { null }) = MessageNodeDto(
@@ -511,6 +537,7 @@ fun UIMessage.toDto(modelFor: (Uuid?) -> Model? = { null }) = MessageDto(
     finishReason = finishReason,
     stepUsages = stepUsages,
     hiddenInChat = hiddenInChat(),
+    foldedCopy = isFoldedCopy(),
     grantOffers = parts.filterIsInstance<UIMessagePart.Tool>()
         .filter { it.isPending }
         .mapNotNull { tool -> ToolApprovalDefaults.grantOffer(tool)?.toDto(tool.toolCallId) },

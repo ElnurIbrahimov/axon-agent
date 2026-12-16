@@ -1,0 +1,72 @@
+{
+  "paged": {
+    "items": [
+      {
+        "id": "c0000000-0000-4000-8000-000000000001",
+        "assistantId": "a0000000-0000-4000-8000-000000000001",
+        "title": "Trip to Gabala",
+        "isPinned": true,
+        "folderId": "f0000000-0000-4000-8000-000000000001",
+        "createAt": 1796119205000,
+        "updateAt": 1796119925000,
+        "isGenerating": true,
+        "isCrew": false
+      }
+    ],
+    "nextOffset": 30,
+    "hasMore": true
+  },
+  "crew": [
+    {
+      "id": "c0000000-0000-4000-8000-000000000002",
+      "assistantId": "a0000000-0000-4000-8000-000000000001",
+      "title": "Weekend plans",
+      "isPinned": false,
+      "folderId": null,
+      "createAt": 1796120405000,
+      "updateAt": 1796120945000,
+      "isGenerating": false,
+      "isCrew": true
+    }
+  ],
+  "folders": [
+    {
+      "id": "f0000000-0000-4000-8000-000000000001",
+      "assistantId": "a0000000-0000-4000-8000-000000000001",
+      "name": "Travel",
+      "sortIndex": 1,
+      "createAt": 1796119205000
+    }
+  ],
+  "folderEvent": {
+    "assistantId": "a0000000-0000-4000-8000-000000000001",
+    "folders": [
+      {
+        "id": "f0000000-0000-4000-8000-000000000001",
+        "assistantId": "a0000000-0000-4000-8000-000000000001",
+        "name": "Travel",
+        "sortIndex": 1,
+        "createAt": 1796119205000
+      }
+    ]
+  },
+  "search": [
+    {
+      "nodeId": "b0000000-0000-4000-8000-000000000003",
+      "messageId": "e0000000-0000-4000-8000-000000000003",
+      "conversationId": "c0000000-0000-4000-8000-000000000001",
+      "title": "Trip to Gabala",
+      "updateAt": 1796119925000,
+      "snippet": "Take the morning [train]"
+    }
+  ],
+  "invalidate": {
+    "type": "invalidate",
+    "assistantId": "a0000000-0000-4000-8000-000000000001",
+    "timestamp": 1796121605000
+  },
+  "crewInvalidate": {
+    "type": "crew_list_invalidate",
+    "timestamp": 1796121605000
+  }
+}

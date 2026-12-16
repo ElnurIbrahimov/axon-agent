@@ -2,17 +2,17 @@
   "generatedBy": "tools/classify-source-pins.mjs",
   "notes": "Frozen baseline for P2.4.1. Counts may only go DOWN; raising one is a reviewed diff. Target: pinFiles < 60. assertions = contains( / containsMatchIn( tokens per pin file (rule in the script header); the total and each file's count may only go down.",
   "targetPinFiles": 60,
-  "totalTestFiles": 1964,
+  "totalTestFiles": 1969,
   "pinFiles": 248,
   "totalAssertions": 2596,
   "categories": {
-    "behavior": 1713,
+    "behavior": 1717,
     "mixed": 177,
     "source": 63,
     "other-pin": 5,
     "build": 2,
     "docs": 1,
-    "support": 3
+    "support": 4
   },
   "files": [
     {

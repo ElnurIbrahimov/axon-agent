@@ -1,88 +1,60 @@
-# Welcome to React Router!
+# Web companion (web-ui)
 
-A modern, production-ready template for building full-stack React applications using React Router.
+The browser client of the app's web server: the same chats as the phone, opened from a computer
+or another phone on the same network. It is a single-page app (React 19, React Router 7 in SPA
+mode, Vite, Tailwind, zustand, ky, streamdown) that talks only to the phone, over `/api`.
 
-[![Open in StackBlitz](https://developer.stackblitz.com/img/open_in_stackblitz.svg)](https://stackblitz.com/github/remix-run/react-router-templates/tree/main/default)
+What it does, how it signs in and how it is secured: `docs/references/web-companion.md`.
 
-## Features
+## How the app serves it
 
-- 🚀 Server-side rendering
-- ⚡️ Hot Module Replacement (HMR)
-- 📦 Asset bundling and optimization
-- 🔄 Data loading and mutations
-- 🔒 TypeScript by default
-- 🎉 TailwindCSS for styling
-- 📖 [React Router docs](https://reactrouter.com/)
+- `pnpm build` runs `react-router build` and copies `build/client` into
+  `../web/src/main/resources/static` (gitignored). The `:web` Gradle module packs that folder into
+  the APK, and its Ktor server (`web/src/main/java/me/rerere/rikkahub/webserver/Entry.kt`) serves
+  it, with the API routes from `app/src/main/java/me/rerere/rikkahub/web/` under `/api`.
+- Every Gradle build of `:app` runs `pnpm install --frozen-lockfile` and `pnpm run build` here
+  (`:web` tasks `installWebUiDeps` and `buildWebUi`), so you never build it by hand for an APK.
+- Turn it on in the app: Settings → Web server. Open the address it shows; sign in with the web
+  password or a pairing code from the same screen.
 
-## Getting Started
+## Run it
 
-### Installation
-
-Install the dependencies:
-
-```bash
-npm install
-```
-
-### Development
-
-Start the development server with HMR:
-
-```bash
-npm run dev
-```
-
-Your application will be available at `http://localhost:5173`.
-
-## Building for Production
-
-Create a production build:
-
-```bash
-npm run build
-```
-
-## Deployment
-
-### Docker Deployment
-
-To build and run using Docker:
-
-```bash
-docker build -t my-app .
-
-# Run the container
-docker run -p 3000:3000 my-app
-```
-
-The containerized application can be deployed to any platform that supports Docker, including:
-
-- AWS ECS
-- Google Cloud Run
-- Azure Container Apps
-- Digital Ocean App Platform
-- Fly.io
-- Railway
-
-### DIY Deployment
-
-If you're familiar with deploying Node applications, the built-in app server is production-ready.
-
-Make sure to deploy the output of `npm run build`
+pnpm is the package manager (the version is `packageManager` in `package.json`).
 
 ```
-├── package.json
-├── package-lock.json (or pnpm-lock.yaml, or bun.lockb)
-├── build/
-│   ├── client/    # Static assets
-│   └── server/    # Server-side code
+pnpm install
+pnpm dev        # Vite dev server; /api goes to http://localhost:8080
 ```
 
-## Styling
+To reach the phone's server on `localhost:8080`, use the app's "localhost only" mode and
+`adb forward tcp:8080 tcp:8080`. Another address: `RIKKAHUB_API_ORIGIN=https://... pnpm dev`.
 
-This template comes with [Tailwind CSS](https://tailwindcss.com/) already configured for a simple default starting
-experience. You can use whatever CSS framework you prefer.
+## Test it
 
----
+```
+pnpm typecheck                 # tsc (the Vite build does not typecheck)
+pnpm exec oxlint app tests e2e # lint
+pnpm test                      # unit tests: vitest + happy-dom + Testing Library, tests/
+pnpm test:e2e                  # build, then the Playwright flows in e2e/ (Chromium)
+```
 
-Built with ❤️ using React Router.
+`pnpm test:e2e` needs Chromium once: `pnpm exec playwright install chromium`. It starts two
+servers and stops them when done: `e2e/mock-server.mjs`, a small stand-in for the phone's API
+that serves the JSON in `e2e/fixtures/` and scripted event streams, and `vite preview`, which
+serves the built app and proxies `/api` to the mock. The flows run one at a time against that
+one mock; each resets it first.
+
+Unit tests are in `tests/`; the mutation guard is `node scripts/check-mutation-errors.mjs`.
+CI runs typecheck, lint, unit tests and the guard on every push (`.github/workflows/verify-fast.yml`)
+and the Playwright flows nightly (`.github/workflows/verify-nightly.yml`).
+
+## Where things are
+
+- `app/routes/` - the pages (home and the chat, one layout).
+- `app/components/` - the sidebar, the composer (`input/`), messages and their parts
+  (`message/`), the sign-in gate, the page's own dialogs (`app-dialogs.tsx`), shadcn parts (`ui/`).
+- `app/services/` - the API client (`api.ts`: auth, the phone-approval wait, event streams) and
+  the shared `/api/events` connection (`events.ts`).
+- `app/hooks/`, `app/stores/` - chat state and settings.
+- `app/locales/` - en-US (the language the UI is written in, and the fallback) and zh-CN.
+- `public/` - the PWA manifest and icons, the pass-through service worker, `preview.html`.

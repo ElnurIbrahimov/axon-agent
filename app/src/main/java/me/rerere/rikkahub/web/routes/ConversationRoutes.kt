@@ -13,9 +13,12 @@ import io.ktor.server.routing.route
 import io.ktor.server.sse.heartbeat
 import io.ktor.server.sse.sse
 import io.ktor.sse.ServerSentEvent
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.merge
 import me.rerere.rikkahub.data.datastore.SettingsStore
@@ -25,6 +28,7 @@ import me.rerere.rikkahub.data.repository.ChatBinNote
 import me.rerere.rikkahub.data.repository.ConversationRepository
 import me.rerere.rikkahub.data.repository.FolderRepository
 import me.rerere.rikkahub.data.model.Conversation
+import me.rerere.rikkahub.data.model.isCrewMember
 import me.rerere.rikkahub.service.ChatService
 import me.rerere.rikkahub.web.BadRequestException
 import me.rerere.rikkahub.web.NotFoundException
@@ -58,8 +62,10 @@ import me.rerere.rikkahub.web.dto.UpdateConversationInjectionsRequest
 import me.rerere.rikkahub.web.dto.UpdateConversationTitleRequest
 import me.rerere.rikkahub.web.dto.toDto
 import me.rerere.rikkahub.web.dto.toListDto
+import me.rerere.rikkahub.web.dto.webCrew
 import me.rerere.rikkahub.web.dto.webModelLookup
 import me.rerere.rikkahub.utils.JsonInstant
+import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 import kotlin.uuid.Uuid
 
@@ -71,6 +77,8 @@ fun Route.conversationRoutes(
     context: android.content.Context,
     /** Ends a live stream once the browser that opened it is signed out. */
     streamGuard: WebStreamGuard,
+    /** Crew: the board a running crew task's card lists. */
+    roomTaskStore: me.rerere.rikkahub.room.RoomTaskStore,
 ) {
     // A locked chat opens only behind the phone's fingerprint or screen lock. The web token is
     // not that, so every web surface treats a locked chat as absent: hidden from lists and
@@ -91,6 +99,14 @@ fun Route.conversationRoutes(
     // The settings a decision may rest on: right after a restart the flow still holds the
     // placeholder, whose assistants and models are not his.
     suspend fun currentSettings() = me.rerere.rikkahub.data.datastore.loadedSettings(settingsStore.settingsFlow)
+
+    // Crew: who is in the chat and what its crew task is doing (faces and board rows, never a
+    // member's prompt or settings).
+    suspend fun crewOf(conversation: Conversation, settings: me.rerere.rikkahub.data.datastore.Settings) = webCrew(
+        conversation,
+        settings,
+        if (conversation.roomConfig.teamTask?.active == true) roomTaskStore.board(conversation.id.toString()).first() else emptyList(),
+    )
 
     route("/conversations") {
         // GET /api/conversations?assistantId= - List conversations of the browser's assistant
@@ -158,6 +174,7 @@ fun Route.conversationRoutes(
                 )
             }
             val generationJobs = chatService.getConversationJobs().first()
+            val unfiled = query.isBlank() && folderParam != null && (folderParam.isEmpty() || folderParam == "none")
 
             call.respond(
                 PagedResult(
@@ -165,6 +182,8 @@ fun Route.conversationRoutes(
                     // pagination is unaffected).
                     items = page.items.filter { !it.isEphemeral }
                         .filter { it.id.toString() !in settings.lockedChatIds }
+                        // Unfiled: crew chats have their own section, as in the phone's side panel.
+                        .filter { !(unfiled && it.roomMode.isRoom) }
                         .map { conversation ->
                         conversation.toListDto(isGenerating = generationJobs[conversation.id] != null)
                     },
@@ -200,6 +219,17 @@ fun Route.conversationRoutes(
             })
         }
 
+        // GET /api/conversations/crew - Crew chats across assistants (the phone's Crew section)
+        get("/crew") {
+            val settings = settingsStore.settingsFlowRaw.first()
+            val generationJobs = chatService.getConversationJobs().first()
+            // The phone's query: unfiled crew chats of every assistant, no asides, no incognito.
+            val crewChats = conversationRepo.observeRooms().first()
+                .filter { it.id.toString() !in settings.lockedChatIds }
+                .map { it.toListDto(isGenerating = generationJobs[it.id] != null) }
+            call.respond(crewChats)
+        }
+
         // GET /api/conversations/{id} - Get single conversation
         get("/{id}") {
             val uuid = call.parameters["id"].toUuid("conversation id").also { requireNotLocked(it) }
@@ -210,7 +240,36 @@ fun Route.conversationRoutes(
             if (conversation.isEphemeral) throw NotFoundException("Conversation not found")
 
             val isGenerating = chatService.getGenerationJobStateFlow(uuid).first() != null
-            call.respond(conversation.toDto(isGenerating, chatService.queueState(uuid), currentSettings().webModelLookup()))
+            val settings = currentSettings()
+            call.respond(conversation.toDto(isGenerating, chatService.queueState(uuid), settings.webModelLookup(), crewOf(conversation, settings)))
+        }
+
+        // GET /api/conversations/{id}/messages/{messageId}/memories - what a reply's memory chip opens
+        get("/{id}/messages/{messageId}/memories") {
+            val uuid = call.parameters["id"].toUuid("conversation id").also { requireNotLocked(it) }
+            requireNotIncognito(uuid)
+            val messageId = call.parameters["messageId"].toUuid("messageId")
+            val memories = org.koin.core.context.GlobalContext.get()
+                .get<me.rerere.rikkahub.data.repository.MemoryRepository>()
+            // The live chat first: a reply still being written is not saved yet.
+            call.respond(
+                webRecalledMemories(
+                    live = chatService.peekConversationState(uuid),
+                    stored = { conversationRepo.getConversationById(uuid) },
+                    memoriesById = memories::getByIds,
+                    messageId = messageId,
+                ),
+            )
+        }
+
+        // GET /api/conversations/{id}/child-cost - what the chat's sub-agents spent (the phone adds it to the chat's cost)
+        get("/{id}/child-cost") {
+            val uuid = call.parameters["id"].toUuid("conversation id").also { requireNotLocked(it) }
+            requireNotIncognito(uuid)
+            val ledger = org.koin.core.context.GlobalContext.get()
+                .get<me.rerere.rikkahub.data.agentrun.AgentRunRepository>()
+            val live = me.rerere.rikkahub.subagent.SubAgentLive.members.value.values
+            call.respond(webChildCost(uuid, ledger, conversationRepo, live, currentSettings().webModelLookup()))
         }
 
         // DELETE /api/conversations/{id} - Delete conversation
@@ -306,7 +365,10 @@ fun Route.conversationRoutes(
             chatService.saveConversation(uuid, updatedConversation)
 
             val isGenerating = chatService.getGenerationJobStateFlow(uuid).first() != null
-            call.respond(HttpStatusCode.OK, updatedConversation.toDto(isGenerating, chatService.queueState(uuid), settings.webModelLookup()))
+            call.respond(
+                HttpStatusCode.OK,
+                updatedConversation.toDto(isGenerating, chatService.queueState(uuid), settings.webModelLookup(), crewOf(updatedConversation, settings)),
+            )
         }
 
         // POST /api/conversations/{id}/move - Move conversation to another assistant
@@ -316,7 +378,8 @@ fun Route.conversationRoutes(
             val targetAssistantId = request.assistantId.toUuid("assistant id")
 
             val settings = settingsStore.settingsFlowRaw.first()
-            if (settings.assistants.none { it.id == targetAssistantId }) {
+            // A crew member is a hidden assistant: no chat moves to one.
+            if (settings.assistants.none { it.id == targetAssistantId && !it.isCrewMember() }) {
                 throw BadRequestException("Assistant not found")
             }
 
@@ -361,6 +424,14 @@ fun Route.conversationRoutes(
             // A new chat starts under the browser's assistant, with the model picked for it there.
             val newChatAssistant = request.assistantId?.let { webAssistantScope(settings, it) }
             val chatModel = request.chatModelId?.let { webChatModelId(settings, it) }
+            // Crew chats: a reply to one member, a whisper only that member sees, or "Hear X out". The
+            // live session's members are read when it is loaded; the stored row otherwise.
+            val replyTo = if (request.replyTo == null && !request.whisper && !request.hearOut) {
+                null
+            } else {
+                val crewChat = chatService.peekConversationState(uuid)?.takeIf { it.roomMode.isRoom } ?: conversationRepo.getConversationById(uuid)
+                webCrewSend(crewChat, request.replyTo, request.whisper, request.hearOut)
+            }
 
             chatService.initializeConversation(uuid, newChatAssistantId = newChatAssistant)
             applyInitialConversationInjections(
@@ -373,7 +444,7 @@ fun Route.conversationRoutes(
             if (chatModel != null) chatService.updateConversationState(uuid) { it.copy(chatModelId = chatModel) }
             // A turn the browser starts does not get his YOLO, also when it waits in the queue.
             WebCompanionTurns.mark(uuid)
-            chatService.sendMessage(uuid, parts, answer = true, webTurn = true)
+            chatService.sendMessage(uuid, parts, answer = true, webTurn = true, replyTo = replyTo, whisper = request.whisper, hearOut = request.hearOut)
 
             call.respond(HttpStatusCode.Accepted, mapOf("status" to "accepted"))
         }
@@ -657,18 +728,32 @@ fun Route.conversationRoutes(
 
                     val knownErrorIds = chatService.errors.value.map { it.id }.toMutableSet()
 
+                    val conversationFlow = chatService.getConversationFlow(uuid)
                     val conversationEvents = combine(
-                        chatService.getConversationFlow(uuid),
+                        conversationFlow,
                         chatService
                             .getGenerationJobStateFlow(uuid)
                             .map { it != null }
                             .distinctUntilChanged(),
                         // What waits to be sent after the reply, as the phone's queue panel shows it.
                         chatService.getMessageQueueFlow(uuid),
-                    ) { conversation, isGenerating, queue ->
-                        val modelFor = currentSettings().webModelLookup()
-                        ConversationStreamPayload.Conversation(conversation.toDto(isGenerating, queue, modelFor))
-                    }
+                        // Crew: a running task's board, read when it changes, never once per chunk.
+                        webCrewBoardFlow(conversationFlow, roomTaskStore, uuid),
+                    ) { conversation, isGenerating, queue, board -> ConversationStreamState(conversation, isGenerating, queue, board) }
+                        // About ten updates a second: every streamed chunk was a send of its own. The
+                        // DTO is built after the pause, for the newest state only.
+                        .throttleLatest(CONVERSATION_STREAM_MIN_INTERVAL)
+                        .map { state ->
+                            val settings = currentSettings()
+                            ConversationStreamPayload.Conversation(
+                                state.conversation.toDto(
+                                    state.isGenerating,
+                                    state.queue,
+                                    settings.webModelLookup(),
+                                    webCrew(state.conversation, settings, state.board),
+                                ),
+                            )
+                        }
 
                     val errorEvents = chatService.errors.map { errors ->
                         errors
@@ -686,9 +771,10 @@ fun Route.conversationRoutes(
                     merge(conversationEvents, errorEvents).collect { payload ->
                         when (payload) {
                             is ConversationStreamPayload.Conversation -> {
-                                sequence += 1
                                 val currentDto = payload.value
-                                send(conversationStreamEvent(sequence, previousDto, currentDto))
+                                val events = conversationStreamEvents(sequence + 1, previousDto, currentDto)
+                                if (events.isNotEmpty()) sequence += 1
+                                events.forEach { send(it) }
                                 previousDto = currentDto
                             }
 
@@ -713,24 +799,58 @@ fun Route.conversationRoutes(
 /** The conversation stream's heartbeat, and how often it re-checks the browser's sign-in. */
 private val CONVERSATION_STREAM_HEARTBEAT = 1.seconds
 
+/** The shortest time between two conversation updates sent (about ten a second). */
+private val CONVERSATION_STREAM_MIN_INTERVAL = 100.milliseconds
+
+/** What a conversation stream sends from, before it is throttled and turned into the DTO. */
+private data class ConversationStreamState(
+    val conversation: Conversation,
+    val isGenerating: Boolean,
+    val queue: me.rerere.rikkahub.service.MessageQueueState,
+    val board: List<me.rerere.rikkahub.data.db.entity.RoomTaskEntity>,
+)
+
 private sealed interface ConversationStreamPayload {
     data class Conversation(val value: ConversationDto) : ConversationStreamPayload
     data class BatchErrors(val messages: List<String>) : ConversationStreamPayload
 }
 
 /**
- * One update of a conversation stream: only the node that changed (`node_update`), or the whole
- * conversation (`snapshot`) when there is no earlier state or more than one node changed. Every
- * event carries [sequence] as its SSE `id`. A browser that reconnects starts a new stream, whose
- * first event is a fresh snapshot, so nothing it missed is lost.
+ * One update of a conversation stream: a `node_update` for each node that changed (several at once
+ * while crew members stream side by side, so their parallel replies no longer resend the whole
+ * chat), or the whole conversation (`snapshot`) when there is no earlier state or node updates
+ * cannot say it; nothing when nothing changed. Every event carries [sequence] as its SSE `id`. A
+ * browser that reconnects starts a new stream, whose first event is a fresh snapshot, so nothing
+ * it missed is lost.
  */
-internal fun conversationStreamEvent(
+internal fun conversationStreamEvents(
     sequence: Long,
     previous: ConversationDto?,
     current: ConversationDto,
-): ServerSentEvent {
-    val nodeDiff = previous?.singleNodeDiffOrNull(current)
-    return if (nodeDiff != null) {
+): List<ServerSentEvent> {
+    if (previous == current) return emptyList()
+    val diffs = previous?.nodeDiffsOrNull(current)
+    val updates = when {
+        diffs == null -> null
+        diffs.isNotEmpty() -> diffs
+        // Only the generating state or the update time moved: the last node's update carries them.
+        else -> current.messages.lastIndex.takeIf { it >= 0 }?.let { listOf(NodeDiff(it, current.messages[it])) }
+    }
+    if (updates == null) {
+        return listOf(
+            ServerSentEvent(
+                data = JsonInstant.encodeToString(
+                    ConversationSnapshotEvent(
+                        seq = sequence,
+                        conversation = current
+                    )
+                ),
+                event = "snapshot",
+                id = sequence.toString(),
+            ),
+        )
+    }
+    return updates.map { nodeDiff ->
         ServerSentEvent(
             data = JsonInstant.encodeToString(
                 ConversationNodeUpdateEvent(
@@ -744,17 +864,6 @@ internal fun conversationStreamEvent(
                 )
             ),
             event = "node_update",
-            id = sequence.toString(),
-        )
-    } else {
-        ServerSentEvent(
-            data = JsonInstant.encodeToString(
-                ConversationSnapshotEvent(
-                    seq = sequence,
-                    conversation = current
-                )
-            ),
-            event = "snapshot",
             id = sequence.toString(),
         )
     }
@@ -773,6 +882,46 @@ internal fun webSteer(chatService: ChatService, conversationId: Uuid, text: Stri
     chatService.sendMessage(conversationId, listOf(UIMessagePart.Text(text)), answer = true, webTurn = true)
     return "sent"
 }
+
+/**
+ * The member a browser's reply or whisper names: one of the crew chat's members (lead included).
+ * Anything else is a 400: a 1:1 chat has nobody to whisper to, and an unknown id is never passed on.
+ */
+internal fun webCrewReplyTo(conversation: Conversation?, raw: String): Uuid {
+    val member = raw.trim().toUuid("replyTo")
+    if (conversation == null || !conversation.roomMode.isRoom) throw BadRequestException("replyTo needs a crew chat")
+    val members = me.rerere.rikkahub.room.RoomScheduler.members(conversation.roomHostId ?: conversation.assistantId, conversation.participants)
+    if (member !in members) throw BadRequestException("replyTo is not a member of this crew chat")
+    return member
+}
+
+/**
+ * What a browser's crew send asks for: the member it answers ([webCrewReplyTo]), or null for a
+ * message to the whole chat. A whisper or a "Hear X out" names its member, and a message is one or
+ * the other: anything else is a 400, never sent to everyone.
+ */
+internal fun webCrewSend(conversation: Conversation?, replyTo: String?, whisper: Boolean, hearOut: Boolean): Uuid? {
+    if ((whisper || hearOut) && replyTo == null) throw BadRequestException("whisper and hearOut need replyTo")
+    if (whisper && hearOut) throw BadRequestException("a message is a whisper or a hear-out, not both")
+    return replyTo?.let { webCrewReplyTo(conversation, it) }
+}
+
+/**
+ * The board a running crew task's card lists, as it changes: read from [store] while the chat's
+ * crew task is active (a claim or a settled run reaches the browser on its own), nothing otherwise.
+ * One query per board change, never one per streamed chunk.
+ */
+internal fun webCrewBoardFlow(
+    conversations: Flow<Conversation>,
+    store: me.rerere.rikkahub.room.RoomTaskStore,
+    conversationId: Uuid,
+): Flow<List<me.rerere.rikkahub.data.db.entity.RoomTaskEntity>> =
+    conversations
+        .map { it.roomConfig.teamTask?.active == true }
+        .distinctUntilChanged()
+        .flatMapLatest { active -> if (active) store.board(conversationId.toString()) else flowOf(emptyList()) }
+        // Room re-emits the board on any room_tasks write, for any chat: only a change of this one counts.
+        .distinctUntilChanged()
 
 /** True when the approval card offers no standing grant for [pendingTool] (or nothing is pending). */
 internal fun webChatGrantRefused(pendingTool: UIMessagePart.Tool?): Boolean =

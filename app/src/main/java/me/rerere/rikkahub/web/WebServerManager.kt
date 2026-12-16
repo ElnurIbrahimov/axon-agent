@@ -95,6 +95,8 @@ class WebServerManager(
     private val settingsStore: SettingsStore,
     private val filesManager: FilesManager,
     private val webSessions: WebSessions,
+    /** Crew: the board a running crew task's card lists in the browser. */
+    private val roomTaskStore: me.rerere.rikkahub.room.RoomTaskStore,
     /** The phone's Wi-Fi address; tests pass their own network. */
     private val wifiAddress: () -> String? = ::lanIpv4Address,
 ) {
@@ -187,7 +189,7 @@ class WebServerManager(
                 if (localhostOnly) {
                     server = startWebServer(port = port, host = host) {
                         configureWebApi(
-                            context, chatService, conversationRepo, folderRepo, settingsStore, filesManager, webSessions,
+                            context, chatService, conversationRepo, folderRepo, settingsStore, filesManager, webSessions, roomTaskStore,
                             onManyLoginFailures = ::notifyLoginFailures,
                         )
                     }.start(wait = false)
@@ -198,7 +200,7 @@ class WebServerManager(
                     val identity = withContext(Dispatchers.IO) { tlsStore.loadOrCreate() }
                     val started = startWebServer(port = 0, host = HOST_LOOPBACK) {
                         configureWebApi(
-                            context, chatService, conversationRepo, folderRepo, settingsStore, filesManager, webSessions,
+                            context, chatService, conversationRepo, folderRepo, settingsStore, filesManager, webSessions, roomTaskStore,
                             secureCookies = true,
                             clientAddress = { call -> webClientKey(tlsFront, call.request.local.remotePort) },
                             onManyLoginFailures = ::notifyLoginFailures,

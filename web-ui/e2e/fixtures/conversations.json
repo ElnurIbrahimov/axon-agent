@@ -1,0 +1,200 @@
+[
+  {
+    "id": "c-trip",
+    "assistantId": "assistant-1",
+    "title": "Trip ideas",
+    "chatSuggestions": [],
+    "isPinned": false,
+    "folderId": null,
+    "createAt": 1765800000000,
+    "updateAt": 1765800300000,
+    "isGenerating": false,
+    "messages": [
+      {
+        "id": "n-trip-q",
+        "selectIndex": 0,
+        "messages": [
+          {
+            "id": "m-trip-q",
+            "role": "USER",
+            "parts": [
+              {
+                "type": "text",
+                "text": "Where should I go this weekend?"
+              }
+            ],
+            "createdAt": "2026-12-15T10:00:00"
+          }
+        ]
+      },
+      {
+        "id": "n-trip-a",
+        "selectIndex": 0,
+        "messages": [
+          {
+            "id": "m-trip-a",
+            "role": "ASSISTANT",
+            "parts": [
+              {
+                "type": "text",
+                "text": "Try the coast: it is quiet this time of year."
+              }
+            ],
+            "annotations": [
+              {
+                "type": "recalled_memory",
+                "ids": [
+                  7,
+                  3
+                ],
+                "count": 2
+              }
+            ],
+            "createdAt": "2026-12-15T10:00:05",
+            "finishedAt": "2026-12-15T10:00:09",
+            "modelId": "model-1",
+            "usage": {
+              "promptTokens": 1200,
+              "completionTokens": 80,
+              "cachedTokens": 0,
+              "totalTokens": 1280
+            },
+            "cost": {
+              "usd": 0.3,
+              "estimated": false
+            }
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "c-server",
+    "assistantId": "assistant-1",
+    "title": "Server check",
+    "chatSuggestions": [],
+    "isPinned": false,
+    "folderId": null,
+    "createAt": 1765700000000,
+    "updateAt": 1765700300000,
+    "isGenerating": false,
+    "messages": [
+      {
+        "id": "n-server-q",
+        "selectIndex": 0,
+        "messages": [
+          {
+            "id": "m-server-q",
+            "role": "USER",
+            "parts": [
+              {
+                "type": "text",
+                "text": "Is the disk full?"
+              }
+            ],
+            "createdAt": "2026-12-14T09:00:00"
+          }
+        ]
+      },
+      {
+        "id": "n-server-a",
+        "selectIndex": 0,
+        "messages": [
+          {
+            "id": "m-server-a",
+            "role": "ASSISTANT",
+            "parts": [
+              {
+                "type": "text",
+                "text": "Let me look."
+              },
+              {
+                "type": "tool",
+                "toolCallId": "call-df",
+                "toolName": "termux_run",
+                "input": "{\"command\":\"df -h\"}",
+                "output": [],
+                "approvalState": {
+                  "type": "pending"
+                }
+              }
+            ],
+            "grantOffers": [
+              {
+                "toolCallId": "call-df",
+                "scope": "chat"
+              }
+            ],
+            "createdAt": "2026-12-14T09:00:03",
+            "modelId": "model-1"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "c-brief",
+    "assistantId": "assistant-1",
+    "title": "Daily brief",
+    "chatSuggestions": [],
+    "isPinned": false,
+    "folderId": null,
+    "createAt": 1765600000000,
+    "updateAt": 1765600300000,
+    "isGenerating": false,
+    "childCost": {
+      "usd": 0.2,
+      "estimated": false
+    },
+    "messages": [
+      {
+        "id": "n-brief-turn",
+        "selectIndex": 0,
+        "messages": [
+          {
+            "id": "m-brief-turn",
+            "role": "USER",
+            "parts": [
+              {
+                "type": "text",
+                "text": "[System] Compose today's brief"
+              }
+            ],
+            "appOrigin": "daily_brief",
+            "hiddenInChat": true,
+            "createdAt": "2026-11-25T07:00:00"
+          }
+        ]
+      },
+      {
+        "id": "n-brief-a",
+        "selectIndex": 0,
+        "messages": [
+          {
+            "id": "m-brief-a",
+            "role": "ASSISTANT",
+            "parts": [
+              {
+                "type": "text",
+                "text": "Good morning. Rates held overnight."
+              }
+            ],
+            "createdAt": "2026-11-25T07:00:20",
+            "finishedAt": "2026-11-25T07:00:40",
+            "modelId": "model-1",
+            "usage": {
+              "promptTokens": 3000,
+              "completionTokens": 200,
+              "cachedTokens": 0,
+              "totalTokens": 3200
+            },
+            "cost": {
+              "usd": 0.3,
+              "estimated": false
+            }
+          }
+        ]
+      }
+    ]
+  }
+]

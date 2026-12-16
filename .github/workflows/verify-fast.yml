@@ -253,7 +253,7 @@ jobs:
 
 
   web-ui:
-    name: Web UI typecheck + unit tests + mutation guard
+    name: Web UI typecheck + lint + unit tests + mutation guard
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -278,6 +278,11 @@ jobs:
       - name: Typecheck
         working-directory: web-ui
         run: pnpm typecheck
+
+      # oxlint fails the step on an error; its warnings are listed and do not.
+      - name: Lint
+        working-directory: web-ui
+        run: pnpm exec oxlint app tests e2e
 
       - name: Unit tests
         working-directory: web-ui

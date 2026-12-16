@@ -35,6 +35,7 @@ fun Route.settingsRoutes(
         post("/assistant") {
             val request = call.receiveBoundedJson<UpdateAssistantRequest>(WEB_API_BODY_LIMIT_BYTES)
             val assistantId = request.assistantId.toUuid("assistantId")
+            requireWebEditableAssistant(settingsStore.settingsFlow.value, assistantId)
 
             settingsStore.updateAssistant(assistantId)
             call.respond(HttpStatusCode.OK, mapOf("status" to "ok"))
@@ -46,9 +47,7 @@ fun Route.settingsRoutes(
             val modelId = request.modelId.toUuid("modelId")
 
             val settings = settingsStore.settingsFlow.value
-            if (settings.assistants.none { it.id == assistantId }) {
-                throw NotFoundException("Assistant not found")
-            }
+            requireWebEditableAssistant(settings, assistantId)
 
             val model = settings.findModelById(modelId)
                 ?: throw NotFoundException("Model not found")
@@ -65,9 +64,7 @@ fun Route.settingsRoutes(
             val assistantId = request.assistantId.toUuid("assistantId")
 
             val settings = settingsStore.settingsFlow.value
-            if (settings.assistants.none { it.id == assistantId }) {
-                throw NotFoundException("Assistant not found")
-            }
+            requireWebEditableAssistant(settings, assistantId)
 
             settingsStore.updateAssistantReasoningLevel(assistantId, request.reasoningLevel)
             call.respond(HttpStatusCode.OK, mapOf("status" to "ok"))
@@ -88,9 +85,7 @@ fun Route.settingsRoutes(
             val assistantId = request.assistantId.toUuid("assistantId")
 
             val settings = settingsStore.settingsFlow.value
-            if (settings.assistants.none { it.id == assistantId }) {
-                throw NotFoundException("Assistant not found")
-            }
+            requireWebEditableAssistant(settings, assistantId)
 
             val validServerIds = settings.mcpServers.map { it.id }.toSet()
             val requestedServerIds = request.mcpServerIds.map { it.toUuid("mcpServerIds") }.toSet()
@@ -107,9 +102,7 @@ fun Route.settingsRoutes(
             val assistantId = request.assistantId.toUuid("assistantId")
 
             val settings = settingsStore.settingsFlow.value
-            if (settings.assistants.none { it.id == assistantId }) {
-                throw NotFoundException("Assistant not found")
-            }
+            requireWebEditableAssistant(settings, assistantId)
 
             val validModeInjectionIds = settings.modeInjections.map { it.id }.toSet()
             val requestedModeInjectionIds =
@@ -145,9 +138,7 @@ fun Route.settingsRoutes(
             val assistantId = request.assistantId.toUuid("assistantId")
 
             val settings = settingsStore.settingsFlow.value
-            if (settings.assistants.none { it.id == assistantId }) {
-                throw NotFoundException("Assistant not found")
-            }
+            requireWebEditableAssistant(settings, assistantId)
 
             settingsStore.updateAssistantWebSearch(assistantId, request.enabled)
             call.respond(HttpStatusCode.OK, mapOf("status" to "ok"))

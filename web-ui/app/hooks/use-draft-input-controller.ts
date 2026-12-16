@@ -85,7 +85,13 @@ export function useDraftInputController({
     if (parts.length === 0) return;
 
     if (activeId) {
-      await api.post<{ status: string }>(`conversations/${activeId}/messages`, { parts });
+      // A crew chat: a reply to one member, or a whisper only that member sees.
+      const crewTo = useChatInputStore.getState().drafts[draftKey]?.crewTo;
+      await api.post<{ status: string }>(`conversations/${activeId}/messages`, {
+        parts,
+        ...(crewTo ? { replyTo: crewTo.memberId } : {}),
+        ...(crewTo?.whisper ? { whisper: true } : {}),
+      });
       clearDraft(draftKey);
       return;
     }
@@ -138,7 +144,8 @@ export function useDraftInputController({
     if (!draftKey || !activeId) return;
     const parts = getSubmitParts(draftKey);
     if (parts.length === 0) return;
-    if (!parts.every((part) => part.type === "text")) {
+    // An attachment, or a crew chat's reply or whisper (it waits for its own round), goes as a message.
+    if (!parts.every((part) => part.type === "text") || useChatInputStore.getState().drafts[draftKey]?.crewTo) {
       await handleSubmit();
       return;
     }

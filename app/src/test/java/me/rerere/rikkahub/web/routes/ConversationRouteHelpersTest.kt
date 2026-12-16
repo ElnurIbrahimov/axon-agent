@@ -44,7 +44,7 @@ class ConversationRouteHelpersTest {
     fun `the first event is a snapshot carrying its sequence as the id`() {
         val current = dto(MessageNodeDto("n1", listOf(messageDto("m1", "hi")), 0))
 
-        val event = conversationStreamEvent(sequence = 1, previous = null, current = current)
+        val event = conversationStreamEvents(sequence = 1, previous = null, current = current).single()
 
         assertEquals("snapshot", event.event)
         assertEquals("1", event.id)
@@ -58,7 +58,7 @@ class ConversationRouteHelpersTest {
         val before = dto(MessageNodeDto("n1", listOf(messageDto("m1", "Hel")), 0))
         val after = dto(MessageNodeDto("n1", listOf(messageDto("m1", "Hello")), 0))
 
-        val event = conversationStreamEvent(sequence = 2, previous = before, current = after)
+        val event = conversationStreamEvents(sequence = 2, previous = before, current = after).single()
 
         assertEquals("node_update", event.event)
         assertEquals("2", event.id)
@@ -73,7 +73,7 @@ class ConversationRouteHelpersTest {
         val before = dto(MessageNodeDto("n1", listOf(messageDto("m1", "a")), 0))
         val renamed = dto(MessageNodeDto("n1", listOf(messageDto("m1", "a")), 0)).copy(title = "New title")
 
-        val event = conversationStreamEvent(sequence = 9, previous = before, current = renamed)
+        val event = conversationStreamEvents(sequence = 9, previous = before, current = renamed).single()
 
         assertEquals("snapshot", event.event)
         assertEquals("9", event.id)

@@ -25,6 +25,7 @@ import {
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
+import { confirmAction, promptText } from "~/components/app-dialogs";
 import { InfiniteScrollArea } from "~/components/extended/infinite-scroll-area";
 import { Badge } from "~/components/ui/badge";
 import { Button } from "~/components/ui/button";
@@ -67,6 +68,7 @@ import {
   type Theme,
 } from "~/components/theme-provider";
 import { ConversationSearchButton } from "~/components/conversation-search-button";
+import { CrewChatsSection } from "~/components/crew-chats-section";
 import { CustomThemeDialog } from "~/components/custom-theme-dialog";
 import { WebSessionMenu } from "~/components/web-session-menu";
 import { getAssistantDisplayName } from "~/lib/display";
@@ -392,11 +394,14 @@ const ConversationListRow = React.memo(
                 {onUpdateTitle && (
                   <DropdownMenuItem
                     disabled={pendingAction !== null}
-                    onSelect={(event) => {
+                    onSelect={async (event) => {
                       event.preventDefault();
-                      const nextTitle = window
-                        .prompt(t("conversation_sidebar.edit_title_prompt"), conversation.title)
-                        ?.trim();
+                      const nextTitle = await promptText({
+                        title: t("conversation_sidebar.edit_title"),
+                        label: t("conversation_sidebar.edit_title_prompt"),
+                        defaultValue: conversation.title,
+                        confirmLabel: "Save",
+                      });
                       if (nextTitle == null) {
                         return;
                       }
@@ -529,9 +534,14 @@ const ConversationListRow = React.memo(
                     <DropdownMenuItem
                       variant="destructive"
                       disabled={pendingAction !== null}
-                      onSelect={(event) => {
+                      onSelect={async (event) => {
                         event.preventDefault();
-                        if (!window.confirm(t("conversation_sidebar.delete_confirm"))) {
+                        const confirmed = await confirmAction({
+                          title: t("conversation_sidebar.delete_confirm"),
+                          confirmLabel: t("conversation_sidebar.delete_conversation"),
+                          destructive: true,
+                        });
+                        if (!confirmed) {
                           return;
                         }
                         void runAction(
@@ -624,9 +634,13 @@ function FolderBar({
 }: FolderBarProps) {
   const { t } = useTranslation();
 
-  const handleCreate = React.useCallback(() => {
+  const handleCreate = React.useCallback(async () => {
     if (!onCreate) return;
-    const name = window.prompt(t("conversation_sidebar.folder_name_prompt"))?.trim();
+    const name = await promptText({
+      title: t("conversation_sidebar.folder_create"),
+      label: t("conversation_sidebar.folder_name_prompt"),
+      confirmLabel: "Create",
+    });
     if (!name) return;
     void onCreate(name).catch((folderError) => {
       console.error("Create folder failed", folderError);
@@ -635,11 +649,14 @@ function FolderBar({
   }, [onCreate, t]);
 
   const handleRename = React.useCallback(
-    (folder: FolderDto) => {
+    async (folder: FolderDto) => {
       if (!onRename) return;
-      const name = window
-        .prompt(t("conversation_sidebar.folder_rename_prompt"), folder.name)
-        ?.trim();
+      const name = await promptText({
+        title: t("conversation_sidebar.folder_rename"),
+        label: t("conversation_sidebar.folder_rename_prompt"),
+        defaultValue: folder.name,
+        confirmLabel: "Save",
+      });
       if (!name || name === folder.name) return;
       void onRename(folder.id, name).catch((folderError) => {
         console.error("Rename folder failed", folderError);
@@ -650,11 +667,14 @@ function FolderBar({
   );
 
   const handleDelete = React.useCallback(
-    (folder: FolderDto) => {
+    async (folder: FolderDto) => {
       if (!onDelete) return;
-      if (
-        !window.confirm(t("conversation_sidebar.folder_delete_confirm", { folder: folder.name }))
-      ) {
+      const confirmed = await confirmAction({
+        title: t("conversation_sidebar.folder_delete_confirm", { folder: folder.name }),
+        confirmLabel: t("conversation_sidebar.folder_delete"),
+        destructive: true,
+      });
+      if (!confirmed) {
         return;
       }
       void onDelete(folder.id).catch((folderError) => {
@@ -723,13 +743,13 @@ function FolderBar({
             </div>
             <DropdownMenuContent side="bottom" align="start" className="w-40">
               {onRename && (
-                <DropdownMenuItem onSelect={() => handleRename(folder)}>
+                <DropdownMenuItem onSelect={() => void handleRename(folder)}>
                   <Pencil className="size-4" />
                   <span>{t("conversation_sidebar.folder_rename")}</span>
                 </DropdownMenuItem>
               )}
               {onDelete && (
-                <DropdownMenuItem variant="destructive" onSelect={() => handleDelete(folder)}>
+                <DropdownMenuItem variant="destructive" onSelect={() => void handleDelete(folder)}>
                   <Trash2 className="size-4" />
                   <span>{t("conversation_sidebar.folder_delete")}</span>
                 </DropdownMenuItem>
@@ -742,7 +762,7 @@ function FolderBar({
       {onCreate && (
         <button
           type="button"
-          onClick={handleCreate}
+          onClick={() => void handleCreate()}
           aria-label={t("conversation_sidebar.folder_create")}
           title={t("conversation_sidebar.folder_create")}
           className="inline-flex shrink-0 items-center gap-1 rounded-full bg-muted px-2.5 py-1 text-xs font-medium text-muted-foreground transition hover:bg-muted/80"
@@ -917,6 +937,8 @@ export const ConversationSidebar = React.memo(
               <ConversationSearchButton onSelect={onSelect} />
             </div>
           </SidebarGroup>
+
+          <CrewChatsSection activeId={activeId} onSelect={onSelect} />
 
           <SidebarGroup className="flex min-h-0 flex-1 flex-col">
             <SidebarGroupLabel>{t("conversation_sidebar.conversations")}</SidebarGroupLabel>

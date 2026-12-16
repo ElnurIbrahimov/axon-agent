@@ -44,6 +44,7 @@ import me.rerere.rikkahub.web.dto.WebAuthTokenResponse
 import me.rerere.rikkahub.web.routes.aiIconRoutes
 import me.rerere.rikkahub.web.routes.assetsRoutes
 import me.rerere.rikkahub.web.routes.conversationRoutes
+import me.rerere.rikkahub.web.routes.crewRoutes
 import me.rerere.rikkahub.web.routes.eventsRoutes
 import me.rerere.rikkahub.web.routes.filesRoutes
 import me.rerere.rikkahub.web.routes.folderRoutes
@@ -90,6 +91,8 @@ fun Application.configureWebApi(
     filesManager: FilesManager,
     /** Named, individually revocable browser sessions, shared with the settings screen. */
     webSessions: WebSessions,
+    /** Crew: the board a running crew task's card lists. */
+    roomTaskStore: me.rerere.rikkahub.room.RoomTaskStore,
     /** Wi-Fi mode is served over TLS, so the session cookie is marked Secure there. */
     secureCookies: Boolean = false,
     /**
@@ -304,7 +307,8 @@ fun Application.configureWebApi(
                 )
             }
 
-            conversationRoutes(chatService, conversationRepo, folderRepo, settingsStore, context, streamGuard)
+            conversationRoutes(chatService, conversationRepo, folderRepo, settingsStore, context, streamGuard, roomTaskStore)
+            crewRoutes(chatService, conversationRepo, settingsStore)
             folderRoutes(chatService, folderRepo, settingsStore)
             eventsRoutes(chatService, conversationRepo, folderRepo, settingsStore, streamGuard)
             settingsRoutes(settingsStore, context)

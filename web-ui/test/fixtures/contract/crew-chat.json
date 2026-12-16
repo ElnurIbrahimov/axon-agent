@@ -1,0 +1,598 @@
+{
+  "id": "c0000000-0000-4000-8000-000000000002",
+  "assistantId": "a0000000-0000-4000-8000-000000000001",
+  "title": "Weekend plans",
+  "messages": [
+    {
+      "id": "b0000000-0000-4000-8000-000000000020",
+      "messages": [
+        {
+          "id": "e0000000-0000-4000-8000-000000000020",
+          "role": "ASSISTANT",
+          "parts": [
+            {
+              "type": "text",
+              "text": "I'd pick the mountains.",
+              "metadata": null
+            }
+          ],
+          "annotations": [],
+          "createdAt": "2026-12-01T10:20:05",
+          "finishedAt": null,
+          "modelId": null,
+          "usage": null,
+          "translation": null,
+          "speakerId": "a0000000-0000-4000-8000-000000000005",
+          "appOrigin": null,
+          "researchDepth": null,
+          "stopReason": null,
+          "finishReason": null,
+          "stepUsages": [],
+          "hiddenInChat": false,
+          "foldedCopy": false,
+          "grantOffers": [],
+          "cost": null
+        }
+      ],
+      "selectIndex": 0,
+      "isFavorite": false
+    },
+    {
+      "id": "b0000000-0000-4000-8000-000000000021",
+      "messages": [
+        {
+          "id": "e0000000-0000-4000-8000-000000000021",
+          "role": "USER",
+          "parts": [
+            {
+              "type": "text",
+              "text": "@Rex where should we go?",
+              "metadata": null
+            }
+          ],
+          "annotations": [
+            {
+              "type": "room_turn",
+              "reason": "reply",
+              "addressedBy": "a0000000-0000-4000-8000-000000000002",
+              "target": null,
+              "stance": null,
+              "gist": null,
+              "blind": null,
+              "changedFrom": null,
+              "changeLabel": null,
+              "changeQuote": null,
+              "changeBy": null,
+              "changedLater": null,
+              "aside": null,
+              "asideWith": null,
+              "asideUpTo": null
+            },
+            {
+              "type": "reactions",
+              "items": [
+                {
+                  "emoji": "",
+                  "from": "a0000000-0000-4000-8000-000000000003",
+                  "kind": "pass",
+                  "messageId": null
+                }
+              ]
+            }
+          ],
+          "createdAt": "2026-12-01T10:21:05",
+          "finishedAt": null,
+          "modelId": null,
+          "usage": null,
+          "translation": null,
+          "speakerId": null,
+          "appOrigin": null,
+          "researchDepth": null,
+          "stopReason": null,
+          "finishReason": null,
+          "stepUsages": [],
+          "hiddenInChat": false,
+          "foldedCopy": false,
+          "grantOffers": [],
+          "cost": null
+        }
+      ],
+      "selectIndex": 0,
+      "isFavorite": false
+    },
+    {
+      "id": "b0000000-0000-4000-8000-000000000022",
+      "messages": [
+        {
+          "id": "e0000000-0000-4000-8000-000000000022",
+          "role": "ASSISTANT",
+          "parts": [
+            {
+              "type": "text",
+              "text": "Gabala, by train.",
+              "metadata": null
+            }
+          ],
+          "annotations": [
+            {
+              "type": "room_turn",
+              "reason": "addressed",
+              "addressedBy": "a0000000-0000-4000-8000-000000000001",
+              "target": null,
+              "stance": null,
+              "gist": null,
+              "blind": null,
+              "changedFrom": null,
+              "changeLabel": null,
+              "changeQuote": null,
+              "changeBy": null,
+              "changedLater": null,
+              "aside": null,
+              "asideWith": null,
+              "asideUpTo": null
+            },
+            {
+              "type": "reactions",
+              "items": [
+                {
+                  "emoji": "👍",
+                  "from": "a0000000-0000-4000-8000-000000000003",
+                  "kind": "dup",
+                  "messageId": "e0000000-0000-4000-8000-000000000023"
+                },
+                {
+                  "emoji": "🎉",
+                  "from": "a0000000-0000-4000-8000-000000000001",
+                  "kind": "react",
+                  "messageId": null
+                },
+                {
+                  "emoji": "❤️",
+                  "from": "owner",
+                  "kind": "ack",
+                  "messageId": null
+                }
+              ]
+            }
+          ],
+          "createdAt": "2026-12-01T10:22:05",
+          "finishedAt": null,
+          "modelId": null,
+          "usage": null,
+          "translation": null,
+          "speakerId": "a0000000-0000-4000-8000-000000000002",
+          "appOrigin": null,
+          "researchDepth": null,
+          "stopReason": null,
+          "finishReason": null,
+          "stepUsages": [],
+          "hiddenInChat": false,
+          "foldedCopy": false,
+          "grantOffers": [],
+          "cost": null
+        }
+      ],
+      "selectIndex": 0,
+      "isFavorite": false
+    },
+    {
+      "id": "b0000000-0000-4000-8000-000000000023",
+      "messages": [
+        {
+          "id": "e0000000-0000-4000-8000-000000000023",
+          "role": "ASSISTANT",
+          "parts": [
+            {
+              "type": "text",
+              "text": "The train to Gabala, yes.",
+              "metadata": null
+            }
+          ],
+          "annotations": [
+            {
+              "type": "room_turn",
+              "reason": "duplicate",
+              "addressedBy": null,
+              "target": "e0000000-0000-4000-8000-000000000022",
+              "stance": null,
+              "gist": null,
+              "blind": true,
+              "changedFrom": null,
+              "changeLabel": null,
+              "changeQuote": null,
+              "changeBy": null,
+              "changedLater": null,
+              "aside": null,
+              "asideWith": null,
+              "asideUpTo": null
+            }
+          ],
+          "createdAt": "2026-12-01T10:23:05",
+          "finishedAt": null,
+          "modelId": null,
+          "usage": null,
+          "translation": null,
+          "speakerId": "a0000000-0000-4000-8000-000000000003",
+          "appOrigin": null,
+          "researchDepth": null,
+          "stopReason": null,
+          "finishReason": null,
+          "stepUsages": [],
+          "hiddenInChat": false,
+          "foldedCopy": true,
+          "grantOffers": [],
+          "cost": null
+        }
+      ],
+      "selectIndex": 0,
+      "isFavorite": false
+    },
+    {
+      "id": "b0000000-0000-4000-8000-000000000024",
+      "messages": [
+        {
+          "id": "e0000000-0000-4000-8000-000000000024",
+          "role": "ASSISTANT",
+          "parts": [
+            {
+              "type": "text",
+              "text": "Or fly: it is faster.",
+              "metadata": null
+            }
+          ],
+          "annotations": [
+            {
+              "type": "room_turn",
+              "reason": "chime",
+              "addressedBy": null,
+              "target": null,
+              "stance": null,
+              "gist": null,
+              "blind": null,
+              "changedFrom": "Take the train",
+              "changeLabel": null,
+              "changeQuote": null,
+              "changeBy": "a0000000-0000-4000-8000-000000000002",
+              "changedLater": null,
+              "aside": null,
+              "asideWith": null,
+              "asideUpTo": null
+            },
+            {
+              "type": "room_split",
+              "positions": [
+                {
+                  "member": "a0000000-0000-4000-8000-000000000002",
+                  "gist": "Train",
+                  "messageId": "e0000000-0000-4000-8000-000000000022"
+                },
+                {
+                  "member": "a0000000-0000-4000-8000-000000000003",
+                  "gist": "Fly",
+                  "messageId": "e0000000-0000-4000-8000-000000000024"
+                }
+              ],
+              "decided": null
+            }
+          ],
+          "createdAt": "2026-12-01T10:24:05",
+          "finishedAt": null,
+          "modelId": null,
+          "usage": null,
+          "translation": null,
+          "speakerId": "a0000000-0000-4000-8000-000000000003",
+          "appOrigin": null,
+          "researchDepth": null,
+          "stopReason": null,
+          "finishReason": null,
+          "stepUsages": [],
+          "hiddenInChat": false,
+          "foldedCopy": false,
+          "grantOffers": [],
+          "cost": null
+        }
+      ],
+      "selectIndex": 0,
+      "isFavorite": false
+    },
+    {
+      "id": "b0000000-0000-4000-8000-000000000025",
+      "messages": [
+        {
+          "id": "e0000000-0000-4000-8000-000000000025",
+          "role": "USER",
+          "parts": [
+            {
+              "type": "text",
+              "text": "Vera, keep it short",
+              "metadata": null
+            }
+          ],
+          "annotations": [
+            {
+              "type": "room_turn",
+              "reason": "whisper",
+              "addressedBy": "a0000000-0000-4000-8000-000000000003",
+              "target": null,
+              "stance": null,
+              "gist": null,
+              "blind": null,
+              "changedFrom": null,
+              "changeLabel": null,
+              "changeQuote": null,
+              "changeBy": null,
+              "changedLater": null,
+              "aside": null,
+              "asideWith": null,
+              "asideUpTo": null
+            }
+          ],
+          "createdAt": "2026-12-01T10:25:05",
+          "finishedAt": null,
+          "modelId": null,
+          "usage": null,
+          "translation": null,
+          "speakerId": null,
+          "appOrigin": null,
+          "researchDepth": null,
+          "stopReason": null,
+          "finishReason": null,
+          "stepUsages": [],
+          "hiddenInChat": false,
+          "foldedCopy": false,
+          "grantOffers": [],
+          "cost": null
+        }
+      ],
+      "selectIndex": 0,
+      "isFavorite": false
+    },
+    {
+      "id": "b0000000-0000-4000-8000-000000000026",
+      "messages": [
+        {
+          "id": "e0000000-0000-4000-8000-000000000026",
+          "role": "ASSISTANT",
+          "parts": [
+            {
+              "type": "text",
+              "text": "Fly at 9.",
+              "metadata": null
+            }
+          ],
+          "annotations": [
+            {
+              "type": "room_turn",
+              "reason": "whisper",
+              "addressedBy": null,
+              "target": null,
+              "stance": null,
+              "gist": null,
+              "blind": null,
+              "changedFrom": null,
+              "changeLabel": null,
+              "changeQuote": null,
+              "changeBy": null,
+              "changedLater": null,
+              "aside": null,
+              "asideWith": null,
+              "asideUpTo": null
+            }
+          ],
+          "createdAt": "2026-12-01T10:26:05",
+          "finishedAt": null,
+          "modelId": null,
+          "usage": null,
+          "translation": null,
+          "speakerId": "a0000000-0000-4000-8000-000000000003",
+          "appOrigin": null,
+          "researchDepth": null,
+          "stopReason": null,
+          "finishReason": null,
+          "stepUsages": [],
+          "hiddenInChat": false,
+          "foldedCopy": false,
+          "grantOffers": [],
+          "cost": null
+        }
+      ],
+      "selectIndex": 0,
+      "isFavorite": false
+    },
+    {
+      "id": "b0000000-0000-4000-8000-000000000027",
+      "messages": [
+        {
+          "id": "e0000000-0000-4000-8000-000000000027",
+          "role": "ASSISTANT",
+          "parts": [],
+          "annotations": [],
+          "createdAt": "2026-12-01T10:27:05",
+          "finishedAt": null,
+          "modelId": null,
+          "usage": null,
+          "translation": null,
+          "speakerId": "a0000000-0000-4000-8000-000000000002",
+          "appOrigin": null,
+          "researchDepth": null,
+          "stopReason": "room_passed",
+          "finishReason": null,
+          "stepUsages": [],
+          "hiddenInChat": false,
+          "foldedCopy": false,
+          "grantOffers": [],
+          "cost": null
+        }
+      ],
+      "selectIndex": 0,
+      "isFavorite": false
+    },
+    {
+      "id": "b0000000-0000-4000-8000-000000000028",
+      "messages": [
+        {
+          "id": "e0000000-0000-4000-8000-000000000028",
+          "role": "USER",
+          "parts": [
+            {
+              "type": "text",
+              "text": "Crew task: the plan, in the crew's words",
+              "metadata": null
+            }
+          ],
+          "annotations": [],
+          "createdAt": "2026-12-01T10:28:05",
+          "finishedAt": null,
+          "modelId": null,
+          "usage": null,
+          "translation": null,
+          "speakerId": null,
+          "appOrigin": "crew_cue",
+          "researchDepth": null,
+          "stopReason": null,
+          "finishReason": null,
+          "stepUsages": [],
+          "hiddenInChat": true,
+          "foldedCopy": false,
+          "grantOffers": [],
+          "cost": null
+        }
+      ],
+      "selectIndex": 0,
+      "isFavorite": false
+    },
+    {
+      "id": "b0000000-0000-4000-8000-000000000029",
+      "messages": [
+        {
+          "id": "e0000000-0000-4000-8000-000000000029",
+          "role": "ASSISTANT",
+          "parts": [
+            {
+              "type": "text",
+              "text": "An old line from a former member.",
+              "metadata": null
+            }
+          ],
+          "annotations": [],
+          "createdAt": "2026-12-01T10:29:05",
+          "finishedAt": null,
+          "modelId": null,
+          "usage": null,
+          "translation": null,
+          "speakerId": "a0000000-0000-4000-8000-000000000009",
+          "appOrigin": null,
+          "researchDepth": null,
+          "stopReason": null,
+          "finishReason": null,
+          "stepUsages": [],
+          "hiddenInChat": false,
+          "foldedCopy": false,
+          "grantOffers": [],
+          "cost": null
+        }
+      ],
+      "selectIndex": 0,
+      "isFavorite": false
+    }
+  ],
+  "chatSuggestions": [],
+  "isPinned": false,
+  "customSystemPrompt": null,
+  "modeInjectionIds": [],
+  "lorebookIds": [],
+  "workspaceCwd": null,
+  "folderId": null,
+  "createAt": 1796120405000,
+  "updateAt": 1796120945000,
+  "isGenerating": false,
+  "chatModelId": null,
+  "memoryEnabled": null,
+  "queue": {
+    "messages": [],
+    "paused": false,
+    "waitsForResume": false
+  },
+  "participants": [
+    "a0000000-0000-4000-8000-000000000002",
+    "a0000000-0000-4000-8000-000000000003",
+    "a0000000-0000-4000-8000-000000000009"
+  ],
+  "roomMode": "mention",
+  "roomHostId": "a0000000-0000-4000-8000-000000000001",
+  "crew": {
+    "members": [
+      {
+        "id": "a0000000-0000-4000-8000-000000000001",
+        "name": "Lead",
+        "emoji": "🧭",
+        "imageUrl": null,
+        "role": "Plans and checks",
+        "lead": true,
+        "gone": false
+      },
+      {
+        "id": "a0000000-0000-4000-8000-000000000002",
+        "name": "Rex",
+        "emoji": "🦖",
+        "imageUrl": null,
+        "role": "Finds sources",
+        "lead": false,
+        "gone": false
+      },
+      {
+        "id": "a0000000-0000-4000-8000-000000000003",
+        "name": "Vera",
+        "emoji": null,
+        "imageUrl": "file:///data/user/0/app/files/avatars/vera.png",
+        "role": "Checks facts",
+        "lead": false,
+        "gone": false
+      },
+      {
+        "id": "a0000000-0000-4000-8000-000000000009",
+        "name": "",
+        "emoji": null,
+        "imageUrl": null,
+        "role": "",
+        "lead": false,
+        "gone": true
+      }
+    ],
+    "mentions": [
+      {
+        "id": "a0000000-0000-4000-8000-000000000001",
+        "name": "Lead",
+        "detail": null
+      },
+      {
+        "id": "a0000000-0000-4000-8000-000000000002",
+        "name": "Rex",
+        "detail": null
+      },
+      {
+        "id": "a0000000-0000-4000-8000-000000000003",
+        "name": "Vera",
+        "detail": null
+      }
+    ],
+    "everyone": true,
+    "kind": "social",
+    "capUsd": 1.0,
+    "spentUsd": 0.25,
+    "overBudget": false,
+    "task": null,
+    "crewGone": false,
+    "speakers": [
+      {
+        "id": "a0000000-0000-4000-8000-000000000005",
+        "name": "Juno",
+        "emoji": "🦉",
+        "imageUrl": null,
+        "role": "Knows the roads",
+        "lead": false,
+        "gone": false
+      }
+    ]
+  }
+}

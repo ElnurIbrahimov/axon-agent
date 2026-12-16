@@ -25,7 +25,7 @@ import me.rerere.rikkahub.utils.JsonInstant
 import me.rerere.rikkahub.web.dto.ConversationDto
 import me.rerere.rikkahub.web.dto.MessageDto
 import me.rerere.rikkahub.web.dto.toDto
-import me.rerere.rikkahub.web.routes.singleNodeDiffOrNull
+import me.rerere.rikkahub.web.routes.nodeDiffsOrNull
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -131,11 +131,11 @@ class WebParityDtoTest {
             id = Uuid.parse(before.id), assistantId = Uuid.parse(before.assistantId),
             messageNodes = listOf(node.copy(messages = listOf(UIMessage.assistant("v2")))),
         ).toDto().copy(createAt = before.createAt)
-        assertEquals("a plain node change is a node update", 0, before.singleNodeDiffOrNull(nodeChanged)?.nodeIndex)
-        assertNull("the chat's model", before.singleNodeDiffOrNull(nodeChanged.copy(chatModelId = Uuid.random().toString())))
-        assertNull("its memory switch", before.singleNodeDiffOrNull(nodeChanged.copy(memoryEnabled = true)))
+        assertEquals("a plain node change is a node update", 0, before.nodeDiffsOrNull(nodeChanged)?.single()?.nodeIndex)
+        assertNull("the chat's model", before.nodeDiffsOrNull(nodeChanged.copy(chatModelId = Uuid.random().toString())))
+        assertNull("its memory switch", before.nodeDiffsOrNull(nodeChanged.copy(memoryEnabled = true)))
         val queued = MessageQueueState(messages = listOf(QueuedMessage(parts = listOf(UIMessagePart.Text("next")))))
-        assertNull("its queue", before.singleNodeDiffOrNull(nodeChanged.copy(queue = queued.toDto())))
+        assertNull("its queue", before.nodeDiffsOrNull(nodeChanged.copy(queue = queued.toDto())))
     }
 
     @Test

@@ -8,10 +8,15 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.merge
 import kotlin.uuid.Uuid
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.datastore.loadedSettings
@@ -20,10 +25,11 @@ import me.rerere.rikkahub.data.repository.FolderRepository
 import me.rerere.rikkahub.service.ChatService
 import me.rerere.rikkahub.utils.JsonInstant
 import me.rerere.rikkahub.web.dto.ConversationListInvalidateEvent
+import me.rerere.rikkahub.web.dto.CrewListInvalidateEvent
 import me.rerere.rikkahub.web.dto.FolderListEvent
 import me.rerere.rikkahub.web.dto.toDto
 import me.rerere.rikkahub.web.WebStreamGuard
-import me.rerere.rikkahub.web.redactSettingsForWeb
+import me.rerere.rikkahub.web.redactSettingsJsonForWeb
 import me.rerere.rikkahub.web.streamWhileSignedIn
 import kotlin.time.Duration.Companion.seconds
 
@@ -32,9 +38,11 @@ import kotlin.time.Duration.Companion.seconds
  *
  * A single `/api/events` connection carries several event types, distinguished by the
  * SSE `event:` field, so new event kinds can be added without opening a new connection:
- *  - `settings`                     -> full Settings snapshot
+ *  - `settings`                     -> full Settings snapshot, once per connection
+ *  - `settings_patch`               -> after that, only the top-level sections that changed
  *  - `conversation_list_invalidate` -> the conversation list for an assistant changed
  *  - `folders`                      -> the folder list for an assistant changed
+ *  - `crew_list_invalidate`         -> the crew chats (listed across assistants) changed
  *
  * The list and folder events follow the assistant this browser picked (`?assistantId=`), or the
  * phone's current one when it names none; the browser reconnects when its pick changes.
@@ -63,8 +71,16 @@ fun Route.eventsRoutes(
             // Secrets (provider API keys, web password, bot tokens) are redacted before they
             // leave the process — any web client on the other end of this stream can render
             // preferences without ever receiving the raw credentials.
-            val settingsEvents = settingsStore.settingsFlow.map { settings ->
-                EventPayload(event = "settings", json = redactSettingsForWeb(settings))
+            // After the first, only the sections that changed go out: the whole settings (every
+            // provider's models, every assistant) were sent again for each small change.
+            val settingsEvents = flow {
+                var previous: JsonObject? = null
+                settingsStore.settingsFlow.collect { settings ->
+                    val current = redactSettingsJsonForWeb(settings) as? JsonObject ?: return@collect
+                    val payload = settingsEvent(previous, current) ?: return@collect
+                    previous = current
+                    emit(payload)
+                }
             }
 
             // Conversation list invalidation, scoped to the browser's assistant.
@@ -120,7 +136,25 @@ fun Route.eventsRoutes(
                     }
                 }
 
-            merge(settingsEvents, conversationListEvents, folderEvents).collect { payload ->
+            // Crew chats, across assistants as the phone's Crew section lists them: a new or gone chat,
+            // a reorder, a rename, a pin, answering or not, and a lock (the rows already leave locked
+            // chats out, but locking writes no row). Not each save of a streaming reply.
+            val crewListEvents = combine(
+                conversationRepo.observeRooms(),
+                chatService.getConversationJobs(),
+                settingsStore.settingsFlow.map { it.lockedChatIds.toSet() }.distinctUntilChanged(),
+            ) { rooms, jobs, locked ->
+                rooms.map { room -> "${room.id}|${jobs[room.id] != null}|${room.isPinned}|${room.title}" } + locked.sorted()
+            }
+                .distinctUntilChanged()
+                .map {
+                    EventPayload(
+                        event = "crew_list_invalidate",
+                        json = JsonInstant.encodeToString(CrewListInvalidateEvent(timestamp = System.currentTimeMillis())),
+                    )
+                }
+
+            merge(settingsEvents, conversationListEvents, folderEvents, crewListEvents).collect { payload ->
                 send(data = payload.json, event = payload.event)
             }
         }
@@ -138,10 +172,27 @@ internal suspend fun eventsAssistantScope(settingsFlow: StateFlow<Settings>, req
     return if (picked == null) settingsFlow.map { it.assistantId }.distinctUntilChanged() else flowOf(picked)
 }
 
+/**
+ * The settings event for [current]: the whole settings when nothing was sent yet ([previous] is
+ * null), else a `settings_patch` with only the top-level sections that differ (`changed`) and any
+ * that are gone (`removed`); null when nothing the browser sees changed.
+ */
+internal fun settingsEvent(previous: JsonObject?, current: JsonObject): EventPayload? {
+    if (previous == null) return EventPayload(event = "settings", json = current.toString())
+    val changed = current.filter { (key, value) -> previous[key] != value }
+    val removed = previous.keys - current.keys
+    if (changed.isEmpty() && removed.isEmpty()) return null
+    val patch = buildJsonObject {
+        put("changed", JsonObject(changed))
+        put("removed", JsonArray(removed.map { JsonPrimitive(it) }))
+    }
+    return EventPayload(event = "settings_patch", json = patch.toString())
+}
+
 /** The events stream's heartbeat, and how often it re-checks the browser's sign-in. */
 private val EVENTS_HEARTBEAT = 5.seconds
 
-private data class EventPayload(
+internal data class EventPayload(
     val event: String,
     val json: String,
 )

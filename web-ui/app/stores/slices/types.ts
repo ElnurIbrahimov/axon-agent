@@ -7,6 +7,16 @@ export interface Draft {
   lorebookIds?: string[];
   /** A new chat's model, picked before its first message (an open chat keeps its own on the phone). */
   chatModelId?: string;
+  /**
+   * A crew chat: the member the next message answers, and whether it is a whisper (only that member
+   * sees the message and its answer), as the phone's reply bar sets them.
+   */
+  crewTo?: CrewTo;
+}
+
+export interface CrewTo {
+  memberId: string;
+  whisper: boolean;
 }
 
 export interface SettingsSlice {
@@ -27,6 +37,7 @@ export interface ChatInputSlice {
     ids: { modeInjectionIds: string[]; lorebookIds: string[] },
   ) => void;
   setDraftChatModel: (conversationId: string, modelId: string | null) => void;
+  setDraftCrewTo: (conversationId: string, to: CrewTo | null) => void;
   getPromptInjectionIds: (conversationId: string) => {
     modeInjectionIds: string[];
     lorebookIds: string[];

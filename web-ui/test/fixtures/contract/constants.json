@@ -1,0 +1,30 @@
+{
+  "crewMembersTagId": "c7e3a9d2-5b14-4f60-9e8a-2d71b0c4f9e5",
+  "partTypes": [
+    "audio",
+    "document",
+    "image",
+    "reasoning",
+    "search",
+    "server_tool",
+    "subagent_result",
+    "text",
+    "tool",
+    "tool_call",
+    "tool_result",
+    "video"
+  ],
+  "annotationTypes": [
+    "outside_text_cleared",
+    "plan",
+    "reactions",
+    "recalled_memory",
+    "reflection",
+    "room_split",
+    "room_turn",
+    "sender",
+    "steer",
+    "team_report",
+    "url_citation"
+  ]
+}

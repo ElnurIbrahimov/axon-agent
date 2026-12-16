@@ -16,6 +16,8 @@ import "./i18n";
 import { Toaster } from "./components/ui/sonner";
 import { ThemeProvider } from "./components/theme-provider";
 import { WebAuthGate } from "./components/web-auth-gate";
+import { AppDialogs } from "./components/app-dialogs";
+import { showNoticeFromBeforeReload } from "./lib/reload-notice";
 
 const queryClient = new QueryClient();
 
@@ -30,7 +32,9 @@ export function Layout({ children }: { children: React.ReactNode }) {
     <html lang="en">
       <head>
         <meta charSet="utf-8" />
-        <meta name="viewport" content="width=device-width, initial-scale=1" />
+        {/* viewport-fit=cover: on iOS the page runs under the status bar and the home indicator;
+            the safe-area classes in app.css keep the content clear of them. */}
+        <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
         <meta
           name="theme-color"
           media="(prefers-color-scheme: light)"
@@ -71,11 +75,19 @@ function AppContent() {
     }
     void navigator.serviceWorker.register("/sw.js").catch(() => {});
   }, []);
+  // What the page before a sign-out's reload had to say (it went with the reload otherwise).
+  useEffect(() => {
+    showNoticeFromBeforeReload();
+  }, []);
   return (
     <ThemeProvider defaultTheme="system">
       <Outlet />
       <WebAuthGate />
-      <Toaster position="top-center"/>
+      <AppDialogs />
+      <Toaster
+        position="top-center"
+        mobileOffset={{ top: "calc(env(safe-area-inset-top) + 16px)" }}
+      />
     </ThemeProvider>
   );
 }

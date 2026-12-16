@@ -47,9 +47,10 @@ export const CONVERSATION_STREAM_RETRY = {
 };
 
 /**
- * Applies one `node_update` event: the node is replaced by id (or by index), or appended when it
- * is the next one. An event for another conversation, or one that would leave a gap, changes
- * nothing (the same object comes back).
+ * Applies one `node_update` event: the node is replaced by id, or appended when it is the next one.
+ * An event for another conversation, one that would leave a gap, or one naming a node this view
+ * does not have where another node stands, changes nothing (the same object comes back): the view
+ * is out of step with the phone, and the stream resyncs.
  */
 export function applyNodeUpdate(
   conversation: ConversationDto,
@@ -68,6 +69,8 @@ export function applyNodeUpdate(
   }
 
   if (targetIndex < nextNodes.length) {
+    // Another node in that place: the phone sends a snapshot for that, so this view missed something.
+    if (indexById < 0 && nextNodes[targetIndex]?.id !== event.nodeId) return conversation;
     nextNodes[targetIndex] = event.node;
   } else if (targetIndex === nextNodes.length) {
     nextNodes.push(event.node);
@@ -85,12 +88,14 @@ export function applyNodeUpdate(
 
 /**
  * The messages the chat shows, one per node (its selected version). What the phone hides (a
- * message the app wrote to drive a run) stays out: the server marks it with the phone's own rule.
+ * message the app wrote to drive a run, a crew note) stays out, and a crew member's near-copy folds
+ * under the reply it repeats (its "agrees" chip opens it): the server marks both with the phone's
+ * own rules.
  */
 export function visibleNodeMessages(nodes: MessageNodeDto[]): SelectedNodeMessage[] {
   return nodes
     .map((node) => ({ node, message: node.messages[node.selectIndex] ?? node.messages[0] }))
-    .filter(({ message }) => message !== undefined && !message.hiddenInChat);
+    .filter(({ message }) => message !== undefined && !message.hiddenInChat && !message.foldedCopy);
 }
 
 export function useConversationDetail(
@@ -106,12 +111,19 @@ export function useConversationDetail(
   // The chat a stream snapshot has already arrived for. The detail GET can answer later than the
   // snapshot, with older content: it must not overwrite the stream's newer state.
   const snapshotFor = React.useRef<string | null>(null);
+  // What the view shows, kept in step with each event as it arrives: several updates can come in
+  // one read, before React renders any of them, and each applies to the one before it.
+  const detailRef = React.useRef<ConversationDto | null>(null);
+  const commitDetail = React.useCallback((next: ConversationDto | null) => {
+    detailRef.current = next;
+    setDetail(next);
+  }, []);
 
   const resetDetail = React.useCallback(() => {
-    setDetail(null);
+    commitDetail(null);
     setDetailError(null);
     setDetailLoading(false);
-  }, []);
+  }, [commitDetail]);
 
   const retryStream = React.useCallback(() => {
     setStreamKey((key) => key + 1);
@@ -131,13 +143,13 @@ export function useConversationDetail(
       .get<ConversationDto>(`conversations/${activeId}`)
       .then((data) => {
         if (!mounted || snapshotFor.current === activeId) return;
-        setDetail(data);
+        commitDetail(data);
         updateSummary(toConversationSummaryUpdate(data));
       })
       .catch((err: Error) => {
         if (!mounted || snapshotFor.current === activeId) return;
         setDetailError(err.message || t("conversations.errors.load_detail_failed"));
-        setDetail(null);
+        commitDetail(null);
       })
       .finally(() => {
         if (!mounted) return;
@@ -147,7 +159,7 @@ export function useConversationDetail(
     return () => {
       mounted = false;
     };
-  }, [activeId, resetDetail, t, updateSummary]);
+  }, [activeId, commitDetail, resetDetail, t, updateSummary]);
 
   React.useEffect(() => {
     if (!activeId) return;
@@ -176,7 +188,7 @@ export function useConversationDetail(
           if (event === "snapshot" && data.type === "snapshot") {
             snapshotFor.current = activeId;
             useAppStore.getState().setClockOffset(data.serverTime);
-            setDetail(data.conversation);
+            commitDetail(data.conversation);
             updateSummary(toConversationSummaryUpdate(data.conversation));
             setDetailError(null);
             setDetailLoading(false);
@@ -186,15 +198,19 @@ export function useConversationDetail(
           if (event !== "node_update" || data.type !== "node_update") return;
 
           useAppStore.getState().setClockOffset(data.serverTime);
-          setDetail((prev) => {
-            if (!prev) return prev;
-            const next = applyNodeUpdate(prev, data);
-            if (next === prev) return prev;
-            if (prev.isGenerating !== next.isGenerating) {
-              updateSummary(toConversationSummaryUpdate(next));
-            }
-            return next;
-          });
+          const prev = detailRef.current;
+          if (!prev || prev.id !== data.conversationId) return;
+          const next = applyNodeUpdate(prev, data);
+          if (next === prev) {
+            // An update this view cannot place: it is out of step with the phone. A reconnect
+            // starts with a fresh snapshot (the snapshot that used to end every reply is gone).
+            setStreamKey((key) => key + 1);
+            return;
+          }
+          commitDetail(next);
+          if (prev.isGenerating !== next.isGenerating) {
+            updateSummary(toConversationSummaryUpdate(next));
+          }
           setDetailError(null);
           setDetailLoading(false);
         },
@@ -225,7 +241,7 @@ export function useConversationDetail(
       mounted = false;
       abortController.abort();
     };
-  }, [activeId, streamKey, updateSummary]);
+  }, [activeId, commitDetail, streamKey, updateSummary]);
 
   const selectedNodeMessages = React.useMemo<SelectedNodeMessage[]>(
     () => (detail ? visibleNodeMessages(detail.messages) : []),

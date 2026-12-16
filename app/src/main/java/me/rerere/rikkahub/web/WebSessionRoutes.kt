@@ -8,6 +8,9 @@ import io.ktor.server.response.respond
 import io.ktor.server.routing.Route
 import io.ktor.server.routing.post
 import java.io.File
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import me.rerere.rikkahub.web.dto.WebSessionDto
 
 /**
@@ -26,6 +29,10 @@ internal fun callerWebSessionId(call: ApplicationCall, password: String, filesDi
  * at the gate on the next request and its cookie expires, while every other signed-in browser keeps
  * working. "Sign out everywhere" stays `POST /auth/revoke` (it rotates the token salt). The browser
  * drops its own token whatever this answers.
+ *
+ * A token minted before sessions existed names no session: nothing can end it alone (only Sign out
+ * everywhere does, or its expiry), so the answer says so (`sessionEnded: false`) and the browser
+ * tells him, instead of reporting a sign-out the phone did not make.
  */
 internal fun Route.webLogoutRoute(
     webSessions: WebSessions,
@@ -34,13 +41,20 @@ internal fun Route.webLogoutRoute(
     passwordProvider: suspend () -> String,
 ) {
     post("/auth/logout") {
-        callerWebSessionId(call, passwordProvider(), filesDir)?.let { webSessions.revoke(it) }
+        val sessionId = callerWebSessionId(call, passwordProvider(), filesDir)
+        sessionId?.let { webSessions.revoke(it) }
         call.response.header(
             HttpHeaders.SetCookie,
             "$WEB_ACCESS_COOKIE_NAME=; Path=/; Max-Age=0$cookieFlags",
         )
-        call.respond(HttpStatusCode.OK, mapOf("status" to "signed_out"))
+        call.respond(HttpStatusCode.OK, webLogoutAnswer(sessionEnded = sessionId != null))
     }
+}
+
+/** `{"status":"signed_out","sessionEnded":…}`: whether the caller's own session was ended. */
+internal fun webLogoutAnswer(sessionEnded: Boolean): JsonObject = buildJsonObject {
+    put("status", "signed_out")
+    put("sessionEnded", sessionEnded)
 }
 
 /** The sessions list for a browser, with its own session marked so it can tell itself apart. */

@@ -1,0 +1,48 @@
+{
+  "dynamicColor": false,
+  "themeId": "default",
+  "developerMode": false,
+  "displaySetting": {
+    "userNickname": "Tester",
+    "showUserAvatar": false,
+    "showModelIcon": false,
+    "showModelName": true,
+    "showTokenUsage": true,
+    "showThinkingContent": true,
+    "autoCloseThinking": true,
+    "codeBlockAutoWrap": false,
+    "codeBlockAutoCollapse": false,
+    "showLineNumbers": false,
+    "sendOnEnter": true,
+    "enableAutoScroll": true,
+    "fontSizeRatio": 1,
+    "pasteLongTextAsFile": false,
+    "pasteLongTextThreshold": 10000
+  },
+  "favoriteModels": [],
+  "chatModelId": "model-1",
+  "assistantId": "assistant-1",
+  "providers": [
+    {
+      "id": "provider-1",
+      "enabled": true,
+      "name": "Mock provider",
+      "models": [
+        { "id": "model-1", "modelId": "mock-chat", "displayName": "Mock model", "type": "CHAT", "abilities": [] }
+      ]
+    }
+  ],
+  "assistants": [
+    { "id": "assistant-1", "name": "Helper", "tags": [], "chatModelId": "model-1" },
+    { "id": "assistant-2", "name": "Researcher", "tags": [], "chatModelId": "model-1" },
+    { "id": "crew-vera", "name": "Vera", "tags": [], "chatModelId": "model-1" },
+    { "id": "crew-rex", "name": "Rex", "tags": [], "chatModelId": "model-1" }
+  ],
+  "assistantTags": [],
+  "modeInjections": [],
+  "lorebooks": [],
+  "mcpServers": [],
+  "searchServices": [],
+  "quickMessages": [],
+  "searchServiceSelected": 0
+}

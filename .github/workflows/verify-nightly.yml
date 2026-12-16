@@ -187,6 +187,65 @@ jobs:
             **/build/reports/lint-results*.xml
             **/build/reports/lint-results*.html
 
+  # The web companion's end-to-end flows: Playwright in Chromium against the built web UI (`vite
+  # preview`) and a mock of the phone's API (web-ui/e2e/mock-server.mjs), so no Android build or
+  # device is involved. The unit tests run in verify-fast; these take a browser.
+  web-e2e:
+    name: Web UI end-to-end (Playwright, Chromium)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Set up Node
+        uses: actions/setup-node@v5
+        with:
+          node-version: "22"
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v5
+        with:
+          package_json_file: web-ui/package.json
+
+      - name: Install web-ui dependencies
+        working-directory: web-ui
+        run: pnpm install --frozen-lockfile
+
+      # The browser Playwright downloads follows its version, which the lockfile pins.
+      - name: Cache Playwright's Chromium
+        id: playwright-cache
+        uses: actions/cache@v5
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('web-ui/pnpm-lock.yaml') }}
+
+      - name: Install Chromium
+        if: steps.playwright-cache.outputs.cache-hit != 'true'
+        working-directory: web-ui
+        run: pnpm exec playwright install --with-deps chromium
+
+      # A cached browser still needs the runner's system libraries.
+      - name: Install Chromium's system libraries
+        if: steps.playwright-cache.outputs.cache-hit == 'true'
+        working-directory: web-ui
+        run: pnpm exec playwright install-deps chromium
+
+      - name: End-to-end flows
+        working-directory: web-ui
+        run: pnpm test:e2e
+
+      - name: Upload Playwright report
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: web-e2e-report
+          if-no-files-found: ignore
+          retention-days: 14
+          path: |
+            web-ui/playwright-report/
+            web-ui/test-results/
+
   # Audit 2026-10-18 P0.7.6 - the instrumented reconciler/migration suite was compile-only
   # in the gate and its runner script could not even parse --allow-no-device. Run the real
   # on-device sweep nightly on an emulator; red here means a migration/reconciler regression,

@@ -2,6 +2,7 @@ package me.rerere.rikkahub.data.model
 
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.ui.UIMessage
+import me.rerere.ai.ui.UIMessageAnnotation
 import me.rerere.rikkahub.room.RoomAside
 
 /**
@@ -17,3 +18,11 @@ fun UIMessage.hiddenInChat(): Boolean = isAppWritten() && !RoomAside.isLine(this
 
 /** A user-role message the app wrote itself, not something a person sent. */
 fun UIMessage.isAppWritten(): Boolean = role == MessageRole.USER && appOrigin != null
+
+/**
+ * Crew chats: a member's near-copy of a reply another member already gave. The chat folds it under
+ * the reply it repeats ("Rex agrees", tap to read it) instead of showing it as a message of its own;
+ * the phone's chat list and the web companion (MessageDto.foldedCopy) both read this.
+ */
+fun UIMessage.isFoldedCopy(): Boolean =
+    annotations.any { it is UIMessageAnnotation.RoomTurn && it.reason == me.rerere.rikkahub.room.ROOM_FOLDED_REASON }

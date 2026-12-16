@@ -5,6 +5,7 @@ import me.rerere.ai.ui.UIMessage
 import me.rerere.rikkahub.data.ai.ContextCompactionPresentation
 import me.rerere.rikkahub.data.model.MessageNode
 import me.rerere.rikkahub.data.model.hiddenInChat
+import me.rerere.rikkahub.data.model.isFoldedCopy
 import me.rerere.rikkahub.service.isDailyBriefTurn
 import kotlin.uuid.Uuid
 
@@ -47,9 +48,8 @@ internal fun List<MessageNode>.compactionGroupIndexOf(nodeId: Uuid): Int =
 internal fun List<MessageNode>.visibleInChat(): List<MessageNode> =
     filterNot { it.currentMessage.hiddenInChat() || it.currentMessage.isFoldedRoomCopy() }
 
-/** Rooms: a near-copy shown folded under the reply it repeats ("Rex agrees"). */
-internal fun UIMessage.isFoldedRoomCopy(): Boolean =
-    annotations.any { it is me.rerere.ai.ui.UIMessageAnnotation.RoomTurn && it.reason == "duplicate" }
+/** Rooms: a near-copy shown folded under the reply it repeats ("Rex agrees"); the shared rule [isFoldedCopy]. */
+internal fun UIMessage.isFoldedRoomCopy(): Boolean = isFoldedCopy()
 
 /**
  * For each shown group, the Daily brief turn hidden right before it, or null: the chat opens that

@@ -25,6 +25,7 @@ import { SearchPickerButton } from "~/components/input/search-picker";
 import { McpPickerButton } from "~/components/input/mcp-picker";
 import { ExtensionPickerButton } from "~/components/input/extension-picker";
 import { QueuePanel } from "~/components/input/queue-panel";
+import { CrewToRow, useCrewMention } from "~/components/input/crew-mention";
 import { useChatInputStore, useSettingsStore } from "~/stores";
 import { Button } from "~/components/ui/button";
 import {
@@ -38,7 +39,7 @@ import { removeDraftAttachment } from "~/lib/draft-attachments";
 import { describeError } from "~/lib/error";
 import { resolveFileUrl } from "~/lib/files";
 import { cn } from "~/lib/utils";
-import api from "~/services/api";
+import api, { MAX_UPLOAD_FILE_BYTES, MAX_UPLOAD_TOTAL_BYTES } from "~/services/api";
 import type {
   ConversationDto,
   MessageQueueDto,
@@ -88,10 +89,11 @@ async function detectUploadFile(
   const buffer = await file.slice(0, 4100).arrayBuffer();
   const detected = await fileTypeFromBuffer(buffer);
 
-  // 无法识别 magic bytes → 文本文件 → 允许，强制 text/plain 防止 OS MIME 映射污染（如 .ts → video/mp2t）
+  // No known magic bytes: a text file. Allowed, as text/plain, so the OS's MIME guess (.ts as
+  // video/mp2t) does not stick to it.
   if (!detected) return { allowed: true, mimeType: "text/plain" };
 
-  // 识别为图片 / 视频 / 音频 → 允许，使用 magic bytes 检测到的 MIME
+  // An image, video or audio file: allowed, with the MIME its magic bytes show.
   if (
     detected.mime.startsWith("image/") ||
     detected.mime.startsWith("video/") ||
@@ -100,7 +102,7 @@ async function detectUploadFile(
     return { allowed: true, mimeType: detected.mime };
   }
 
-  // 允许常见文档格式
+  // The common document formats are allowed.
   const ALLOWED_DOCUMENT_MIMES = new Set([
     "application/pdf",
     "application/msword",
@@ -114,7 +116,7 @@ async function detectUploadFile(
     return { allowed: true, mimeType: detected.mime };
   }
 
-  // 其他可识别的二进制格式（exe、zip 等）→ 拒绝
+  // Any other known binary format (exe, zip...) is refused.
   return { allowed: false, mimeType: detected.mime };
 }
 
@@ -250,6 +252,12 @@ function ChatInputInner({
   const imageInputRef = React.useRef<HTMLInputElement | null>(null);
   const fileInputRef = React.useRef<HTMLInputElement | null>(null);
   const textareaRef = React.useRef<HTMLTextAreaElement | null>(null);
+  // Crew: the `@` palette over the chat's members (or a 1:1 chat's crew).
+  const {
+    palette: mentionPalette,
+    onKeyDown: mentionKeyDown,
+    track: trackCaret,
+  } = useCrewMention({ crew: conversation?.crew, value, onValueChange, textareaRef });
   const [submitting, setSubmitting] = React.useState(false);
   const [uploading, setUploading] = React.useState(false);
   const [uploadMenuOpen, setUploadMenuOpen] = React.useState(false);
@@ -286,7 +294,21 @@ function ChatInputInner({
         return;
       }
 
-      const allFiles = Array.from(fileList);
+      // The phone refuses a file over 20 MB: say so now, not after sending it.
+      const allFiles = Array.from(fileList).filter((file) => {
+        if (file.size <= MAX_UPLOAD_FILE_BYTES) return true;
+        toast.warning(`${file.name} is over 20 MB, the most the phone takes. It was not added.`);
+        return false;
+      });
+      if (allFiles.length === 0) return;
+      // ...and refuses an upload over 64 MB in all, after sending it all.
+      const totalBytes = allFiles.reduce((sum, file) => sum + file.size, 0);
+      if (totalBytes > MAX_UPLOAD_TOTAL_BYTES) {
+        toast.warning(
+          "These files come to over 64 MB, the most the phone takes in one upload. Add fewer at a time.",
+        );
+        return;
+      }
       const results = await Promise.all(
         allFiles.map(async (f) => ({ file: f, ...(await detectUploadFile(f)) })),
       );
@@ -305,7 +327,7 @@ function ChatInputInner({
 
       const formData = new FormData();
       uploadableFiles.forEach(({ file, mimeType }) => {
-        // 用 magic bytes 检测结果覆盖浏览器的 file.type，修正跨平台 MIME 歧义
+        // The MIME from the magic bytes replaces the browser's file.type, which differs by platform.
         const safeFile =
           file.type !== mimeType
             ? new globalThis.File([file], file.name, { type: mimeType })
@@ -366,11 +388,12 @@ function ChatInputInner({
   const handleTextChange = React.useCallback(
     (event: React.ChangeEvent<HTMLTextAreaElement>) => {
       onValueChange(event.target.value);
+      trackCaret(event.target);
       if (error) {
         setError(null);
       }
     },
-    [error, onValueChange],
+    [error, onValueChange, trackCaret],
   );
 
   const handleQuickMessageSelect = React.useCallback(
@@ -406,6 +429,7 @@ function ChatInputInner({
 
   const handleKeyDown = React.useCallback(
     (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
+      if (mentionKeyDown(event)) return;
       if (event.key !== "Enter") return;
       if (event.nativeEvent.isComposing) return;
 
@@ -422,13 +446,16 @@ function ChatInputInner({
       }
       void handlePrimaryAction();
     },
-    [canFollowUp, handlePrimaryAction, isEditing, isGenerating, runAction, sendOnEnter],
+    [canFollowUp, handlePrimaryAction, isEditing, isGenerating, mentionKeyDown, runAction, sendOnEnter],
   );
 
   const handleUploadInputChange = React.useCallback(
     async (event: React.ChangeEvent<HTMLInputElement>) => {
-      await uploadFiles(event.target.files);
-      event.currentTarget.value = "";
+      // Read before the await: React clears currentTarget once the handler has returned, and the
+      // reset threw, so picking the same file again did nothing.
+      const input = event.currentTarget;
+      await uploadFiles(input.files);
+      input.value = "";
     },
     [uploadFiles],
   );
@@ -437,7 +464,7 @@ function ChatInputInner({
     async (event: React.ClipboardEvent<HTMLTextAreaElement>) => {
       if (!canUpload) return;
 
-      // 粘贴长文本自动转换为文件
+      // A long pasted text becomes a file.
       if (pasteLongTextAsFile) {
         const text = event.clipboardData.getData("text/plain");
         if (text.length > pasteLongTextThreshold) {
@@ -632,11 +659,22 @@ function ChatInputInner({
             </div>
           ) : null}
 
+          {/* Only this draft's own chat says who is in its crew: right after a switch the page still
+              holds the chat it left, and judging the new draft's target against that crew wiped it. */}
+          {draftKey ? (
+            <CrewToRow
+              crew={conversation?.id === draftKey ? conversation?.crew : undefined}
+              draftKey={draftKey}
+              disabled={!ready || disabled}
+            />
+          ) : null}
+          {mentionPalette}
           <Textarea
             ref={textareaRef}
             value={value}
             onChange={handleTextChange}
             onKeyDown={handleKeyDown}
+            onSelect={(event) => trackCaret(event.currentTarget)}
             onPaste={(event) => {
                 void handlePaste(event);
               }}

@@ -26,11 +26,28 @@ served by the phone itself.
   the server does not replay from it). When the chat stream's retries run out, or the phone
   closes it, the bar says the connection is lost and offers **Retry**. A 401 is not retried:
   the bar says **Signed out**, the sign-in form opens, and the events stream waits until this
-  browser signs in.
+  browser signs in (in any tab).
+- **Light streams.** The chat stream sends at most about ten updates a second, one `node_update`
+  per node that changed: crew members replying side by side no longer resend the whole chat
+  (a `snapshot` only when a node goes or the chat's own fields change). The events stream sends
+  the settings whole once per connection, then only the sections that changed
+  (`settings_patch`). Tabs share one events connection (Web Locks + BroadcastChannel; each tab
+  used to hold two streams of the browser's six per host): one tab connects and passes the events
+  to the others, and the next tab takes over when it closes, is frozen, or goes quiet in the
+  background for 15 s (it sends a beat every 5 s; a visible tab steals the lock). A tab shows only
+  events fetched with its own sign-in, and signing out in any tab stops the connection. The
+  browser's own assistant pick is read before the first connection, so a page load connects once
+  (a pick deleted on the phone falls back to the phone's assistant).
 - **No silent failures.** Every action that fails says so in a toast; the phone's coded refusals
   read as sentences (`approve_in_app`: approve it in the app on the phone; `not_pending`: the
   tool call is no longer waiting; `generation_in_progress`: stop the reply first). A
   destructive action waiting for the phone shows **Approve on your phone…** with **Cancel**.
+- **Works in a phone's browser.** Confirms and names (delete, rename, new folder, sign out
+  everywhere) ask in the page's own dialogs, not `window.confirm` / `window.prompt`. On iOS the
+  page keeps clear of the notch and the home indicator (`viewport-fit=cover` + safe-area
+  padding). A file over 20 MB, or files over 64 MB in all (the phone's limits), are refused before
+  they are sent, and an upload gets a timeout sized for it (a minute plus 10 s a megabyte) instead
+  of the 30 s of other requests.
 - **Full conversation surface**: list/search/rename/pin/move/folders, send, stop,
   regenerate, edit, fork, delete, node selection, tool approvals. As in the app, editing a
   question regenerates its answer, while editing a reply only corrects it.
@@ -39,8 +56,11 @@ served by the phone itself.
   (`hiddenInChat` on each message; `data/model/ChatVisibility.kt`). Under a reply: the plan and
   reflection cards, "N memories used", the notes sent while it worked, its translation, the stop
   marker in the phone's words, and its cost (in the token line; the chat's total sits in the
-  header from a cent, "~" when worked out from list prices). **More actions → Add favorite /
-  Remove favorite** stars a message as the app's sheet does.
+  header from a cent, "~" when worked out from list prices, and counts what the chat's sub-agents
+  spent, from `GET /api/conversations/{id}/child-cost`). Tapping "N memories used" lists those
+  memories (`GET /api/conversations/{id}/messages/{messageId}/memories`; read-only here). Each
+  Daily brief opens with "Daily brief · <day>" in place of its hidden turn. **More actions → Add
+  favorite / Remove favorite** stars a message as the app's sheet does.
 - **Typing while a reply runs.** The round button stays Stop. Typed text gets **Send into the
   running task** (steer: read at the reply's next step, or the answer "no, do this instead" to a
   step waiting for approval; with nothing running it is sent as a message) and **Send after this
@@ -57,6 +77,20 @@ served by the phone itself.
 - **Allow in this chat.** An approval card offers the standing grant the phone's card offers for
   that call (this chat, this task, or one host for the task; none where the card has none). The
   phone confirms it; a grant the card would not offer is refused (`409 no_chat_grant`).
+- **Crew chats** ([crew.md](crew.md)). The side panel lists them in their own **Crew** section,
+  across assistants, as the phone does (`GET /api/conversations/crew`; the unfiled list leaves them
+  out). Each member's message shows its name and face; his reply to one member, a whisper and who
+  alone sees it, "Rex passed", "Vera agrees" (the folded near-copy opens from it, hidden by the
+  phone's own rule, `foldedCopy`), a split, a changed mind and a crew task's proof row read as on
+  the phone, and the crew-task card with its items sits above the composer (also in a 1:1 chat with
+  a lead). `@` offers the crew chat's members and `@everyone` (a 1:1 chat: the lead's crew), and
+  **To…** replies to one member, whispers to it, or asks to **Hear X out**. The phone's crew actions
+  work here too: the task card's **Carry on** and **End task**, a split card's **Go with X** / **Let
+  them settle it** (the card closes on the phone too), and **Run as crew task** under a proposal.
+  Only members still in the chat are offered to go with or reply to, and the server refuses one who
+  has left (`409`), as the phone offers its roster only. A crew member is a hidden assistant: the
+  pickers leave it out, the server refuses it as a scope and in the assistant settings routes, and
+  the browser gets its name and face only, never its prompt, model or lessons.
 - **Installable (PWA).** Chrome/Edge: address bar -> Install app. iOS Safari: Share ->
   Add to Home Screen. The manifest carries name, icons (incl. maskable) and standalone
   display; the service worker exists for installability and **never caches a single
@@ -81,7 +115,10 @@ served by the phone itself.
   signed out (alone or with every other one) or the password changes, its open streams get a
   `signed_out` event and end within a heartbeat, instead of streaming on until it reloads.
   **Sign out of this browser** calls `POST /api/auth/logout`, which ends only this browser's
-  session and expires its cookie; every other browser stays signed in. **Sign out everywhere**
+  session and expires its cookie; every other browser stays signed in. A sign-in from before
+  per-browser sessions names none, so the phone cannot end it alone: the answer says so
+  (`sessionEnded: false`) and the page tells him it stays valid until it expires (said by the page
+  that loads after the sign-out, so the reload does not take it away). **Sign out everywhere**
   calls `POST /api/auth/revoke`, which rotates the server's token salt (every outstanding JWT
   stops verifying; the salt is created at the first server start, so the signing key is never
   the password hash alone), drops every named session and expires the cookie. Either way the UI
@@ -170,7 +207,14 @@ type gate (the Vite build does not typecheck). `pnpm test` runs the unit tests (
 happy-dom + Testing Library, in `web-ui/tests/`): the SSE parser and reconnects, sign-in, the
 phone-approval wait, action errors, Devices, the markdown sanitizer, and what B8b brought to
 parity with the phone (hidden messages, cards and markers, queue and steer, the per-chat model
-and per-browser assistant, Allow in this chat).
+and per-browser assistant, Allow in this chat), and B8c's crew chats. The server's bodies are
+zod schemas (`web-ui/app/types/schemas.ts`, the app's types are derived from them); the contract
+fixtures in `web-ui/test/fixtures/contract/` are written by the Kotlin side from the real DTOs
+(`WebContractFixturesTest`; run it with the environment variable `WEB_CONTRACT_WRITE=1` to rewrite
+them) and parsed by the web's tests, and `WebRealServerTest` checks a real server's bodies against them.
+`pnpm test:e2e` builds the app and runs the Playwright flows in `web-ui/e2e/` in Chromium against
+`vite preview`, with `web-ui/e2e/mock-server.mjs` standing in for the phone (fixtures in
+`web-ui/e2e/fixtures/`); run `pnpm exec playwright install chromium` once first. See `web-ui/README.md`.
 
 ## Where things live
 

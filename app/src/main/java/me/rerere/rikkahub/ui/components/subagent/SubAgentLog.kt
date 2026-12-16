@@ -169,27 +169,42 @@ fun rememberSubAgentChildCost(chatId: Uuid, refreshKey: Any?, modelFor: (Uuid?) 
         delay(CHILD_COST_SETTLE_MS)
         val running = live.runningIds
         value = withContext(Dispatchers.IO) {
-            val children = ledgerRepo.getChildren(id)
-                .filter { agentRunKind(it) == AgentRunKind.SubAgent && it.domainId !in running }
-                .mapNotNull { subAgentChildConversationId(it) }
-                .distinct()
-                .takeLast(MAX_PRICED_CHILDREN)
-            sumCosts(
-                children.map { child ->
-                    val uuid = try {
-                        Uuid.parse(child)
-                    } catch (notAnId: IllegalArgumentException) {
-                        null
-                    }
-                    uuid?.let { conversationRepo.getConversationById(it) }?.let { conversation ->
-                        conversationCost(conversation.messageNodes.flatMap { it.messages }, latestModelFor)
-                    }
-                },
-            )
+            settledSubAgentCost(id, running, ledgerRepo, conversationRepo, latestModelFor)
         }
     }
     val runningCost = live.runningUsd.takeIf { it > 0.0 }?.let { CostEstimate(it, estimated = true) }
     return plusChildCost(settled, runningCost)
+}
+
+/**
+ * What [chatId]'s finished sub-agents spent: their own chats (the ledger names them), priced like
+ * the chat itself; the [running] ones are left out (their live tally counts instead). The phone's
+ * header and the web companion's both add it to the chat's own cost.
+ */
+suspend fun settledSubAgentCost(
+    chatId: String,
+    running: Set<String>,
+    ledgerRepo: AgentRunRepository,
+    conversationRepo: ConversationRepository,
+    modelFor: (Uuid?) -> Model?,
+): CostEstimate? {
+    val children = ledgerRepo.getChildren(chatId)
+        .filter { agentRunKind(it) == AgentRunKind.SubAgent && it.domainId !in running }
+        .mapNotNull { subAgentChildConversationId(it) }
+        .distinct()
+        .takeLast(MAX_PRICED_CHILDREN)
+    return sumCosts(
+        children.map { child ->
+            val uuid = try {
+                Uuid.parse(child)
+            } catch (notAnId: IllegalArgumentException) {
+                null
+            }
+            uuid?.let { conversationRepo.getConversationById(it) }?.let { conversation ->
+                conversationCost(conversation.messageNodes.flatMap { it.messages }, modelFor)
+            }
+        },
+    )
 }
 
 private const val LEDGER_SEARCH_LIMIT = 10

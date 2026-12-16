@@ -32,7 +32,9 @@ import type {
   UIMessagePart,
 } from "~/types";
 
+import { confirmAction } from "~/components/app-dialogs";
 import { copyTextToClipboard } from "~/lib/clipboard";
+import { memberName, passOf, speakerOf } from "~/lib/crew";
 import { toastError } from "~/lib/error";
 import { convertMessageToMarkdown, downloadMarkdown } from "~/lib/export-markdown";
 import { cn } from "~/lib/utils";
@@ -45,6 +47,18 @@ import {
 } from "~/components/ui/dropdown-menu";
 import { ChatMessageAnnotationsRow } from "./chat-message-annotations";
 import { ChatMessageAvatarRow } from "./chat-message-avatar-row";
+import {
+  CrewMindChange,
+  CrewPassChip,
+  CrewProposal,
+  CrewReactionRow,
+  CrewSpeakerHeader,
+  CrewSplitCard,
+  CrewTurnStubs,
+  SenderLine,
+  TeamProofRow,
+  useCrew,
+} from "./crew";
 import { MessageParts } from "./message-part";
 import {
   formatCost,
@@ -306,7 +320,10 @@ const ChatMessageActionsRow = React.memo(({
     if (!onRegenerate) return;
 
     if (message.role === "USER") {
-      const confirmed = window.confirm(t("chat_message.regenerate_from_user_confirm"));
+      const confirmed = await confirmAction({
+        title: t("chat_message.regenerate_from_user_confirm"),
+        confirmLabel: t("chat_message.regenerate"),
+      });
       if (!confirmed) return;
     }
 
@@ -341,7 +358,11 @@ const ChatMessageActionsRow = React.memo(({
   const handleDelete = React.useCallback(async () => {
     if (!onDelete) return;
 
-    const confirmed = window.confirm(t("chat_message.delete_confirm"));
+    const confirmed = await confirmAction({
+      title: t("chat_message.delete_confirm"),
+      confirmLabel: t("chat_message.delete"),
+      destructive: true,
+    });
     if (!confirmed) return;
 
     setDeleting(true);
@@ -603,6 +624,18 @@ export const ChatMessage = React.memo(({
     },
     [citationUrlMap],
   );
+  // Crew (B8c): in a crew chat a member's message shows its speaker; a turn that said nothing is one chip.
+  const { crew } = useCrew();
+  const speaker = speakerOf(crew, message);
+  const pass = passOf(message);
+
+  if (pass && !hasMessageContent) {
+    return (
+      <div className="flex" data-message-role={message.role.toLowerCase()}>
+        <CrewPassChip name={memberName(speaker)} failed={pass === "failed"} />
+      </div>
+    );
+  }
 
   return (
     <div
@@ -611,13 +644,19 @@ export const ChatMessage = React.memo(({
       data-message-loading={loading || undefined}
     >
       <div className="flex w-full flex-col gap-2">
-        <ChatMessageAvatarRow
-          message={message}
-          hasMessageContent={hasMessageContent}
-          loading={loading}
-          assistant={assistant}
-          model={model}
-        />
+        <CrewTurnStubs message={message} />
+        {isUser ? <SenderLine message={message} /> : null}
+        {speaker ? (
+          <CrewSpeakerHeader member={speaker} />
+        ) : (
+          <ChatMessageAvatarRow
+            message={message}
+            hasMessageContent={hasMessageContent}
+            loading={loading}
+            assistant={assistant}
+            model={model}
+          />
+        )}
 
         <div className={cn("flex w-full", isUser ? "justify-end" : "justify-start")}>
           <div
@@ -641,6 +680,11 @@ export const ChatMessage = React.memo(({
         {extras.plan ? <PlanCard plan={extras.plan} /> : null}
         {extras.reflection ? <ReflectionCard reflection={extras.reflection} /> : null}
         {message.stopReason ? <StopMarker reason={message.stopReason} /> : null}
+        <CrewMindChange message={message} />
+        <CrewReactionRow message={message} />
+        <CrewSplitCard message={message} />
+        <TeamProofRow message={message} />
+        <CrewProposal message={message} />
       </div>
 
       {showActions && (
@@ -661,7 +705,11 @@ export const ChatMessage = React.memo(({
         </div>
       )}
 
-      <ChatMessageAnnotationsRow annotations={message.annotations} alignRight={isUser} />
+      <ChatMessageAnnotationsRow
+        annotations={message.annotations}
+        alignRight={isUser}
+        messageId={message.id}
+      />
 
       <ChatMessageNerdLineRow message={message} alignRight={isUser} />
     </div>

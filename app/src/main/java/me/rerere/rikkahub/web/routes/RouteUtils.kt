@@ -8,6 +8,7 @@ import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.web.BadRequestException
 import me.rerere.rikkahub.web.ConflictException
 import me.rerere.rikkahub.web.NotFoundException
+import me.rerere.rikkahub.data.model.isCrewMember
 
 internal fun String?.toUuid(name: String = "id"): Uuid {
     if (this == null) throw BadRequestException("Missing $name")
@@ -23,7 +24,8 @@ internal fun String?.toUuid(name: String = "id"): Uuid {
 internal fun webAssistantScope(settings: Settings, requested: String?): Uuid {
     val id = requested?.trim()?.takeIf { it.isNotEmpty() } ?: return settings.assistantId
     val uuid = id.toUuid("assistantId")
-    if (settings.assistants.none { it.id == uuid }) throw BadRequestException("Assistant not found")
+    // A crew member is a hidden assistant: never a browser's list, search, folder or new-chat scope.
+    if (settings.assistants.none { it.id == uuid && !it.isCrewMember() }) throw BadRequestException("Assistant not found")
     return uuid
 }
 
@@ -39,7 +41,7 @@ internal fun webAssistantPickOrNull(settings: Settings, requested: String?): Uui
     } catch (notAnId: IllegalArgumentException) {
         return null
     }
-    return uuid.takeIf { picked -> settings.assistants.any { it.id == picked } }
+    return uuid.takeIf { picked -> settings.assistants.any { it.id == picked && !it.isCrewMember() } }
 }
 
 /**
@@ -55,6 +57,14 @@ internal fun webChatModelId(settings: Settings, modelId: String): Uuid {
         throw ConflictException("That model's provider is turned off on the phone")
     }
     return uuid
+}
+
+/**
+ * The assistant a browser's settings change names: one that exists and is not a crew member (a
+ * hidden assistant, set up on the phone only). Anything else is not found, never changed.
+ */
+internal fun requireWebEditableAssistant(settings: Settings, assistantId: Uuid) {
+    if (settings.assistants.none { it.id == assistantId && !it.isCrewMember() }) throw NotFoundException("Assistant not found")
 }
 
 /** True when the chat is incognito, live or as stored: the web treats it as absent. */

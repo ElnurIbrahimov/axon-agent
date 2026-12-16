@@ -9,6 +9,7 @@ const toastMock = vi.hoisted(() => ({
 }));
 vi.mock("sonner", () => ({ toast: toastMock }));
 
+import { AppDialogs } from "~/components/app-dialogs";
 import { WebSessionMenu } from "~/components/web-session-menu";
 
 import { jsonResponse, mockFetch, storeToken } from "./helpers";
@@ -99,23 +100,31 @@ describe("sign-out and devices", () => {
       "GET /api/auth/sessions": () => jsonResponse(200, SESSIONS),
       "POST /api/auth/revoke": () => jsonResponse(200, { status: "revoked" }),
     });
-    const confirm = vi.fn().mockReturnValueOnce(false).mockReturnValueOnce(true);
-    Object.defineProperty(window, "confirm", {
-      value: confirm,
-      configurable: true,
-      writable: true,
-    });
     const onSignedOut = vi.fn();
-    render(<WebSessionMenu onSignedOut={onSignedOut} />);
+    render(
+      <>
+        <WebSessionMenu onSignedOut={onSignedOut} />
+        <AppDialogs />
+      </>,
+    );
     fireEvent.click(screen.getByLabelText("Sign out and devices"));
     await screen.findAllByTestId("web-session-row");
 
+    // Asked in the page's own dialog (window.confirm is not used); Cancel sends nothing.
     fireEvent.click(screen.getByText("Sign out everywhere"));
+    const asked = await screen.findByText("Sign out every browser, this one included?");
+    const dialog = asked.closest("[data-app-dialog]") as HTMLElement;
+    fireEvent.click(within(dialog).getByText("Cancel"));
+    await waitFor(() => expect(document.querySelector("[data-app-dialog]")).toBeNull());
     expect(paths(requests)).not.toContain("POST /api/auth/revoke");
+
     fireEvent.click(screen.getByText("Sign out everywhere"));
+    const again = (await screen.findByText("Sign out every browser, this one included?")).closest(
+      "[data-app-dialog]",
+    ) as HTMLElement;
+    fireEvent.click(within(again).getByRole("button", { name: "Sign out everywhere" }));
 
     await waitFor(() => expect(onSignedOut).toHaveBeenCalledTimes(1));
-    expect(confirm).toHaveBeenCalledTimes(2);
     expect(paths(requests)).toContain("POST /api/auth/revoke");
     expect(paths(requests)).not.toContain("POST /api/auth/logout");
   });

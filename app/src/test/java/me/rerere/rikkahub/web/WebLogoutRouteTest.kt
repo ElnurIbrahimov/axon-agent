@@ -3,6 +3,7 @@ package me.rerere.rikkahub.web
 import io.ktor.client.request.get
 import io.ktor.client.request.header
 import io.ktor.client.request.post
+import io.ktor.client.statement.bodyAsText
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.serialization.kotlinx.json.json
@@ -16,6 +17,9 @@ import io.ktor.server.testing.ApplicationTestBuilder
 import io.ktor.server.testing.testApplication
 import java.io.File
 import java.nio.file.Files
+import kotlinx.serialization.json.boolean
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import me.rerere.rikkahub.utils.JsonInstant
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -71,6 +75,7 @@ class WebLogoutRouteTest {
         }
 
         assertEquals(HttpStatusCode.OK, response.status)
+        assertEquals(true, JsonInstant.parseToJsonElement(response.bodyAsText()).jsonObject["sessionEnded"]?.jsonPrimitive?.boolean)
         val cookie = response.headers[HttpHeaders.SetCookie].orEmpty()
         assertTrue(cookie, cookie.startsWith("$WEB_ACCESS_COOKIE_NAME=;") && "Max-Age=0" in cookie)
         assertEquals(listOf(other.id), sessions.list().map { it.id })
@@ -78,6 +83,22 @@ class WebLogoutRouteTest {
         assertEquals(HttpStatusCode.Unauthorized, mineAgain.status)
         val otherStill = client.get("/api/ping") { header(HttpHeaders.Authorization, "Bearer ${tokenFor(other)}") }
         assertEquals(HttpStatusCode.OK, otherStill.status)
+    }
+
+    @Test
+    fun `a sign-in from before sessions is not reported as ended`() = testApplication {
+        testApp()
+        val other = sessions.create("Safari on iOS")
+        // Minted before tokens named a session: the gate still takes it until it expires.
+        val legacy = buildWebJwt(effectiveWebAuthSecret(PASSWORD, directory), sessionId = null).first
+
+        val response = client.post("/api/auth/logout") { header(HttpHeaders.Authorization, "Bearer $legacy") }
+
+        assertEquals(HttpStatusCode.OK, response.status)
+        val answer = JsonInstant.parseToJsonElement(response.bodyAsText()).jsonObject
+        assertEquals("the phone says it could not end it", false, answer["sessionEnded"]?.jsonPrimitive?.boolean)
+        assertTrue("the cookie still expires", "Max-Age=0" in response.headers[HttpHeaders.SetCookie].orEmpty())
+        assertEquals("no other browser is signed out", listOf(other.id), sessions.list().map { it.id })
     }
 
     @Test

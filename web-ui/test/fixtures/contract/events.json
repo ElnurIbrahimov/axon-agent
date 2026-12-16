@@ -1,0 +1,151 @@
+{
+  "snapshot": {
+    "type": "snapshot",
+    "seq": 1,
+    "conversation": {
+      "id": "c0000000-0000-4000-8000-000000000003",
+      "assistantId": "a0000000-0000-4000-8000-000000000004",
+      "title": "Hello",
+      "messages": [
+        {
+          "id": "b0000000-0000-4000-8000-000000000031",
+          "messages": [
+            {
+              "id": "e0000000-0000-4000-8000-000000000031",
+              "role": "USER",
+              "parts": [
+                {
+                  "type": "text",
+                  "text": "hi",
+                  "metadata": null
+                }
+              ],
+              "annotations": [],
+              "createdAt": "2026-12-01T10:31:05",
+              "finishedAt": null,
+              "modelId": null,
+              "usage": null,
+              "translation": null,
+              "speakerId": null,
+              "appOrigin": null,
+              "researchDepth": null,
+              "stopReason": null,
+              "finishReason": null,
+              "stepUsages": [],
+              "hiddenInChat": false,
+              "foldedCopy": false,
+              "grantOffers": [],
+              "cost": null
+            }
+          ],
+          "selectIndex": 0,
+          "isFavorite": false
+        },
+        {
+          "id": "b0000000-0000-4000-8000-000000000032",
+          "messages": [
+            {
+              "id": "e0000000-0000-4000-8000-000000000032",
+              "role": "ASSISTANT",
+              "parts": [
+                {
+                  "type": "text",
+                  "text": "Hello!",
+                  "metadata": null
+                }
+              ],
+              "annotations": [],
+              "createdAt": "2026-12-01T10:32:05",
+              "finishedAt": null,
+              "modelId": null,
+              "usage": null,
+              "translation": null,
+              "speakerId": null,
+              "appOrigin": null,
+              "researchDepth": null,
+              "stopReason": null,
+              "finishReason": null,
+              "stepUsages": [],
+              "hiddenInChat": false,
+              "foldedCopy": false,
+              "grantOffers": [],
+              "cost": null
+            }
+          ],
+          "selectIndex": 0,
+          "isFavorite": false
+        }
+      ],
+      "chatSuggestions": [],
+      "isPinned": false,
+      "customSystemPrompt": null,
+      "modeInjectionIds": [],
+      "lorebookIds": [],
+      "workspaceCwd": null,
+      "folderId": null,
+      "createAt": 1796121005000,
+      "updateAt": 1796121125000,
+      "isGenerating": true,
+      "chatModelId": null,
+      "memoryEnabled": null,
+      "queue": {
+        "messages": [],
+        "paused": false,
+        "waitsForResume": false
+      },
+      "participants": [],
+      "roomMode": "",
+      "roomHostId": null,
+      "crew": null
+    },
+    "serverTime": 1796121125000
+  },
+  "node_update": {
+    "type": "node_update",
+    "seq": 2,
+    "conversationId": "c0000000-0000-4000-8000-000000000003",
+    "nodeId": "b0000000-0000-4000-8000-000000000032",
+    "nodeIndex": 1,
+    "node": {
+      "id": "b0000000-0000-4000-8000-000000000032",
+      "messages": [
+        {
+          "id": "e0000000-0000-4000-8000-000000000032",
+          "role": "ASSISTANT",
+          "parts": [
+            {
+              "type": "text",
+              "text": "Hello! How can I help?",
+              "metadata": null
+            }
+          ],
+          "annotations": [],
+          "createdAt": "2026-12-01T10:32:05",
+          "finishedAt": null,
+          "modelId": null,
+          "usage": null,
+          "translation": null,
+          "speakerId": null,
+          "appOrigin": null,
+          "researchDepth": null,
+          "stopReason": null,
+          "finishReason": null,
+          "stepUsages": [],
+          "hiddenInChat": false,
+          "foldedCopy": false,
+          "grantOffers": [],
+          "cost": null
+        }
+      ],
+      "selectIndex": 0,
+      "isFavorite": false
+    },
+    "updateAt": 1796121185000,
+    "isGenerating": false,
+    "serverTime": 1796121185000
+  },
+  "error": {
+    "type": "error",
+    "message": "The provider refused the request"
+  }
+}

@@ -67,6 +67,8 @@ verify-fast. This keeps the laptop free while the runners grade the full suite.
 | `web-ui/scripts/check-mutation-errors.mjs` | `guards` stage (fast/full) | fast workflow (separate step) |
 | `cd web-ui && pnpm typecheck` | `guards` stage when pnpm + `web-ui/node_modules` exist | fast workflow, `web-ui` job |
 | `cd web-ui && pnpm test` (vitest unit tests in `web-ui/tests/`) | `guards` stage when pnpm + `web-ui/node_modules` exist, after the typecheck | fast workflow, `web-ui` job |
+| `cd web-ui && pnpm exec oxlint app tests e2e` (fails on an error, lists warnings) | — | fast workflow, `web-ui` job |
+| `cd web-ui && pnpm test:e2e` (Playwright flows in `web-ui/e2e/`, Chromium, built app on `vite preview` + `e2e/mock-server.mjs`) | — (run it by hand: needs `pnpm exec playwright install chromium` once) | nightly, `web-e2e` job |
 | `node tools/check-jni-keep-rules.mjs [--self-test]` | `guards` stage (fast/full): every method `llama_jni.cpp` looks up by name (`GetMethodID`/`FindClass`) is declared in a Kotlin interface kept with `{ *; }` together with its implementors (or a class kept with `{ *; }`); overrides in anonymous implementors do not count; the self-test runs first | via `verify.sh` |
 | `node tools/check-web-bounded-receive.mjs [--self-test]` | `guards` stage (fast/full): no `call.receive…` in the web server's routes (`app/.../web/`, `web/`) outside `receiveMultipart`; every request body goes through `BodyLimit.kt`'s bounded readers; the self-test runs first | fast workflow (separate step) |
 | `node tools/check-android-regex.mjs [--self-test]` | `guards` stage (fast/full): literals passed to `Regex(…)`, `Pattern.compile(…)`, `.toRegex()` and string constants used by name; the self-test runs first | via `verify.sh` |
@@ -87,7 +89,7 @@ verify-fast. This keeps the laptop free while the runners grade the full suite.
   and the source-pin budget as separate steps, then a clean-clone debug + benchmark assembly.
 - `.github/workflows/verify-nightly.yml` — `tools/verify.sh --from-scratch`, baseline-profile
   liveness, offline eval smoke, release-history audit, gate-log artifact, plus the emulator
-  instrumented lane.
+  instrumented lane and the web companion's Playwright flows (`web-e2e`).
 
 ## Host prerequisites
 

@@ -15,8 +15,9 @@ import zhCNPage from "./locales/zh-CN/page.json";
 const SUPPORTED_LANGUAGES = ["zh-CN", "en-US"] as const;
 
 function getInitialLanguage(): (typeof SUPPORTED_LANGUAGES)[number] {
+  // en-US is the language the web UI is written in, and the one it falls back to.
   if (typeof window === "undefined") {
-    return "zh-CN";
+    return "en-US";
   }
 
   const fromStorage = window.localStorage.getItem("lang");

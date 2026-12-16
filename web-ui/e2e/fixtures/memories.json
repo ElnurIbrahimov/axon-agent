@@ -1,0 +1,6 @@
+{
+  "c-trip/m-trip-a": [
+    { "id": 7, "content": "Likes quiet places by the sea", "pinned": true },
+    { "id": 3, "content": "Free on weekends", "pinned": false }
+  ]
+}

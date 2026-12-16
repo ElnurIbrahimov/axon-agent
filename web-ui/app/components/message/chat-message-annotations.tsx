@@ -5,6 +5,8 @@ import { ExternalLink } from "lucide-react";
 import { cn } from "~/lib/utils";
 import type { UIMessageAnnotation, UrlCitationAnnotation } from "~/types";
 
+import { useOpenMemories } from "~/components/memory-sheet";
+
 import { MemoryChip } from "./message-extras";
 
 function getCitationLabel(annotation: UrlCitationAnnotation): string {
@@ -24,14 +26,20 @@ function getCitationLabel(annotation: UrlCitationAnnotation): string {
   return annotation.url;
 }
 
-/** The chips under a message: the memories its turn used, then its citations. */
+/**
+ * The chips under a message: the memories its turn used (a tap lists them, as on the phone), then
+ * its citations.
+ */
 export function ChatMessageAnnotationsRow({
   annotations,
   alignRight,
+  messageId,
 }: {
   annotations?: UIMessageAnnotation[];
   alignRight: boolean;
+  messageId?: string;
 }) {
+  const openMemories = useOpenMemories();
   const citations = React.useMemo(
     () =>
       annotations?.filter(
@@ -59,13 +67,19 @@ export function ChatMessageAnnotationsRow({
         alignRight ? "justify-end" : "justify-start",
       )}
     >
-      {memories.length > 0 ? <MemoryChip memories={memories} /> : null}
+      {memories.length > 0 ? (
+        <MemoryChip
+          memories={memories}
+          onOpen={openMemories && messageId ? () => openMemories(messageId) : undefined}
+        />
+      ) : null}
       {citations.map((annotation, index) => {
         const label = getCitationLabel(annotation);
 
         return (
           <a
             key={`${annotation.url}-${index}`}
+            data-annotation="url_citation"
             href={annotation.url}
             target="_blank"
             rel="noopener noreferrer"

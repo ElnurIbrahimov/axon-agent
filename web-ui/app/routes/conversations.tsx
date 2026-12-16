@@ -7,6 +7,8 @@ import {
   getConversationMessageAnchorId,
 } from "~/components/conversation-quick-jump";
 import { ConversationSidebar } from "~/components/conversation-sidebar";
+import { DailyBriefDivider } from "~/components/daily-brief-divider";
+import { MemorySheet, MemorySheetContext } from "~/components/memory-sheet";
 import {
   Conversation,
   ConversationContent,
@@ -15,6 +17,9 @@ import {
 } from "~/components/extended/conversation";
 import { ChatInput } from "~/components/input/chat-input";
 import { ChatMessage } from "~/components/message/chat-message";
+import { CrewComposerHead, CrewProvider } from "~/components/message/crew";
+import { pickableTags } from "~/lib/crew";
+import { useCrewActions } from "~/hooks/use-crew-actions";
 import { Button } from "~/components/ui/button";
 import { Drawer, DrawerContent } from "~/components/ui/drawer";
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "~/components/ui/resizable";
@@ -26,9 +31,11 @@ import { useConversationList } from "~/hooks/use-conversation-list";
 import { type SelectedNodeMessage, useConversationDetail } from "~/hooks/use-conversation-detail";
 import { createHomeDraftId, useDraftInputController } from "~/hooks/use-draft-input-controller";
 import { useConversationActions } from "~/hooks/use-conversation-actions";
-import { useCurrentAssistant } from "~/hooks/use-current-assistant";
+import { eventsAssistantFor, useCurrentAssistant } from "~/hooks/use-current-assistant";
 import { useFolders } from "~/hooks/use-folders";
 import { useCurrentModel } from "~/hooks/use-current-model";
+import { addCosts, CHILD_COST_POLL_MS, useChildCost } from "~/hooks/use-child-cost";
+import { dailyBriefTurnsBefore } from "~/lib/daily-brief";
 import { getAssistantDisplayName, getModelDisplayName } from "~/lib/display";
 import { convertConversationToMarkdown, downloadMarkdown } from "~/lib/export-markdown";
 import { cn } from "~/lib/utils";
@@ -58,6 +65,7 @@ import i18n from "~/i18n";
 const EDIT_DRAFT_ATTACHMENT_MARK = "__from_message_attachment";
 const EDIT_DRAFT_SOURCE_INDEX = "__from_message_source_index";
 const EMPTY_SUGGESTIONS: string[] = [];
+const NO_BRIEFS = new Map<string, MessageDto>();
 
 interface EditDraft {
   text: string;
@@ -283,6 +291,7 @@ const ConversationTimeline = React.memo(
     detailLoading,
     detailError,
     selectedNodeMessages,
+    briefTurns,
     isGenerating,
     settings,
     conversationAssistantId,
@@ -300,6 +309,8 @@ const ConversationTimeline = React.memo(
     detailLoading: boolean;
     detailError: string | null;
     selectedNodeMessages: SelectedNodeMessage[];
+    /** The Daily brief turn each shown message opens, if any: it gets the brief's divider. */
+    briefTurns: Map<string, MessageDto>;
     isGenerating: boolean;
     settings: Settings | null;
     conversationAssistantId: string | null;
@@ -370,6 +381,7 @@ const ConversationTimeline = React.memo(
             activeId &&
             selectedNodeMessages.map(({ node, message }, index) => {
               const model = message.modelId ? (modelById.get(message.modelId) ?? null) : null;
+              const briefTurn = briefTurns.get(message.id);
 
               return (
                 <div
@@ -377,6 +389,7 @@ const ConversationTimeline = React.memo(
                   id={getConversationMessageAnchorId(message.id)}
                   className="scroll-mt-24"
                 >
+                  {briefTurn ? <DailyBriefDivider turn={briefTurn} /> : null}
                   <ChatMessage
                     node={node}
                     message={message}
@@ -449,9 +462,10 @@ function ConversationsPageInner() {
   const { settings, assistants, currentAssistantId, currentAssistant, selectAssistant } =
     useCurrentAssistant();
   const webAssistantId = useSettingsStore((state) => state.webAssistantId);
-  // The list and folder events follow this browser's own pick; with none, the phone's.
-  const eventsAssistant =
-    webAssistantId && webAssistantId === currentAssistantId ? webAssistantId : null;
+  // The list and folder events follow this browser's own pick; with none, the phone's. The pick is
+  // sent as kept, before the settings arrive (waiting to check it reconnected every page load), and
+  // dropped once the settings show it is gone, so the stream follows the phone's as the page does.
+  const eventsAssistant = eventsAssistantFor(settings, webAssistantId);
   React.useEffect(() => {
     setEventsAssistant(eventsAssistant);
   }, [eventsAssistant]);
@@ -494,7 +508,32 @@ function ConversationsPageInner() {
     retryStream,
   } = useConversationDetail(activeId, updateConversationSummary);
   const { currentModel, currentProvider } = useCurrentModel(detail?.chatModelId ?? null);
-  const totalCost = React.useMemo(() => chatCost(detail), [detail]);
+  const ownCost = React.useMemo(() => chatCost(detail), [detail]);
+  // What the chat's sub-agents spent is part of what it cost, as on the phone; asked again when
+  // the chat's own cost or its generating state changes, and every few seconds while a reply runs.
+  const childCost = useChildCost(
+    detail ? activeId : null,
+    `${ownCost?.usd ?? 0}|${detail?.isGenerating ?? false}`,
+    detail?.isGenerating ? CHILD_COST_POLL_MS : 0,
+  );
+  const totalCost = React.useMemo(() => addCosts(ownCost, childCost), [ownCost, childCost]);
+  const briefTurns = React.useMemo(
+    () =>
+      detail
+        ? dailyBriefTurnsBefore(
+            detail.messages,
+            new Set(selectedNodeMessages.map(({ message }) => message.id)),
+          )
+        : NO_BRIEFS,
+    [detail, selectedNodeMessages],
+  );
+  // The message whose memory chip was tapped: its memories sheet is open.
+  const [memoriesFor, setMemoriesFor] = React.useState<string | null>(null);
+  React.useEffect(() => {
+    setMemoriesFor(null);
+  }, [activeId]);
+  // Crew: the phone's crew actions (End task, a split's answer, Carry on, Hear X out...) for this chat.
+  const crewActions = useCrewActions(activeId);
 
   const {
     draftKey,
@@ -796,23 +835,35 @@ function ConversationsPageInner() {
     >
       {!isNewChat && (
         <div className="relative flex min-h-0 flex-1">
-          <ConversationTimeline
-            activeId={activeId}
-            isHomeRoute={isHomeRoute}
-            detailLoading={detailLoading}
-            detailError={detailError}
-            selectedNodeMessages={selectedNodeMessages}
-            isGenerating={detail?.isGenerating ?? false}
-            settings={settings}
-            conversationAssistantId={detail?.assistantId ?? null}
-            onEdit={handleStartEdit}
-            onDelete={handleDeleteMessage}
-            onFork={handleForkMessage}
-            onRegenerate={handleRegenerate}
-            onSelectBranch={handleSelectBranch}
-            onToolApproval={handleToolApproval}
-            onToggleFavorite={handleToggleFavorite}
-          />
+          <CrewProvider crew={detail?.crew} nodes={detail?.messages} actions={crewActions}>
+            <MemorySheetContext.Provider value={activeId ? setMemoriesFor : null}>
+              <ConversationTimeline
+                activeId={activeId}
+                isHomeRoute={isHomeRoute}
+                detailLoading={detailLoading}
+                detailError={detailError}
+                selectedNodeMessages={selectedNodeMessages}
+                briefTurns={briefTurns}
+                isGenerating={detail?.isGenerating ?? false}
+                settings={settings}
+                conversationAssistantId={detail?.assistantId ?? null}
+                onEdit={handleStartEdit}
+                onDelete={handleDeleteMessage}
+                onFork={handleForkMessage}
+                onRegenerate={handleRegenerate}
+                onSelectBranch={handleSelectBranch}
+                onToolApproval={handleToolApproval}
+                onToggleFavorite={handleToggleFavorite}
+              />
+            </MemorySheetContext.Provider>
+          </CrewProvider>
+          {activeId && memoriesFor ? (
+            <MemorySheet
+              conversationId={activeId}
+              messageId={memoriesFor}
+              onClose={() => setMemoriesFor(null)}
+            />
+          ) : null}
         </div>
       )}
 
@@ -827,6 +878,7 @@ function ConversationsPageInner() {
             <p className="text-lg text-muted-foreground">{t("conversations.welcome_prompt")}</p>
           </div>
         )}
+        {detail?.crew ? <CrewComposerHead crew={detail.crew} idle={!detail.isGenerating} actions={crewActions} /> : null}
         <ChatInput
           value={inputText}
           attachments={inputAttachments}
@@ -864,7 +916,7 @@ function ConversationsPageInner() {
   );
 
   return (
-    <SidebarProvider defaultOpen className="h-svh overflow-hidden">
+    <SidebarProvider defaultOpen className="h-svh overflow-hidden safe-area-x">
       <ConversationSidebar
         conversations={conversations}
         activeId={activeId}
@@ -877,7 +929,7 @@ function ConversationsPageInner() {
         }
         userAvatar={settings?.displaySetting.userAvatar}
         assistants={assistants}
-        assistantTags={settings?.assistantTags ?? []}
+        assistantTags={pickableTags(settings)}
         currentAssistantId={currentAssistantId}
         onSelect={handleSelect}
         onAssistantChange={handleAssistantChange}
@@ -895,7 +947,7 @@ function ConversationsPageInner() {
         onDeleteFolder={handleDeleteFolder}
         onMoveToFolder={handleMoveConversationToFolder}
       />
-      <SidebarInset className="flex min-h-svh flex-col overflow-hidden">
+      <SidebarInset className="safe-area-top safe-area-bottom flex min-h-svh flex-col overflow-hidden">
         <div className="flex items-center gap-2 border-b px-4 py-3">
           <SidebarTrigger />
           <div className="min-w-0 flex-1">
@@ -960,7 +1012,7 @@ function ConversationsPageInner() {
             }}
             direction="bottom"
           >
-            <DrawerContent className="h-[85vh] max-h-[85vh]">
+            <DrawerContent className="safe-area-bottom h-[85vh] max-h-[85vh]">
               <WorkbenchHost panel={panel} onClose={closePanel} className="border-l-0" />
             </DrawerContent>
           </Drawer>

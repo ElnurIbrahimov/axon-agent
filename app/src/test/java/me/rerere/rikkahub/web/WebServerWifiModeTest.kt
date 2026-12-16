@@ -54,6 +54,7 @@ class WebServerWifiModeTest {
             settingsStore = rig.settings,
             filesManager = rig.koin.get(),
             webSessions = rig.koin.get(),
+            roomTaskStore = rig.koin.get(),
             wifiAddress = { address },
         )
         return rig to manager

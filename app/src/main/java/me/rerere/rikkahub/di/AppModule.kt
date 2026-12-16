@@ -438,6 +438,7 @@ val appModule = module {
             settingsStore = get(),
             filesManager = get(),
             webSessions = get(),
+            roomTaskStore = get(),
         )
     }
 
