@@ -1,0 +1,226 @@
+{
+  "init": false,
+  "chatModelId": "7d3f1c20-8a41-4c6e-9b52-0e1f2a3b4c5d",
+  "assistantId": "a1c0ffee-0000-4000-8000-000000000001",
+  "providers": [
+    {
+      "type": "openai",
+      "id": "0b7e5a10-1111-4222-8333-444455556666",
+      "enabled": true,
+      "name": "OpenAI",
+      "apiKey": "sk-fixture-provider-key",
+      "baseUrl": "https://api.openai.com/v1",
+      "models": [
+        {
+          "modelId": "gpt-4.1",
+          "displayName": "GPT-4.1",
+          "id": "7d3f1c20-8a41-4c6e-9b52-0e1f2a3b4c5d",
+          "type": "CHAT"
+        },
+        {
+          "modelId": "gpt-4.1-mini",
+          "displayName": "GPT-4.1 mini",
+          "id": "7d3f1c20-8a41-4c6e-9b52-0e1f2a3b4c5e",
+          "type": "CHAT"
+        }
+      ]
+    }
+  ],
+  "assistantTags": [
+    {
+      "id": "e5a7b9c1-2222-4333-8444-555566667777",
+      "name": "Work"
+    }
+  ],
+  "assistants": [
+    {
+      "id": "a1c0ffee-0000-4000-8000-000000000001",
+      "chatModelId": "7d3f1c20-8a41-4c6e-9b52-0e1f2a3b4c5d",
+      "fallbackModelIds": [],
+      "name": "Axon",
+      "avatar": {
+        "type": "me.rerere.rikkahub.data.model.Avatar.Emoji",
+        "content": "🧭"
+      },
+      "useAssistantAvatar": false,
+      "accent": null,
+      "roomRole": "Plans and decides",
+      "roomVoice": "",
+      "tags": ["e5a7b9c1-2222-4333-8444-555566667777"],
+      "systemPrompt": "You are Axon, the owner's assistant.",
+      "temperature": 0.6,
+      "styleDirective": null,
+      "topP": null,
+      "contextMessageLimit": 0,
+      "streamOutput": true,
+      "enableMemory": true,
+      "useGlobalMemory": false,
+      "enableRecentChatsReference": true,
+      "messageTemplate": "{{ message }}",
+      "presetMessages": [],
+      "quickMessageIds": [],
+      "regexes": [],
+      "reasoningLevel": "auto",
+      "maxTokens": null,
+      "customHeaders": [
+        {
+          "name": "X-Api-Key",
+          "value": "fixture-header-value"
+        }
+      ],
+      "customBodies": [],
+      "mcpServers": [],
+      "localTools": [
+        {
+          "type": "time_info"
+        },
+        {
+          "type": "sub_agents"
+        }
+      ],
+      "toolSearchEnabled": true,
+      "enableWebSearch": true,
+      "workspaceId": null,
+      "background": null,
+      "backgroundOpacity": 1.0,
+      "useGradientBackground": false,
+      "modeInjectionIds": [],
+      "lorebookIds": [],
+      "enabledSkills": ["agent-core"],
+      "enableTimeReminder": false,
+      "timeReminderIntervalMinutes": 60,
+      "subAgentModelId": null,
+      "subAgentSystemPrompt": "",
+      "subAgents": [
+        {
+          "id": "5c0a7e11-0000-4000-8000-000000000001",
+          "name": "Scout",
+          "description": "Web research: finds and checks sources",
+          "systemPrompt": "You are Scout. Find primary sources and quote them.",
+          "modelId": "7d3f1c20-8a41-4c6e-9b52-0e1f2a3b4c5e",
+          "enabled": true,
+          "linkedAssistantId": null,
+          "avatar": "🔭",
+          "accent": "ember",
+          "tools": ["search_web", "scrape_web"],
+          "readsWeb": true,
+          "memory": "own",
+          "maxTrips": 12,
+          "timeoutSeconds": 300,
+          "maxTokensPerRun": 40000,
+          "autoDelegate": true,
+          "lessons": ["Skip SEO blogs", "Quote the page, not a summary of it"]
+        },
+        {
+          "id": "5c0a7e11-0000-4000-8000-000000000002",
+          "name": "Critic",
+          "description": "Finds the weak spot in a plan",
+          "systemPrompt": "",
+          "modelId": null,
+          "enabled": true,
+          "linkedAssistantId": null,
+          "avatar": null,
+          "accent": null,
+          "tools": null,
+          "readsWeb": false,
+          "memory": "shared",
+          "maxTrips": null,
+          "timeoutSeconds": null,
+          "maxTokensPerRun": null,
+          "autoDelegate": false,
+          "lessons": []
+        }
+      ],
+      "maxConcurrentSubAgents": 3,
+      "tokenBudgetSoftCap": null,
+      "tokenBudgetHardCap": null,
+      "tokenBudgetAlertsEnabled": true,
+      "fastPathRouterEnabled": false,
+      "allowConversationSystemPrompt": false,
+      "allowConversationPromptInjection": false
+    },
+    {
+      "id": "a1c0ffee-0000-4000-8000-000000000002",
+      "chatModelId": null,
+      "name": "Planner",
+      "roomRole": "",
+      "tags": [],
+      "systemPrompt": "You plan trips.",
+      "enableMemory": false,
+      "customHeaders": [],
+      "localTools": [
+        {
+          "type": "sub_agents"
+        }
+      ],
+      "subAgents": [],
+      "maxConcurrentSubAgents": 3
+    },
+    {
+      "id": "a1c0ffee-0000-4000-8000-000000000003",
+      "chatModelId": null,
+      "name": "Plain",
+      "tags": [],
+      "systemPrompt": "",
+      "localTools": [
+        {
+          "type": "time_info"
+        }
+      ],
+      "subAgents": [
+        {
+          "id": "5c0a7e11-0000-4000-8000-000000000003",
+          "name": "Planner",
+          "description": "Ask the planner",
+          "systemPrompt": "",
+          "linkedAssistantId": "a1c0ffee-0000-4000-8000-000000000002",
+          "memory": "own",
+          "autoDelegate": true,
+          "lessons": []
+        }
+      ],
+      "maxConcurrentSubAgents": 3
+    }
+  ],
+  "subAgents": [
+    {
+      "id": "5c0a7e11-0000-4000-8000-000000000004",
+      "name": "Writer",
+      "description": "Turns notes into a clean draft",
+      "systemPrompt": "You are Writer. Plain words, short sentences.",
+      "modelId": null,
+      "enabled": true,
+      "linkedAssistantId": null,
+      "avatar": "✍️",
+      "accent": null,
+      "tools": null,
+      "readsWeb": false,
+      "memory": "none",
+      "maxTrips": null,
+      "timeoutSeconds": null,
+      "maxTokensPerRun": null,
+      "autoDelegate": true,
+      "lessons": ["No bullet points unless asked"]
+    },
+    {
+      "id": "5c0a7e11-0000-4000-8000-000000000005",
+      "name": "SCOUT",
+      "description": "The library's own researcher",
+      "systemPrompt": "You research.",
+      "modelId": null,
+      "enabled": true,
+      "linkedAssistantId": null,
+      "avatar": null,
+      "accent": null,
+      "tools": null,
+      "readsWeb": false,
+      "memory": "none",
+      "maxTrips": null,
+      "timeoutSeconds": null,
+      "maxTokensPerRun": null,
+      "autoDelegate": true,
+      "lessons": []
+    }
+  ],
+  "mcpServers": []
+}

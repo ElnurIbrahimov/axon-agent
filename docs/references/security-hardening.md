@@ -193,7 +193,7 @@ unmarked until the browser acts on it again.
 `OutwardActions` is the one list both use: acting as him (`notification_action_click`,
 `dismiss_notification`, `run_js`, `browser_eval_js`, `browser_submit`, `share`, `resume_media`),
 lasting changes (jobs, resumed jobs, workflows, trusted apps, MCP servers, skill installs and exports,
-directory grants, saved SSH hosts, NFC writes, `subagent_dispatch`, `room_delegate`), a memory
+directory grants, saved SSH hosts, NFC writes, `subagent_dispatch`), a memory
 `create` or `edit`, any tool whose name sends, deletes, removes, forgets, posts or replies, camelCase
 included (`sendEmail`), and an MCP tool that pushes, merges, uploads, comments or creates-or-updates
 (except `delete_file`, `batch_delete` and `post_notification`,
@@ -408,8 +408,9 @@ One local commit per fix on `my-agent`; each has a behaviour test that failed on
 
 - **Approvals.** Shell tools take chat-scoped grants only (`CHAT_SCOPE_ONLY`). Telegram approval
   buttons work only for whitelisted senders, offer no Always, show the full arguments (or send
-  them as a `.json` first), and a tap targets the pending part. `room_delegate` is its own
-  PRIVILEGED, always-ask, never-unattended tool, offered only with Sub-agents on. Browser read
+  them as a `.json` first), and a tap targets the pending part. Handing a crew chat's board item
+  to a helper is `subagent_dispatch` with `task_id` (B7; `room_delegate` is gone), under the
+  dispatch's own floors. Browser read
   and navigation tools are `UNATTENDED_FORBIDDEN` and refuse callers from another conversation.
 - **Hardline floor.** Recursive deletes of shared storage (`/sdcard`, `/storage/emulated/0`,
   DCIM, Download, ...) and `pm clear` / `pm uninstall` without `-k` are refused, quoted paths too.
@@ -475,8 +476,8 @@ From the 2026-11-06 deep review (plan Phases 0, 1, 4 and 7). Each fix has a beha
 - **File tools.** copy, move, delete, the batch tools, zip and unzip check every path in a tree
   (canonical paths, at most 50,000 entries), not only the top one; `ssh_download` checks its local
   target; the document reader refuses credential paths; WebView cookie folders are denied.
-- **Approval floor.** `get_location` always asks. `subagent_dispatch` and `room_delegate` grant
-  per chat only, so an Always grant cannot make a child agent's reads free. `save_ssh_host` refuses
+- **Approval floor.** `get_location` always asks. `subagent_dispatch` grants per chat only, so an
+  Always grant cannot make a child agent's reads free. `save_ssh_host` refuses
   to overwrite without `replace`. The hardline guard also checks `ssh` stdin.
 - **Voice.** "No, don't do it" and other negations deny. Approval needs an exact short "yes", and
   risky (not unattended-safe) tools always need a tap.
@@ -965,3 +966,28 @@ B4 (2026-12-13) screen and listing fixes:
 - `mcp_list`, `mcp_get` and the other MCP control results show each server's URL with query
   values, user info and opaque path segments masked; mcp_update given that masked URL back keeps the
   real one (T4).
+
+## Crew helpers (2026-12-15, B7)
+
+- **Crew tasks.** A read item for one of the lead's seats runs as that crew member's helper: a
+  sub-agent child, unattended, under its seat's scope (`SubAgentChildGate`), its board row claimed
+  for the run before it starts. Everything else is an attended turn with approvals. Helpers never
+  run in someone else's turn, a turn the app wrote, or an unattended run. "Crew task: …" is his
+  consent for the task's seats, "only when named" ones too; nothing else changes about dispatch.
+- **Helper Termux (RT-T, his decision).** A helper may run `termux_run_command`, shell-line mode only,
+  for a command the dispatching chat's own grants cover: "Allow for this task" on the tool or
+  "Allow <host> for this task" (a stored Always grant never covers a shell). The decision is the
+  main chat's own (`shouldAutoApproveTool`, `grantPaused` with the shell review and outside text in
+  either chat, `hostGrantCovers`), YOLO left out, read live at each call and never keeping his grant
+  alive. The safety floor still denies first. Anything else answers "Not run: this command would need your
+  approval, and helpers can't ask. Ask the lead to run it in the chat." with no card and no
+  notification; a start-up or client-config write is refused by the unattended block before it
+  could park. No grant there, no shell; no shell beside a web grant (an armed shell counts as a
+  private read); the dispatching chat is read from its session or the saved chat, never an empty
+  placeholder; no other Termux tool for a helper. `HelperShell`; `HelperShellTest`,
+  `HelperShellScenarioTest`.
+- **Helpers' words are outside text.** Their results reach the lead and attended turns through the
+  board; each step's helper results (and a 1:1 review) also go into the chat as a hidden record of
+  sub-agent reports, so the grant pause, YOLO's tripwire and a later helper's shell see them until
+  he taps "I trust this chat". A crew task's cue and that record are never his typed words nor
+  where his turn starts (`CrewNotes.isCrewNote`).

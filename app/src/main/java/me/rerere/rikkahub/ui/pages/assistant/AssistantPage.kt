@@ -49,6 +49,11 @@ import me.rerere.rikkahub.Screen
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.AssistantMemory
+import me.rerere.rikkahub.data.model.CREW_MEMBERS_TAG_ID
+import me.rerere.rikkahub.data.model.assistantPageList
+import me.rerere.rikkahub.data.model.isCrewMember
+import me.rerere.rikkahub.data.model.pickableAssistants
+import me.rerere.rikkahub.data.model.reorderedAssistants
 import me.rerere.rikkahub.ui.components.ui.FormItem
 import me.rerere.rikkahub.ui.components.ui.Tag
 import me.rerere.rikkahub.ui.components.ui.TagType
@@ -76,7 +81,11 @@ import me.rerere.rikkahub.utils.only
 import me.rerere.rikkahub.utils.plus
 
 @Composable
-fun AssistantPage(vm: AssistantVM = koinViewModel()) {
+fun AssistantPage(
+    vm: AssistantVM = koinViewModel(),
+    /** Settings › Crew members: the page opens on the crew members' own tag. */
+    crewOnly: Boolean = false,
+) {
     val settings by vm.settings.collectAsStateWithLifecycle()
     val createState = useEditState<Assistant> {
         vm.addAssistant(it)
@@ -86,30 +95,27 @@ fun AssistantPage(vm: AssistantVM = koinViewModel()) {
     // 搜索关键词状态
     var searchQuery by remember { mutableStateOf("") }
     // 标签过滤状态
-    var selectedTagIds by remember { mutableStateOf(emptySet<Uuid>()) }
+    var selectedTagIds by remember { mutableStateOf(if (crewOnly) setOf(CREW_MEMBERS_TAG_ID) else emptySet()) }
     // 操作菜单状态
     var actionSheetAssistant by remember { mutableStateOf<Assistant?>(null) }
     val snackbarHostState = remember { androidx.compose.material3.SnackbarHostState() }
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     val resources = androidx.compose.ui.platform.LocalResources.current
 
-    // 根据搜索关键词和选中的标签过滤助手
+    // 根据搜索关键词和选中的标签过滤助手. Crew members show only under their own tag chip.
     val filteredAssistants = remember(settings.assistants, selectedTagIds, searchQuery) {
-        settings.assistants.filter { assistant ->
-            val matchesSearch = searchQuery.isBlank() ||
-                assistant.name.contains(searchQuery, ignoreCase = true)
-            val matchesTags = selectedTagIds.isEmpty() ||
-                assistant.tags.any { tagId -> tagId in selectedTagIds }
-            matchesSearch && matchesTags
-        }
+        assistantPageList(settings.assistants, selectedTagIds, searchQuery)
     }
 
     AppPage(
-        title = stringResource(R.string.assistant_page_title),
+        title = stringResource(assistantPageTitle(crewOnly)),
         snackbarHost = { me.rerere.rikkahub.ui.components.ui.AppSnackbarHost(snackbarHostState) },
         actions = {
-            IconButton(onClick = { createState.open(Assistant()) }) {
-                Icon(HugeIcons.Add01, stringResource(R.string.assistant_page_add))
+            // A crew member is made from its lead's crew in the side panel, not here.
+            if (!crewOnly) {
+                IconButton(onClick = { createState.open(Assistant()) }) {
+                    Icon(HugeIcons.Add01, stringResource(R.string.assistant_page_add))
+                }
             }
         },
     ) { padding ->
@@ -127,9 +133,11 @@ fun AssistantPage(vm: AssistantVM = koinViewModel()) {
             val isFiltering = selectedTagIds.isNotEmpty() || searchQuery.isNotBlank()
             val reorderableState = rememberReorderableLazyListState(lazyListState) { from, to ->
                 if (!isFiltering) {
-                    val newAssistants = settings.assistants.toMutableList().apply {
+                    // The list he drags leaves the crew members out: move within what he sees.
+                    val moved = filteredAssistants.toMutableList().apply {
                         add(to.index, removeAt(from.index))
                     }
+                    val newAssistants = reorderedAssistants(settings.assistants, moved)
                     vm.updateSettings { latest -> latest.copy(assistants = newAssistants) }
                 }
             }
@@ -224,11 +232,15 @@ fun AssistantPage(vm: AssistantVM = koinViewModel()) {
     actionSheetAssistant?.let { assistant ->
         AssistantActionSheet(
             assistant = assistant,
-            canDelete = canDeleteAssistant(settings.assistants.size),
+            canDelete = canDeleteAssistant(settings, assistant),
             onDismiss = { actionSheetAssistant = null },
-            onCopy = {
-                vm.copyAssistant(assistant)
-                actionSheetAssistant = null
+            onCopy = if (canCopyAssistant(assistant)) {
+                {
+                    vm.copyAssistant(assistant)
+                    actionSheetAssistant = null
+                }
+            } else {
+                null
             },
             onDelete = {
                 vm.removeAssistant(assistant)
@@ -469,7 +481,8 @@ private fun AssistantActionSheet(
     assistant: Assistant,
     canDelete: Boolean,
     onDismiss: () -> Unit,
-    onCopy: () -> Unit,
+    /** Null: no Copy (a crew member: a copy would be a member on no crew). */
+    onCopy: (() -> Unit)?,
     onDelete: () -> Unit
 ) {
     var showDeleteDialog by remember { mutableStateOf(false) }
@@ -504,12 +517,14 @@ private fun AssistantActionSheet(
             HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
 
             // 克隆选项
-            AppSheetItem(
-                text = stringResource(R.string.assistant_page_clone),
-                icon = HugeIcons.Copy01,
-                onClick = onCopy,
-                modifier = Modifier.padding(horizontal = 8.dp),
-            )
+            if (onCopy != null) {
+                AppSheetItem(
+                    text = stringResource(R.string.assistant_page_clone),
+                    icon = HugeIcons.Copy01,
+                    onClick = onCopy,
+                    modifier = Modifier.padding(horizontal = 8.dp),
+                )
+            }
 
             // Any assistant can be deleted while another one is left.
             if (canDelete) {
@@ -541,3 +556,19 @@ private fun AssistantActionSheet(
 
 /** Whether the actions sheet offers Delete when [count] assistants exist: any of them, while another is left. */
 internal fun canDeleteAssistant(count: Int): Boolean = count > 1
+
+/** Settings › Crew members is this page on the crew members' tag, under that name. */
+@androidx.annotation.StringRes
+internal fun assistantPageTitle(crewOnly: Boolean): Int =
+    if (crewOnly) R.string.setting_page_sub_agents else R.string.assistant_page_title
+
+/** A crew member is not copied: the copy would be a hidden member no lead uses. */
+internal fun canCopyAssistant(assistant: Assistant): Boolean = !assistant.isCrewMember()
+
+/**
+ * Whether [assistant] may be deleted: a crew member always (its lead stays); any other while
+ * another assistant one can chat with is left. Crew members do not count: with only them left,
+ * a hidden member would become the current assistant and the pickers would show nobody.
+ */
+internal fun canDeleteAssistant(settings: Settings, assistant: Assistant): Boolean =
+    assistant.isCrewMember() || canDeleteAssistant(settings.pickableAssistants().size)

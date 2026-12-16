@@ -21,6 +21,11 @@ data class TeamItem(
     val evidence: List<String> = emptyList(),
     /** Their tool names, for the proof chips ("Web search"). */
     val proofTools: List<String> = emptyList(),
+    /**
+     * The helper run that did it (B7: a crew member's read item runs in the background as that
+     * member's helper); null for an item done in an attended turn. Its proof is read from the run.
+     */
+    val runId: String? = null,
 ) {
     companion object {
         const val KIND_READ = "read"
@@ -64,6 +69,11 @@ data class TeamTaskState(
      * ([RoomTaskFlow.holdsAsChatOrTask]); null = no such question.
      */
     val chatOrTask: String? = null,
+    /**
+     * Read items may run as helpers (B7, [RoomTaskFlow.runsAsHelper]). Set for every task begun
+     * since; a task stored before that reads false and stays fully attended, as it was planned.
+     */
+    val helpers: Boolean = false,
 ) {
     val active: Boolean get() = phase != TeamPhase.DONE && phase != TeamPhase.CANCELLED
 }
@@ -94,8 +104,8 @@ data class TeamProof(val ref: String, val title: String, val by: String?, val ve
  * what the cues say. Every limit is here in code (turns, replans, one review, parallel reads).
  */
 object RoomTaskFlow {
-    /** Worker turns per task before the owner is asked. */
-    const val TURN_CAP = 6
+    /** Turns per task (work turns and the lead's checks) before the owner is asked. */
+    const val TURN_CAP = 8
 
     /** Turns the owner's "carry on" adds. */
     const val OWNER_EXTRA_TURNS = 4
@@ -111,11 +121,12 @@ object RoomTaskFlow {
         "davam et", "davam edin", "продолжай", "продолжайте", "devam et", "devam edin",
     )
 
-    private val START = Regex("^\\s*(?:team\\s*task|teamtask|团队任务)\\s*[:：\\-–—]\\s*(.+)$", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
-    private val PROPOSAL = Regex("^\\s*TEAM TASK:\\s*(.+)$", RegexOption.MULTILINE)
+    // "Crew task:" since B7; the old "Team task:" still starts one.
+    private val START = Regex("^\\s*(?:crew\\s*task|crewtask|team\\s*task|teamtask|团队任务)\\s*[:：\\-–—]\\s*(.+)$", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+    private val PROPOSAL = Regex("^\\s*(?:CREW|TEAM) TASK:\\s*(.+)$", RegexOption.MULTILINE)
 
-    /** What the composer's Team task chip puts before the goal (read in every language). */
-    const val STARTER = "Team task: "
+    /** What the composer's Crew task chip puts before the goal (read in every language). */
+    const val STARTER = "Crew task: "
     private val REF = Regex("\\[#([0-9a-fA-F]{4,36})\\]")
     private val DONE_WORD = Regex("(?m)^\\s*\\**DONE\\**\\s*[.!]?\\s*$")
 
@@ -129,7 +140,39 @@ object RoomTaskFlow {
     fun shortId(id: String): String = id.replace("-", "").take(6)
 
     fun start(goal: String, lead: Uuid, id: String, nowMs: Long): TeamTaskState =
-        TeamTaskState(id = id, goal = goal, lead = lead.toString(), startedAtMs = nowMs)
+        TeamTaskState(id = id, goal = goal, lead = lead.toString(), startedAtMs = nowMs, helpers = true)
+
+    /**
+     * B7 §5.2: whether [itemId] runs as its assignee's helper (a background run as that crew
+     * member, in its own chat) instead of an attended turn. Only when all hold: the lead marked it
+     * kind=read (the planner makes anything else an act item), the task was begun with helpers on,
+     * the assignee is one of the lead's working seats ([seats]: their crew members' ids), and the
+     * owner is there for the turn ([present]: not someone else's chat, not an unattended run).
+     * Anything else is attended, with approvals.
+     */
+    fun runsAsHelper(state: TeamTaskState, itemId: String, seats: Set<String>, present: Boolean): Boolean {
+        val item = state.items[itemId] ?: return false
+        return present && state.helpers && item.kind == TeamItem.KIND_READ && item.assignee in seats
+    }
+
+    /** A helper item's evidence entry: the run itself ([TeamItem.evidence] holds tool call ids otherwise). */
+    const val RUN_EVIDENCE_PREFIX = "run:"
+
+    /**
+     * A helper item's proof, read from its run: [toolsUsed] are the tools the run executed, and
+     * [citesUnread] says it names sources it never opened. Verified only for a done item whose run
+     * ran at least one tool that is not a room tool and cites nothing unread; then its evidence is
+     * the run and its proof chips are those tools. Otherwise it has no proof.
+     */
+    fun withRunProof(item: TeamItem, done: Boolean, toolsUsed: List<String>, citesUnread: Boolean): TeamItem {
+        val runId = item.runId ?: return item
+        val tools = toolsUsed.filter { it !in ROOM_TOOL_NAMES }.distinct()
+        return if (done && tools.isNotEmpty() && !citesUnread) {
+            item.copy(evidence = listOf(RUN_EVIDENCE_PREFIX + runId), proofTools = tools)
+        } else {
+            item.copy(evidence = emptyList(), proofTools = emptyList())
+        }
+    }
 
     /** The task's rows, in plan order. */
     fun rows(state: TeamTaskState, board: List<RoomTaskEntity>): List<RoomTaskEntity> {
@@ -143,8 +186,17 @@ object RoomTaskFlow {
     private fun RoomTaskEntity.isWorkable() =
         status == RoomTaskEntity.Status.OPEN.wire || status == RoomTaskEntity.Status.CLAIMED.wire
 
-    /** What runs next. */
-    fun next(state: TeamTaskState, board: List<RoomTaskEntity>, members: List<Uuid>): TeamStep {
+    /** A run (a helper, or a dispatch with task_id) works on it: its result settles it, nobody else takes it. */
+    private fun RoomTaskEntity.isBusy() = status == RoomTaskEntity.Status.CLAIMED.wire && runId != null
+
+    /** Workable by a turn or a new helper now: workable and not busy. */
+    private fun RoomTaskEntity.isFree() = isWorkable() && !isBusy()
+
+    /**
+     * What runs next. [reviewers]: who may review (B7: in a 1:1 a seat he keeps to himself reviews
+     * only when the goal names it); everyone in [members] by default.
+     */
+    fun next(state: TeamTaskState, board: List<RoomTaskEntity>, members: List<Uuid>, reviewers: List<Uuid> = members): TeamStep {
         val lead = parse(state.lead) ?: return TeamStep.Wait
         return when (state.phase) {
             TeamPhase.PLANNING, TeamPhase.CHECK, TeamPhase.FINAL -> TeamStep.Lead(lead, state.phase)
@@ -152,7 +204,7 @@ object RoomTaskFlow {
                 val batch = batch(state, board, members)
                 if (batch.isEmpty()) TeamStep.Lead(lead, TeamPhase.CHECK) else TeamStep.Work(batch)
             }
-            TeamPhase.REVIEW -> reviewer(state, members)?.let { TeamStep.Review(it) } ?: TeamStep.Lead(lead, TeamPhase.FINAL)
+            TeamPhase.REVIEW -> reviewer(state, reviewers)?.let { TeamStep.Review(it) } ?: TeamStep.Lead(lead, TeamPhase.FINAL)
             TeamPhase.ASK_OWNER -> TeamStep.Wait
             TeamPhase.DONE, TeamPhase.CANCELLED -> TeamStep.Finished
         }
@@ -160,13 +212,14 @@ object RoomTaskFlow {
 
     /**
      * The next batch: the first workable item, and if it only reads, up to [MAX_PARALLEL_READS]
-     * reads with different assignees. An action always runs alone. Never past the turn cap.
+     * reads with different assignees. An action always runs alone. Never past the turn cap. An
+     * item a run still works on is not picked (B7): it would make an empty step and a stall.
      */
     fun batch(state: TeamTaskState, board: List<RoomTaskEntity>, members: List<Uuid>): List<String> {
         val left = (state.turnCap - state.turnsUsed).coerceAtLeast(0)
         if (left == 0) return emptyList()
         val roster = members.map { it.toString() }.toSet()
-        val workable = rows(state, board).filter { it.isWorkable() }
+        val workable = rows(state, board).filter { it.isFree() }
         val first = workable.firstOrNull() ?: return emptyList()
         if (state.items[first.id]?.kind == TeamItem.KIND_ACT) return listOf(first.id)
         val picked = mutableListOf<String>()
@@ -210,7 +263,9 @@ object RoomTaskFlow {
 
     /**
      * After the lead's check. [replanned]: it changed the plan this turn. [question]: it asked
-     * the owner something. [text]: what it wrote ("DONE" closes the work).
+     * the owner something. [text]: what it wrote ("DONE" closes the work). [checked]: the check
+     * was a turn the lead took, so it counts against the cap before anything is decided (a task
+     * whose checks were free could check forever while its work stood still).
      */
     fun afterCheck(
         state: TeamTaskState,
@@ -219,19 +274,24 @@ object RoomTaskFlow {
         text: String,
         question: String?,
         replanned: Boolean,
+        checked: Boolean = false,
     ): TeamTaskState {
-        val rows = rows(state, board)
+        val counted = if (checked) state.copy(turnsUsed = state.turnsUsed + 1) else state
+        val rows = rows(counted, board)
         val allDone = rows.isNotEmpty() && rows.all { it.isFinished() }
-        val workable = rows.any { it.isWorkable() }
-        val turnsLeft = state.turnsUsed < state.turnCap
+        // B7: an item a run still works on is no work for a turn; only its result moves it on.
+        val workable = rows.any { it.isFree() }
+        val turnsLeft = counted.turnsUsed < counted.turnCap
         return when {
-            question != null -> state.copy(phase = TeamPhase.ASK_OWNER, resumeTo = TeamPhase.CHECK, question = question)
-            allDone || DONE_WORD.containsMatchIn(text) -> finishWork(state, members)
-            replanned && turnsLeft -> state.copy(phase = TeamPhase.RUNNING, stalls = 0)
-            state.stalls >= STALL_LIMIT -> state.copy(phase = TeamPhase.ASK_OWNER, resumeTo = TeamPhase.CHECK, question = blockedQuestion(rows))
-            workable && turnsLeft -> state.copy(phase = TeamPhase.RUNNING)
-            !turnsLeft && workable -> state.copy(phase = TeamPhase.ASK_OWNER, resumeTo = TeamPhase.RUNNING, question = OUT_OF_TURNS)
-            else -> state.copy(phase = TeamPhase.ASK_OWNER, resumeTo = TeamPhase.CHECK, question = blockedQuestion(rows))
+            question != null -> counted.copy(phase = TeamPhase.ASK_OWNER, resumeTo = TeamPhase.CHECK, question = question)
+            allDone || DONE_WORD.containsMatchIn(text) -> finishWork(counted, members)
+            replanned && turnsLeft -> counted.copy(phase = TeamPhase.RUNNING, stalls = 0)
+            counted.stalls >= STALL_LIMIT -> counted.copy(phase = TeamPhase.ASK_OWNER, resumeTo = TeamPhase.CHECK, question = blockedQuestion(rows))
+            workable && turnsLeft -> counted.copy(phase = TeamPhase.RUNNING)
+            !turnsLeft && workable -> counted.copy(phase = TeamPhase.ASK_OWNER, resumeTo = TeamPhase.RUNNING, question = OUT_OF_TURNS)
+            // Only runs are left working: wait for them instead of checking again and again.
+            rows.any { it.isBusy() } -> counted.copy(phase = TeamPhase.ASK_OWNER, resumeTo = TeamPhase.CHECK, question = RUNS_WORKING)
+            else -> counted.copy(phase = TeamPhase.ASK_OWNER, resumeTo = TeamPhase.CHECK, question = blockedQuestion(rows))
         }
     }
 
@@ -311,13 +371,20 @@ object RoomTaskFlow {
         }
     }
 
-    /** The cue for the lead's planning turn. */
-    fun planCue(state: TeamTaskState, owner: String, team: List<Pair<String, String>>): String = buildString {
+    /**
+     * The cue for the lead's planning turn. [leadTakesActs]: a one-to-one chat, where only the lead
+     * takes visible turns, so act items are its own.
+     */
+    fun planCue(state: TeamTaskState, owner: String, team: List<Pair<String, String>>, leadTakesActs: Boolean = false): String = buildString {
         append("## Team task: plan (you lead)\n")
         append("Goal: \"").append(state.goal).append("\"\n")
         append("Team: ").append(team.joinToString(", ") { (name, role) -> if (role.isBlank()) name else "$name ($role)" }).append(" (you may assign yourself)\n")
         append("Make the plan with one call: room_task action=plan, items=[{title, assignee, goal, done_when, kind}].\n")
         append("- 1-$MAX_ITEMS items, each one person's job. kind=read: looks things up, changes nothing. kind=act: touches the phone, Termux, messages, files or anything outside.\n")
+        if (state.helpers) {
+            append("- Always set kind. A crew member's kind=read item runs in the background as its helper; an item without kind=read runs as a visible turn, with approvals.\n")
+        }
+        if (leadTakesActs) append("- In this chat only you take visible turns: kind=act items are yours, so assign them to yourself.\n")
         append("- done_when must be checkable from a tool result.\n")
         append("- Only if you cannot plan without $owner's answer: skip the plan and write @$owner with one question.\n")
         append("Then one line in chat saying who does what. No banter.")
@@ -343,6 +410,24 @@ object RoomTaskFlow {
             append(", result=<the facts, max 600 chars>, evidence=[ids of the tool calls that show it]. ")
             append("If you are stuck, call room_task action=block with what you need.\n")
             append("In chat: one status line. Do not paste the result.")
+        }
+    }
+
+    /**
+     * A crew member's read item as its helper run gets it (B7 §5.1): the item, read only, and the
+     * facts as the run's final reply. A helper has no board tools; its run's result is the item's.
+     */
+    fun helperCue(state: TeamTaskState, row: RoomTaskEntity, board: String): String {
+        val item = state.items[row.id]
+        return buildString {
+            append("## Team task: your item #").append(shortId(row.id)).append('\n')
+            append(row.title).append('\n')
+            if (!item?.goal.isNullOrBlank()) append("Goal: ").append(item!!.goal).append('\n')
+            if (!item?.doneWhen.isNullOrBlank()) append("Done when: ").append(item!!.doneWhen).append('\n')
+            append("The task's goal: \"").append(state.goal).append("\"\n")
+            append("Read only: do not change anything.\n")
+            append("Board:\n").append(board).append('\n')
+            append("Do it with your tools. Call nothing to complete it: end with the facts (max 600 chars) as your final reply.")
         }
     }
 
@@ -409,6 +494,7 @@ object RoomTaskFlow {
     const val NO_PLAN = "The lead could not make a plan. What should the team do?"
     const val OUT_OF_TURNS = "The team used its turns. Carry on?"
     const val STUCK = "The team is stuck. How should it go on?"
+    const val RUNS_WORKING = "A helper is still working on the task. Carry on once its result is in."
     private const val GOAL_MAX = 300
     private const val NOTES_MAX = 600
     private const val TITLE_SHOWN = 80

@@ -314,7 +314,6 @@
   <string name="setting_page_tool_approvals_yolo_on">🚨 مُفعَّل. كل أداة تعمل دون مطالبة. حظر HARDLINE (rm -rf /، mkfs، shutdown …) لا يزال ساريًا.</string>
   <string name="setting_page_tool_approvals_yolo_off">مُعطَّل. الأدوات ذات الأثر الجانبي تطلب موافقة قبل التشغيل.</string>
   <string name="setting_page_tool_approvals_yolo_dialog_title">إيقاف جميع مطالبات الموافقة؟</string>
-  <string name="setting_page_tool_approvals_yolo_dialog_body">كل أداة — سطر الأوامر المحلي (Shell)، SSH، كتابة الملفات، أتمتة الشاشة، الإرسال عبر Telegram، MCP — ستعمل دون سؤالك. يمكن للوكيل إرسال رسائل وتشغيل أوامر على مضيفين بعيدين والتقاط صور وكتابة ملفات وجدولة مهام، كل ذلك دون تأكيد.\n\nحماية HARDLINE لا تزال سارية: rm -rf /، mkfs، shutdown / reboot، dd إلى أجهزة الكتل، قنبلة fork، أنابيب الحمولات المُرمَّزة — تبقى هذه محظورة.\n\nهذا خيار خطير. لا تُفعِّله إلا إذا كنت تثق بأن النموذج + تكوين المساعد + توجيهاتك الخاصة ستتصرف بمسؤولية.</string>
   <string name="setting_page_tool_approvals_yolo_dialog_confirm">نعم، أنا غبي، فعّل</string>
   <string name="setting_page_tool_approvals_yolo_dialog_cancel">إبقاء الموافقات مُفعَّلة</string>
   <string name="chat_message_tool_edit_memory">تم تحديث ذاكرة</string>
@@ -1068,7 +1067,6 @@
   <string name="assistant_page_local_tools_external_automation_desc">السماح للمساعد بإدارة واجهة Intent للأتمتة الخارجية — المسار الذي يتيح لـ Tasker / MacroDroid / Locale / ADB إطلاق نوايا RUN_TASK إلى المساعد. الافتراضي مُعطَّل؛ يمكن للمساعد تفعيله وإضافة حزم مستدعِين موثوقة ومراجعة سجل الاستدعاءات الأخير.</string>
   <string name="assistant_page_local_tools_reliability_title">الموثوقية</string>
   <string name="assistant_page_local_tools_reliability_desc">السماح للمساعد بالتحقق من GitHub بحثًا عن إصدارات أحدث وبناء ملف ZIP لتقرير الأخطاء مع إخفاء البيانات الحساسة عند الطلب. يتضمن تقرير الأخطاء آخر بضعة آلاف من أسطر logcat (مع إخفاء الأسرار) وإصدار التطبيق + معلومات الجهاز — ويستبعد صراحةً محادثاتك ورموزك والمضيفين المحفوظين.</string>
-  <string name="assistant_page_local_tools_sub_agents_title">الوكلاء الفرعيون</string>
   <string name="assistant_page_local_tools_sub_agents_desc">السماح للمساعد بإرسال مهام فرعية مركّزة (بحث، عمل متعدد الخطوات) كعمليات تشغيل مستقلة للنموذج اللغوي في الخلفية. كل تشغيل يخضع للموافقة، ومحدود (افتراضيًا 3 متزامنة لكل مساعد، 16 عالميًا)، وتظل HARDLINE سارية بداخله.</string>
   <string name="assistant_page_local_tools_cost_guards_title">حُرّاس التكلفة</string>
   <string name="assistant_page_local_tools_cost_guards_desc">السماح للمساعد بفحص إجمالي الرموز (Tokens) المستهلكة مقابل الحدود المرنة / الصارمة الخاصة بكل مساعد والتحكم الذاتي في السرعة. للقراءة فقط — سيتم توفير الإيقاف التلقائي للبث في تحديث لاحق.</string>
@@ -1932,28 +1930,6 @@
   <string name="accessibility_qr_code_value">رمز الاستجابة السريعة: %1$s</string>
 
   <!-- Task 5 (#36): named sub-agent profiles -->
-  <string name="setting_page_sub_agents">أنماط الوكيل الفرعي</string>
-  <string name="setting_page_sub_agents_desc">إعدادات نموذج وموجّه نظام مُسمّاة يمكن لأداة إرسال الوكيل الفرعي الإرسال إليها بالاسم.</string>
-  <string name="setting_sub_agents_page_title">أنماط الوكيل الفرعي</string>
-  <string name="setting_sub_agents_page_empty">لا توجد أنماط وكيل فرعي بعد</string>
-  <string name="setting_sub_agents_page_empty_hint">أضف نمطًا ليتمكن المساعد من إرسال وكيل فرعي إليه بالاسم.</string>
-  <string name="setting_sub_agents_page_add">إضافة نمط</string>
-  <string name="setting_sub_agents_page_name">الاسم</string>
-  <string name="setting_sub_agents_page_name_duplicate">يستخدم نمط آخر هذا الاسم بالفعل. يعتمد إرسال الوكيل الفرعي على الاسم لتحديد النمط، لذا يجب أن تكون الأسماء فريدة.</string>
-  <string name="setting_sub_agents_page_description">الوصف</string>
-  <string name="setting_sub_agents_page_description_hint">يُعرض على النموذج ليقرر متى يُرسِل إلى هذا النمط.</string>
-  <string name="setting_sub_agents_page_system_prompt">موجّه النظام</string>
-  <string name="setting_sub_agents_page_system_prompt_hint">يُضاف قبل مهمة الوكيل الفرعي عند إرسالها إلى هذا النمط.</string>
-  <string name="setting_sub_agents_page_model">النموذج</string>
-  <string name="setting_sub_agents_page_model_desc">اتركه غير محدد لوراثة نموذج المساعد الرئيسي.</string>
-  <string name="setting_sub_agents_page_enabled">مُمكَّن</string>
-  <string name="setting_sub_agents_page_edit_title">تعديل النمط</string>
-  <string name="setting_sub_agents_page_unnamed">نمط بلا اسم</string>
-  <string name="setting_sub_agents_page_disabled">مُعطَّل</string>
-  <string name="setting_sub_agents_page_edit">تعديل</string>
-  <string name="setting_sub_agents_page_delete">حذف</string>
-  <string name="setting_sub_agents_page_cancel">إلغاء</string>
-  <string name="setting_sub_agents_page_confirm">حفظ</string>
 
   <!-- BrowserAiStripe redesign: outcome-aware, localized action trail -->
   <string name="browser_ai_stripe_stop">إيقاف</string>

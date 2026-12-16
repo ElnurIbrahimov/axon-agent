@@ -86,8 +86,8 @@ Since the first public snapshot:
   closing.
 
 The details live in [docs/references](docs/references/) (start with
-[local-hardening-notes.md](docs/references/local-hardening-notes.md); teams are in
-[team.md](docs/references/team.md), memory in [memory-model.md](docs/references/memory-model.md)).
+[local-hardening-notes.md](docs/references/local-hardening-notes.md); crews are in
+[crew.md](docs/references/crew.md), memory in [memory-model.md](docs/references/memory-model.md)).
 
 Not affiliated with ExTV, the RikkaHub maintainers, or any model provider.
 
@@ -305,9 +305,9 @@ that surface as default-deny:
   sensitive permission and why, plus the Play/sideload posture.
 - [Tool surface](docs/references/tool-surface.md) — policy classes, approval rules, naming
   and the registry budget.
-- [Rooms](docs/references/rooms.md) — several assistants in one conversation: modes and their
-  per-message cost, `@mention` parsing, why silence is recorded, and the prompt layout that keeps
-  a room from poisoning the provider's cache.
+- [Crew](docs/references/crew.md) — a lead and its crew members: helpers in the background, crew
+  chats where several assistants share one conversation (who answers, `@mention` parsing, why
+  silence is recorded, the prompt layout that keeps the provider's cache), and crew tasks.
 - [Security policy](SECURITY.md) — how to report a vulnerability privately.
 - [Contributing](CONTRIBUTING.md) — build/test commands, the verification gate, and the
   feature-budget rule.

@@ -3,10 +3,12 @@ package me.rerere.rikkahub.ui.pages.chat.room
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import me.rerere.ai.provider.Model
@@ -15,20 +17,141 @@ import me.rerere.ai.ui.isEmptyUIMessage
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.Conversation
+import me.rerere.rikkahub.room.RoomAside
 import me.rerere.rikkahub.room.RoomPresence
+import me.rerere.rikkahub.ui.components.room.RoomBetween
 import me.rerere.rikkahub.ui.components.room.RoomRoster
 import me.rerere.rikkahub.ui.components.room.RoomRun
+import me.rerere.rikkahub.ui.components.room.RoomThreadConnector
 import me.rerere.rikkahub.ui.components.room.SideTalk
+import me.rerere.rikkahub.ui.components.room.SwipeToReply
+import me.rerere.rikkahub.ui.components.room.roomRunOf
 import me.rerere.rikkahub.ui.components.room.showsLiveTray
 import me.rerere.rikkahub.ui.pages.chat.AutoCompactionMessageGroup
+import me.rerere.rikkahub.ui.pages.chat.ChatRows
+import me.rerere.rikkahub.ui.pages.chat.swipeReplyPeer
+import me.rerere.rikkahub.ui.pages.chat.turnGap
 import kotlin.uuid.Uuid
 
 /*
- * The room's rows in the chat's transcript: a member's message beside its face, the side-talk fold
- * above it and the tally and standing under it, an aside's line, and the list's room items (the
- * closing line, the asides' lines after it, the live tray and the hand-off cap). The list keeps
- * the order, the keys and the swipe to reply.
+ * A crew chat's rows in the chat's transcript ([crewItems]): a member's message beside its face,
+ * the side-talk fold above it, the tally and standing under it, the swipe to reply, an aside's
+ * line, and the list's crew items (the closing line, the asides' lines after it, the live tray and
+ * the hand-off cap). ChatList picks these rows or a 1:1 chat's plain ones once per list.
  */
+
+/**
+ * A crew chat's message rows (ChatList's transcriptItems picks them for a crew chat). A member's
+ * messages one after another, moments apart, are one run: its face and name show on the first
+ * only. Side talk folds under its header, a hand-off draws its connector, a member's finished
+ * message swipes right to reply, and a blind vote's tally and the round's standing sit under their
+ * row. [rows] draws what a 1:1 chat's rows draw too.
+ */
+internal fun LazyListScope.crewItems(
+    list: RoomListState,
+    rows: ChatRows,
+    presence: RoomPresence,
+    onReplyTo: ((UIMessage) -> Unit)?,
+    assistantFor: (UIMessage) -> Assistant?,
+    conversationId: String,
+) {
+    val roster = list.roster
+    itemsIndexed(
+        items = rows.listed,
+        key = { _, group -> group.id },
+        // A user bubble is recycled for a user bubble, a reply for a reply, on fast flings.
+        contentType = { _, group -> group.terminalNode.currentMessage.role },
+    ) { index, group ->
+        val node = group.terminalNode
+        // Anything shown between two of a member's messages (a fold row, a folded message, a date
+        // line, the new-replies line, a vote's tally or the round's standing under the one above)
+        // starts a new run.
+        val previousGroup = rows.all.getOrNull(index - 1)
+        val run = roomRunOf(
+            previous = previousGroup?.displayMessage,
+            current = group.displayMessage,
+            between = RoomBetween(
+                foldRow = list.threadDecor.getOrNull(index)?.foldHeader != null,
+                previousFolded = list.threadDecor.getOrNull(index - 1)?.folded == true,
+                dateLine = rows.datedAt(index),
+                newReplies = rows.newRepliesAt(group),
+                cardUnderPrevious = previousGroup?.terminalNode?.currentMessage?.id?.toString()
+                    ?.let { it in list.decideTallies } == true ||
+                    (list.standing != null && list.standingAt >= 0 && list.standingAt == index - 1),
+            ),
+        )
+        val decor = list.threadDecor.getOrNull(index)
+        val folded = decor?.folded == true
+        val askedInk = decor?.askedBy?.let { roster.peer(it)?.ink?.ink }
+        val replierInk = if (askedInk != null) roster.peer(group.displayMessage.speakerId)?.ink?.ink else null
+        rows.Frame(
+            scope = this,
+            group = group,
+            top = if (folded) {
+                0.dp
+            } else if (askedInk != null) {
+                HANDOFF_GAP
+            } else if (run == RoomRun.FOLLOWS) {
+                ROOM_CONTINUATION_GAP
+            } else {
+                turnGap(previous = previousGroup?.displayMessage?.role, current = group.displayMessage.role)
+            },
+            modifier = if (folded) {
+                Modifier
+            } else {
+                with(RoomThreadConnector) { Modifier.connector(askedInk, replierInk) }
+            },
+        ) {
+            rows.NewReplies(group)
+            decor?.foldHeader?.let { talk -> RoomSideTalkHeader(talk = talk, list = list) }
+            if (!folded) rows.Dates(index, group)
+            if (RoomAside.isLine(group.displayMessage)) {
+                rows.AsideLine(group)
+            } else if (!folded) {
+                rows.Selectable(group) {
+                    val replySpeaker = if (onReplyTo == null) {
+                        null
+                    } else {
+                        swipeReplyPeer(node.currentMessage, roster, presence.streamingMessageIds)
+                    }
+                    SwipeToReply(
+                        enabled = replySpeaker != null,
+                        label = replySpeaker?.let { stringResource(R.string.room_reply_to, it.name) }.orEmpty(),
+                        ink = replySpeaker?.ink?.ink ?: Color.Unspecified,
+                        onReply = { onReplyTo?.invoke(node.currentMessage) },
+                    ) {
+                        val messageModel = rows.modelOf(node.currentMessage)
+                        // A held reply shown at its turn types in (it is not streaming).
+                        val typingIn = node.currentMessage.id in presence.typingIn
+                        // Every member still writing shows its own live face.
+                        val messageLoading = rows.loading && node.currentMessage.id in presence.streamingMessageIds && !typingIn
+                        // A member's message beside its face, folded when long.
+                        RoomMessageRow(
+                            list = list,
+                            message = group.displayMessage,
+                            run = run,
+                            model = messageModel,
+                            loading = messageLoading,
+                            typingIn = typingIn,
+                            assistantFor = assistantFor,
+                        ) {
+                            rows.message(index, node, group, messageModel, messageLoading, typingIn)
+                        }
+                    }
+                }
+            }
+            // A blind vote's tally, and where the round left things.
+            if (!folded) {
+                RoomRowFooter(
+                    list = list,
+                    messageId = node.currentMessage.id,
+                    index = index,
+                    conversationId = conversationId,
+                )
+            }
+        }
+    }
+}
 
 /** Above a run of side talk: who is talking and how much; a tap opens or folds it. */
 @Composable
@@ -276,3 +399,9 @@ internal fun LazyListScope.roomLiveItems(
         }
     }
 }
+
+/** The gap above a message that continues the same member's run. */
+private val ROOM_CONTINUATION_GAP = 6.dp
+
+/** The gap above a hand-off reply, where its connector line runs. */
+private val HANDOFF_GAP = 20.dp

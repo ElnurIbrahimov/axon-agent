@@ -91,6 +91,7 @@ import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.agentrun.AgentRun
 import me.rerere.rikkahub.data.agentrun.AgentRunKind
 import me.rerere.rikkahub.data.agentrun.AgentRunRepository
+import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.getCurrentAssistant
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.room.MemberState
@@ -126,6 +127,21 @@ import kotlin.uuid.Uuid
  * returned, then the ledger after a restart, so a finished or background team reads the same as
  * one still running. Every animation goes through AppMotion and holds still with animations off.
  */
+
+/**
+ * Every crew's seats (B7): the shared library became seats on the leads, so a member an old
+ * transcript names (its run carries the old library id, or only its name) is found wherever its
+ * seat is now.
+ */
+internal fun Settings.everySeat(): List<SubAgentProfile> = assistants.flatMap { it.subAgents }
+
+/**
+ * The face every crew card, approval and log draws for [name] ([agentId] when the run carries
+ * it): [roster] first (the lead's own crew), then every crew's seats ([everySeat]). The one
+ * lookup all of them use.
+ */
+internal fun Settings.crewFace(name: String, agentId: String?, roster: List<SubAgentProfile>, dark: Boolean): MemberFace =
+    faceOf(name, agentId, roster, everySeat(), dark)
 
 /** A member's face: its picture or its sculpture, in its own colour. [emoji]: a legacy emoji, never drawn; it only picks an old template's look. */
 data class MemberFace(val name: String, val emoji: String?, val ink: AgentInk, val look: TeammateLook? = null, val image: String? = null)
@@ -202,7 +218,6 @@ fun SubAgentTeamCard(
     TeamCard(
         view = view,
         roster = roster,
-        shared = settings.subAgents,
         onStop = { lane -> lane.runId?.let { registry.requestCancel(it) } },
         onStopAll = {
             view.lanes.filter { !it.terminal }.mapNotNull { it.runId }.forEach { registry.requestCancel(it) }
@@ -240,7 +255,6 @@ fun SubAgentResultCard(
     TeamCard(
         view = view,
         roster = roster,
-        shared = settings.subAgents,
         onStop = null,
         onStopAll = null,
         onClickCitation = onClickCitation,
@@ -253,7 +267,6 @@ fun SubAgentResultCard(
 private fun TeamCard(
     view: TeamView,
     roster: List<SubAgentProfile>,
-    shared: List<SubAgentProfile>,
     onStop: ((TeamLane) -> Unit)?,
     onStopAll: (() -> Unit)?,
     onClickCitation: (String) -> Unit,
@@ -266,8 +279,9 @@ private fun TeamCard(
     val running = view.running
     val nowMs = rememberNowMs(running)
     val fallbackName = stringResource(R.string.subagent_team_member_fallback)
-    val faces = remember(view.lanes, roster, shared, dark, fallbackName) {
-        view.lanes.associate { lane -> lane.key to faceOf(lane.name.ifBlank { fallbackName }, lane.agentId, roster, shared, dark) }
+    val settings = LocalSettings.current
+    val faces = remember(view.lanes, roster, settings.assistants, dark, fallbackName) {
+        view.lanes.associate { lane -> lane.key to settings.crewFace(lane.name.ifBlank { fallbackName }, lane.agentId, roster, dark) }
     }
     // The finish beat: one confirm when the last member lands while the card is on screen.
     var wasRunning by remember { mutableStateOf(running) }
@@ -301,7 +315,7 @@ private fun TeamCard(
             HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.appSurfaces.hairline)
         }
         AnimatedLanes(view.lanes) { lane, first ->
-            val face = faces[lane.key] ?: faceOf(lane.name.ifBlank { fallbackName }, lane.agentId, roster, shared, dark)
+            val face = faces[lane.key] ?: settings.crewFace(lane.name.ifBlank { fallbackName }, lane.agentId, roster, dark)
             if (!first) {
                 HorizontalDivider(
                     thickness = 0.5.dp,
@@ -885,7 +899,7 @@ fun SubAgentApprovalBody(briefs: List<TeamBrief>, modifier: Modifier = Modifier)
     Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(10.dp)) {
         briefs.forEach { brief ->
             val name = (brief.agent ?: brief.label)?.trim()?.takeIf { it.isNotEmpty() } ?: fallbackName
-            val face = remember(name, roster, settings.subAgents, dark) { faceOf(name, null, roster, settings.subAgents, dark) }
+            val face = remember(name, roster, settings.assistants, dark) { settings.crewFace(name, null, roster, dark) }
             Row(verticalAlignment = Alignment.Top) {
                 SubAgentFace(face = face, state = null, size = 26.dp)
                 Spacer(Modifier.width(10.dp))

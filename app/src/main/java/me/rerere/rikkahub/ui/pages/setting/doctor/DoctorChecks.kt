@@ -24,6 +24,7 @@ import me.rerere.rikkahub.data.datastore.isUsable
 import me.rerere.rikkahub.data.datastore.getCurrentAssistant
 import me.rerere.rikkahub.data.db.AppDatabase
 import me.rerere.rikkahub.data.files.SkillManager
+import me.rerere.rikkahub.data.model.isCrewMember
 import me.rerere.rikkahub.data.repository.ConversationRepository
 import me.rerere.rikkahub.data.agentrun.AgentRunRepository
 import me.rerere.rikkahub.data.agentrun.AgentRunStatus
@@ -34,7 +35,6 @@ import me.rerere.rikkahub.service.TelegramBotService
 import me.rerere.rikkahub.shizuku.ShizukuManager
 import me.rerere.rikkahub.shizuku.ShizukuStatus
 import me.rerere.rikkahub.subagent.SubAgentModelResolver
-import me.rerere.rikkahub.subagent.SubAgentProfile
 import me.rerere.rikkahub.workflow.repository.WorkflowRepository
 import me.rerere.rikkahub.browser.BrowserPreferences
 import me.rerere.rikkahub.browser.BrowserToolDefaults
@@ -198,7 +198,7 @@ class DoctorChecks(
             addAll(permissionChecks(enabled))
             addAll(serviceChecks(enabled))
             addAll(assistantChecks())
-            addAll(toolGroupChecks(enabled, assistants))
+            addAll(toolGroupChecks(assistants))
             addAll(databaseChecks(enabled))
             addAll(networkChecks())
             addAll(providerHealthChecks())
@@ -672,7 +672,8 @@ class DoctorChecks(
                     id = "assistant.count",
                     category = DoctorCategory.AssistantInfo,
                     label = context.getString(R.string.doctor_check_assistant_count),
-                    detail = context.getString(R.string.doctor_detail_assistant_count, assistants.size),
+                    // The assistants he chats with: crew members are hidden and counted on the Crews row.
+                    detail = context.getString(R.string.doctor_detail_assistant_count, assistantCountOf(assistants)),
                     severity = Severity.INFO,
                     fix = FixAction.OpenAppRoute(context.getString(R.string.doctor_fix_open_assistants), AppRouteKey.Assistant),
                 )
@@ -706,58 +707,49 @@ class DoctorChecks(
                 )
             }
 
-            // Row 4: sub-agent profiles whose configured model no longer resolves. This is
-            // the #28 failure class made visible: a profile with a stale/deleted model id
-            // used to fall back to inheriting the parent's model with no indication anything
-            // was wrong. Reuses SubAgentModelResolver so the Doctor can't drift from the
-            // actual dispatch-time resolution logic.
-            val subAgentStatus = subAgentProfileStatus(settings.subAgents, settings.providers)
+            // Row 4: the crews (B7: the shared library and each assistant's team are one thing
+            // now). A model that is gone, a seat linked to a deleted assistant or two crew members
+            // with one name on a crew fail only when they are sent work; this shows them before
+            // then. Crew members no lead uses any more can be tidied on the Crew members page.
+            val crew = crewRosterStatus(assistants, settings.providers, context.getString(R.string.doctor_unnamed))
+            val problems = buildList<String> {
+                if (crew.missingModel.isNotEmpty()) {
+                    add(context.getString(R.string.doctor_detail_roster_missing_model, crew.missingModel.joinToString(", ")))
+                }
+                if (crew.danglingLink.isNotEmpty()) {
+                    add(context.getString(R.string.doctor_detail_roster_missing_link, crew.danglingLink.joinToString(", ")))
+                }
+                if (crew.duplicateNames.isNotEmpty()) {
+                    add(context.getString(R.string.doctor_detail_roster_duplicate, crew.duplicateNames.joinToString(", ")))
+                }
+            }
             add(
                 DoctorCheck(
-                    id = "assistant.subagent_profiles",
+                    id = "assistant.crew",
                     category = DoctorCategory.AssistantInfo,
-                    label = context.getString(R.string.doctor_check_subagent_profiles),
+                    label = context.getString(R.string.doctor_check_subagent_rosters),
                     detail = when {
-                        subAgentStatus.total == 0 -> context.getString(R.string.doctor_detail_no_subagents)
-                        subAgentStatus.broken.isEmpty() ->
-                            context.getString(R.string.doctor_detail_subagents_ok, subAgentStatus.total)
-                        else ->
-                            "${subAgentStatus.total} profile(s) configured. ${subAgentStatus.broken.size} " +
-                                "reference a model that no longer resolves to a chat model of an enabled " +
-                                "provider: ${subAgentStatus.broken.joinToString(", ")}."
+                        crew.seats == 0 && crew.members == 0 -> context.getString(R.string.doctor_detail_no_subagents)
+                        else -> buildList {
+                            if (problems.isEmpty()) {
+                                add(context.getString(R.string.doctor_detail_rosters_ok))
+                            } else {
+                                addAll(problems)
+                                add(context.getString(R.string.doctor_detail_roster_fix_hint))
+                            }
+                            if (crew.onNoCrew.isNotEmpty()) {
+                                add(context.getString(R.string.doctor_detail_crew_unused, crew.onNoCrew.joinToString(", ")))
+                            }
+                        }.joinToString(" ")
                     },
-                    severity = if (subAgentStatus.broken.isEmpty()) Severity.INFO else Severity.WARN,
-                    fix = if (subAgentStatus.broken.isNotEmpty())
+                    severity = if (problems.isEmpty()) Severity.INFO else Severity.WARN,
+                    fix = if (crew.onNoCrew.isNotEmpty()) {
                         FixAction.OpenAppRoute(context.getString(R.string.doctor_fix_open_subagents), AppRouteKey.SettingSubAgents)
-                    else null,
+                    } else {
+                        null
+                    },
                 )
             )
-
-            // Row 5: each assistant's own sub-agents (its team). A roster model that is gone, or
-            // a sub-agent linked to an assistant that was deleted, fails only when it is sent
-            // work; this shows it before then. Edited in the side panel, so no route to open.
-            val rosterStatus = subAgentRosterStatus(assistants, settings.providers, context.getString(R.string.doctor_unnamed))
-            if (rosterStatus.total > 0) {
-                val problems = buildList<String> {
-                    if (rosterStatus.missingModel.isNotEmpty()) {
-                        add(context.getString(R.string.doctor_detail_roster_missing_model, rosterStatus.missingModel.joinToString(", ")))
-                    }
-                    if (rosterStatus.danglingLink.isNotEmpty()) {
-                        add(context.getString(R.string.doctor_detail_roster_missing_link, rosterStatus.danglingLink.joinToString(", ")))
-                    }
-                }
-                add(
-                    DoctorCheck(
-                        id = "assistant.subagent_rosters",
-                        category = DoctorCategory.AssistantInfo,
-                        label = context.getString(R.string.doctor_check_subagent_rosters),
-                        detail = if (problems.isEmpty()) context.getString(R.string.doctor_detail_rosters_ok)
-                        else (problems + context.getString(R.string.doctor_detail_roster_fix_hint)).joinToString(" "),
-                        severity = if (problems.isEmpty()) Severity.INFO else Severity.WARN,
-                        fix = null,
-                    )
-                )
-            }
         }
     }
 
@@ -769,15 +761,14 @@ class DoctorChecks(
      * a user choice); enabled groups with a missing backend are WARN with the fix.
      */
     private fun toolGroupChecks(
-        enabled: Set<LocalToolOption>,
         assistants: List<me.rerere.rikkahub.data.model.Assistant>,
     ): List<DoctorCheck> = buildList {
         fun enabledBy(option: LocalToolOption): String {
-            val names = assistants.filter { option in it.localTools }.map { it.name.ifBlank { context.getString(R.string.doctor_unnamed) } }
+            val names = toolUsersOf(option, assistants).map { it.name.ifBlank { context.getString(R.string.doctor_unnamed) } }
             return when {
                 names.isEmpty() -> context.getString(R.string.doctor_detail_tools_disabled_all)
                 names.size <= 3 -> context.getString(R.string.doctor_detail_tools_enabled_for, names.joinToString(", "))
-                else -> context.getString(R.string.doctor_detail_tools_enabled_count, names.size, assistants.size)
+                else -> context.getString(R.string.doctor_detail_tools_enabled_count, names.size, assistantCountOf(assistants))
             }
         }
 
@@ -790,7 +781,8 @@ class DoctorChecks(
             backendDetail: String,
             fix: FixAction?,
         ): DoctorCheck {
-            val on = option in enabled
+            // On where he sees it on: an assistant he chats with has it (crew members carry copies).
+            val on = toolGroupOn(option, assistants)
             val severity = when {
                 !on -> Severity.INFO
                 backendReady == false -> Severity.WARN
@@ -2303,65 +2295,77 @@ internal fun galleryOrphanStatus(absolutePaths: List<String>): GalleryOrphanStat
     )
 
 /**
- * Pure decision logic backing the "assistant.subagent_profiles" row: which configured
- * [SubAgentProfile]s have a `modelId` that no longer resolves to a chat model of an
- * enabled provider (the #28 failure class; it used to fail silently at dispatch time).
- * Reuses [SubAgentModelResolver.resolve] itself rather than re-deriving model lookup; a
- * profile's `modelId` is already a resolved [kotlin.uuid.Uuid], so it's passed through as
- * the resolver's string input, exactly like a `subagent_dispatch` caller would.
+ * Pure decision logic backing the "assistant.crew" row (B7). For every lead's crew, each seat is
+ * named "Lead › Member" ([unnamed] stands in for a blank name):
+ * - [missingModel]: its model override, or its crew member's own model, no longer resolves to a
+ *   chat model of an enabled provider (the same [SubAgentModelResolver] check dispatch makes);
+ * - [danglingLink]: it runs as an assistant that was deleted;
+ * - [duplicateNames]: two seats on one crew share a name (dispatch refuses the name);
+ * - [onNoCrew]: crew members no seat links to any more (their lead or seat was removed).
  */
-internal data class SubAgentProfileStatus(val total: Int, val broken: List<String>)
-
-internal fun subAgentProfileStatus(
-    profiles: List<SubAgentProfile>,
-    providers: List<ProviderSetting>,
-): SubAgentProfileStatus = SubAgentProfileStatus(
-    total = profiles.size,
-    broken = profiles.filter { profile ->
-        val modelId = profile.modelId ?: return@filter false
-        SubAgentModelResolver.resolve(modelId.toString(), providers) is SubAgentModelResolver.Result.Failed
-    }.map { it.name },
-)
-
-/**
- * Pure decision logic backing the "assistant.subagent_rosters" row: across every assistant's own
- * sub-agents, the ones whose model no longer resolves (the same [SubAgentModelResolver] check as
- * the shared profiles) and the ones linked to an assistant that no longer exists. Each is named
- * "Assistant › Sub-agent" so he can find it; [unnamed] stands in for a blank name.
- */
-internal data class SubAgentRosterStatus(
-    val total: Int,
+internal data class CrewRosterStatus(
+    val seats: Int,
+    val members: Int,
     val missingModel: List<String>,
     val danglingLink: List<String>,
+    val duplicateNames: List<String>,
+    val onNoCrew: List<String>,
 )
 
-internal fun subAgentRosterStatus(
+internal fun crewRosterStatus(
     assistants: List<me.rerere.rikkahub.data.model.Assistant>,
     providers: List<ProviderSetting>,
     unnamed: String = "?",
-): SubAgentRosterStatus {
-    val assistantIds = assistants.mapTo(HashSet()) { it.id }
+): CrewRosterStatus {
+    val byId = assistants.associateBy { it.id }
+    fun gone(modelId: kotlin.uuid.Uuid?): Boolean = modelId != null &&
+        SubAgentModelResolver.resolve(modelId.toString(), providers) is SubAgentModelResolver.Result.Failed
     val missingModel = mutableListOf<String>()
     val danglingLink = mutableListOf<String>()
-    for (assistant in assistants) {
-        for (agent in assistant.subAgents) {
-            val label = "${assistant.name.ifBlank { unnamed }} › ${agent.name.ifBlank { unnamed }}"
-            val modelId = agent.modelId
-            if (modelId != null &&
-                SubAgentModelResolver.resolve(modelId.toString(), providers) is SubAgentModelResolver.Result.Failed
-            ) {
+    val duplicateNames = mutableListOf<String>()
+    for (lead in assistants) {
+        val leadName = lead.name.ifBlank { unnamed }
+        for (seat in lead.subAgents) {
+            val label = "$leadName › ${seat.name.ifBlank { unnamed }}"
+            val linked = seat.linkedAssistantId
+            val member = linked?.let { byId[it] }
+            if (linked != null && member == null) danglingLink += label
+            if (gone(seat.modelId) || (seat.modelId == null && member != null && member.isCrewMember() && gone(member.chatModelId))) {
                 missingModel += label
             }
-            val linked = agent.linkedAssistantId
-            if (linked != null && linked !in assistantIds) danglingLink += label
         }
+        lead.subAgents.mapNotNull { it.name.trim().takeIf { name -> name.isNotEmpty() } }
+            .groupBy { it.lowercase() }
+            .filterValues { it.size > 1 }
+            .values.forEach { same -> duplicateNames += "$leadName › ${same.first()}" }
     }
-    return SubAgentRosterStatus(
-        total = assistants.sumOf { it.subAgents.size },
+    val seated = assistants.flatMapTo(HashSet()) { lead -> lead.subAgents.mapNotNull { it.linkedAssistantId } }
+    val members = assistants.filter { it.isCrewMember() }
+    return CrewRosterStatus(
+        seats = assistants.sumOf { it.subAgents.size },
+        members = members.size,
         missingModel = missingModel,
         danglingLink = danglingLink,
+        duplicateNames = duplicateNames,
+        onNoCrew = members.filter { it.id !in seated }.map { it.name.ifBlank { unnamed } },
     )
 }
+
+/**
+ * The assistants a tool group's "enabled for ..." line counts: the ones he chats with. A crew
+ * member carries its lead's tools, and counting the hidden ones read as "on for 9 assistants"
+ * where he sees three.
+ */
+internal fun toolUsersOf(option: LocalToolOption, assistants: List<me.rerere.rikkahub.data.model.Assistant>) =
+    assistants.filter { !it.isCrewMember() && option in it.localTools }
+
+/** A tool group row reads "on" exactly when its "enabled for" line names someone ([toolUsersOf]). */
+internal fun toolGroupOn(option: LocalToolOption, assistants: List<me.rerere.rikkahub.data.model.Assistant>): Boolean =
+    toolUsersOf(option, assistants).isNotEmpty()
+
+/** The "Assistant count" row: the assistants he chats with, not the hidden crew members. */
+internal fun assistantCountOf(assistants: List<me.rerere.rikkahub.data.model.Assistant>): Int =
+    assistants.count { !it.isCrewMember() }
 
 /**
  * Pure decision logic backing the "service.mcp_servers" row: given each configured

@@ -24,7 +24,19 @@ class ApprovalFloorReviewTest {
         // A standing grant on dispatch let a headless child (which auto-approves reads that ask
         // in chat) read files with no prompt on every later turn.
         assertFalse(ToolApprovalDefaults.allowsAlwaysAllow("subagent_dispatch"))
-        assertFalse(ToolApprovalDefaults.allowsAlwaysAllow("room_delegate"))
+    }
+
+    @Test
+    fun `B7 - subagent_dispatch keeps every floor now that it also hands out board items`() {
+        // room_delegate left; its job is subagent_dispatch's task_id, which adds no grant.
+        assertTrue(ToolApprovalDefaults.requiresApproval("subagent_dispatch"))
+        assertFalse(ToolApprovalDefaults.allowedUnattended("subagent_dispatch"))
+        assertTrue("subagent_dispatch" in ToolApprovalDefaults.CHAT_SCOPE_ONLY)
+        assertTrue("subagent_dispatch" in ToolApprovalDefaults.UNATTENDED_FORBIDDEN)
+        assertTrue("subagent_dispatch" in OutwardActions.LASTING)
+        assertTrue(ToolPolicyClass.PRIVILEGED == TOOL_POLICY_CLASSES["subagent_dispatch"])
+        assertFalse("room_delegate" in TOOL_POLICY_CLASSES)
+        assertTrue("the surface shrank by one", ToolSurfaceBudget.MAX_REGISTERED_TOOLS == 245)
     }
 
     @Test

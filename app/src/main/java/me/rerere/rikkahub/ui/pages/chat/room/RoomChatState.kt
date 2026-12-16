@@ -21,6 +21,7 @@ import me.rerere.rikkahub.data.db.entity.RoomClaimEntity
 import me.rerere.rikkahub.data.db.entity.RoomTaskEntity
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.Conversation
+import me.rerere.rikkahub.data.model.isCrewMember
 import me.rerere.rikkahub.room.RoomClaimStore
 import me.rerere.rikkahub.room.RoomComposerMode
 import me.rerere.rikkahub.room.RoomModels
@@ -104,6 +105,15 @@ class RoomChatState internal constructor(
     val boardCounts: RoomBoardCounts,
     /** A chat room (his pick, else read from the room): it hides the work machinery. */
     val social: Boolean,
+    /**
+     * Crew (B7): in a 1:1 chat, the lead and its crew, for the crew-task card and the "Crew task"
+     * chip; null in a crew chat (that is [roster]) or with no crew and no crew task open.
+     */
+    val crewRoster: RoomRoster? = null,
+    /** A 1:1 chat whose lead has a crew member who can work: the "Crew task" chip is offered. */
+    val crewCanWork: Boolean = false,
+    /** A 1:1 crew task still open with its crew gone: the card offers End only ([CrewChat.OneToOneCrew.gone]). */
+    val crewGone: Boolean = false,
 ) {
     val presence: RoomPresence get() = presenceState.value
 
@@ -299,7 +309,8 @@ internal fun rememberRoomChatState(
         { id -> latestNodes.firstNotNullOfOrNull { node -> node.messages.firstOrNull { it.id == id } } }
     }
     val roomCandidates = remember(roomMemberIds, setting.assistants) {
-        setting.assistants.filterNot { candidate -> roomMemberIds.contains(candidate.id) }
+        // Crew members are not asked in by hand: they work for their lead.
+        setting.assistants.filterNot { candidate -> roomMemberIds.contains(candidate.id) || candidate.isCrewMember() }
     }
     // Who spoke in the last round, read from the transcript (no VM plumbing to go stale). Rooms only.
     val roomSpeakers = if (conversation.roomMode.isRoom) {
@@ -375,6 +386,19 @@ internal fun rememberRoomChatState(
     val roomBoardCounts = remember(roomBoardTasks) {
         RoomBoardCounts.of(roomBoardTasks)
     }
+    // Crew (B7): a 1:1 chat with a lead whose crew can work, or one with a crew task still open,
+    // shows the crew-task card (its questions and "Carry on") and the "Crew task" chip.
+    val crewTaskOpen = conversation.roomConfig.teamTask?.active == true
+    val oneToOneCrew = remember(conversation.roomMode, crewTaskOpen, conversation.assistantId, setting.assistants) {
+        CrewChat.oneToOne(conversation, setting.assistants.firstOrNull { it.id == conversation.assistantId }, setting.assistants)
+    }
+    val crewRoster = remember(oneToOneCrew, conversation.assistantId, setting.assistants, roomDark, defaultMemberName) {
+        if (oneToOneCrew.cardIds.isEmpty()) {
+            null
+        } else {
+            me.rerere.rikkahub.ui.components.room.RoomRoster.of(conversation.assistantId, oneToOneCrew.cardIds, setting.assistants, roomDark, defaultMemberName)
+        }
+    }
     // N3 - a chat room (his pick, else read from the room) hides the work machinery.
     val roomSocial = remember(conversation.roomConfig) {
         conversation.roomConfig.kindOf() == me.rerere.rikkahub.room.RoomKind.SOCIAL
@@ -412,5 +436,8 @@ internal fun rememberRoomChatState(
         claims = roomClaims,
         boardCounts = roomBoardCounts,
         social = roomSocial,
+        crewRoster = crewRoster,
+        crewCanWork = oneToOneCrew.canWork,
+        crewGone = oneToOneCrew.gone,
     )
 }

@@ -79,6 +79,7 @@ import me.rerere.rikkahub.data.datastore.getCurrentAssistant
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.Folder
+import me.rerere.rikkahub.data.model.pickableAssistants
 import me.rerere.rikkahub.data.repository.ConversationRepository
 import me.rerere.rikkahub.ui.components.ai.AssistantPickerHost
 import me.rerere.rikkahub.ui.components.ui.BackupReminderBanner
@@ -291,30 +292,25 @@ fun ChatDrawerContent(
                         LockedChatsRow(refreshKey = binCount, onOpen = { showLockedChats = true })
                         ChatBinRow(count = binCount + memoryBins.size, onOpen = { showChatBin = true })
                         SidebarNavRows(navController = navController, onMore = { showMoreSheet = true })
-                        // The current assistant's team (its sub-agents), live while they work.
+                        // The Crew: the current assistant's crew, live while they work, then the
+                        // crew chats (they span assistants, so they are not in the list below).
                         if (drawerSearch.isBlank()) {
-                            val teamOwner = settings.getCurrentAssistant()
-                            me.rerere.rikkahub.ui.components.subagent.DrawerSubAgentsSection(
-                                ownerId = teamOwner.id,
-                                roster = teamOwner.subAgents,
+                            val lead = settings.getCurrentAssistant()
+                            me.rerere.rikkahub.ui.components.room.DrawerCrewSection(
+                                ownerId = lead.id,
+                                seats = lead.subAgents,
                                 live = drawerVm.subAgentLive,
-                                onOpen = { teamDeskId = it.id },
-                                onAdd = { teamAdding = true },
-                                // On screen: the app in front, and the panel pinned or (modal) open:
-                                // focusOnOpen is true exactly then. Otherwise the faces hold still.
-                                visible = resumed && (permanent || focusOnOpen),
-                            )
-                        }
-                        // Rooms span assistants; they are not in the per-assistant list below.
-                        // No rooms, no header: the first one starts from the More sheet.
-                        if (drawerSearch.isBlank() && rooms.isNotEmpty()) {
-                            me.rerere.rikkahub.ui.components.room.DrawerRoomsSection(
                                 rooms = rooms,
                                 currentId = currentId,
                                 assistants = settings.assistants,
                                 running = conversationJobs.keys,
+                                onOpenSeat = { teamDeskId = it.id },
+                                onAddSeat = { teamAdding = true },
                                 onOpen = { pickChat(it.id) },
                                 onNewRoom = { showCreateRoom = true },
+                                // On screen: the app in front, and the panel pinned or (modal) open:
+                                // focusOnOpen is true exactly then. Otherwise the faces hold still.
+                                visible = resumed && (permanent || focusOnOpen),
                             )
                         }
                         if (folders.isNotEmpty()) {
@@ -814,7 +810,7 @@ fun ChatDrawerContent(
                 LazyColumn(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    items(settings.assistants, key = { it.id }) { assistant ->
+                    items(moveTargets(settings), key = { it.id }) { assistant ->
                         AssistantItem(
                             assistant = assistant,
                             isCurrentAssistant = assistant.id == conversationToMove?.assistantId,
@@ -835,6 +831,9 @@ fun ChatDrawerContent(
         }
     }
 }
+
+/** Where "Move to assistant" can move a chat: the assistants he chats with, never a hidden crew member. */
+internal fun moveTargets(settings: Settings): List<Assistant> = settings.pickableAssistants()
 
 /** The delete confirm's words: an incognito chat is never kept in Recently deleted, so it does not promise it. */
 @androidx.annotation.StringRes
@@ -1008,6 +1007,10 @@ private fun TeamSheets(
     val saveFailed = stringResource(R.string.subagent_roster_save_failed)
 
     val editing = editId?.let { id -> owner.subAgents.firstOrNull { it.id == id } }
+    // What the sheet shows as it opens: only what he changes from it is written to the crew member.
+    val opened = remember(editId, adding) {
+        editing?.let { me.rerere.rikkahub.ui.components.subagent.SubAgentRosterOps.draftOf(it, settings.assistants) }
+    }
     if (adding || editing != null) {
         me.rerere.rikkahub.ui.components.subagent.SubAgentEditSheet(
             owner = owner,
@@ -1016,7 +1019,7 @@ private fun TeamSheets(
             onDismiss = onCloseEditor,
             onSave = { profile ->
                 scope.launch {
-                    if (drawerVm.saveSubAgent(owner.id, profile)) {
+                    if (drawerVm.saveSubAgent(owner.id, profile, opened)) {
                         onCloseEditor()
                     } else {
                         haptics.reject()

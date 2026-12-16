@@ -23,7 +23,14 @@ const val ROOM_PASS_TOOL = "room_pass"
  * even with tool search on: the room's rules tell every member to use them, and a tool that has
  * to be searched for first is a tool a member never uses.
  */
-val ROOM_TOOL_NAMES: Set<String> = setOf("room_task", "room_board", "room_delegate", "room_claims", ROOM_PASS_TOOL)
+val ROOM_TOOL_NAMES: Set<String> = setOf("room_task", "room_board", "room_claims", ROOM_PASS_TOOL)
+
+/**
+ * The board tools a lead needs for a crew task (plan, complete, read the board). In a one-to-one
+ * chat they exist only while its crew task runs, and a lead with seats keeps them out of
+ * tool_search (SubAgentRoster.coreFor), as a room keeps [ROOM_TOOL_NAMES].
+ */
+val CREW_TASK_TOOL_NAMES: Set<String> = setOf("room_task", "room_board")
 
 /**
  * Staying quiet on a room turn: instead of writing a message, the member calls this, with one
@@ -80,11 +87,6 @@ fun createRoomTools(
     store: RoomTaskStore,
     invocation: ToolInvocationContext,
     memberNames: Map<String, String> = emptyMap(),
-    /**
-     * Hands a task to a background worker (a sub-agent). Null when the assistant has no worker -
-     * sub-agents off, or no engine wired - and then no `room_delegate` tool exists at all.
-     */
-    delegate: (suspend (taskId: String, member: String, title: String, detail: String?) -> Boolean)? = null,
     /** The room's team task (plans and proofs); null outside a room. */
     team: RoomTeamAccess? = null,
     /** C3 - the room's claims list; null leaves out room_claims. */
@@ -269,49 +271,8 @@ fun createRoomTools(
         },
     )
 
-    // Delegation starts a sub-agent with this assistant's tools, so it is its own tool: gated like
-    // subagent_dispatch (approval every time it is not already granted for the chat, never
-    // unattended) and absent when the assistant has no worker. As a room_task action it rode on
-    // whatever grant room_task had.
-    val delegateTool = delegate?.let { seam ->
-        Tool(
-            name = "room_delegate",
-            parallelSafe = false,
-            description = """
-                Hand a task you own on the room's board to a background worker that runs it and writes
-                the result back on a later round. Claim the task with room_task first. The worker is a
-                sub-agent with this assistant's tools, so the user is asked to approve it.
-            """.trimIndent().replace("\n", " "),
-            parameters = {
-                InputSchema.Obj(
-                    properties = buildJsonObject {
-                        put("task_id", buildJsonObject {
-                            put("type", "string")
-                            put("description", "The task to hand off (from room_board); you must own it")
-                        })
-                    },
-                    required = listOf("task_id"),
-                )
-            },
-            execute = {
-                val refuse = selfCheck()
-                val payload = if (refuse != null) fail(refuse) else {
-                    val id = it.jsonObject["task_id"]?.jsonPrimitive?.contentOrNull.orEmpty()
-                    val task = if (id.isBlank()) null else store.read(conversationId!!).firstOrNull { row -> row.id == id }
-                    when {
-                        id.isBlank() -> fail("task_id_required: read the board with room_board first")
-                        task == null -> fail("unknown_task: $id is not on this board")
-                        task.ownerMember != member -> fail("not_your_task: claim $id before delegating it")
-                        // The claim comes first (inside the seam), so a second member cannot spawn a
-                        // second run for one task.
-                        seam(id, member!!, task.title, task.detail) -> ok("delegated", id).withEffectField(ToolEffect.VERIFIED)
-                        else -> fail("delegate_refused: the worker could not be started")
-                    }
-                }
-                listOf(UIMessagePart.Text(payload.toString()))
-            },
-        )
-    }
+    // Handing a board item to a helper is subagent_dispatch with task_id (B7): one dispatch tool,
+    // one approval floor. room_delegate is gone.
 
     val claimsTool = claims?.let { claimStore ->
         Tool(
@@ -374,7 +335,7 @@ fun createRoomTools(
         )
     }
 
-    return listOfNotNull(taskTool, boardTool, delegateTool, claimsTool)
+    return listOfNotNull(taskTool, boardTool, claimsTool)
 }
 
 /** C3 - one room_claims action; every refusal is a readable reason. */
@@ -440,9 +401,6 @@ private suspend fun runTaskAction(
         val id = store.add(conversationId, title, detail, createdBy = member)
         if (id == null) fail("title_required: give the work a one-line title") else ok("added", id)
     }
-
-    // Delegation moved to its own tool, room_delegate, which asks the user first.
-    "delegate" -> fail("use_room_delegate: delegation is its own tool, room_delegate")
 
     "claim" -> {
         val id = store.resolveId(conversationId, params["task_id"]?.jsonPrimitive?.contentOrNull.orEmpty())
@@ -547,7 +505,9 @@ private suspend fun planTeamTask(
                     val doneWhen = item["done_when"]?.jsonPrimitive?.contentOrNull.orEmpty().trim()
                     val named = item["assignee"]?.jsonPrimitive?.contentOrNull.orEmpty().trim().removePrefix("@")
                     val assignee = room.entries.firstOrNull { it.value.equals(named, ignoreCase = true) }?.key ?: member
-                    val kind = if (item["kind"]?.jsonPrimitive?.contentOrNull?.trim()?.lowercase() == TeamItem.KIND_ACT) TeamItem.KIND_ACT else TeamItem.KIND_READ
+                    // Safe by default (B7 §5.2): only an explicit "read" is a read item, which may
+                    // run as a background helper; missing or unknown is an attended act item.
+                    val kind = if (item["kind"]?.jsonPrimitive?.contentOrNull?.trim()?.lowercase() == TeamItem.KIND_READ) TeamItem.KIND_READ else TeamItem.KIND_ACT
                     val detail = listOfNotNull(
                         goal.takeIf { it.isNotEmpty() }?.let { "Goal: $it" },
                         doneWhen.takeIf { it.isNotEmpty() }?.let { "Done when: $it" },

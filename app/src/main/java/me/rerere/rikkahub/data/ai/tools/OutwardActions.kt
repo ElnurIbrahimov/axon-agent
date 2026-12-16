@@ -58,7 +58,7 @@ internal object OutwardActions {
         "external_automation_add_trusted_package", "external_automation_set_enabled",
         "mcp_add", "mcp_update", "mcp_set_enabled", "mcp_set_tool_approval",
         "skill_install_from_url", "skill_install_from_text", "skill_import_from_termux",
-        "grant_directory_access", "save_ssh_host", "nfc_write_tag", "subagent_dispatch", "room_delegate",
+        "grant_directory_access", "save_ssh_host", "nfc_write_tag", "subagent_dispatch",
     )
 
     /**

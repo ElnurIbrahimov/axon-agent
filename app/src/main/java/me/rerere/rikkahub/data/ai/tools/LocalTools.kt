@@ -1227,7 +1227,7 @@ class LocalTools(
             tools.add(me.rerere.rikkahub.reliability.checkAppUpdatesTool(gitHubReleaseChecker))
             tools.add(me.rerere.rikkahub.reliability.generateBugReportTool(context, bugReportBuilder))
         }
-        // Batch 4 Team: the CALLING assistant's own roster, then the shared library. A roster is
+        // Batch 4 Team: the CALLING assistant's own roster (B7: its seats; the shared library is gone). A roster is
         // the owner's switch too: an assistant with agents of its own gets the dispatch tool even
         // with the Sub-agents toggle off (a roster nobody can call would be silent config).
         val subAgentSettings = settingsStore.settingsFlow.value
@@ -1248,7 +1248,7 @@ class LocalTools(
                 me.rerere.rikkahub.subagent.subagentDispatchTool(
                     subAgentEngine,
                     invocationContext,
-                    me.rerere.rikkahub.subagent.SubAgentRoster.merged(callerRoster, subAgentSettings.subAgents),
+                    me.rerere.rikkahub.subagent.SubAgentRoster.merged(callerRoster),
                 )
             )
             // Observation is scoped to the calling assistant, and unattended runs (which may not

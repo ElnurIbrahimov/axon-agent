@@ -31,7 +31,7 @@ class AssistantRoomRoleItemTest {
             }
         }
 
-        compose.onNodeWithText("Role in rooms").assertExists()
+        compose.onNodeWithText("Role in a crew").assertExists()
         compose.onNode(hasSetTextAction()).performTextInput("Travel planner")
 
         assertEquals("Travel planner", saved?.roomRole)

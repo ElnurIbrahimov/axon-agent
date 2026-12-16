@@ -11,37 +11,64 @@ import me.rerere.rikkahub.data.model.Assistant
 internal const val SUBAGENT_DISPATCH_TOOL = "subagent_dispatch"
 
 /**
- * Who an assistant can hand work to: its own roster first, then the shared library
- * (`Settings.subAgents`). A shared agent named like any roster entry is shadowed by it (a roster
- * entry he turned off hides its shared namesake too); a disabled or nameless agent is invisible.
- * Two agents with the same name in one list stay a loud error at resolution
- * ([SubAgentProfileResolver]): a run never lands on whichever came first.
+ * Who an assistant can hand work to: its own seats (B7: the shared library became seats on every
+ * lead with Sub-agents on, so there is no second list). A disabled or nameless seat is invisible.
+ * Two seats with the same name stay a loud error at resolution ([SubAgentProfileResolver]): a run
+ * never lands on whichever came first.
  */
 internal object SubAgentRoster {
 
-    fun merged(roster: List<SubAgentProfile>, shared: List<SubAgentProfile>): List<SubAgentProfile> {
-        val rosterNames = roster.mapNotNull { key(it.name) }.toSet()
-        return roster.filter { it.enabled && key(it.name) != null } +
-            shared.filter { it.enabled && key(it.name).let { name -> name != null && name !in rosterNames } }
-    }
+    fun merged(roster: List<SubAgentProfile>): List<SubAgentProfile> =
+        roster.filter { it.enabled && key(it.name) != null }
 
-    fun resolve(
-        agentName: String?,
-        roster: List<SubAgentProfile>,
-        shared: List<SubAgentProfile>,
-    ): SubAgentProfileResolver.Result = SubAgentProfileResolver.resolve(agentName, merged(roster, shared))
+    fun resolve(agentName: String?, roster: List<SubAgentProfile>): SubAgentProfileResolver.Result =
+        SubAgentProfileResolver.resolve(agentName, merged(roster))
 
     fun hasEnabled(roster: List<SubAgentProfile>): Boolean = roster.any { it.enabled && key(it.name) != null }
 
     /**
      * The tools a roster puts in the always-visible set: the dispatch tool, for an assistant with
-     * an enabled roster of its own, so the lead can delegate without a tool_search first. Fixed
-     * per assistant, so it never flips between steps (the cached prefix holds).
+     * an enabled roster of its own, so the lead can delegate without a tool_search first; and the
+     * crew-task board tools ([me.rerere.rikkahub.room.CREW_TASK_TOOL_NAMES]), which exist in a
+     * one-to-one chat only while its crew task runs, so the lead can plan and report without one
+     * either. Fixed per assistant, so it never flips between steps (the cached prefix holds).
      */
     fun coreFor(assistant: Assistant): Set<String> =
-        if (hasEnabled(assistant.subAgents)) setOf(SUBAGENT_DISPATCH_TOOL) else emptySet()
+        if (hasEnabled(assistant.subAgents)) setOf(SUBAGENT_DISPATCH_TOOL) + me.rerere.rikkahub.room.CREW_TASK_TOOL_NAMES else emptySet()
 
     private fun key(name: String): String? = name.trim().lowercase().takeIf { it.isNotEmpty() }
+}
+
+/**
+ * A lead's seats as a crew sees them (B7): who may work, the roster of a crew task in a one-to-one
+ * chat, and "only when I name it".
+ */
+internal object CrewSeats {
+
+    /** The lead's seats that can work: enabled, named, and linked to a crew member that exists. */
+    fun working(lead: Assistant, assistants: List<Assistant>): List<SubAgentProfile> {
+        val ids = assistants.mapTo(HashSet()) { it.id }
+        return lead.subAgents.filter { seat ->
+            val member = seat.linkedAssistantId
+            seat.enabled && seat.name.isNotBlank() && member != null && member != lead.id && member in ids
+        }
+    }
+
+    /** A crew task's roster in a one-to-one chat: the lead, then its working seats' crew members (once each). */
+    fun roster(lead: Assistant, assistants: List<Assistant>): List<Uuid> =
+        (listOf(lead.id) + working(lead, assistants).mapNotNull { it.linkedAssistantId }).distinct()
+
+    /**
+     * Why [seat] may not take this work, or null: a seat he set to "only when I name it" works only
+     * when [ownerText], his last message, names it (with or without `@`), or when he started a crew
+     * task ([ownerConsent]: "Crew task:" is his consent for the crew to work). Null for an
+     * auto-delegate seat or an ad-hoc run.
+     */
+    fun onlyWhenNamedRefusal(seat: SubAgentProfile?, ownerText: String?, ownerConsent: Boolean = false): String? {
+        if (seat == null || seat.autoDelegate || ownerConsent) return null
+        if (ownerText != null && me.rerere.rikkahub.room.RoomMention.namesLoosely(ownerText, seat.name)) return null
+        return "${seat.name.trim()} works only when the owner names it"
+    }
 }
 
 /**
@@ -87,8 +114,8 @@ object SubAgentOverlay {
     }
 
     /**
-     * Resolves [request]'s agent against [parent]'s roster and the [shared] library, then fixes
-     * the persona, model, memory, tools and limits. A request `model_id` still wins over the
+     * Resolves [request]'s agent against [parent]'s roster, then fixes the persona, model, memory,
+     * tools and limits. A request `model_id` still wins over the
      * agent's model. An ad-hoc run (no agent) takes the lead's sub-agent defaults
      * (`subAgentModelId` / `subAgentSystemPrompt`). Unknown names, a missing linked assistant and
      * a missing model fail loudly; nothing silently falls back.
@@ -96,11 +123,10 @@ object SubAgentOverlay {
     fun plan(
         request: SubAgentRequest,
         parent: Assistant,
-        shared: List<SubAgentProfile>,
         assistants: List<Assistant>,
         providers: List<ProviderSetting>,
     ): Result {
-        val profile = when (val resolved = SubAgentRoster.resolve(request.agentName, parent.subAgents, shared)) {
+        val profile = when (val resolved = SubAgentRoster.resolve(request.agentName, parent.subAgents)) {
             is SubAgentProfileResolver.Result.NotRequested -> null
             is SubAgentProfileResolver.Result.Resolved -> resolved.profile
             is SubAgentProfileResolver.Result.Failed -> return Result.Failed("invalid_agent", resolved.message)
@@ -251,7 +277,11 @@ object SubAgentOverlay {
  */
 internal object SubAgentChildren {
 
-    data class Entry(val runId: String, val systemPrompt: String, val maxTokensPerRun: Int?)
+    /**
+     * [shellFrom]: the chat whose grants this helper's Termux shell may use ([HelperShell], RT-T);
+     * null = no shell.
+     */
+    data class Entry(val runId: String, val systemPrompt: String, val maxTokensPerRun: Int?, val shellFrom: Uuid? = null)
 
     private val entries = ConcurrentHashMap<String, Entry>()
 
@@ -294,7 +324,8 @@ internal object SubAgentChildren {
  */
 internal object SubAgentChildGate {
 
-    data class Scope(val runId: String, val plan: SubAgentChildPlan, val webTools: Set<String>)
+    /** [shellFrom]: the dispatching chat when its grants may cover this helper's shell commands ([HelperShell]). */
+    data class Scope(val runId: String, val plan: SubAgentChildPlan, val webTools: Set<String>, val shellFrom: Uuid? = null)
 
     fun arm(conversationId: Uuid, scope: Scope) {
         HeadlessConversations.mark(conversationId)
@@ -306,7 +337,7 @@ internal object SubAgentChildGate {
             ?: SubAgentToolScopes.setDefaultNarrow(conversationId)
         SubAgentChildren.register(
             conversationId,
-            SubAgentChildren.Entry(scope.runId, scope.plan.systemPrompt, scope.plan.maxTokensPerRun),
+            SubAgentChildren.Entry(scope.runId, scope.plan.systemPrompt, scope.plan.maxTokensPerRun, scope.shellFrom),
         )
     }
 

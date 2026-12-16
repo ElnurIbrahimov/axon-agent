@@ -8,11 +8,20 @@ import kotlinx.serialization.json.longOrNull
 import me.rerere.rikkahub.data.agentrun.AgentRun
 import me.rerere.rikkahub.data.agentrun.AgentRunKind
 import me.rerere.rikkahub.data.ai.tools.LocalToolOption
+import me.rerere.rikkahub.data.datastore.CrewIdentityMigration
+import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.model.Assistant
+import me.rerere.rikkahub.data.model.Avatar
+import me.rerere.rikkahub.data.model.CREW_MEMBERS_TAG_ID
+import me.rerere.rikkahub.data.model.CREW_MEMBERS_TAG_NAME
+import me.rerere.rikkahub.data.model.CrewIds
+import me.rerere.rikkahub.data.model.Tag
+import me.rerere.rikkahub.data.model.isCrewMember
 import me.rerere.rikkahub.room.MemberState
 import me.rerere.rikkahub.subagent.MemberLive
 import me.rerere.rikkahub.subagent.SubAgentProfile
 import me.rerere.rikkahub.subagent.SubAgentTemplates
+import me.rerere.rikkahub.subagent.TeammateLook
 import me.rerere.rikkahub.utils.JsonInstant
 import kotlin.uuid.Uuid
 
@@ -116,6 +125,139 @@ object SubAgentRosterOps {
             assistant.localTools
         }
         return assistant.copy(subAgents = next, localTools = tools)
+    }
+
+    /**
+     * What the add or edit sheet starts from for [seat]: a seat that runs as a crew member shows
+     * that member as it is now (he may have edited it on the Crew members page): its name, look,
+     * colour, instructions and model, and "its own memory" when the member keeps memories. A seat
+     * that shares the lead's memory keeps saying so.
+     */
+    fun draftOf(seat: SubAgentProfile, assistants: List<Assistant>): SubAgentProfile {
+        val member = seat.linkedAssistantId?.let { id -> assistants.firstOrNull { it.id == id } }
+        if (member == null || !member.isCrewMember()) return seat
+        return seat.copy(
+            name = member.name,
+            look = member.look,
+            accent = member.accent,
+            systemPrompt = member.systemPrompt,
+            modelId = seat.modelId ?: member.chatModelId,
+            memory = when {
+                seat.memory == SubAgentTemplates.MEMORY_SHARED -> SubAgentTemplates.MEMORY_SHARED
+                member.enableMemory -> SubAgentTemplates.MEMORY_OWN
+                else -> SubAgentTemplates.MEMORY_NONE
+            },
+        )
+    }
+
+    /**
+     * Crew (B7) - [seat] saved on [leadId]'s crew, in one settings write. Null when the lead is
+     * gone (nothing is written).
+     *
+     * - A new or unlinked seat gets its crew member, a copy of the lead as the migration makes
+     *   them ([CrewIdentityMigration.clone], the same derived id), with what he typed, and is
+     *   linked to it.
+     * - A seat that runs as a crew member writes to that member only what he changed in the sheet
+     *   since it opened ([opened], what [draftOf] showed): name, instructions, model, look, colour,
+     *   picture, routing line (its room role) and memory switch. What he left alone keeps the
+     *   member's own value, so an edit made on the Crew members page is never overwritten. The
+     *   seat's own model override is cleared: the member's model is the one. Then every other seat
+     *   running as that member takes its name and face ([mirrorOntoSeats]).
+     * - A seat linked to one of his own assistants, or to one that is gone, changes only itself.
+     *
+     * The first seat switches the lead's crew helpers on ([upsert]).
+     */
+    fun saveCrewSeat(settings: Settings, leadId: Uuid, seat: SubAgentProfile, opened: SubAgentProfile? = null): Settings? {
+        val lead = settings.assistants.firstOrNull { it.id == leadId } ?: return null
+        var assistants = settings.assistants
+        var tags = settings.assistantTags
+        val linkedId = seat.linkedAssistantId
+        val member = linkedId?.let { id -> assistants.firstOrNull { it.id == id } }
+        val saved: SubAgentProfile
+        var mirrored: Assistant? = null
+        when {
+            linkedId == null -> {
+                val id = CrewIds.member(lead.id.toString(), seat.id)
+                saved = sanitize(seat.copy(linkedAssistantId = id, modelId = null))
+                val existing = assistants.firstOrNull { it.id == id }
+                val made = crewIdentity(existing ?: CrewIdentityMigration.clone(lead, saved, id), seat, saved, before = null)
+                    // No model picked: the lead's, as the sheet says.
+                    .let { if (seat.modelId == null) it.copy(chatModelId = lead.chatModelId) else it }
+                assistants = if (existing != null) assistants.map { if (it.id == id) made else it } else assistants + made
+                if (tags.none { it.id == CREW_MEMBERS_TAG_ID }) tags = tags + Tag(CREW_MEMBERS_TAG_ID, CREW_MEMBERS_TAG_NAME)
+                mirrored = made
+            }
+            member != null && member.isCrewMember() -> {
+                saved = sanitize(seat.copy(modelId = null))
+                val made = crewIdentity(member, seat, saved, before = opened?.let(::sanitize))
+                assistants = assistants.map { if (it.id == member.id) made else it }
+                mirrored = made
+            }
+            else -> saved = sanitize(seat)
+        }
+        assistants = assistants.map { if (it.id == leadId) upsert(it, saved) else it }
+        mirrored?.let { made ->
+            assistants = mirrorOntoSeats(assistants, made.id, made.name, made.look, made.accent, exceptSeat = saved.id, picture = saved.image to saved.avatar)
+        }
+        return settings.copy(assistants = assistants, assistantTags = tags)
+    }
+
+    /**
+     * [member] with what the sheet changed: every field when there is nothing to compare with
+     * ([before] null: a new member), else only those [saved] changed since [before].
+     */
+    private fun crewIdentity(member: Assistant, seat: SubAgentProfile, saved: SubAgentProfile, before: SubAgentProfile?): Assistant {
+        fun <T> changed(now: T, then: T): Boolean = before == null || now != then
+        return member.copy(
+            name = if (changed(saved.name, before?.name)) saved.name else member.name,
+            systemPrompt = if (changed(saved.systemPrompt, before?.systemPrompt)) saved.systemPrompt else member.systemPrompt,
+            // Null: the app's default chat model, which is what the engine runs a member on.
+            chatModelId = if (changed(seat.modelId, before?.modelId)) seat.modelId else member.chatModelId,
+            // A legacy emoji keeps being its face; else his own picture on the members page stays.
+            avatar = if (changed(saved.avatar, before?.avatar)) {
+                saved.avatar?.let { Avatar.Emoji(it) } ?: member.avatar.takeIf { it !is Avatar.Emoji } ?: Avatar.Dummy
+            } else {
+                member.avatar
+            },
+            look = if (changed(saved.look, before?.look)) saved.look else member.look,
+            accent = if (changed(saved.accent, before?.accent)) saved.accent else member.accent,
+            roomRole = if (changed(saved.description, before?.description)) saved.description.take(SubAgentTemplates.DESCRIPTION_MAX) else member.roomRole,
+            // "Its own memory" is the crew member's own memory, so it is on exactly then.
+            enableMemory = if (changed(saved.memory, before?.memory)) saved.memory == SubAgentTemplates.MEMORY_OWN else member.enableMemory,
+        )
+    }
+
+    /**
+     * Every seat that runs as crew member [memberId], on any lead, except [exceptSeat], takes the
+     * member's [name], [look] and [accent] (and [picture], the seat's image and emoji, when given).
+     * A name already taken on that roster by another seat stays as it was there, so a crew never
+     * gets two seats with one name (dispatch refuses the name): that covers two seats of one roster
+     * running as the same member, and the copies a copied lead shares.
+     */
+    fun mirrorOntoSeats(
+        assistants: List<Assistant>,
+        memberId: Uuid,
+        name: String,
+        look: TeammateLook?,
+        accent: String?,
+        exceptSeat: Uuid? = null,
+        picture: Pair<String?, String?>? = null,
+    ): List<Assistant> {
+        val key = name.trim().lowercase()
+        return assistants.map { lead ->
+            fun mirrors(seat: SubAgentProfile) = seat.linkedAssistantId == memberId && seat.id != exceptSeat
+            if (lead.subAgents.none(::mirrors)) return@map lead
+            val taken = lead.subAgents.filterNot(::mirrors).mapTo(HashSet()) { it.name.trim().lowercase() }
+            var free = key.isNotEmpty() && key !in taken
+            lead.copy(
+                subAgents = lead.subAgents.map { seat ->
+                    if (!mirrors(seat)) return@map seat
+                    val renamed = if (free) name.also { free = false } else seat.name
+                    val face = seat.copy(name = renamed, look = look, accent = accent)
+                    if (picture == null) face else face.copy(image = picture.first, avatar = picture.second)
+                },
+            )
+        }
     }
 
     /** [assistant] without teammate [id], and what was removed (null when it was not there). */

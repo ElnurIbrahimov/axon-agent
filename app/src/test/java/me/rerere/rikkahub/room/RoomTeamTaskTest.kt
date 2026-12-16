@@ -56,6 +56,89 @@ class RoomTeamTaskTest {
         assertNull(RoomTaskFlow.proposalIn("we could do a team task"))
     }
 
+    @Test
+    fun `B7 - a crew task starts from 'Crew task', and starts with helpers on`() {
+        assertEquals("plan the weekend", RoomTaskFlow.goalOf("Crew task: plan the weekend"))
+        assertEquals("compare hotels", RoomTaskFlow.goalOf("  crew task - compare hotels"))
+        assertEquals("plan the weekend", RoomTaskFlow.goalOf(RoomTaskFlow.STARTER + "plan the weekend"))
+        assertEquals("Crew task: ", RoomTaskFlow.STARTER)
+        assertEquals("compare three hotels", RoomTaskFlow.proposalIn("Good idea.\nCREW TASK: compare three hotels"))
+        assertNull(RoomTaskFlow.goalOf("what about a crew task tomorrow?"))
+        assertTrue("a task begun now may run helpers", RoomTaskFlow.start("x", marianne, "t1", 0).helpers)
+    }
+
+    @Test
+    fun `B7 - only an explicit read item of a seat, in a helpers task with the owner there, runs as a helper`() {
+        val seats = setOf(rex.toString())
+        val s = state(
+            "r" to read(rex),
+            "a" to act(rex),
+            "l" to read(marianne),
+        )
+        assertTrue(RoomTaskFlow.runsAsHelper(s, "r", seats, present = true))
+        assertFalse("an act item is attended", RoomTaskFlow.runsAsHelper(s, "a", seats, present = true))
+        assertFalse("the lead is no seat", RoomTaskFlow.runsAsHelper(s, "l", seats, present = true))
+        assertFalse("someone else's turn, or an unattended one", RoomTaskFlow.runsAsHelper(s, "r", seats, present = false))
+        assertFalse("a task stored before B7 stays attended", RoomTaskFlow.runsAsHelper(s.copy(helpers = false), "r", seats, present = true))
+        assertFalse("an unknown item", RoomTaskFlow.runsAsHelper(s, "zz", seats, present = true))
+    }
+
+    @Test
+    fun `B7 - a helper item is verified from its run, only when done with a real tool and no unread sources`() {
+        val item = read(rex).copy(runId = "run-1", evidence = listOf("old"), proofTools = listOf("old"))
+        val verified = RoomTaskFlow.withRunProof(item, done = true, toolsUsed = listOf("search_web", "room_board", "search_web"), citesUnread = false)
+        assertEquals(listOf("run:run-1"), verified.evidence)
+        assertEquals(listOf("search_web"), verified.proofTools)
+        assertTrue("room tools are no proof", RoomTaskFlow.withRunProof(item, true, listOf("room_board"), false).evidence.isEmpty())
+        assertTrue("unread sources are no proof", RoomTaskFlow.withRunProof(item, true, listOf("search_web"), true).evidence.isEmpty())
+        assertTrue("not done, no proof", RoomTaskFlow.withRunProof(item, false, listOf("search_web"), false).evidence.isEmpty())
+        val s = state("a1b2c3d4-0000-0000-0000-000000000001" to verified)
+        val proof = RoomTaskFlow.proofs("Open 9-18 [#a1b2c3].", s, listOf(row("a1b2c3d4-0000-0000-0000-000000000001", RoomTaskEntity.Status.DONE)), names).single()
+        assertEquals(TeamProof.Verdict.VERIFIED, proof.verdict)
+        assertEquals(listOf("search_web"), proof.tools)
+    }
+
+    @Test
+    fun `B7 fix - an item a run still works on is never picked, and with only such items the task waits for them`() {
+        val s = state("a" to read(rex), "b" to read(juno))
+        val busy = row("a", RoomTaskEntity.Status.CLAIMED).copy(ownerMember = rex.toString(), runId = "run-1")
+        val board = listOf(busy, row("b", RoomTaskEntity.Status.OPEN))
+        assertEquals("the busy item is skipped, the free one runs", listOf("b"), RoomTaskFlow.batch(s, board, roster))
+        assertEquals(TeamStep.Lead(marianne, TeamPhase.CHECK), RoomTaskFlow.next(s, listOf(busy, row("b", RoomTaskEntity.Status.DONE)), roster))
+        val waiting = RoomTaskFlow.afterCheck(
+            state("a" to read(rex), "b" to read(juno), phase = TeamPhase.CHECK),
+            listOf(busy, row("b", RoomTaskEntity.Status.DONE)),
+            roster,
+            text = "Waiting.",
+            question = null,
+            replanned = false,
+            checked = true,
+        )
+        assertEquals(TeamPhase.ASK_OWNER, waiting.phase)
+        assertEquals("not a loop of checks while the run works", RoomTaskFlow.RUNS_WORKING, waiting.question)
+    }
+
+    @Test
+    fun `B7 fix - a review can be left to the lead when nobody may review`() {
+        val s = state("a" to read(rex), phase = TeamPhase.REVIEW)
+        assertEquals(TeamStep.Review(rex), RoomTaskFlow.next(s, emptyList(), listOf(marianne, rex)))
+        assertEquals(TeamStep.Lead(marianne, TeamPhase.FINAL), RoomTaskFlow.next(s, emptyList(), listOf(marianne, rex), reviewers = listOf(marianne)))
+    }
+
+    @Test
+    fun `B7 - the cues tell the lead about helpers and a one-to-one chat, and a helper to answer with the facts`() {
+        val s = state("e1e00000-0000-0000-0000-000000000000" to read(rex).copy(goal = "three options"), phase = TeamPhase.PLANNING)
+        val plain = RoomTaskFlow.planCue(s.copy(helpers = false), "Sam", listOf("Marianne" to "", "Rex" to "looks things up"))
+        assertFalse(plain.contains("helper"))
+        val crew = RoomTaskFlow.planCue(s, "Sam", listOf("Marianne" to ""), leadTakesActs = true)
+        assertTrue(crew, crew.contains("Always set kind"))
+        assertTrue(crew, crew.contains("kind=act items are yours"))
+        val cue = RoomTaskFlow.helperCue(s, row("e1e00000-0000-0000-0000-000000000000", RoomTaskEntity.Status.OPEN, title = "Find hotels"), "(board)")
+        assertTrue(cue, cue.contains("Find hotels") && cue.contains("Goal: three options") && cue.contains("Read only"))
+        assertTrue(cue, cue.contains("final reply"))
+        assertFalse("a helper has no board tools", cue.contains("room_task"))
+    }
+
     // ---- what runs ----
 
     @Test
@@ -124,6 +207,73 @@ class RoomTeamTaskTest {
     }
 
     @Test
+    fun `the lead's check spends a turn, so a task that only checks runs out`() {
+        val s = state("i1" to read(rex), phase = TeamPhase.CHECK)
+        val open = listOf(row("i1", RoomTaskEntity.Status.OPEN))
+        val checked = RoomTaskFlow.afterCheck(s, open, roster, "keep going", null, false, checked = true)
+        assertEquals(1, checked.turnsUsed)
+        assertEquals(TeamPhase.RUNNING, checked.phase)
+        // The last turn goes on the check itself: the work that would follow has none left.
+        val last = RoomTaskFlow.afterCheck(s.copy(turnsUsed = RoomTaskFlow.TURN_CAP - 1), open, roster, "keep going", null, false, checked = true)
+        assertEquals(RoomTaskFlow.OUT_OF_TURNS, last.question)
+        assertEquals("a replan in the last turn waits for the owner too", RoomTaskFlow.OUT_OF_TURNS,
+            RoomTaskFlow.afterCheck(s.copy(turnsUsed = RoomTaskFlow.TURN_CAP - 1), open, roster, "replanned", null, true, checked = true).question)
+    }
+
+    @Test
+    fun `a second batch of three reads still fits after a batch and its check`() {
+        val items = arrayOf(
+            "i1" to read(rex), "i2" to read(juno), "i3" to read(marianne),
+            "i4" to read(rex), "i5" to read(juno), "i6" to read(marianne),
+        )
+        val firstDone = listOf("i1", "i2", "i3").map { row(it, RoomTaskEntity.Status.DONE) } +
+            listOf("i4", "i5", "i6").map { row(it, RoomTaskEntity.Status.OPEN) }
+        val worked = RoomTaskFlow.afterWork(state(*items), firstDone, doneBefore = 0, ran = 3)
+        val checked = RoomTaskFlow.afterCheck(worked, firstDone, roster, "keep going", null, false, checked = true)
+
+        assertEquals(4, checked.turnsUsed)
+        assertEquals(TeamPhase.RUNNING, checked.phase)
+        assertEquals(listOf("i4", "i5", "i6"), RoomTaskFlow.batch(checked, firstDone, roster))
+    }
+
+    @Test
+    fun `a work step where nothing could start counts a stall and goes to the check`() {
+        val s = state("i1" to read(rex))
+        val blocked = listOf(row("i1", RoomTaskEntity.Status.BLOCKED))
+        val worked = RoomTaskFlow.afterWork(s, blocked, doneBefore = 0, ran = 0)
+        assertEquals(TeamPhase.CHECK, worked.phase)
+        assertEquals(1, worked.stalls)
+        assertEquals(0, worked.turnsUsed)
+        // With the item blocked there is nothing to work on: the check asks the owner, naming it.
+        val asked = RoomTaskFlow.afterCheck(worked, blocked.map { it.copy(blockedOn = "held by Vera, who is not in this room any more") }, roster, "hmm", null, false, checked = true)
+        assertEquals(TeamPhase.ASK_OWNER, asked.phase)
+        assertTrue(asked.question!!.contains("held by Vera"))
+    }
+
+    @Test
+    fun `an item that cannot start is blocked whoever holds it, and a finished one is left alone`() = runBlocking {
+        val held = store.add("c", "Find hotels", roundId = "t1")!!
+        store.claim(held, "someone-who-left", leaseMs = 45 * 60_000L)
+        val finished = store.add("c", "Done already", roundId = "t1")!!
+        store.claim(finished, rex.toString())
+        store.complete(finished, rex.toString(), "3 found")
+
+        assertTrue(store.blockUnstartable(held, "held by someone who is not in this room any more"))
+        assertFalse(store.blockUnstartable(finished, "x"))
+
+        val row = store.find(held)!!
+        assertEquals(RoomTaskEntity.Status.BLOCKED.wire, row.status)
+        assertNull(row.ownerMember)
+        assertEquals("held by someone who is not in this room any more", row.blockedOn)
+        assertEquals(RoomTaskEntity.Status.DONE.wire, store.find(finished)!!.status)
+        // A delegated run still working on an item is busy, not stuck: its run id must stay for reconcile.
+        val delegated = store.add("c", "Read the reviews", roundId = "t1")!!
+        store.claimForRun(delegated, "someone-who-left", "run-1")
+        assertFalse(store.blockUnstartable(delegated, "x"))
+        assertEquals("run-1", store.find(delegated)!!.runId)
+    }
+
+    @Test
     fun `the owner's message pauses a running task where it is`() {
         val running = state("i1" to read(rex))
         val paused = RoomTaskFlow.pausedByOwner(running)
@@ -187,7 +337,8 @@ class RoomTeamTaskTest {
         val shown = planned["items"]!!.jsonArray.map { it.jsonObject }
         assertEquals(listOf("Rex", "Juno", "Marianne"), shown.map { it["assignee"]!!.jsonPrimitive.content })
         val items = team!!.items.values.toList()
-        assertEquals(listOf(TeamItem.KIND_READ, TeamItem.KIND_ACT, TeamItem.KIND_READ), items.map { it.kind })
+        // B7: an item without kind is an act item (attended, with approvals), never a background read.
+        assertEquals(listOf(TeamItem.KIND_READ, TeamItem.KIND_ACT, TeamItem.KIND_ACT), items.map { it.kind })
         assertEquals("3 options", items[0].doneWhen)
         // Rex completes his item by its short id, citing a tool call.
         val first = team!!.items.keys.first()

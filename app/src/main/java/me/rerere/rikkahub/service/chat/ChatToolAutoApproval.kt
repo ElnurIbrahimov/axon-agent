@@ -15,21 +15,27 @@ import kotlin.uuid.Uuid
  * through here.
  */
 internal fun ChatService.isHeadlessPerCallConsentBlock(conversationId: Uuid, toolName: String, argsJson: String): Boolean =
-    headlessPerCallConsentBlock(conversationId, toolName, argsJson)
+    headlessPerCallConsentBlock(conversationId, toolName, argsJson) { getConversationFlow(conversationId).value.currentMessages }
 
 /**
  * The headless block itself (see [isHeadlessPerCallConsentBlock]). A sealed run (a job that reads
  * his personal data through a pin) allows only [ToolApprovalDefaults.allowedInSealedRun], its
  * pinned reads and its exact pins: what it read must not leave the phone.
  */
-internal fun headlessPerCallConsentBlock(conversationId: Uuid, toolName: String, argsJson: String): Boolean =
+internal fun headlessPerCallConsentBlock(
+    conversationId: Uuid,
+    toolName: String,
+    argsJson: String,
+    /** The chat's messages, read only for a helper's shell call (RT-T). */
+    messages: () -> List<me.rerere.ai.ui.UIMessage> = { emptyList() },
+): Boolean =
     if (me.rerere.rikkahub.data.ai.tools.HeadlessConversations.isSealed(conversationId)) {
         !me.rerere.rikkahub.data.ai.tools.ToolApprovalDefaults.allowedInSealedRun(toolName) &&
             !me.rerere.rikkahub.data.ai.tools.HeadlessConversations.toolNameGranted(conversationId, toolName) &&
             me.rerere.rikkahub.data.ai.canonicalToolSignature(toolName, argsJson) !in
             me.rerere.rikkahub.data.ai.tools.HeadlessConversations.pinnedCalls(conversationId)
     } else {
-        unsealedHeadlessBlock(conversationId, toolName, argsJson)
+        unsealedHeadlessBlock(conversationId, toolName, argsJson, messages)
     }
 
 /**
@@ -114,7 +120,12 @@ internal fun hostGrantLive(conversationId: Uuid, othersTurn: Boolean, host: Stri
         me.rerere.rikkahub.data.ai.tools.ToolApprovalAllowList.hostGrant(conversationId, host)
     }
 
-private fun unsealedHeadlessBlock(conversationId: Uuid, toolName: String, argsJson: String): Boolean =
+private fun unsealedHeadlessBlock(
+    conversationId: Uuid,
+    toolName: String,
+    argsJson: String,
+    messages: () -> List<me.rerere.ai.ui.UIMessage>,
+): Boolean =
     me.rerere.rikkahub.data.ai.tools.HeadlessConversations
         .shouldAutoApprove(conversationId) &&
         !me.rerere.rikkahub.data.ai.tools.ToolApprovalDefaults
@@ -132,7 +143,15 @@ private fun unsealedHeadlessBlock(conversationId: Uuid, toolName: String, argsJs
         // A sub-agent's read-only web tools, inherited from the live chat
         // that dispatched it (SubAgentEngine).
         toolName !in me.rerere.rikkahub.data.ai.tools.HeadlessConversations
-            .inheritedToolNames(conversationId)
+            .inheritedToolNames(conversationId) &&
+        // RT-T: a helper's shell, armed with its chat's grants: the tool itself runs only what
+        // those grants cover and answers a refusal line for anything else (HelperShell). A call
+        // the loop would ask for whatever any grant says (a start-up or client-config write) stays
+        // blocked: a helper cannot ask, and it must never park (B7 fix round).
+        !(
+            me.rerere.rikkahub.subagent.HelperShell.offered(conversationId, toolName) &&
+                !me.rerere.rikkahub.subagent.HelperShell.loopWouldAsk(argsJson, messages())
+            )
 
 /**
  * Whether a call that asks runs without a card; [shouldAutoApproveTool] holds the order.

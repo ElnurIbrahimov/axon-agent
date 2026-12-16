@@ -1125,7 +1125,6 @@
   <string name="assistant_page_local_tools_storage_desc">Чтение общего/свободного/использованного хранилища на внутренних и внешних томах.</string>
   <string name="assistant_page_local_tools_storage_title">Сведения о хранилище</string>
   <string name="assistant_page_local_tools_sub_agents_desc">Позволяет ассистенту отправлять сфокусированные подзадачи (исследование, многошаговая работа) как независимые запуски LLM в фоне. Каждый запуск требует одобрения, ограничен (по умолчанию 3 одновременно на ассистента, 16 глобально), и HARDLINE всё ещё применяется внутри.</string>
-  <string name="assistant_page_local_tools_sub_agents_title">Субагенты</string>
   <string name="assistant_page_local_tools_system_intents_desc">Позволяет ассистенту предзаполнять системные приложения для финального оформления вами: событие календаря, новый контакт, составитель письма, составитель SMS, настройки WiFi, Карты. Ничего не сохраняется и не отправляется без вашего нажатия в приложении назначения.</string>
   <string name="assistant_page_local_tools_system_intents_title">Системные намерения</string>
   <string name="assistant_page_local_tools_telegram_desc">Запуск ассистента как Telegram-бота — отправка/получение сообщений, файлов, управление /командами. Полностью настраивается через инструменты (задайте токен, белый список, чат по умолчанию, затем включите). Фоновая служба обрабатывает длинный опрос.</string>
@@ -1455,7 +1454,6 @@
   <string name="setting_page_tool_approvals_header">Инструменты ниже выполняются без запроса на этом устройстве. Отзовите, если больше не доверяете модели эту возможность.</string>
   <string name="setting_page_tool_approvals_revoke">Отозвать</string>
   <string name="setting_page_tool_approvals_revoke_all">Отозвать всё</string>
-  <string name="setting_page_tool_approvals_yolo_dialog_body">Каждый инструмент — локальная оболочка, SSH, запись файлов, автоматизация экрана, отправка в Telegram, MCP — будет выполняться без запроса у вас. Агент сможет отправлять сообщения, выполнять команды на удалённых хостах, делать фотографии, записывать файлы, планировать задачи — всё без подтверждения.\n\nЗащита HARDLINE по-прежнему действует: rm -rf /, mkfs, shutdown / reboot, dd на блочные устройства, fork-бомба, конвейеры с закодированной нагрузкой — это всё остаётся заблокированным.\n\nЭто опасная функция. Включайте, только если доверяете модели + конфигурации ассистента + собственным запросам в ответственном поведении.</string>
   <string name="setting_page_tool_approvals_yolo_dialog_cancel">Оставить одобрения</string>
   <string name="setting_page_tool_approvals_yolo_dialog_confirm">Да, я ГЛУПЫЙ, включить</string>
   <string name="setting_page_tool_approvals_yolo_dialog_title">Отключить все запросы одобрения?</string>
@@ -1799,8 +1797,6 @@
   <string name="chat_generation_network_disconnected">Сетевое соединение потеряно</string>
   <string name="setting_files_page_clean_all">Все файлы</string>
   <string name="setting_files_page_clean_older_than_days">Старше %1$d дней</string>
-  <string name="setting_files_page_clean_range_description">Выберите, насколько старыми должны быть файлы. Файлы, которые ещё использует чат, ассистент или участник команды, останутся.</string>
-  <string name="setting_files_page_clean_confirm_range">Файлы в %1$s (%2$s), которые не использует ни один чат, ассистент или участник команды, будут удалены. Отменить можно в течение 10 минут.</string>
   <string name="setting_files_page_cleaned_detail">Удалено файлов: %1$d; оставлено используемых: %2$d</string>
   <string name="setting_files_page_clean_nothing_to_restore">Восстанавливать уже нечего</string>
   <string name="setting_page_preferences_network_auto_retry">Автоповтор</string>

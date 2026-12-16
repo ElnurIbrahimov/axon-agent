@@ -105,7 +105,11 @@ val SettingsTree: List<SettingsGroup> by lazy {
                     // No "embedding model": that picker is on each assistant's Memory page, not here.
                     searchTerms = listOf("default model", "chat model", "fast model", "prompt"),
                 ),
-                SettingsRow(R.string.setting_page_sub_agents, R.string.setting_page_sub_agents_desc, HugeIcons.Robot01, Screen.SettingSubAgents),
+                SettingsRow(
+                    R.string.setting_page_sub_agents, R.string.setting_page_sub_agents_desc, HugeIcons.Robot01, Screen.SettingSubAgents,
+                    // Crew members were sub-agents and teammates before B7: the old words still find them.
+                    searchTerms = listOf("crew", "sub-agents", "teammates", "team", "helpers"),
+                ),
                 SettingsRow(
                     R.string.speech_page_title, R.string.setting_page_tts_service_desc, HugeIcons.Megaphone01, Screen.SettingSpeech,
                     searchTerms = listOf("tts", "asr", "voice", "speech"),

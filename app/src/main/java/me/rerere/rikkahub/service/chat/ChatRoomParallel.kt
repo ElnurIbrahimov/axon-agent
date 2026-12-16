@@ -621,6 +621,8 @@ internal class ChatRoomParallel(private val engine: RoomHost, private val rooms:
                         ),
                         // One answering him shows its thinking as it streams; a team step posts as it is.
                         showsThinking = !team && RoomVisibility.showsThinking(request.wake.reason),
+                        // A crew task in a one-to-one chat: no room context carries the cue there.
+                        inlineCue = request.task.takeIf { !conversation.roomMode.isRoom },
                     )
                     var turn = newTurn().apply { overflowRetryPending = true }
                     current = turn

@@ -46,7 +46,7 @@ class RoomComposerChipsRenderTest {
         ink = AgentColors.ink(Kiln.PLUM, dark = false),
     )
     private val roster = RoomRoster(hostId = axon.id, members = listOf(axon, rex))
-    private val chips = listOf("Everyone", "Decide", "Whisper", "Team task")
+    private val chips = listOf("Everyone", "Decide", "Whisper", "Crew task")
 
     private fun show(roster: RoomRoster?, config: RoomConfig = RoomConfig()): () -> RoomComposerMode? {
         var armed by mutableStateOf<RoomComposerMode?>(null)
@@ -86,13 +86,13 @@ class RoomComposerChipsRenderTest {
         compose.onAllNodesWithText("Whoever has something to add").assertCountEquals(0)
 
         // Another chip replaces it.
-        compose.onNodeWithText("Team task").performClick()
+        compose.onNodeWithText("Crew task").performClick()
         assertEquals(RoomComposerMode.TeamTask, armed())
-        compose.onNodeWithContentDescription("Turn off Team task").assertExists()
+        compose.onNodeWithContentDescription("Turn off Crew task").assertExists()
         compose.onAllNodesWithText("Decide").assertCountEquals(1)
 
         // The cross disarms; the To-line comes back.
-        compose.onNodeWithContentDescription("Turn off Team task").performClick()
+        compose.onNodeWithContentDescription("Turn off Crew task").performClick()
         assertNull(armed())
         compose.onNodeWithText("Whoever has something to add").assertExists()
     }
@@ -139,7 +139,7 @@ class RoomComposerChipsRenderTest {
                 TeamProposalButton(goal = "compare three hotels")
             }
         }
-        compose.onNodeWithText("Run as team task").performClick()
+        compose.onNodeWithText("Run as crew task").performClick()
         assertEquals(RoomComposerMode.TeamTask to "compare three hotels", armed)
     }
 }

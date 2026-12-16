@@ -83,6 +83,8 @@ fun ChatOptionsSheet(
     onTogglePin: (() -> Unit)? = null,
     onLock: (() -> Unit)? = null,
     onDelete: (() -> Unit)? = null,
+    /** A 1:1 chat whose assistant has no crew: the crew chat row adds a crew member instead. */
+    onAddCrewMember: (() -> Unit)? = null,
 ) {
     // Every row closes the sheet first, then acts (the memory switch stays: it is a toggle).
     fun closing(action: (() -> Unit)?): (() -> Unit)? = action?.let { act ->
@@ -119,6 +121,7 @@ fun ChatOptionsSheet(
             onTogglePin = closing(onTogglePin),
             onLock = closing(onLock),
             onDelete = closing(onDelete),
+            onAddCrewMember = closing(onAddCrewMember),
             modifier = Modifier.navigationBarsPadding(),
         )
     }
@@ -140,6 +143,7 @@ fun ChatOptionsContent(
     onTogglePin: (() -> Unit)? = null,
     onLock: (() -> Unit)? = null,
     onDelete: (() -> Unit)? = null,
+    onAddCrewMember: (() -> Unit)? = null,
 ) {
     // The per-chat memory switch pins recall on or off for this chat; switching back to the
     // assistant's own value clears the override (inherit).
@@ -155,13 +159,22 @@ fun ChatOptionsContent(
             else -> R.string.memory_chat_toggle_off
         }
     )
-    // A room shows its roster; a 1:1 chat is how a chat becomes one.
+    // A crew chat shows its roster; a 1:1 chat with a crew can bring it in; one with no crew
+    // adds a crew member first.
     val roomHost = conversation.roomHostId ?: conversation.assistantId
     val roomCount = RoomScheduler.members(roomHost, conversation.participants).size
-    val roomState = if (conversation.roomMode.isRoom) {
-        pluralStringResource(R.plurals.room_drawer_members, roomCount, roomCount)
-    } else {
-        stringResource(R.string.room_drawer_off)
+    val noCrew = remember(conversation.roomMode, conversation.assistantId, settings.assistants) {
+        !conversation.roomMode.isRoom && !me.rerere.rikkahub.ui.pages.chat.room.CrewChat.canBringIn(
+            conversation,
+            settings.assistants.firstOrNull { it.id == conversation.assistantId },
+            settings.assistants,
+        )
+    }
+    val addsCrewMember = onAddCrewMember != null && noCrew
+    val roomState = when {
+        conversation.roomMode.isRoom -> pluralStringResource(R.plurals.room_drawer_members, roomCount, roomCount)
+        addsCrewMember -> stringResource(R.string.subagent_roster_add_label)
+        else -> stringResource(R.string.room_drawer_off)
     }
     val quickActions = listOfNotNull(
         onSearch?.let { ChatQuickAction(stringResource(R.string.chat_options_search), HugeIcons.Search01, it) },
@@ -211,7 +224,7 @@ fun ChatOptionsContent(
             icon = HugeIcons.UserGroup,
             tint = 5,
             status = roomState,
-            onClick = onOpenRoom,
+            onClick = if (addsCrewMember && onAddCrewMember != null) onAddCrewMember else onOpenRoom,
         )
         AppCardRow(title = stringResource(R.string.chat_wallpaper_action), icon = HugeIcons.Image01, tint = 2, onClick = onOpenWallpaper)
         onTogglePin?.let { togglePin ->

@@ -51,6 +51,8 @@ import kotlinx.coroutines.launch
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.datastore.getCurrentAssistant
+import me.rerere.rikkahub.data.model.pickableAssistants
+import me.rerere.rikkahub.data.model.pickableTags
 import me.rerere.rikkahub.ui.hooks.writeStringPreference
 import me.rerere.rikkahub.ui.theme.AxonTheme
 import me.rerere.rikkahub.RouteActivity
@@ -232,8 +234,10 @@ private fun AssistantPickerSheet(
     val scope = rememberCoroutineScope()
     var selectedTagIds by remember { mutableStateOf(emptySet<Uuid>()) }
     val filteredAssistants = remember(settings.assistants, selectedTagIds) {
-        if (selectedTagIds.isEmpty()) settings.assistants
-        else settings.assistants.filter { it.tags.any { id -> id in selectedTagIds } }
+        // Crew members are not picked to chat with: they work for their lead.
+        val pickable = settings.pickableAssistants()
+        if (selectedTagIds.isEmpty()) pickable
+        else pickable.filter { it.tags.any { id -> id in selectedTagIds } }
     }
 
     AppBottomSheet(
@@ -253,12 +257,12 @@ private fun AssistantPickerSheet(
                 modifier = Modifier.padding(bottom = 8.dp)
             )
 
-            if (settings.assistantTags.isNotEmpty()) {
+            if (settings.pickableTags().isNotEmpty()) {
                 LazyRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     contentPadding = PaddingValues(bottom = 8.dp)
                 ) {
-                    items(settings.assistantTags, key = { it.id }) { tag ->
+                    items(settings.pickableTags(), key = { it.id }) { tag ->
                         AppFilterChip(
                             onClick = {
                                 selectedTagIds = if (tag.id in selectedTagIds) {

@@ -61,6 +61,41 @@ class SubAgentMentionOnlyTest {
         assertTrue("$outcome", outcome is SubAgentEngine.DispatchResult.Ok)
     }
 
+    /** A crew task's helpers: a foreground team of one, as the crew-task driver starts it. */
+    private fun teamAfter(ownerText: String, ownerConsent: Boolean): SubAgentEngine.TeamResult {
+        val rig = ChatEngineRig { s ->
+            s.copy(assistants = s.assistants.mapIndexed { i, a -> if (i == 0) a.copy(subAgents = listOf(critic)) else a })
+        }.also { rig = it }
+        rig.provider.script(MODEL_ID, *Array(10) { reply("done") })
+        val chat = rig.newChat(listOf(UIMessage(role = MessageRole.USER, parts = listOf(UIMessagePart.Text(ownerText)))))
+        val lead = rig.settings.settingsFlow.value.assistants.first().id.toString()
+        val engine = rig.koin.get<SubAgentEngine>()
+        return rig.drive(timeoutMs = 30_000) {
+            engine.dispatchTeam(
+                parentAssistantId = lead,
+                parentChatId = chat.toString(),
+                teamId = "crewtask:t1:0",
+                parentToolCallId = null,
+                requests = listOf(SubAgentRequest(task = "check the fares", agentName = "Critic")),
+                waitAny = false,
+                ownerConsent = ownerConsent,
+            )
+        }
+    }
+
+    @Test
+    fun `B7 - a crew task he started is his consent, so a seat he keeps to himself works in it`() {
+        // "Crew task:" names nobody: without the task's consent the only-when-named seat is refused.
+        val withConsent = teamAfter("Crew task: find the cheapest fares", ownerConsent = true)
+        assertTrue("$withConsent", withConsent is SubAgentEngine.TeamResult.Ok)
+    }
+
+    @Test
+    fun `B7 - without that consent the same team is refused`() {
+        val refused = teamAfter("Crew task: find the cheapest fares", ownerConsent = false) as SubAgentEngine.TeamResult.Reject
+        assertEquals("owner_names_only", refused.error)
+    }
+
     @Test
     fun `an agent he did not name is refused`() {
         val outcome = dispatchAfter("find the fares and check them")

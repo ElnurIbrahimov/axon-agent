@@ -3,7 +3,7 @@
 A number that says whether a room change made rooms better. The scoring is tested in the gate
 (`RoomBenchScoreTest`); the live bench (`RoomBenchEval`) is opt-in and never runs in the gate.
 What the gate pins about room behaviour itself (the router, the in-turn order, room_pass, the kept
-extras) lives in the unit and rig tests; see [rooms.md](rooms.md). No JVM test can judge how a
+extras) lives in the unit and rig tests; see [crew.md](crew.md). No JVM test can judge how a
 cue's wording lands with a real model: that is what this bench is for.
 
 ## RoomBenchEval (live, opt-in)

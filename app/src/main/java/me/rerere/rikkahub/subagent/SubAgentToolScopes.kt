@@ -82,8 +82,10 @@ object SubAgentToolScopes {
             }
             // A child that can read the owner's own data never also inherits the parent's web
             // grants: read, then fetch a URL carrying it, all unasked.
-            val readsPrivate = kept.any { it.name in PRIVATE_READS }
-            return tools.filter { tool -> tool in kept || (tool.name in inherited && !readsPrivate) }
+            // An armed helper shell reads his files too (RT-T): it counts as a private read.
+            val readsPrivate = kept.any { it.name in PRIVATE_READS } || HelperShell.shellFrom(conversationId) != null
+            // RT-T: a helper armed with its chat's grants keeps its shell (HelperShell decides each command).
+            return tools.filter { tool -> tool in kept || (tool.name in inherited && !readsPrivate) || HelperShell.offered(conversationId, tool.name) }
         }
         val allowed = allowed(conversationId) ?: return tools
         // A child keeps its task list whatever its scope: it reads and changes nothing.

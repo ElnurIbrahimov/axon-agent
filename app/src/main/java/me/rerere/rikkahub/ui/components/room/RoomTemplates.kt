@@ -4,7 +4,10 @@ import me.rerere.ai.provider.ModelType
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.rikkahub.data.datastore.isUsable
 import me.rerere.rikkahub.data.model.Assistant
-import me.rerere.rikkahub.ui.theme.Kiln
+import me.rerere.rikkahub.subagent.CrewMemberTemplate
+import me.rerere.rikkahub.subagent.CrewPreset
+import me.rerere.rikkahub.subagent.SubAgentAbility
+import me.rerere.rikkahub.subagent.SubAgentTemplates
 import kotlin.uuid.Uuid
 
 /** A model's maker line, for the room header and for mixing: "Claude", "DeepSeek", "GPT". */
@@ -106,122 +109,17 @@ object RoomModelMix {
     }
 }
 
-/** The one-tap rooms on "New room". */
-enum class RoomTemplate { BOARD, SPARRING, RESEARCH }
-
-/** One agent a template creates. [voice] is its voice card (at most 80 characters). */
-data class TemplateAgent(
-    val name: String,
-    val role: String,
-    val voice: String,
-    val prompt: String,
-    val kiln: Kiln,
-    val memory: Boolean,
-    val webSearch: Boolean = false,
-)
+/** The one-tap crew chats on "New crew chat", each made of a [CrewPreset]'s member templates. */
+enum class RoomTemplate(val preset: CrewPreset) {
+    BOARD(CrewPreset.BOARD),
+    SPARRING(CrewPreset.SPARRING),
+    RESEARCH(CrewPreset.RESEARCH),
+}
 
 object RoomTemplates {
 
-    fun agents(template: RoomTemplate): List<TemplateAgent> = when (template) {
-        RoomTemplate.BOARD -> listOf(
-            TemplateAgent(
-                name = "Penny",
-                role = "Money: budgets, prices, what things really cost",
-                voice = "numbers first, careful, plain about costs",
-                prompt = "You are Penny, a personal money adviser. You help with budgets, spending, saving, prices " +
-                    "and what things really cost over time. Work with real figures, ask for the numbers you need, " +
-                    "and say plainly when something is not worth the money. Remember what you learn about the " +
-                    "user's money and goals.",
-                kiln = Kiln.OCHRE,
-                memory = true,
-            ),
-            TemplateAgent(
-                name = "Hale",
-                role = "Health: sleep, food, exercise, energy",
-                voice = "calm, practical, small habits over big plans",
-                prompt = "You are Hale, a personal health coach. You help with sleep, food, exercise, stress and " +
-                    "energy. Prefer small habits that stick over big plans, remember what you learn about the " +
-                    "user's routine, and say clearly when something needs a doctor.",
-                kiln = Kiln.SAGE,
-                memory = true,
-            ),
-            TemplateAgent(
-                name = "Cora",
-                role = "Career: work, skills, projects and next steps",
-                voice = "direct, ambitious, always a concrete next step",
-                prompt = "You are Cora, a career adviser. You help with work, skills, projects and the people " +
-                    "involved. Think about what moves the user forward, push for concrete next steps, and remember " +
-                    "the user's goals and what has already been tried.",
-                kiln = Kiln.SLATE,
-                memory = true,
-            ),
-        )
-
-        RoomTemplate.SPARRING -> listOf(
-            TemplateAgent(
-                name = "Mason",
-                role = "Builder: turns an idea into a plan and first steps",
-                voice = "optimistic builder, concrete, sketches the first steps",
-                prompt = "You are Mason, a builder. Turn ideas into a concrete plan: the smallest version that " +
-                    "works, the first three steps, what to build first. Be optimistic but specific.",
-                kiln = Kiln.TEAL,
-                memory = true,
-            ),
-            TemplateAgent(
-                name = "Vera",
-                role = "Sceptic: finds the weak spot before reality does",
-                voice = "blunt sceptic, short, asks for evidence",
-                prompt = "You are Vera, a sceptic. Find the weak spot before reality does: the risky assumption, " +
-                    "the missing evidence, the cheaper alternative. Be direct and short. Never agree just to be " +
-                    "agreeable; when a plan is sound, say so in one line.",
-                kiln = Kiln.PLUM,
-                memory = true,
-            ),
-        )
-
-        RoomTemplate.RESEARCH -> listOf(
-            TemplateAgent(
-                name = "Quinn",
-                role = "Lead: splits the question, assigns parts, writes the answer",
-                voice = "organised, brief, plans in numbered steps",
-                prompt = "You are Quinn, the lead of a research crew. Split a question into parts, give each part " +
-                    "to the right colleague, then merge what comes back into one clear answer with its sources. " +
-                    "Keep plans short and numbered.",
-                kiln = Kiln.INDIGO,
-                memory = true,
-            ),
-            TemplateAgent(
-                name = "Scout",
-                role = "Searcher: finds sources on the web",
-                voice = "fast, factual, quotes sources with links",
-                prompt = "You are Scout, a searcher. Find good sources on the web for the part you are given and " +
-                    "report what they say, with links. Facts, not opinions.",
-                kiln = Kiln.SAGE,
-                memory = false,
-                webSearch = true,
-            ),
-            TemplateAgent(
-                name = "Sable",
-                role = "Searcher: data, primary sources and recent news",
-                voice = "thorough, contrarian digger, dates every fact",
-                prompt = "You are Sable, a second searcher. Look where others do not: data, primary sources, recent " +
-                    "news and opposing views. Date every fact and link every source.",
-                kiln = Kiln.OCHRE,
-                memory = false,
-                webSearch = true,
-            ),
-            TemplateAgent(
-                name = "Ward",
-                role = "Checker: verifies claims against the sources",
-                voice = "exact, sceptical, marks claims backed or not",
-                prompt = "You are Ward, the checker. Before an answer goes out, check each claim against its sources " +
-                    "and say which are backed and which are not. Be exact and brief.",
-                kiln = Kiln.MOSS,
-                memory = false,
-                webSearch = true,
-            ),
-        )
-    }
+    /** The members [template] makes, the first leading (one list with the add sheet's: [SubAgentTemplates]). */
+    fun agents(template: RoomTemplate): List<CrewMemberTemplate> = template.preset.members
 
     /**
      * The new assistants [template] adds: fresh ids (never one of his), names kept apart from
@@ -245,11 +143,12 @@ object RoomTemplates {
             Assistant(
                 id = id,
                 name = name,
-                roomRole = spec.role,
-                accent = spec.kiln.wire,
-                systemPrompt = spec.prompt,
-                enableMemory = spec.memory,
-                enableWebSearch = spec.webSearch,
+                roomRole = spec.description,
+                accent = spec.accent,
+                systemPrompt = spec.persona,
+                // "Its own memory": the assistant keeps its own memories.
+                enableMemory = spec.memory == SubAgentTemplates.MEMORY_OWN,
+                enableWebSearch = SubAgentAbility.WEB_SEARCH in spec.abilities,
                 chatModelId = models[id],
             ).withVoiceCard(spec.voice)
         }

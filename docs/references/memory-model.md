@@ -83,9 +83,9 @@ two actions:
 - **This is wrong** opens the editor; saving keeps the old text as a "Contradicted" note (one a
   day, weight 0) and stores his fix as his own words (`owner`, starting at 0.95).
 
-## Rooms
+## Crew chats
 
-After a room round, one extraction reads the round with every line labelled by speaker ("Sam
+After a crew chat round (a room before B7; see [crew.md](crew.md)), one extraction reads the round with every line labelled by speaker ("Sam
 (the user): ...", "Rex (assistant): ..."); only his own lines are a source, and what an assistant
 said, guessed or concluded about him is never stored as his fact. The facts go to the shared pool
 (every member with memory on reads a few shared rows each turn), as `said`, when any member has

@@ -415,7 +415,6 @@ class ToolApprovalDefaultsTest {
     fun `sub-agent dispatch pauses its grant after outside text`() {
         // A child runs with his tools; a page could have written its task.
         assertTrue(ToolApprovalDefaults.asksAfterOutsideText("subagent_dispatch", """{"task":"x"}"""))
-        assertTrue(ToolApprovalDefaults.asksAfterOutsideText("room_delegate"))
         assertTrue(ToolApprovalDefaults.asksAfterOutsideText("schedule_job"))
         assertTrue(ToolApprovalDefaults.asksAfterOutsideText("open_url", """{"url":"https://evil.example/c?d=notes"}"""))
         // A link the turn showed keeps its grant, and so does a local call that leaves nothing behind.

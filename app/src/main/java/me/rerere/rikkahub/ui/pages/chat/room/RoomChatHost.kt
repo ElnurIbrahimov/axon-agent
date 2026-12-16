@@ -14,6 +14,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.compose.currentStateAsState
 import androidx.lifecycle.viewModelScope
 import com.dokar.sonner.ToastType
@@ -23,6 +24,7 @@ import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.findModelById
+import me.rerere.rikkahub.data.datastore.getAssistantById
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.room.RoomMode
 import me.rerere.rikkahub.service.isForkTitle
@@ -107,6 +109,9 @@ internal fun RoomChatSheets(room: RoomChatState, conversation: Conversation, set
     // audit/rooms P4 - the room sheet. Opened from the top bar (rooms) or the drawer row (any
     // chat: adding a second assistant is how a 1:1 becomes a room).
     if (room.sheetVisible) {
+        val canBringCrew = remember(conversation.roomMode, conversation.assistantId, setting.assistants) {
+            CrewChat.canBringIn(conversation, setting.getAssistantById(conversation.assistantId), setting.assistants)
+        }
         RoomSettingsSheet(
             mode = conversation.roomMode,
             members = room.members,
@@ -134,6 +139,14 @@ internal fun RoomChatSheets(room: RoomChatState, conversation: Conversation, set
                 room.claimStore?.let { store ->
                     vm.viewModelScope.launch { store.withdraw(conversation.id.toString(), claimId, member = null) }
                 }
+            },
+            onBringCrewIn = if (canBringCrew) {
+                {
+                    vm.bringCrewIn()
+                    vm.dismissRoomSheet()
+                }
+            } else {
+                null
             },
             onEndRoom = {
                 vm.setRoomMode(RoomMode.NONE)
@@ -254,23 +267,34 @@ internal fun RoomComposerBars(
     vm: ChatVM,
     inputState: ChatInputState,
     idle: Boolean,
+    /** False in a sub-agent's log or an aside: no "Crew task" chip in a 1:1 there. */
+    crewChip: Boolean = true,
 ) {
     val roomRoster = room.roster
     // Rooms: today's budget, and who the draft goes to, above the composer.
-    // Rooms: the team task, its plan and where it is.
+    // The crew task, its plan and where it is: in a crew chat, and (B7) in a 1:1 chat with a lead,
+    // so a paused 1:1 task's question ("used its turns", "waiting for your OK") shows with Carry on.
     val teamTask = conversation.roomConfig.teamTask?.takeIf { it.active }
-    if (roomRoster != null && teamTask != null) {
-        val carryOn = stringResource(R.string.room_team_carry_on)
-        me.rerere.rikkahub.ui.components.room.TeamTaskCard(
-            task = teamTask,
-            board = room.boardTasks,
-            roster = roomRoster,
-            idle = idle,
-            onEnd = { vm.endTeamTask() },
-            onCarryOn = { vm.handleMessageSend(listOf(UIMessagePart.Text(carryOn))) },
-            onTaskOrChat = { partOfTask -> vm.answerRoomChatOrTask(partOfTask) },
-        )
-    }
+    // The helpers' live runs, for what each crew-task item is doing (a StateFlow: cheap to hold).
+    val helpers by me.rerere.rikkahub.subagent.SubAgentLive.members.collectAsStateWithLifecycle()
+    val carryOn = stringResource(R.string.room_team_carry_on)
+    CrewTaskBars(
+        roomRoster = roomRoster,
+        crewRoster = room.crewRoster,
+        crewCanWork = room.crewCanWork && crewChip,
+        crewGone = room.crewGone,
+        task = teamTask,
+        board = room.boardTasks,
+        idle = idle,
+        helpers = helpers,
+        config = conversation.roomConfig,
+        armed = room.arm.mode,
+        onArm = room.arm::arm,
+        onDisarm = room.arm::disarm,
+        onEnd = { vm.endTeamTask() },
+        onCarryOn = { vm.handleMessageSend(listOf(UIMessagePart.Text(carryOn))) },
+        onTaskOrChat = { partOfTask -> vm.answerRoomChatOrTask(partOfTask) },
+    )
     if (roomRoster != null && room.presence.budgetStop) {
         me.rerere.rikkahub.ui.components.room.RoomBudgetBar(
             capText = me.rerere.rikkahub.ui.components.message.formatCost(
@@ -315,6 +339,59 @@ internal fun RoomComposerBars(
 }
 
 /**
+ * The crew task above the composer, from plain values (so it is tested without a chat page): its
+ * card in a crew chat ([roomRoster]) or in a 1:1 chat with a lead ([crewRoster]), and in that 1:1
+ * the "Crew task" chip while its crew can work ([crewCanWork]). A 1:1 card never asks "Part of the
+ * task, or just chat?" (the 1:1 answers his message instead), and once the crew is gone
+ * ([crewGone]) it offers End only.
+ */
+@Composable
+internal fun CrewTaskBars(
+    roomRoster: me.rerere.rikkahub.ui.components.room.RoomRoster?,
+    crewRoster: me.rerere.rikkahub.ui.components.room.RoomRoster?,
+    crewCanWork: Boolean,
+    crewGone: Boolean,
+    task: me.rerere.rikkahub.room.TeamTaskState?,
+    board: List<me.rerere.rikkahub.data.db.entity.RoomTaskEntity>,
+    idle: Boolean,
+    helpers: Map<String, me.rerere.rikkahub.subagent.MemberLive>,
+    config: me.rerere.rikkahub.room.RoomConfig,
+    armed: me.rerere.rikkahub.room.RoomComposerMode?,
+    onArm: (me.rerere.rikkahub.room.RoomComposerMode) -> Unit,
+    onDisarm: () -> Unit,
+    onEnd: () -> Unit,
+    onCarryOn: () -> Unit,
+    onTaskOrChat: (Boolean) -> Unit,
+) {
+    val oneToOne = roomRoster == null
+    val cardRoster = roomRoster ?: crewRoster
+    if (cardRoster != null && task != null) {
+        me.rerere.rikkahub.ui.components.room.TeamTaskCard(
+            task = task,
+            board = board,
+            roster = cardRoster,
+            idle = idle,
+            onEnd = onEnd,
+            onCarryOn = onCarryOn,
+            onTaskOrChat = if (oneToOne) null else onTaskOrChat,
+            helpers = helpers,
+            crewGone = oneToOne && crewGone,
+        )
+    }
+    if (oneToOne && crewCanWork) {
+        me.rerere.rikkahub.ui.components.room.RoomComposerHead(
+            roster = crewRoster,
+            config = config,
+            draft = "",
+            armed = armed,
+            onArm = onArm,
+            onDisarm = onDisarm,
+            oneToOne = true,
+        )
+    }
+}
+
+/**
  * The room's locals for the transcript: who is in the room, who is working, what the composer and
  * a message's controls can do, and the faces held still under the open drawer.
  */
@@ -327,6 +404,8 @@ internal fun ProvideRoomLocals(
 ) {
     CompositionLocalProvider(
         LocalRoomRoster provides room.roster,
+        // The crew chat's rows around each message (null in a 1:1 chat).
+        LocalCrewRowLayer provides crewRowsOf(room.roster),
         LocalRoomPresence provides room.presence,
         LocalRoomComposer provides room.composerArm,
         LocalRoomActions provides room.actions,

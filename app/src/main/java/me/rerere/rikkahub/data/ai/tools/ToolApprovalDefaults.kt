@@ -209,9 +209,8 @@ object ToolApprovalDefaults {
         // tool surface. Approval-required so the user sees the task + tools before
         // delegation happens. list / get / cancel are read-only or user-controlling and
         // have no entry here.
+        // (B7: a board item goes to a helper through subagent_dispatch's task_id; room_delegate is gone.)
         "subagent_dispatch",
-        // A room member handing a board task to a worker starts the same kind of sub-agent.
-        "room_delegate",
 
         // Workflows (Phase 12) — every mutator goes through the existing approval flow
         // with a human-readable summary rendered by WorkflowApprovalRenderer. workflow_run
@@ -505,7 +504,6 @@ object ToolApprovalDefaults {
         "ssh_download",
         // Automation authoring — an unattended run must not create standing automation
         "subagent_dispatch",
-        "room_delegate",
         "workflow_create",
         "workflow_update",
         "workflow_delete",
@@ -850,7 +848,6 @@ object ToolApprovalDefaults {
         // A delegated child runs headless, where reads that ask in a chat are auto-approved; a
         // standing grant here would let any later turn read files through a child unprompted.
         "subagent_dispatch",
-        "room_delegate",
         "termux_run_command",
         "termux_write_file",
         "termux_edit_file",

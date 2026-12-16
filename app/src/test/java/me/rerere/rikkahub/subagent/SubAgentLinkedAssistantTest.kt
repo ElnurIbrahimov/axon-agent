@@ -27,7 +27,7 @@ class SubAgentLinkedAssistantTest {
     )
 
     private fun plan(lead: Assistant, assistants: List<Assistant>): SubAgentOverlay.Result =
-        SubAgentOverlay.plan(SubAgentRequest(task = "review this", agentName = "Rex"), lead, emptyList(), assistants, emptyList())
+        SubAgentOverlay.plan(SubAgentRequest(task = "review this", agentName = "Rex"), lead, assistants, emptyList())
 
     @Test
     fun `a linked agent with its own memory runs as the linked assistant`() {

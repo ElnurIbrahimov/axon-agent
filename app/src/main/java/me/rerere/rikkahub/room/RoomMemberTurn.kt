@@ -52,8 +52,25 @@ class RoomMemberTurn(
      * ([RoomVisibility.showsThinking]: the host).
      */
     private val showsThinking: Boolean = false,
+    /**
+     * B7 §2.3: a crew task's cue in a one-to-one chat. A 1:1 turn gets no room context, so the cue
+     * a room turn carries in its prompt would never reach the request; it rides here instead, as a
+     * synthetic user turn at the end of the input (never written: [apply] keeps assistant messages
+     * only). Null in a room.
+     */
+    inlineCue: String? = null,
 ) {
     enum class Kind { WAVE, HOP, RESUME }
+
+    private val cueMessage: UIMessage? = inlineCue?.takeIf { it.isNotBlank() }?.let { cue ->
+        // Marked as the crew's own words: never his typed words or the start of his turn (ShellRisk).
+        UIMessage(
+            role = MessageRole.USER,
+            parts = listOf(UIMessagePart.Text("<context>\n$cue\n</context>")),
+            isSynthetic = true,
+            appOrigin = me.rerere.rikkahub.data.ai.tools.CrewNotes.CREW_CUE_ORIGIN,
+        )
+    }
 
     /** This member's own status line ("Retrying…"), never the room's. */
     val processingStatus = MutableStateFlow<String?>(null)
@@ -92,7 +109,8 @@ class RoomMemberTurn(
                 !(message.role == MessageRole.ASSISTANT && message.parts.any { it is UIMessagePart.Tool && !it.isExecuted })
         }
         foreign = rest.mapTo(HashSet()) { it.id }
-        return rest + mine
+        // The cue goes before the member's own messages: a turn carrying on its own message must end with it.
+        return rest + listOfNotNull(cueMessage) + mine
     }
 
     /**

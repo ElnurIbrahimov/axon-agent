@@ -40,7 +40,7 @@ class SubAgentOverlayTest {
         parent: Assistant = lead,
         assistants: List<Assistant> = listOf(lead),
     ): SubAgentChildPlan =
-        (SubAgentOverlay.plan(request, parent, emptyList(), assistants, providers) as SubAgentOverlay.Result.Ok).plan
+        (SubAgentOverlay.plan(request, parent, assistants, providers) as SubAgentOverlay.Result.Ok).plan
 
     @Test
     fun `the persona and its lessons become the child's system prompt`() {
@@ -87,7 +87,7 @@ class SubAgentOverlayTest {
     fun `the agent's model is used, and a request model_id still wins`() {
         assertEquals(fast.id, plan(SubAgentRequest(task = "t", agentName = "Scout")).chatModelId)
         assertEquals(big.id, plan(SubAgentRequest(task = "t", agentName = "Scout", modelId = "kimi-k2")).chatModelId)
-        val bad = SubAgentOverlay.plan(SubAgentRequest(task = "t", agentName = "Scout", modelId = "nope"), lead, emptyList(), listOf(lead), providers)
+        val bad = SubAgentOverlay.plan(SubAgentRequest(task = "t", agentName = "Scout", modelId = "nope"), lead, listOf(lead), providers)
         assertTrue("a bad model_id fails loudly", bad is SubAgentOverlay.Result.Failed)
     }
 
@@ -141,7 +141,7 @@ class SubAgentOverlayTest {
         val dangling = lead.copy(subAgentModelId = Uuid.random())
         assertTrue(
             "a sub-agent model that no longer exists fails loudly",
-            SubAgentOverlay.plan(SubAgentRequest(task = "t"), dangling, emptyList(), listOf(dangling), providers) is SubAgentOverlay.Result.Failed,
+            SubAgentOverlay.plan(SubAgentRequest(task = "t"), dangling, listOf(dangling), providers) is SubAgentOverlay.Result.Failed,
         )
     }
 

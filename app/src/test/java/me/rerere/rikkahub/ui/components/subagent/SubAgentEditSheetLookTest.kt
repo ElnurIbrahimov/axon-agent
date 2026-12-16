@@ -10,14 +10,13 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
-import androidx.core.net.toUri
 import com.dokar.sonner.rememberToasterState
 import me.rerere.rikkahub.AppScope
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.db.dao.ManagedFileDAO
 import me.rerere.rikkahub.data.files.FilesManager
 import me.rerere.rikkahub.data.model.Assistant
-import me.rerere.rikkahub.data.model.Avatar
+import me.rerere.rikkahub.data.model.CREW_MEMBERS_TAG_ID
 import me.rerere.rikkahub.data.repository.FilesRepository
 import me.rerere.rikkahub.subagent.SubAgentProfile
 import me.rerere.rikkahub.subagent.defaultLook
@@ -26,10 +25,7 @@ import me.rerere.rikkahub.ui.context.LocalSettings
 import me.rerere.rikkahub.ui.context.LocalToaster
 import me.rerere.rikkahub.ui.context.Navigator
 import org.junit.After
-import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNotEquals
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Before
 import org.junit.Rule
@@ -41,10 +37,10 @@ import org.koin.dsl.module
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
-import java.io.File
 import java.lang.reflect.Proxy
+import kotlin.uuid.Uuid
 
-/** The New teammate sheet: a sculpture's form and finish are picked and saved; the emoji faces are gone. */
+/** The New crew member sheet: a sculpture's form and finish are picked and saved; the emoji faces are gone. */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], application = Application::class)
 class SubAgentEditSheetLookTest {
@@ -97,7 +93,7 @@ class SubAgentEditSheetLookTest {
         compose.onNodeWithTag("teammate_name").performTextInput("Atlas")
         compose.onNodeWithText("Ring").performScrollTo().performClick()
         compose.onNodeWithText("Gold seams").performScrollTo().performClick()
-        compose.onNodeWithText("Add Atlas to team").performScrollTo().performClick()
+        compose.onNodeWithText("Add Atlas to the crew").performScrollTo().performClick()
         assertEquals("ring", saved?.look?.form)
         assertEquals("gold", saved?.look?.finish)
     }
@@ -106,7 +102,7 @@ class SubAgentEditSheetLookTest {
     fun `a template brings its look`() {
         open()
         compose.onNodeWithText("Researcher").performClick()
-        compose.onNodeWithText("Add Researcher to team", substring = true).performScrollTo().performClick()
+        compose.onNodeWithText("Add Researcher to the crew", substring = true).performScrollTo().performClick()
         assertEquals("stone", saved?.look?.form)
     }
 
@@ -142,29 +138,41 @@ class SubAgentEditSheetLookTest {
     }
 
     @Test
-    fun `an assistant's photo comes along as the teammate's own copy, and is not carried on to the next start point`() {
-        val photo = File(RuntimeEnvironment.getApplication().cacheDir, "assistant_photo.png").apply { writeBytes(byteArrayOf(1, 2, 3)) }
-        val url = photo.toUri().toString()
-        open(others = listOf(Assistant(name = "Photo", avatar = Avatar.Image(url))))
-        compose.onNodeWithText("One of my assistants").performClick()
-        compose.onNodeWithText("Photo").performClick()
-        compose.onNodeWithText("Add Photo to team").performScrollTo().performClick()
-        val copy = saved?.image
-        assertNotNull(copy)
-        // Its own file: the assistant's next avatar, its deletion or a clean-up cannot take it.
-        assertNotEquals(url, copy)
-        assertArrayEquals(byteArrayOf(1, 2, 3), File(copy!!.toUri().path!!).readBytes())
-        compose.onNodeWithText("Researcher").performScrollTo().performClick()
-        compose.onNodeWithText("Add Researcher to team").performScrollTo().performClick()
-        assertNull(saved?.image)
+    fun `a new crew member starts blank or from a template, never from another assistant or a shared library`() {
+        open(others = listOf(Assistant(name = "Photo")))
+        compose.onNodeWithText("Researcher").assertExists()
+        compose.onNodeWithText("One of my assistants").assertDoesNotExist()
+        compose.onNodeWithText("Shared").assertDoesNotExist()
     }
 
     @Test
-    fun `an assistant's photo that cannot be copied is not shared - the teammate shows its sculpture`() {
-        open(others = listOf(Assistant(name = "Photo", avatar = Avatar.Image("file:///gone/a.png"))))
-        compose.onNodeWithText("One of my assistants").performClick()
-        compose.onNodeWithText("Photo").performClick()
-        compose.onNodeWithText("Add Photo to team").performScrollTo().performClick()
-        assertNull(saved?.image)
+    fun `a crew member's instructions and model are the ones its assistant uses, and they are what is saved`() {
+        val model = Uuid.random()
+        val member = Assistant(name = "Scout", systemPrompt = "Find sources.", chatModelId = model, tags = listOf(CREW_MEMBERS_TAG_ID))
+        open(initial = SubAgentProfile(name = "Scout", systemPrompt = "", linkedAssistantId = member.id), others = listOf(member))
+        compose.onNodeWithText("Find sources.").performScrollTo().assertExists()
+        compose.onNodeWithText("Save").performScrollTo().performClick()
+        assertEquals("Find sources.", saved?.systemPrompt)
+        assertEquals(model, saved?.modelId)
+    }
+
+    @Test
+    fun `a crew member with no model says it runs on the app's default, a new one on the lead's`() {
+        val member = Assistant(name = "Scout", tags = listOf(CREW_MEMBERS_TAG_ID))
+        open(initial = SubAgentProfile(name = "Scout", linkedAssistantId = member.id), others = listOf(member))
+        compose.onNodeWithText("The app's default chat model").performScrollTo().assertExists()
+    }
+
+    @Test
+    fun `a new crew member with no model picked runs on the lead's`() {
+        open()
+        compose.onNodeWithText("Same as Marianne").performScrollTo().assertExists()
+    }
+
+    @Test
+    fun `a seat whose assistant was deleted says to remove it or add it again`() {
+        open(initial = SubAgentProfile(name = "Ghost", linkedAssistantId = Uuid.random()))
+        compose.onNodeWithText("Its assistant was deleted", substring = true).performScrollTo().assertExists()
     }
 }
+

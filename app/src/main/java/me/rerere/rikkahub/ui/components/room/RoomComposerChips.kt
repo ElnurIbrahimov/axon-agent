@@ -47,6 +47,7 @@ import me.rerere.rikkahub.room.RoomComposerChip
 import me.rerere.rikkahub.room.RoomComposerMode
 import me.rerere.rikkahub.room.RoomConfig
 import me.rerere.rikkahub.room.RoomOutgoing
+import me.rerere.rikkahub.room.RoomTaskFlow
 import me.rerere.rikkahub.ui.components.ui.AppDropdownMenu
 import me.rerere.rikkahub.ui.components.ui.AppMenuItem
 import me.rerere.rikkahub.ui.theme.appSurfaces
@@ -83,9 +84,11 @@ class RoomComposerArm {
 }
 
 /**
- * Above a room's composer: the chips (Everyone · Decide · Whisper · Team task; a chat room only
- * Everyone · Whisper), then one line: the
- * armed mode's bar, else the reply bar, else (a work room) the To-line. Nothing outside a room ([roster] null).
+ * Above a crew chat's composer: the chips (Everyone · Decide · Whisper · Crew task; a talk-only
+ * crew chat only Everyone · Whisper), then one line: the armed mode's bar, else the reply bar,
+ * else (work mode) the To-line. In a talk-only crew chat a draft that asks for a crew task says
+ * plainly that it will be answered as talk. In a 1:1 chat with a lead ([oneToOne]) only the
+ * "Crew task" chip and its bar. Nothing without a crew ([roster] null).
  */
 @Composable
 fun RoomComposerHead(
@@ -105,9 +108,11 @@ fun RoomComposerHead(
     messages: List<me.rerere.ai.ui.UIMessage> = emptyList(),
     /** He tapped "Everyone, just this once" ([me.rerere.rikkahub.room.RoomPresence.allowedOnce]). */
     allowedOnce: Boolean = false,
+    /** A 1:1 chat with a lead (B7): the "Crew task" chip alone, no reply bar and no To-line. */
+    oneToOne: Boolean = false,
 ) {
     if (roster == null) return
-    val chips = RoomComposer.chips(social)
+    val chips = if (oneToOne) listOf(RoomComposerChip.TEAM_TASK) else RoomComposer.chips(social)
     // Whispering is offered where the chip is.
     val whisper = RoomComposerChip.WHISPER in chips
     val whisperTo: (RoomPeer) -> Unit = { peer -> onArm(RoomComposerMode.Whisper(peer.id)) }
@@ -115,6 +120,7 @@ fun RoomComposerHead(
         RoomModeChips(roster = roster, chips = chips, armed = armed, onArm = onArm)
         when {
             armed != null -> RoomArmedBar(mode = armed, roster = roster, onClear = onDisarm)
+            oneToOne -> Unit
             reply != null -> RoomReplyBar(target = reply, peer = roster.peer(reply.speakerId), onClear = onClearReply)
             !social -> RoomToLine(
                 roster = roster,
@@ -126,6 +132,8 @@ fun RoomComposerHead(
                 onWhisper = if (whisper) whisperTo else null,
             )
         }
+        // Under the reply bar too: replying does not make "Crew task: …" start one.
+        if (social && armed == null && RoomTaskFlow.goalOf(draft) != null) TalkOnlyNote()
     }
 }
 
@@ -164,6 +172,22 @@ private fun RoomModeChips(roster: RoomRoster, chips: List<RoomComposerChip>, arm
             }
         }
     }
+}
+
+/**
+ * A talk-only crew chat never starts a crew task (B7): a draft that asks for one is answered as
+ * talk, and this line says so before he sends it.
+ */
+@Composable
+private fun TalkOnlyNote() {
+    Text(
+        text = stringResource(R.string.room_talk_only_no_task),
+        style = MaterialTheme.typography.labelMedium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 18.dp, end = 12.dp, top = 4.dp),
+    )
 }
 
 /** A quiet outlined chip; the armed one is tinted. */

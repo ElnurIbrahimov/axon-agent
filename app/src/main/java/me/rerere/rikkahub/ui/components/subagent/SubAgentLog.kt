@@ -110,8 +110,8 @@ fun SubAgentLogBar(info: SubAgentLogInfo, onBack: () -> Unit, modifier: Modifier
     val settings = LocalSettings.current
     val dark = LocalDarkMode.current
     val name = info.agentName.ifBlank { stringResource(R.string.subagent_team_member_fallback) }
-    val face = remember(name, settings.subAgents, settings.assistants, dark) {
-        faceOf(name, null, settings.assistants.flatMap { it.subAgents }, settings.subAgents, dark)
+    val face = remember(name, settings.assistants, dark) {
+        settings.crewFace(name, null, emptyList(), dark)
     }
     Surface(
         shape = RoundedCornerShape(24.dp),

@@ -123,6 +123,31 @@ class RestoreSettingsStagingTest {
         assertEquals("sk-live-4242", (opened.providers.single() as ProviderSetting.OpenAI).apiKey)
     }
 
+    @Test
+    fun `a provider added after the backup survives both kinds of archive`() {
+        // Monday's DeepSeek key, then Wednesday's restore of Sunday's backup: the archive has never
+        // heard of that provider, with or without its credentials.
+        val added = ProviderSetting.OpenAI(name = "deepseek", apiKey = "sk-monday")
+        val phone = Settings(providers = listOf(liveProvider, added))
+        for (asSecrets in listOf(true, false)) {
+            val staging = temp.newFolder()
+            if (asSecrets) {
+                File(staging, "secrets.json").writeText(JsonInstant.encodeToString(Settings.serializer(), live))
+            } else {
+                File(staging, "settings.json").writeText(maskedArchive())
+            }
+
+            assertNull(stagePendingSettings(staging, JsonInstant, archiveHasManifest = true, live = phone, seal = seal))
+
+            val opened = JsonInstant.decodeFromString(
+                Settings.serializer(),
+                String(PrefsFileCipher.unwrap(File(staging, "settings.json").readBytes(), keys), Charsets.UTF_8),
+            )
+            assertEquals("secrets=$asSecrets", listOf(liveProvider.id, added.id), opened.providers.map { it.id })
+            assertEquals("sk-monday", (opened.providers[1] as ProviderSetting.OpenAI).apiKey)
+        }
+    }
+
     /** The default export: the same provider with its key masked. */
     private fun maskedArchive(): String {
         val archived = Settings(providers = listOf(liveProvider.copy(apiKey = "sk-archive")))

@@ -1021,6 +1021,15 @@ class SettingsStore(
                 quickMessages = settings.quickMessages.distinctBy { it.id },
             )
         }
+        // Crew (B7): every sub-agent becomes a seat run by a crew member. Its ids are derived, so a
+        // decode before the next write and a restored backup land on the same members.
+        .let { decoded ->
+            CrewIdentityMigration.apply(decoded).also { crewed ->
+                if (crewed !== decoded) {
+                    Log.i(TAG, "crew: ${crewed.assistants.size - decoded.assistants.size} member(s) made, ${decoded.subAgents.size} library entr(ies) seated")
+                }
+            }
+        }
         // Invalidate the prompt-template cache only when the template-relevant
         // slice of settings ACTUALLY changed. Every write used to nuke it - including
         // launchCount, watermarks and dream stats - so the next LLM call re-parsed every

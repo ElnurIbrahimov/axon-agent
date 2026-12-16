@@ -35,19 +35,20 @@ use and why. Current families and their rule of thumb:
 | Files | `read_file`, `list_files`, `find_files`, `workspace_read_file`, `workspace_*`, `file_info` | Workspace-prefixed tools stay inside the user's workspace sandbox; bare file tools operate on user-visible storage (all-files access). `read_file` returns a PDF, DOCX, PPTX, XLSX or EPUB as text through the attachment parsers (200K characters at most); an old .doc/.xls/.ppt gets a save-as message. |
 | Cron/automation | `schedule_job`, `edit_job`, `trigger_job_now`, `get_job_history`, `workflow_*` | `schedule_job` = recurring/one-shot LLM job; `workflow_*` = a fixed multi-step automation graph; `trigger_*` never edits the schedule. `schedule_job` takes `ask_policy` [ask\|deny] and `deliver_to` [app\|telegram] (a job asked for from his Telegram chat answers there by default; the app sends the answer, the job never calls `telegram_send_message`); `edit_job` takes both plus `actions`. A job runs unattended; what it may do beyond that is only what he pinned on its page (an exact `web_fetch` GET or `termux_run_command` he approved once, or a personal-data read). A run with any pin is sealed: no search, no other fetch, no send, and a refused call fails instead of parking. A rename, a description or tag change (other than the `brief` tag) or a pause keeps the pins; any other edit cancels them. No tool can create a pin. Tasker's `RUN_JOB` (always with the token, refused while automations are paused) fires a job by id with its pins. See `security-hardening.md`, "Pinned approvals". |
 | Memory | `memory_tool`, `memory_*` helpers, `commitments` | One memory family; new helpers must extend `memory_tool` rather than add a sibling name. `memory_tool` asks every call, except a `create` when the owner's own latest message asks to remember (remember / yadda saxla / unutma / запомни) and no outside text entered the turn (`ownerAskedToRemember`). A `create` carries `source` (`said` only when he clearly said it; anything else counts as `inferred`) and `hedge` (his own unsure words, verbatim); `memory_search` hits add `how`, `confidence` and `quiet` only when a record is not a plain sure fact he said (see [memory-model.md](memory-model.md)). `commitments` is the open-loop ledger the Today page shows (list never asks; add and close ask). Its `add` takes an optional `cue_type` (person / app / place / wifi_charging / calendar / topic) and `cue` text (max 60 chars, none for wifi_charging); the cue is attached armed with origin `tool`, a bad one is refused before anything is written, and `list` shows each loop's `cue_type`, `cue` and `cue_state`. |
-| Rooms | `room_task`, `room_board`, `room_delegate`, `room_claims`, `room_pass` | `room_task` adds, claims, assigns, completes, blocks and drops board work; `room_board` reads it (and the claims list). `room_claims` states a claim with its source, backs or disputes a colleague's (a dispute needs a reason), records a decision, or withdraws one's own; room-only, never unattended, no approval card in an interactive room. `room_delegate` hands a task you own to a background worker (a sub-agent): it exists only when the assistant has Sub-agents on, needs approval like `subagent_dispatch`, and never runs unattended. `room_pass` (optional `react`: one emoji) is how a member stays quiet instead of writing: offered on every turn of a room with two or more members (never deferred behind `tool_search`), READ_ONLY, no card, also in someone else's turn; the generation loop ends the turn once it ran, and the room shows no bubble, only the pass, or the emoji as a reaction on the message the turn answers. A turn that also ran another tool still posts. The `PASS` and `REACT` words keep working for models without tool calls. |
+| Crew | `room_task`, `room_board`, `room_claims`, `room_pass` | `room_task` adds, claims, assigns, completes, blocks and drops board work; `room_board` reads it (and the claims list). `room_claims` states a claim with its source, backs or disputes a colleague's (a dispute needs a reason), records a decision, or withdraws one's own; room-only, never unattended, no approval card in an interactive room. A board item goes to a helper through `subagent_dispatch`'s `task_id` (B7; `room_delegate` is gone). In a one-to-one chat `room_task` and `room_board` exist only while its crew task runs, and a lead with seats keeps them out of `tool_search`. `room_pass` (optional `react`: one emoji) is how a member stays quiet instead of writing: offered on every turn of a room with two or more members (never deferred behind `tool_search`), READ_ONLY, no card, also in someone else's turn; the generation loop ends the turn once it ran, and the room shows no bubble, only the pass, or the emoji as a reaction on the message the turn answers. A turn that also ran another tool still posts. The `PASS` and `REACT` words keep working for models without tool calls. |
 
 New tools must add a row or extend an existing one here before they are merged.
 
 ## Budget
 
-`ToolSurfaceBudget.MAX_REGISTERED_TOOLS = 246` (240 until 2026-11-20, when `commitments` made it 241;
+`ToolSurfaceBudget.MAX_REGISTERED_TOOLS = 245` (240 until 2026-11-20, when `commitments` made it 241;
 2026-12-03 added the three read-only email tools `email_list_unread`, `email_search`, `email_read`,
 then the three document makers `make_document`, `make_slides`, `make_spreadsheet`, then `set_alarm`,
 `set_timer`, `calendar_add_event`, `calendar_update_event`, `calendar_delete_event`; 2026-12-07 added
 `room_pass` (253); 2026-12-08 removed the seven companion-keyboard tools `keyboard_type`,
 `keyboard_read_field`, `keyboard_delete`, `keyboard_clear`, `keyboard_editor_info`,
-`keyboard_set_cursor`, `keyboard_select_range`, leaving `keyboard_press_key` as Enter only (246)).
+`keyboard_set_cursor`, `keyboard_select_range`, leaving `keyboard_press_key` as Enter only (246);
+2026-12-15 removed `room_delegate`, whose job is `subagent_dispatch`'s `task_id` now (245)).
 `ToolPolicyMetadataTest` fails the build when the scraped registry exceeds the ceiling, a
 name violates the pattern, or the registry stops matching the policy table. Raising the
 budget is deliberately a code change with a reviewer-visible diff — not a side effect of
@@ -169,6 +170,36 @@ Sub-agent teams ride `subagent_dispatch`; no tool was added (the cap stays at 24
 - An agent set to "only when the owner names it" (`autoDelegate = false`) is refused `owner_names_only`
   ("<name> works only when the owner names it") unless his own last message names it, with or without
   `@`; a helper's result or an app-written message after his message does not count (2026-11-30, E14c).
+
+## Parameter changes (Crew, B7, 2026-12-15)
+
+Rooms and Teams became one system, the crew; one tool left (`room_delegate`, cap 245) and none was added.
+
+- `subagent_dispatch.task_id` (string, one helper only, never with `tasks`): in a crew chat with a
+  board (work mode, or while its crew task runs) it hands that board item to the helper. The item
+  is claimed for the run before the run starts (work that is free, or the caller's own claim with
+  no run yet), with a lease that outlasts the longest run; the helper always works in the
+  background; a run that cannot start gives the claim back; the run's result settles the item
+  (done with its text, or blocked with why) when the crew chat next reconciles its workers.
+  Elsewhere it fails `not_a_crew_chat`; an item not on the board `unknown_task`; one somebody else
+  holds `not_claimable`. The answer adds `task_id` and `claimed: true`; the effect is
+  `dispatched`. It adds no grant: the dispatch keeps its class and floors (PRIVILEGED, asks,
+  chat-scope only, never unattended).
+- `subagent_dispatch.agent` lists the calling assistant's seats only: the shared library became
+  seats on every lead with Sub-agents on (B7a). "Only when the owner names it" is read by
+  `CrewSeats.onlyWhenNamedRefusal`; a crew task he started ("Crew task: …") is his consent.
+- A crew task's read item for one of the lead's seats runs as that crew member's helper (a
+  foreground team of the step's helpers, in chats of their own); everything else is an attended
+  turn with approvals. `room_task action=plan` makes an item without `kind: "read"` an act item.
+- In a one-to-one chat with a lead (B7 §2.3) `room_task` and `room_board` exist while its crew task
+  runs; every visible turn is the lead's.
+- A helper's Termux (RT-T, the owner's decision): `termux_run_command` in shell-line mode only, and
+  only for a command the dispatching chat's own grants cover ("Allow for this task" on the tool,
+  "Allow <host> for this task"; a stored Always grant never covers a shell), decided by the main
+  chat's own rules with YOLO left out. Anything else answers "Not run: this command would need your
+  approval, and helpers can't ask. Ask the lead to run it in the chat." with no card; a start-up or
+  client-config write is refused by the unattended block before it could park. No grant there, no
+  tool; no shell beside a web grant (a shell reads his files); no other Termux tool for a helper.
 
 ## Overwrites keep the old file (2026-11-28)
 

@@ -386,15 +386,32 @@ class ChatDrawerVM(
     /** Every sub-agent run as it happens; each roster row and desk reads its own. */
     val subAgentLive: StateFlow<Map<String, MemberLive>> = SubAgentLive.members
 
-    /** Saves [profile] on [assistantId]'s team, new or edited; the first teammate switches sub-agents on. */
-    suspend fun saveSubAgent(assistantId: Uuid, profile: SubAgentProfile): Boolean =
-        updateAssistant(assistantId) { SubAgentRosterOps.upsert(it, SubAgentRosterOps.sanitize(profile)) }
+    /**
+     * Saves [profile] on [assistantId]'s crew, new or edited, with its crew member in the same write
+     * ([SubAgentRosterOps.saveCrewSeat]; [opened] is what the sheet showed when it opened); the
+     * first one switches crew helpers on. False when it could not be saved, or the lead is gone.
+     */
+    suspend fun saveSubAgent(assistantId: Uuid, profile: SubAgentProfile, opened: SubAgentProfile? = null): Boolean = try {
+        var saved = false
+        settingsStore.update { settings ->
+            SubAgentRosterOps.saveCrewSeat(settings, assistantId, profile, opened)?.also { saved = true } ?: settings
+        }
+        saved
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (error: Exception) {
+        android.util.Log.w("ChatDrawerVM", "could not save the crew of $assistantId", error)
+        false
+    }
 
     fun setSubAgentEnabled(assistantId: Uuid, id: Uuid, enabled: Boolean) {
         viewModelScope.launch {
             updateAssistant(assistantId) { assistant -> SubAgentRosterOps.edit(assistant, id) { it.copy(enabled = enabled) } }
         }
     }
+
+    /** "Add a crew member" asked for from the chat's options: the chat page shows the add sheet while it is true. */
+    val addCrewMember = kotlinx.coroutines.flow.MutableStateFlow(false)
 
     /** Takes teammate [id] off the team; what was removed comes back for Undo (null if nothing was). */
     suspend fun removeSubAgent(assistantId: Uuid, id: Uuid): RemovedSubAgent? {

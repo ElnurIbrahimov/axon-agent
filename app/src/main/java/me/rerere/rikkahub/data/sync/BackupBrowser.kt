@@ -9,7 +9,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.jsonArray
@@ -24,6 +26,7 @@ import me.rerere.rikkahub.data.db.ImportedDatabaseReconciler
 import me.rerere.rikkahub.data.db.SQLiteConfiguration
 import me.rerere.rikkahub.data.db.entity.MessageNodeEntity
 import me.rerere.rikkahub.data.model.Assistant
+import me.rerere.rikkahub.data.model.CREW_MEMBERS_TAG_ID
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.MessageNode
 import me.rerere.rikkahub.data.model.rebuildBranches
@@ -364,17 +367,24 @@ class BackupBrowser(
         if (ids.isEmpty()) return@withContext 0
         val elements = readAssistantElements(archive)
         val current = settingsStore.settingsFlow.value
-        val missing = ids - current.assistants.map { it.id.toString() }.toSet()
-        val additions = missing.mapNotNull { id ->
-            elements[id]?.let { element ->
-                // The archive's settings.json is credential-free: a masked header value has no live
-                // counterpart for an assistant that does not exist here, so it becomes blank instead
-                // of being sent as the literal mask.
-                runCatching { json.decodeFromJsonElement<Assistant>(mergeLiveCredentials(element, null)) }
-                    .onFailure { Log.w(TAG, "Assistant $id decode failed", it) }
-                    .getOrNull()
-            }
+        val present = current.assistants.map { it.id.toString() }.toSet()
+        val missing = ids - present
+        fun decoded(id: String): Assistant? = elements[id]?.let { element ->
+            // The archive's settings.json is credential-free: a masked header value has no live
+            // counterpart for an assistant that does not exist here, so it becomes blank instead
+            // of being sent as the literal mask.
+            runCatching { json.decodeFromJsonElement<Assistant>(mergeLiveCredentials(element, null)) }
+                .onFailure { Log.w(TAG, "Assistant $id decode failed", it) }
+                .getOrNull()
         }
+        val chosen = missing.mapNotNull { decoded(it) }
+        // Its crew comes along: a seat runs as its crew member, and without it the seat would
+        // point at nobody. (An archive from before crews links nothing; the next read converts it.)
+        val crew = chosen.flatMap { lead -> lead.subAgents.mapNotNull { it.linkedAssistantId?.toString() } }
+            .distinct()
+            .filter { it !in present && it !in missing }
+            .mapNotNull { decoded(it) }
+        val additions = chosen + crew
         if (additions.isNotEmpty()) {
             settingsStore.update { settings ->
                 settings.copy(assistants = settings.assistants + additions)
@@ -404,10 +414,14 @@ class BackupBrowser(
     }.getOrNull()
 
     private fun readAssistants(archive: File): List<Pair<String, String>> = runCatching {
-        readAssistantElements(archive).map { (id, element) ->
-            id to (element["name"]?.jsonPrimitive?.contentOrNull ?: "")
-        }
+        readAssistantElements(archive)
+            // Crew members are not picked here: they come along with their lead (importAssistants).
+            .filterValues { element -> !isCrewMemberElement(element) }
+            .map { (id, element) -> id to (element["name"]?.jsonPrimitive?.contentOrNull ?: "") }
     }.getOrDefault(emptyList())
+
+    private fun isCrewMemberElement(element: JsonObject): Boolean =
+        (element["tags"] as? JsonArray)?.any { (it as? JsonPrimitive)?.contentOrNull == CREW_MEMBERS_TAG_ID.toString() } == true
 
     private fun readAssistantElements(archive: File): Map<String, JsonObject> = runCatching {
         ZipFile(archive).use { zip ->

@@ -2002,6 +2002,15 @@ class ChatService(
                         }
                         return@launch
                     }
+                    // B7: "Crew task: …" asked again in a 1:1 with a lead runs as a crew task, as a send
+                    // does. As in a room, his message gets a new version; the earlier task stays with the old one.
+                    if (roomRound.startsOneToOneCrewTask(conversationId, conversation, message)) {
+                        saveConversation(conversationId, conversation.addVariant(indexAt, message.copy(id = Uuid.random())))
+                        if (!roomRound.runIfRoom(conversationId, session.state.value)) {
+                            handleMessageComplete(conversationId, TurnAttempt(modelOverrideId = modelOverrideId))
+                        }
+                        return@launch
+                    }
                     // What followed is kept as an earlier version (prepareUserRegenerate).
                     val prepared = me.rerere.rikkahub.service.chat.prepareUserRegenerate(conversation, indexAt, message)
                     saveConversation(conversationId, prepared.conversation)

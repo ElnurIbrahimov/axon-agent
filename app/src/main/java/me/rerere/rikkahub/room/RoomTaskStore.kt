@@ -90,10 +90,13 @@ class RoomTaskStore(
      * Returns false when somebody already holds it, exactly like [claim]. The difference is the run
      * id: a delegated task always names the run that owns it, which is what lets [settleRun] refuse
      * a late answer from a run that was already superseded.
+     *
+     * [leaseMs] must outlast the run (B7): an expired lease drops the run id, and [settleRun] then
+     * refuses the run's result. A helper may work up to 30 minutes; the board's own lease is 10.
      */
-    suspend fun claimForRun(taskId: String, member: String, runId: String): Boolean {
+    suspend fun claimForRun(taskId: String, member: String, runId: String, leaseMs: Long = LEASE_MS): Boolean {
         val now = nowMs()
-        return dao.claimForRun(taskId, member, runId, now, now + LEASE_MS) == 1
+        return dao.claimForRun(taskId, member, runId, now, now + leaseMs) == 1
     }
 
     suspend fun complete(taskId: String, member: String, result: String): Boolean =
@@ -102,13 +105,29 @@ class RoomTaskStore(
     suspend fun block(taskId: String, member: String, reason: String): Boolean =
         dao.block(taskId, member, reason.trim().take(REASON_MAX), nowMs()) == 1
 
+    /**
+     * A team task's item that cannot start this step, whoever holds it: blocked with [reason], so
+     * the task counts a stall and asks the owner instead of skipping it again and again.
+     */
+    suspend fun blockUnstartable(taskId: String, reason: String): Boolean =
+        dao.blockUnstartable(taskId, reason.trim().take(REASON_MAX), nowMs()) == 1
+
     suspend fun release(taskId: String): Boolean = dao.release(taskId, nowMs()) == 1
 
     suspend fun drop(taskId: String): Boolean = dao.drop(taskId, nowMs()) == 1
 
-    /** Records which sub-agent run is executing this task (room phase 5). */
+    /** Records which sub-agent run is executing this task (room phase 5); only a claimed task. */
     suspend fun attachRun(taskId: String, runId: String): Boolean =
         dao.attachRun(taskId, runId, nowMs()) == 1
+
+    /**
+     * B7: starts a run on work [member] already holds with no run yet, its lease stretched to
+     * [leaseMs] so it outlasts the run. False when the task is anyone else's, closed, or has a run.
+     */
+    suspend fun attachRunToOwnClaim(taskId: String, member: String, runId: String, leaseMs: Long = LEASE_MS): Boolean {
+        val now = nowMs()
+        return dao.attachRunToOwnClaim(taskId, member, runId, now, now + leaseMs) == 1
+    }
 
     /**
      * Adopts a finished delegated run. `status` is `done` with the run's result, or `blocked` with

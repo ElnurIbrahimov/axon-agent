@@ -62,7 +62,6 @@ import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -278,8 +277,10 @@ fun ChatMessage(
         verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
         // Calm messages: no avatar or model header unless switched on; a reply from a newly picked
-        // model names it once. In a room the run row beside the gutter names the speaker.
-        val inRoom = me.rerere.rikkahub.ui.components.room.LocalRoomRoster.current != null
+        // model names it once. In a crew chat the run row beside the gutter names the speaker.
+        // The crew chat's rows around the message, read once; null in a 1:1 chat.
+        val crew = me.rerere.rikkahub.ui.pages.chat.room.LocalCrewRowLayer.current
+        val inRoom = crew != null
         val modelChanged = message.role == MessageRole.ASSISTANT && modelChangeVisible(previousModelId, message.modelId)
         val headerVisible = messageHeaderVisible(
             role = message.role,
@@ -312,25 +313,8 @@ fun ChatMessage(
                 )
             }
         }
-        // Rooms: the owner's message says which agent it answered.
-        val repliedPeer = me.rerere.rikkahub.ui.components.room.LocalRoomRoster.current?.let { roster ->
-            message.annotations.filterIsInstance<UIMessageAnnotation.RoomTurn>()
-                .firstOrNull { it.reason == me.rerere.rikkahub.room.RoomProjection.REPLY_REASON && message.role == MessageRole.USER }
-                ?.addressedBy
-                ?.let { raw ->
-                    try {
-                        Uuid.parse(raw)
-                    } catch (notAnId: IllegalArgumentException) {
-                        null
-                    }
-                }
-                ?.let { roster.peer(it) }
-        }
-        if (repliedPeer != null) me.rerere.rikkahub.ui.components.room.RoomReplyStub(repliedPeer)
-        // Rooms: a whisper, or the answer to one, says who alone sees it.
-        me.rerere.rikkahub.ui.components.room.LocalRoomRoster.current?.let { roster ->
-            me.rerere.rikkahub.room.RoomProjection.whisperFor(message, roster.hostId)?.let { roster.peer(it) }
-        }?.let { me.rerere.rikkahub.ui.components.room.RoomWhisperStub(it) }
+        // Crew chats: the member his message answered, and who alone sees a whisper.
+        crew?.ReplyStubs(message)
         val roomReactions = remember(message.annotations) {
             // A member's pass is kept for the members' history only: nothing to draw.
             message.annotations.filterIsInstance<UIMessageAnnotation.Reactions>().flatMap { it.items }
@@ -368,48 +352,33 @@ fun ChatMessage(
                     revealParts = if (current) revealParts else null,
                     typingIn = typingIn && current,
                     imagesFresh = imagesFresh,
+                    crew = crew,
                 )
             }
             // E1 - the notes the owner sent while this reply was written, as he wrote them.
             message.annotations.filterIsInstance<UIMessageAnnotation.Steer>().forEach { steer ->
                 SteerNote(steer.text)
             }
-            // Rooms (C2): "Vera changed their mind · was: …"; tap for what moved it.
-            if (inRoom && message.role == MessageRole.ASSISTANT) {
-                me.rerere.rikkahub.ui.components.room.RoomMindChangeMark(messageId = message.id)
-            }
+            // Crew chats (C2): "Vera changed their mind · was: …"; tap for what moved it.
+            crew?.MindChange(message)
             // Rooms: "Rex agrees · independently", emoji from agents, the owner's heart.
             me.rerere.rikkahub.ui.components.room.RoomReactionRow(reactions = roomReactions, messageId = message.id)
-            // Rooms: a reply that drew on what only its speaker remembers says so; tap for which.
-            if (inRoom && message.role == MessageRole.ASSISTANT) {
-                val privateRecall = remember(message.id, message.annotations) {
-                    me.rerere.rikkahub.ui.components.room.roomPrivateRecallOf(message)
-                }
-                val recallPeer = me.rerere.rikkahub.ui.components.room.LocalRoomRoster.current?.peer(message.speakerId)
-                if (privateRecall > 0 && recallPeer != null) {
-                    me.rerere.rikkahub.ui.components.room.RoomMemoryChip(
-                        peer = recallPeer,
-                        count = privateRecall,
-                        onClick = if (recalledMemoryIds.isNotEmpty()) {
-                            { showRecallSheet = true }
-                        } else {
-                            null
-                        },
-                    )
-                }
-            }
-            // Rooms: a team task's answer shows what backs it; an agent's proposal can be run.
+            // Crew chats: a reply that drew on what only its speaker remembers says so; tap for which.
+            crew?.RecallLine(
+                message,
+                onOpen = if (recalledMemoryIds.isNotEmpty()) {
+                    { showRecallSheet = true }
+                } else {
+                    null
+                },
+            )
+            // A crew task's answer shows what backs it (in a 1:1 crew task too).
             message.annotations.filterIsInstance<UIMessageAnnotation.TeamReport>().firstOrNull()?.let { report ->
                 me.rerere.rikkahub.ui.components.room.TeamProofRow(report)
             }
-            val splitRoster = me.rerere.rikkahub.ui.components.room.LocalRoomRoster.current
-            message.annotations.filterIsInstance<UIMessageAnnotation.RoomSplit>().firstOrNull()?.let { split ->
-                if (splitRoster != null) me.rerere.rikkahub.ui.components.room.SplitDecisionCard(message, split, splitRoster)
-            }
-            if (message.role == MessageRole.ASSISTANT && me.rerere.rikkahub.ui.components.room.LocalRoomRoster.current != null) {
-                val proposal = remember(message.parts) { me.rerere.rikkahub.room.RoomTaskFlow.proposalIn(message.toText()) }
-                proposal?.let { me.rerere.rikkahub.ui.components.room.TeamProposalButton(goal = it) }
-            }
+            // Crew chats: the members' split, and a member's proposal that can be run.
+            crew?.SplitCard(message)
+            crew?.Proposal(message)
 
             message.translation?.let { translation ->
                 CollapsibleTranslationText(
@@ -654,6 +623,8 @@ private fun MessagePartsBlock(
     typingIn: Boolean = false,
     /** The message is arriving now: its image stacks fan in once (see [imageStackFresh]). */
     imagesFresh: Boolean = false,
+    /** The crew chat's rows (its members' names in the text); null in a 1:1 chat. */
+    crew: me.rerere.rikkahub.ui.pages.chat.room.CrewRowLayer? = null,
 ) {
     val context = LocalContext.current
     val contentColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f)
@@ -670,9 +641,8 @@ private fun MessagePartsBlock(
     // Built once per parts change: every citation chip and tap reads this map instead of
     // re-parsing every tool output per marker (opening a long brief used to freeze).
     val citationSources = remember(citationToolKey(parts)) { citationSourcesOf(parts) }
-    // Rooms: the speaking agent's own name, for hiding a leaked "[Name]:" label.
-    val roomRosterForText = me.rerere.rikkahub.ui.components.room.LocalRoomRoster.current
-    val roomSpeakerName = if (roomRosterForText != null && role == MessageRole.ASSISTANT) {
+    // Crew chats: the speaking member's own name, for hiding a leaked "[Name]:" label.
+    val roomSpeakerName = if (crew != null && role == MessageRole.ASSISTANT) {
         assistant?.name?.takeIf { it.isNotBlank() }
     } else {
         null
@@ -834,8 +804,8 @@ private fun MessagePartsBlock(
                         // 2026-10-03 perf round - regex replacement was re-folded on every
                         // recomposition (i.e. every streamed token) for every text part;
                         // memoize per text + configured regexes.
-                        val displayText = remember(part.text, assistant?.regexes, role, citationSources, roomSpeakerName, roomRosterForText, roomMayChange) {
-                            messageDisplayText(part.text, role, assistant, citationSources, roomSpeakerName, roomRosterForText, roomMayChange)
+                        val displayText = remember(part.text, assistant?.regexes, role, citationSources, roomSpeakerName, crew, roomMayChange) {
+                            messageDisplayText(part.text, role, assistant, citationSources, roomSpeakerName, crew, roomMayChange)
                         }
                         // Replies grow at a steady pace and fresh words fade in; a room's held
                         // reply types in from nothing when it is shown.
@@ -1439,7 +1409,7 @@ internal fun messageDisplayText(
     assistant: Assistant?,
     citationSources: Map<String, CitationSource>,
     roomSpeakerName: String? = null,
-    roomRoster: me.rerere.rikkahub.ui.components.room.RoomRoster? = null,
+    crew: me.rerere.rikkahub.ui.pages.chat.room.CrewRowLayer? = null,
     roomMayChange: Boolean = false,
 ): String {
     val source = if (roomMayChange) me.rerere.rikkahub.room.RoomMindChange.withoutMarker(text, roomSpeakerName.orEmpty()) else text
@@ -1462,15 +1432,10 @@ internal fun messageDisplayText(
             replaced
         }
     }.let { shown ->
-        // Rooms: an agent's own leaked "[Name]:" label is not shown, and
-        // @mentions take each agent's colour.
-        if (roomSpeakerName != null && role == MessageRole.ASSISTANT && roomRoster != null) {
-            me.rerere.rikkahub.room.RoomText.linkifyMentions(
-                text = me.rerere.rikkahub.room.RoomText.stripSpeakerPrefix(shown, roomSpeakerName),
-                members = roomRoster.members.map { it.id },
-                names = roomRoster.members.associate { it.id to it.name },
-                inkArgb = { id -> roomRoster.peer(id)?.ink?.ink?.toArgb() },
-            )
+        // Crew chats: a member's own leaked "[Name]:" label is not shown, and
+        // @mentions take each member's colour.
+        if (roomSpeakerName != null && role == MessageRole.ASSISTANT && crew != null) {
+            crew.speakerText(shown, roomSpeakerName)
         } else {
             shown
         }

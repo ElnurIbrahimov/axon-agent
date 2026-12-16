@@ -54,6 +54,7 @@ import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.findModelById
 import me.rerere.rikkahub.data.model.Assistant
+import me.rerere.rikkahub.data.model.isCrewMember
 import me.rerere.rikkahub.subagent.MemberLive
 import me.rerere.rikkahub.subagent.SubAgentDefaults
 import me.rerere.rikkahub.subagent.SubAgentProfile
@@ -117,7 +118,9 @@ fun SubAgentDetailSheet(
     var lesson by remember { mutableStateOf("") }
     val defaultName = stringResource(R.string.assistant_page_default_assistant)
     val ownerName = owner.name.ifBlank { defaultName }
-    val linked = profile.linkedAssistantId?.let { id -> settings.assistants.firstOrNull { it.id == id } }
+    val member = profile.linkedAssistantId?.let { id -> settings.assistants.firstOrNull { it.id == id } }
+    // Linked to one of his own assistants (from before the crew); a crew member is just its seat.
+    val linked = member?.takeIf { !it.isCrewMember() }
 
     AppBottomSheet(
         onDismissRequest = onDismiss,
@@ -178,8 +181,17 @@ fun SubAgentDetailSheet(
 
             // Model, abilities, how it is called, limits.
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                val modelName = settings.findModelById(profile.modelId)?.let { me.rerere.rikkahub.ui.components.message.tools.prettyModelName(it.displayName, it.modelId) }?.takeIf { it.isNotBlank() }
-                Pill(text = modelName ?: stringResource(R.string.subagent_roster_model_same, linked?.name?.ifBlank { defaultName } ?: ownerName), strong = true)
+                val modelName = settings.findModelById(profile.modelId ?: member?.takeIf { it.isCrewMember() }?.chatModelId)?.let { me.rerere.rikkahub.ui.components.message.tools.prettyModelName(it.displayName, it.modelId) }?.takeIf { it.isNotBlank() }
+                // With no model of its own: a crew member runs on the app's default chat model, a seat
+                // linked to his own assistant on that one's, an unlinked one on the lead's.
+                Pill(
+                    text = modelName ?: if (member?.isCrewMember() == true) {
+                        stringResource(R.string.subagent_roster_model_app_default)
+                    } else {
+                        stringResource(R.string.subagent_roster_model_same, linked?.name?.ifBlank { defaultName } ?: ownerName)
+                    },
+                    strong = true,
+                )
                 abilityChips(profile).forEach { Pill(text = it) }
                 if (!profile.autoDelegate) Pill(text = stringResource(R.string.subagent_roster_delegation_mention))
                 when (profile.memory) {

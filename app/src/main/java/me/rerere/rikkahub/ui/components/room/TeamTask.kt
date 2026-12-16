@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -40,16 +41,21 @@ import me.rerere.rikkahub.room.RoomComposerMode
 import me.rerere.rikkahub.room.RoomTaskFlow
 import me.rerere.rikkahub.room.TeamPhase
 import me.rerere.rikkahub.room.TeamTaskState
+import me.rerere.rikkahub.subagent.MemberLive
+import me.rerere.rikkahub.ui.components.subagent.LiveDot
+import me.rerere.rikkahub.ui.components.subagent.SubAgentRosterOps
+import me.rerere.rikkahub.ui.components.subagent.teammateActivity
 import me.rerere.rikkahub.ui.components.message.tools.humanToolName
 import me.rerere.rikkahub.ui.components.ui.AppQuietButton
 import kotlin.uuid.Uuid
 
-/** Rooms: arms a power with this text in the composer ("Run as team task"); null outside a room. */
+/** Rooms: arms a power with this text in the composer ("Run as crew task"); null outside a room. */
 val LocalRoomComposer = staticCompositionLocalOf<((RoomComposerMode, String) -> Unit)?> { null }
 
 /**
- * The room's team task above the composer: who leads, the plan with each item's state and
- * worker, where it is, and the owner's two controls (carry on when it waits, end it).
+ * The crew task above the composer, in a crew chat or a 1:1 chat with a lead: who leads, the plan
+ * with each item's state and worker (and, while a crew helper works an item in the background,
+ * what it is doing now), where it is, and the owner's two controls (carry on when it waits, end it).
  */
 @Composable
 fun TeamTaskCard(
@@ -66,14 +72,21 @@ fun TeamTaskCard(
      * message of his that named nobody (true = part of the task). Null never asks.
      */
     onTaskOrChat: ((partOfTask: Boolean) -> Unit)? = null,
+    /** The crew helpers' live runs by run id ([me.rerere.rikkahub.subagent.SubAgentLive.members]). */
+    helpers: Map<String, MemberLive> = emptyMap(),
+    /**
+     * A 1:1 task whose crew is gone: his next message ends it with a notice, so the card says so
+     * and offers End only (a Carry on would do nothing).
+     */
+    crewGone: Boolean = false,
 ) {
     var open by rememberSaveable(task.id) { mutableStateOf(true) }
     val lead = roster.peer(parse(task.lead))
     val rows = RoomTaskFlow.rows(task, board)
     val done = rows.count { it.status == RoomTaskEntity.Status.DONE.wire }
     val leadName = lead?.name.orEmpty()
-    val waiting = task.phase == TeamPhase.ASK_OWNER || idle
-    val status = if (idle && task.phase != TeamPhase.ASK_OWNER) stringResource(R.string.room_team_paused) else when (task.phase) {
+    val waiting = !crewGone && (task.phase == TeamPhase.ASK_OWNER || idle)
+    val status = if (crewGone) stringResource(R.string.room_team_crew_gone) else if (idle && task.phase != TeamPhase.ASK_OWNER) stringResource(R.string.room_team_paused) else when (task.phase) {
         TeamPhase.PLANNING -> stringResource(R.string.room_team_planning, leadName)
         TeamPhase.RUNNING -> stringResource(R.string.room_team_working, done, rows.size)
         TeamPhase.CHECK -> stringResource(R.string.room_team_checking, leadName)
@@ -114,7 +127,7 @@ fun TeamTaskCard(
                         Text(
                             text = status,
                             style = MaterialTheme.typography.labelMedium,
-                            color = if (waiting) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            color = if (waiting || crewGone) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                         )
@@ -122,7 +135,7 @@ fun TeamTaskCard(
                 }
             }
             if (open) {
-                rows.forEach { row -> ItemLine(row, task, roster) }
+                rows.forEach { row -> ItemLine(row, task, roster, helpers) }
             }
             if (onTaskOrChat != null && task.chatOrTask != null) TaskOrChatChip(onAnswer = onTaskOrChat)
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -142,9 +155,11 @@ fun TeamTaskCard(
 }
 
 @Composable
-private fun ItemLine(row: RoomTaskEntity, task: TeamTaskState, roster: RoomRoster) {
+private fun ItemLine(row: RoomTaskEntity, task: TeamTaskState, roster: RoomRoster, helpers: Map<String, MemberLive>) {
     val item = task.items[row.id]
     val worker = item?.assignee?.let { roster.peer(parse(it)) }
+    // A crew helper working this item in the background: what it is doing now, on the item's line.
+    val helper = (row.runId ?: item?.runId)?.let { helpers[it] }?.takeIf { SubAgentRosterOps.isLive(it) }
     val dropped = row.status == RoomTaskEntity.Status.DROPPED.wire
     val (icon, tint) = when (row.status) {
         RoomTaskEntity.Status.DONE.wire -> HugeIcons.CheckmarkCircle02 to MaterialTheme.colorScheme.primary
@@ -162,11 +177,24 @@ private fun ItemLine(row: RoomTaskEntity, task: TeamTaskState, roster: RoomRoste
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),
         )
+        if (helper != null) {
+            LiveDot()
+            Text(
+                text = teammateActivity(helper),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.widthIn(max = HELPER_LABEL_MAX),
+            )
+        }
         if (worker != null) {
             Text(worker.name, style = MaterialTheme.typography.labelSmall, color = worker.ink.ink, maxLines = 1)
         }
     }
 }
+
+private val HELPER_LABEL_MAX = 120.dp
 
 /** Under a team task's answer: each cited item and whether a tool result backs it. */
 @OptIn(ExperimentalLayoutApi::class)
@@ -252,7 +280,7 @@ fun TaskOrChatChip(onAnswer: (partOfTask: Boolean) -> Unit, modifier: Modifier =
     }
 }
 
-/** Under an agent's "TEAM TASK: …" line: arms Team task with the goal in the composer. */
+/** Under an agent's "TEAM TASK: …" line: arms Crew task with the goal in the composer. */
 @Composable
 fun TeamProposalButton(goal: String, modifier: Modifier = Modifier) {
     val arm = LocalRoomComposer.current ?: return

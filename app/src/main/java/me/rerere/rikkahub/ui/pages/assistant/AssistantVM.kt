@@ -12,6 +12,7 @@ import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.files.FilesManager
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.Avatar
+import me.rerere.rikkahub.data.model.isCrewMember
 import me.rerere.rikkahub.data.repository.MemoryRepository
 import me.rerere.rikkahub.service.AssistantDeletion
 
@@ -28,6 +29,9 @@ class AssistantVM(
     /** A deletion waiting out its undo window; its chats, memories and files are still there. */
     private class PendingRemoval(val assistant: Assistant, val job: kotlinx.coroutines.Job) {
         @Volatile var index: Int = -1
+
+        /** The leads' seats that linked to it, taken out with it (B7), for an undo. */
+        @Volatile var seats: List<RemovedSeat> = emptyList()
     }
 
     private val pendingRemovals = java.util.concurrent.ConcurrentHashMap<kotlin.uuid.Uuid, PendingRemoval>()
@@ -83,6 +87,7 @@ class AssistantVM(
             var removed = false
             settingsStore.update { stored ->
                 pending.index = stored.assistants.indexOfFirst { it.id == assistant.id }
+                pending.seats = stored.seatsLinkingTo(assistant.id)
                 stored.removingAssistant(assistant.id).also { removed = it !== stored }
             }
             // The last assistant is never removed, so its chats and memories are never deleted.
@@ -107,6 +112,7 @@ class AssistantVM(
                 } else {
                     val at = pending.index.coerceIn(0, stored.assistants.size)
                     stored.copy(assistants = stored.assistants.toMutableList().apply { add(at, pending.assistant) })
+                        .restoringSeats(pending.seats)
                 }
             }
             // Back in the list first: a restart between the two then only drops a stale record.
@@ -150,11 +156,47 @@ class AssistantVM(
 }
 
 /**
- * Settings without the assistant [id]. The last assistant stays (the app needs one), and when the
- * selected one goes, the first one left is selected.
+ * Settings without the assistant [id]. The last assistant one can chat with stays (the app needs
+ * one; crew members do not count, they are hidden), and when the selected one goes, the first one
+ * left that is not a crew member is selected.
  */
 internal fun Settings.removingAssistant(id: kotlin.uuid.Uuid): Settings {
     val left = assistants.filter { it.id != id }
-    if (left.isEmpty() || left.size == assistants.size) return this
-    return copy(assistants = left, assistantId = if (assistantId == id) left.first().id else assistantId)
+    if (left.size == assistants.size) return this
+    val pickable = left.filterNot { it.isCrewMember() }
+    if (pickable.isEmpty()) return this
+    // B7 design §3.6: the seats linking to it go in the same write; a seat with no member would
+    // only fail at dispatch.
+    val unseated = left.map { lead ->
+        if (lead.subAgents.none { it.linkedAssistantId == id }) lead else lead.copy(subAgents = lead.subAgents.filterNot { it.linkedAssistantId == id })
+    }
+    return copy(assistants = unseated, assistantId = if (assistantId == id) pickable.first().id else assistantId)
+}
+
+/** A lead's seat taken out with the assistant it linked to: which lead, where in its roster, the seat. */
+internal data class RemovedSeat(val leadId: kotlin.uuid.Uuid, val index: Int, val seat: me.rerere.rikkahub.subagent.SubAgentProfile)
+
+/** Every lead's seat linking to [id], with where it sat (for an undo of [removingAssistant]). */
+internal fun Settings.seatsLinkingTo(id: kotlin.uuid.Uuid): List<RemovedSeat> = assistants.flatMap { lead ->
+    lead.subAgents.mapIndexedNotNull { index, seat -> if (seat.linkedAssistantId == id) RemovedSeat(lead.id, index, seat) else null }
+}
+
+/** [seats] back where they sat, on leads that are still here; a seat already there is left as it is. */
+internal fun Settings.restoringSeats(seats: List<RemovedSeat>): Settings {
+    val missing = seats.filter { removed ->
+        assistants.any { lead -> lead.id == removed.leadId && lead.subAgents.none { it.id == removed.seat.id } }
+    }
+    if (missing.isEmpty()) return this
+    return copy(
+        assistants = assistants.map { lead ->
+            val mine = missing.filter { it.leadId == lead.id }.sortedBy { it.index }
+            if (mine.isEmpty()) {
+                lead
+            } else {
+                val roster = lead.subAgents.toMutableList()
+                mine.forEach { roster.add(it.index.coerceIn(0, roster.size), it.seat) }
+                lead.copy(subAgents = roster)
+            }
+        },
+    )
 }

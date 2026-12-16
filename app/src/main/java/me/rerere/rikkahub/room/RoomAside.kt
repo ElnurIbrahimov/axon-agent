@@ -58,8 +58,13 @@ object RoomAside {
     /** An aside's line in its room. */
     fun isLine(message: UIMessage): Boolean = message.role == MessageRole.USER && message.appOrigin == ORIGIN
 
-    /** A user message that opens a round: his, or one the app wrote to drive a run. An aside's line does not. */
-    fun opensRound(message: UIMessage): Boolean = message.role == MessageRole.USER && !isLine(message)
+    /**
+     * A user message that opens a round: his, or one the app wrote to drive a run. An aside's line
+     * does not, nor a crew task's hidden record of its helpers' results (B7, it drives nothing).
+     */
+    fun opensRound(message: UIMessage): Boolean =
+        message.role == MessageRole.USER && !isLine(message) &&
+            message.appOrigin != me.rerere.rikkahub.data.ai.tools.CrewNotes.CREW_RESULTS_ORIGIN
 
     /** The newest message a round answers (see [opensRound]); posting an aside's line never changes it. */
     fun lastUser(messages: List<UIMessage>): UIMessage? = messages.lastOrNull(::opensRound)
@@ -127,10 +132,6 @@ object RoomAside {
             kind = room.kindOf(),
             agentTalk = room.agentTalk,
             purpose = purpose,
-            parallel = room.parallel,
-            leadFirst = room.leadFirst,
-            smartPick = room.smartPick,
-            reactRound = room.reactRound,
             asideOf = roomId,
             asideFrom = from,
         )

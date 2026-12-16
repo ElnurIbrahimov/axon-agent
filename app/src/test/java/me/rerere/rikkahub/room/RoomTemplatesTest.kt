@@ -2,17 +2,13 @@ package me.rerere.rikkahub.room
 
 import me.rerere.rikkahub.ui.components.room.ModelFamily
 import me.rerere.rikkahub.ui.components.room.RoomModelMix
-import me.rerere.rikkahub.ui.components.room.RoomTemplate
-import me.rerere.rikkahub.ui.components.room.RoomTemplates
-import me.rerere.rikkahub.ui.components.room.voiceCard
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlin.uuid.Uuid
 
-/** One-tap room templates, model families and "Mix models". */
+/** Model families and "Mix models" (the one-tap crew chats moved to SubAgentTemplatesTest). */
 class RoomTemplatesTest {
 
     // ---- model families ----
@@ -92,53 +88,5 @@ class RoomTemplatesTest {
         val gone = Uuid.random()
         val changes = RoomModelMix.mix(listOf(m1, m2), current = { if (it == m1) claudeA else gone }, options = options)
         assertEquals(mapOf(m2 to deepseek), changes)
-    }
-
-    // ---- templates ----
-
-    @Test
-    fun `every template agent has a role, a short voice card and its own colour`() {
-        RoomTemplate.entries.forEach { template ->
-            val agents = RoomTemplates.agents(template)
-            assertTrue(template.name, agents.size in RoomScheduler.MIN_MEMBERS..RoomScheduler.MAX_MEMBERS)
-            assertEquals("distinct colours in $template", agents.size, agents.map { it.kiln }.toSet().size)
-            agents.forEach { agent ->
-                assertTrue(agent.name, agent.role.isNotBlank() && agent.prompt.isNotBlank())
-                assertTrue("${agent.name}'s card fits a turn", agent.voice.isNotBlank() && agent.voice.length <= RoomVoiceCard.MAX_CHARS)
-            }
-        }
-        assertTrue("the board keeps its own memories", RoomTemplates.agents(RoomTemplate.BOARD).all { it.memory })
-        assertTrue("the crew's searchers search", RoomTemplates.agents(RoomTemplate.RESEARCH).count { it.webSearch } >= 2)
-    }
-
-    @Test
-    fun `a template adds new agents and never reuses his`() {
-        val built = RoomTemplates.build(RoomTemplate.BOARD, existingNames = listOf("Penny", "Rex"), options = options, defaultModel = claudeA)
-        assertEquals(listOf("Penny 2", "Hale", "Cora"), built.map { it.name })
-        assertEquals(3, built.map { it.id }.toSet().size)
-        built.forEach { agent ->
-            assertTrue(agent.roomRole.isNotBlank())
-            assertTrue(agent.voiceCard.isNotBlank())
-            assertNotNull(agent.accent)
-            assertTrue(agent.enableMemory)
-        }
-        assertNull("the first keeps his default model", built[0].chatModelId)
-        assertEquals(deepseek, built[1].chatModelId)
-        assertEquals(gpt, built[2].chatModelId)
-    }
-
-    @Test
-    fun `with one family every template agent uses his default model`() {
-        val oneFamily = options.filter { it.family == "anthropic" }
-        val built = RoomTemplates.build(RoomTemplate.SPARRING, existingNames = emptyList(), options = oneFamily, defaultModel = claudeA)
-        assertTrue(built.all { it.chatModelId == null })
-    }
-
-    @Test
-    fun `an agent made in the sheet keeps its role and voice and a free name`() {
-        val agent = RoomTemplates.newAgent("  Rex ", "Numbers", "blunt, short", existingNames = listOf("Rex"))
-        assertEquals("Rex 2", agent.name)
-        assertEquals("Numbers", agent.roomRole)
-        assertEquals("blunt, short", agent.voiceCard)
     }
 }

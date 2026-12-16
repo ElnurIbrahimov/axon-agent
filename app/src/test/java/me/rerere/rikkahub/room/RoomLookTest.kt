@@ -78,7 +78,8 @@ class RoomLookTest {
         assertEquals(RoomPhaseKind.READING, roomPhaseKind(MemberState.TOOL, "web_fetch"))
         assertEquals(RoomPhaseKind.BROWSER, roomPhaseKind(MemberState.TOOL, "browser_click"))
         assertEquals(RoomPhaseKind.BOARD, roomPhaseKind(MemberState.TOOL, "room_board"))
-        assertEquals(RoomPhaseKind.HANDING_OFF, roomPhaseKind(MemberState.TOOL, "room_delegate"))
+        // B7: handing work to a helper is subagent_dispatch now ("subagent_", not "sub_agent").
+        assertEquals(RoomPhaseKind.HANDING_OFF, roomPhaseKind(MemberState.TOOL, "subagent_dispatch"))
         assertEquals(RoomPhaseKind.MEMORY, roomPhaseKind(MemberState.TOOL, "memory_search"))
         assertEquals(RoomPhaseKind.CALENDAR, roomPhaseKind(MemberState.TOOL, "mcp__google__calendar_list_events"))
         assertEquals(RoomPhaseKind.PHONE, roomPhaseKind(MemberState.TOOL, "tap"))

@@ -121,6 +121,8 @@ fun RoomSettingsSheet(
     onColour: (member: Uuid, kiln: Kiln?) -> Unit = { _, _ -> },
     /** Today's spend, formatted ("$0.12"). */
     spentToday: String = "",
+    /** Crew (B7): "Bring the crew in", in a 1:1 chat whose lead has a crew that can work; null otherwise. */
+    onBringCrewIn: (() -> Unit)? = null,
 ) {
     AppBottomSheet(
         onDismissRequest = onDismiss,
@@ -141,11 +143,12 @@ fun RoomSettingsSheet(
                 overflow = TextOverflow.Ellipsis,
             )
             if (mode == RoomMode.NONE) {
-                // A chat becomes a room by adding a second agent.
-                Text(
-                    text = stringResource(R.string.room_drawer_off),
-                    style = MaterialTheme.typography.bodyMedium,
-                )
+                // A chat becomes a crew chat with its lead's crew, or by adding a second agent.
+                if (onBringCrewIn != null) {
+                    AppQuietButton(onClick = onBringCrewIn, accent = true) {
+                        Text(stringResource(R.string.room_drawer_off))
+                    }
+                }
                 if (members.size >= me.rerere.rikkahub.room.RoomScheduler.MIN_MEMBERS) {
                     AppQuietButton(onClick = { onModeChange(RoomMode.MENTION) }) {
                         Text(stringResource(R.string.room_resume))

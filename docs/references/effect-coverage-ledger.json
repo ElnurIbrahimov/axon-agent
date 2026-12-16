@@ -1,6 +1,6 @@
 {
   "note": "audit-2026-10-25 1.5 - mutating tools with an effect contract. May only grow.",
-  "totalMutating": 154,
+  "totalMutating": 153,
   "accounted": [
     "batch_copy",
     "batch_delete",
@@ -75,7 +75,6 @@
     "resume_job",
     "resume_media",
     "room_claims",
-    "room_delegate",
     "room_task",
     "run_js",
     "save_ssh_host",
@@ -159,5 +158,5 @@
   ],
   "backlog": [],
   "noReadback": [],
-  "minimumAccounted": 154
+  "minimumAccounted": 153
 }

@@ -59,7 +59,7 @@ class RoomComposerModeTest {
     @Test
     fun `Team task sends what typing Team task colon sends`() {
         val armed = sent(RoomComposerMode.TeamTask, "plan the weekend")
-        assertEquals(sent(null, "Team task: plan the weekend"), armed)
+        assertEquals(sent(null, "Crew task: plan the weekend"), armed)
         assertEquals("plan the weekend", RoomTaskFlow.goalOf(textOf(armed)))
         assertNull(armed.whisperTo)
     }
@@ -172,7 +172,7 @@ class RoomComposerModeTest {
         arm.arm(RoomComposerMode.TeamTask)
         assertEquals(RoomComposerMode.TeamTask, arm.mode)
 
-        assertEquals(sent(null, "Team task: plan the weekend"), arm.send(text("plan the weekend")))
+        assertEquals(sent(null, "Crew task: plan the weekend"), arm.send(text("plan the weekend")))
         assertNull("the mode clears after sending", arm.mode)
         assertEquals(RoomOutgoing(text("and the budget")), arm.send(text("and the budget")))
     }
@@ -206,7 +206,7 @@ class RoomComposerModeTest {
 
     @Test
     fun `Run as team task, armed with the goal, sends what its old Team task colon draft sent`() {
-        assertEquals(sent(null, "Team task: compare three hotels"), sent(RoomComposerMode.TeamTask, "compare three hotels"))
+        assertEquals(sent(null, "Crew task: compare three hotels"), sent(RoomComposerMode.TeamTask, "compare three hotels"))
     }
 
     @Test

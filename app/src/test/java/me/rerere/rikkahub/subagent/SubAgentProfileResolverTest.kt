@@ -140,22 +140,33 @@ class SubAgentProfileResolverTest {
         assertTrue(combined is SubAgentModelResolver.Result.Inherit)
     }
 
-    @Test fun `namesAgent - a whole-word name, with or without @, names the agent`() {
-        assertTrue(namesAgent("@Scout look this up", "Scout"))
-        assertTrue(namesAgent("Scout, check prices", "Scout"))
-        assertTrue(namesAgent("ask scout about it", "Scout"))
-        org.junit.Assert.assertFalse(namesAgent("scouting trip", "Scout"))
-        org.junit.Assert.assertFalse(namesAgent("", "Scout"))
+    @Test fun `namesLoosely - a whole-word name, with or without @, names the agent`() {
+        // B7: moved from the sub-agent engine into the room's one name parser, unchanged.
+        val names = me.rerere.rikkahub.room.RoomMention
+        assertTrue(names.namesLoosely("@Scout look this up", "Scout"))
+        assertTrue(names.namesLoosely("Scout, check prices", "Scout"))
+        assertTrue(names.namesLoosely("ask scout about it", "Scout"))
+        assertTrue("a Unicode name ends at a Unicode boundary", names.namesLoosely("İlqar, bax", "İlqar"))
+        org.junit.Assert.assertFalse(names.namesLoosely("scouting trip", "Scout"))
+        org.junit.Assert.assertFalse(names.namesLoosely("", "Scout"))
     }
 
     @Test fun `an agent he only calls by name is refused unless his last message names it`() {
         // autoDelegate = false was a hint in the tool description only: the lead sent it work anyway.
         val critic = researcher.copy(name = "Critic", autoDelegate = false)
 
-        assertEquals("Critic works only when the owner names it", mentionOnlyRefusal(critic, "check the plan"))
-        assertEquals("Critic works only when the owner names it", mentionOnlyRefusal(critic, null))
-        org.junit.Assert.assertNull(mentionOnlyRefusal(critic, "@Critic, check the plan"))
-        org.junit.Assert.assertNull("an auto-delegate agent needs no mention", mentionOnlyRefusal(researcher, "check the plan"))
-        org.junit.Assert.assertNull("an ad-hoc run has no agent", mentionOnlyRefusal(null, "check the plan"))
+        assertEquals("Critic works only when the owner names it", CrewSeats.onlyWhenNamedRefusal(critic, "check the plan"))
+        assertEquals("Critic works only when the owner names it", CrewSeats.onlyWhenNamedRefusal(critic, null))
+        org.junit.Assert.assertNull(CrewSeats.onlyWhenNamedRefusal(critic, "@Critic, check the plan"))
+        org.junit.Assert.assertNull("an auto-delegate agent needs no mention", CrewSeats.onlyWhenNamedRefusal(researcher, "check the plan"))
+        org.junit.Assert.assertNull("an ad-hoc run has no agent", CrewSeats.onlyWhenNamedRefusal(null, "check the plan"))
+    }
+
+    @Test fun `a crew task he started is his consent for an only-when-named seat`() {
+        // B7 §5.2: "Crew task:" counts as consent; without it the seat is still refused.
+        val critic = researcher.copy(name = "Critic", autoDelegate = false)
+
+        org.junit.Assert.assertNull(CrewSeats.onlyWhenNamedRefusal(critic, "Crew task: check the plan", ownerConsent = true))
+        assertEquals("Critic works only when the owner names it", CrewSeats.onlyWhenNamedRefusal(critic, "Crew task: check the plan"))
     }
 }

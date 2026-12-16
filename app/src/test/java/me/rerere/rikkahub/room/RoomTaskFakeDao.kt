@@ -95,6 +95,19 @@ internal class RoomTaskFakeDao : RoomTaskDao {
         return 1
     }
 
+    override suspend fun blockUnstartable(id: String, reason: String, now: Long): Int {
+        val row = rows[id] ?: return 0
+        if (row.status !in setOf("open", "claimed") || row.runId != null) return 0
+        rows[id] = row.copy(
+            status = "blocked",
+            blockedOn = reason,
+            ownerMember = null,
+            leaseUntilMs = null,
+            updatedAtMs = now,
+        )
+        return 1
+    }
+
     override suspend fun release(id: String, now: Long): Int {
         val row = rows[id] ?: return 0
         if (row.status != "claimed") return 0
@@ -160,7 +173,15 @@ internal class RoomTaskFakeDao : RoomTaskDao {
 
     override suspend fun attachRun(id: String, runId: String, now: Long): Int {
         val row = rows[id] ?: return 0
+        if (row.status != "claimed") return 0
         rows[id] = row.copy(runId = runId, updatedAtMs = now)
+        return 1
+    }
+
+    override suspend fun attachRunToOwnClaim(id: String, member: String, runId: String, now: Long, leaseUntil: Long): Int {
+        val row = rows[id] ?: return 0
+        if (row.status != "claimed" || row.ownerMember != member || row.runId != null) return 0
+        rows[id] = row.copy(runId = runId, leaseUntilMs = leaseUntil, updatedAtMs = now)
         return 1
     }
 }

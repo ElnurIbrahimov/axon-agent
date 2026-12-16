@@ -48,6 +48,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyItemScope
 import androidx.compose.foundation.lazy.LazyListItemInfo
 import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
@@ -143,9 +144,7 @@ import kotlin.uuid.Uuid
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import me.rerere.rikkahub.ui.pages.chat.room.RoomAsideRow
-import me.rerere.rikkahub.ui.pages.chat.room.RoomMessageRow
-import me.rerere.rikkahub.ui.pages.chat.room.RoomRowFooter
-import me.rerere.rikkahub.ui.pages.chat.room.RoomSideTalkHeader
+import me.rerere.rikkahub.ui.pages.chat.room.crewItems
 import me.rerere.rikkahub.ui.pages.chat.room.rememberRoomListState
 import me.rerere.rikkahub.ui.pages.chat.room.roomClosingItems
 import me.rerere.rikkahub.ui.pages.chat.room.roomLiveItems
@@ -548,12 +547,8 @@ private fun ChatListNormal(
         settings = settings,
         onRoomCatchUpDone = onRoomCatchUpDone,
     )
-    // What a 1:1 chat reads in their place: nothing to show.
-    val decideTallies = roomList?.decideTallies.orEmpty()
-    val roomStanding = roomList?.standing
-    val roomStandingAt = roomList?.standingAt ?: -1
+    // A 1:1 chat has no closing line.
     val roomClosing = roomList?.closing
-    val threadDecor = roomList?.threadDecor.orEmpty()
     val lastMessageNodeId = displayGroups.lastOrNull()?.terminalNode?.id
     // Each reply is told the model of the reply before it (a switch is named once). Not in
     // rooms, where every member already carries its own header.
@@ -813,6 +808,97 @@ private fun ChatListNormal(
                 displayGroups.asReversed().takeWhile { me.rerere.rikkahub.room.RoomAside.isLine(it.displayMessage) }.size
             }
             val listedGroups = if (asideTail == 0) displayGroups else displayGroups.subList(0, displayGroups.size - asideTail)
+            // One row's parts, drawn alike in a 1:1 chat and in a crew chat (transcriptItems below).
+            // Kept while nothing it draws with changes: a new instance re-runs every visible item.
+            // The keys are everything the rows and their message read, callbacks included.
+            val rows = remember(
+                listedGroups, displayGroups, loading, lastMessageNodeId, newReplies, briefTurns, separatorDates, today,
+                freshGroupIds, listReducedMotion, selectedItems, selecting, modelById, assistantById, asideSeparator,
+                assistantFor, replyModelsBefore, onRegenerate, onRegenerateWithModel, onEdit, onAskPanel, onForkMessage,
+                onDelete, onUpdateMessage, onToggleFavorite, onTranslate, onClearTranslation, onToolApproval, onToolAnswer,
+                onRerunTool, onRememberMessage, onContinue, onScheduleIt,
+            ) {
+            ChatRows(
+                listed = listedGroups,
+                all = displayGroups,
+                loading = loading,
+                lastNodeId = lastMessageNodeId,
+                newReplies = newReplies,
+                briefTurns = briefTurns,
+                separatorDates = separatorDates,
+                today = today,
+                fresh = freshGroupIds,
+                reducedMotion = listReducedMotion,
+                selectedItems = selectedItems,
+                selecting = selecting,
+                modelById = modelById,
+                assistantById = assistantById,
+                asideSeparator = asideSeparator,
+                message = { index, node, group, messageModel, messageLoading, typingIn ->
+                    ChatMessage(
+                        node = node,
+                        displayMessage = group.displayMessage,
+                        model = messageModel,
+                        assistant = assistantFor(node.currentMessage),
+                        loading = messageLoading,
+                        // Un-narrowed: whether ANY generation is running in this
+                        // conversation, not just one targeting this message - the
+                        // rerun button in an older message's tool-call sheet must stay
+                        // hidden while a newer message is still streaming.
+                        generationActive = loading,
+                        onRegenerate = {
+                            onRegenerate(node.currentMessage)
+                        },
+                        onRegenerateWithModel = onRegenerateWithModel?.let { callback ->
+                            { modelId -> callback(node.currentMessage, modelId) }
+                        },
+                        onEdit = {
+                            onEdit(node.currentMessage)
+                        },
+                        onAskPanel = {
+                            onAskPanel(node.currentMessage)
+                        },
+                        onFork = {
+                            onForkMessage(node.currentMessage)
+                        },
+                        onDelete = {
+                            onDelete(node.currentMessage)
+                        },
+                        onShare = {
+                            selecting = true  // 使用 CoroutineScope 延迟状态更新
+                            selectedItems.clear()
+                            // Starts with the tapped message; "Select all" in the bar takes the rest.
+                            selectedItems.addAll(shareSelection(node.id))
+                        },
+                        onUpdate = {
+                            onUpdateMessage(it)
+                        },
+                        isFavorite = node.isFavorite,
+                        onToggleFavorite = {
+                            onToggleFavorite?.invoke(node)
+                        },
+                        onTranslate = onTranslate,
+                        onClearTranslation = onClearTranslation,
+                        onToolApproval = onToolApproval,
+                        onToolAnswer = onToolAnswer,
+                        onRerunTool = onRerunTool,
+                        onRememberMessage = onRememberMessage,
+                        lastMessage = node.id == lastMessageNodeId,
+                        onContinue = onContinue.takeIf { node.id == lastMessageNodeId },
+                        onScheduleIt = onScheduleIt.takeIf { node.id == lastMessageNodeId },
+                        previousModelId = replyModelsBefore.getOrNull(index),
+                        // The last reply says when its last word is on screen: the turn's
+                        // finish beat (live line, follow, done signal) waits for that.
+                        onRevealChange = if (node.id == lastMessageNodeId) {
+                            { complete -> lastReplyRevealed = complete }
+                        } else {
+                            null
+                        },
+                        typingIn = typingIn,
+                    )
+                },
+            )
+            }
             LazyColumn(
                 state = state,
                 contentPadding = PaddingValues(16.dp) + PaddingValues(bottom = 32.dp) + innerPadding.only(bottom = true),
@@ -830,227 +916,16 @@ private fun ChatListNormal(
                     .topEdgeFade(24.dp, scrim = topFadeScrim)
                     .nestedScroll(followConnection),
             ) {
-            itemsIndexed(
-                items = listedGroups,
-                key = { _, group -> group.id },
-                // A user bubble is recycled for a user bubble, a reply for a reply, on fast flings.
-                contentType = { _, group -> group.terminalNode.currentMessage.role },
-            ) { index, group ->
-                val node = group.terminalNode
-                val newRepliesHere = newReplies != null && group.nodes.any { it.id == newReplies.nodeId }
-                // Rooms: a member's messages one after another, moments apart, are one run: its
-                // face and name show on the first only. Anything shown between two of them (a fold
-                // row, a folded message, a date line, the new-replies line, a vote's tally or the
-                // round's standing under the one above) starts a new run.
-                val roomRun = if (roomRoster == null) {
-                    me.rerere.rikkahub.ui.components.room.RoomRun.NONE
-                } else {
-                    val previousGroup = displayGroups.getOrNull(index - 1)
-                    me.rerere.rikkahub.ui.components.room.roomRunOf(
-                        previous = previousGroup?.displayMessage,
-                        current = group.displayMessage,
-                        between = me.rerere.rikkahub.ui.components.room.RoomBetween(
-                            foldRow = threadDecor.getOrNull(index)?.foldHeader != null,
-                            previousFolded = threadDecor.getOrNull(index - 1)?.folded == true,
-                            dateLine = separatorDates[index] != null || briefTurns.getOrNull(index) != null,
-                            newReplies = newRepliesHere,
-                            cardUnderPrevious = previousGroup?.terminalNode?.currentMessage?.id?.toString()
-                                ?.let { it in decideTallies } == true ||
-                                (roomStanding != null && roomStandingAt >= 0 && roomStandingAt == index - 1),
-                        ),
-                    )
-                }
-                val roomContinuation = roomRun == me.rerere.rikkahub.ui.components.room.RoomRun.FOLLOWS
-                // A message that arrives while the chat is open rises 20dp as it fades in; one
-                // scrolled into view, or there when the chat opened, just appears.
-                val rise = remember(group.id) {
-                    androidx.compose.animation.core.Animatable(if (group.id in freshGroupIds && !listReducedMotion) 0f else 1f)
-                }
-                LaunchedEffect(group.id) {
-                    if (rise.value < 1f) {
-                        freshGroupIds.remove(group.id)
-                        rise.animateTo(1f, spring(dampingRatio = 0.8f, stiffness = 500f))
-                    }
-                }
-                val decor = threadDecor.getOrNull(index)
-                val askedInk = decor?.askedBy?.let { roomRoster?.peer(it)?.ink?.ink }
-                val replierInk = if (askedInk != null) roomRoster?.peer(group.displayMessage.speakerId)?.ink?.ink else null
-                // New groups ease in instead of popping; rows never slide over one another.
-                Column(
-                    modifier = Modifier
-                        .chatRowAnimation(this)
-                        .graphicsLayer { translationY = (1f - rise.value) * 20.dp.toPx() }
-                        .then(
-                            if (decor?.folded == true) {
-                                Modifier
-                            } else {
-                                Modifier.then(
-                                    with(me.rerere.rikkahub.ui.components.room.RoomThreadConnector) {
-                                        Modifier.connector(askedInk, replierInk)
-                                    }
-                                )
-                            }
-                        )
-                        .padding(
-                            top = if (decor?.folded == true) {
-                                0.dp
-                            } else if (askedInk != null) {
-                                HANDOFF_GAP
-                            } else if (roomContinuation) {
-                                ROOM_CONTINUATION_GAP
-                            } else {
-                                turnGap(
-                                    previous = displayGroups.getOrNull(index - 1)?.displayMessage?.role,
-                                    current = group.displayMessage.role,
-                                )
-                            },
-                        )
-                ) {
-                    if (newReplies != null && newRepliesHere) {
-                        NewRepliesDivider(count = newReplies.count)
-                    }
-                    decor?.foldHeader?.let { talk ->
-                        if (roomList != null) RoomSideTalkHeader(talk = talk, list = roomList)
-                    }
-                    // A brief's divider carries its own day, so it stands in for the date pill.
-                    val briefTurn = briefTurns.getOrNull(index)
-                    if (decor?.folded != true && briefTurn != null) {
-                        DailyBriefDivider(
-                            day = briefTurn.createdAt.toJavaLocalDateTime().toLocalDate(),
-                            modifier = Modifier.testTag("chat-brief:${group.id}"),
-                        )
-                    } else if (decor?.folded != true) separatorDates[index]?.let { date ->
-                        ChatDateSeparator(
-                            date = date,
-                            today = today,
-                            modifier = Modifier.testTag("chat-date:${group.id}"),
-                        )
-                    }
-                    if (me.rerere.rikkahub.room.RoomAside.isLine(group.displayMessage)) {
-                        RoomAsideRow(line = group.displayMessage, assistantById = assistantById, separator = asideSeparator)
-                    } else if (decor?.folded != true) ListSelectableItem(
-                        key = group.id,
-                        onSelectChange = {
-                            if (group.nodes.any { it.id !in selectedItems }) {
-                                selectedItems.addAll(group.nodes.map { it.id }.filterNot(selectedItems::contains))
-                            } else {
-                                selectedItems.removeAll(group.nodes.map { it.id }.toSet())
-                            }
-                        },
-                        selectedKeys = selectedItems,
-                        enabled = selecting,
-                    ) {
-                        val replySpeaker = if (onReplyTo == null) {
-                            null
-                        } else {
-                            swipeReplyPeer(node.currentMessage, roomRoster, roomPresence.streamingMessageIds)
-                        }
-                        me.rerere.rikkahub.ui.components.room.SwipeToReply(
-                            enabled = replySpeaker != null,
-                            label = replySpeaker?.let { androidx.compose.ui.res.stringResource(R.string.room_reply_to, it.name) }.orEmpty(),
-                            ink = replySpeaker?.ink?.ink ?: androidx.compose.ui.graphics.Color.Unspecified,
-                            onReply = { onReplyTo?.invoke(node.currentMessage) },
-                        ) {
-                        val messageModel = node.currentMessage.modelId?.let(modelById::get)
-                        // Rooms: a held reply shown at its turn types in (it is not streaming).
-                        val typingIn = roomRoster != null && node.currentMessage.id in roomPresence.typingIn
-                        // Rooms: every member still writing shows its own live face.
-                        val messageLoading = if (roomRoster != null) {
-                            loading && node.currentMessage.id in roomPresence.streamingMessageIds && !typingIn
-                        } else {
-                            loading && node.id == lastMessageNodeId
-                        }
-                        val chatMessage: @Composable () -> Unit = {
-                        ChatMessage(
-                            node = node,
-                            displayMessage = group.displayMessage,
-                            model = messageModel,
-                            assistant = assistantFor(node.currentMessage),
-                            loading = messageLoading,
-                            // Un-narrowed: whether ANY generation is running in this
-                            // conversation, not just one targeting this message - the
-                            // rerun button in an older message's tool-call sheet must stay
-                            // hidden while a newer message is still streaming.
-                            generationActive = loading,
-                            onRegenerate = {
-                                onRegenerate(node.currentMessage)
-                            },
-                            onRegenerateWithModel = onRegenerateWithModel?.let { callback ->
-                                { modelId -> callback(node.currentMessage, modelId) }
-                            },
-                            onEdit = {
-                                onEdit(node.currentMessage)
-                            },
-                            onAskPanel = {
-                                onAskPanel(node.currentMessage)
-                            },
-                            onFork = {
-                                onForkMessage(node.currentMessage)
-                            },
-                            onDelete = {
-                                onDelete(node.currentMessage)
-                            },
-                            onShare = {
-                                selecting = true  // 使用 CoroutineScope 延迟状态更新
-                                selectedItems.clear()
-                                // Starts with the tapped message; "Select all" in the bar takes the rest.
-                                selectedItems.addAll(shareSelection(node.id))
-                            },
-                            onUpdate = {
-                                onUpdateMessage(it)
-                            },
-                            isFavorite = node.isFavorite,
-                            onToggleFavorite = {
-                                onToggleFavorite?.invoke(node)
-                            },
-                            onTranslate = onTranslate,
-                            onClearTranslation = onClearTranslation,
-                            onToolApproval = onToolApproval,
-                            onToolAnswer = onToolAnswer,
-                            onRerunTool = onRerunTool,
-                            onRememberMessage = onRememberMessage,
-                            lastMessage = node.id == lastMessageNodeId,
-                            onContinue = onContinue.takeIf { node.id == lastMessageNodeId },
-                            onScheduleIt = onScheduleIt.takeIf { node.id == lastMessageNodeId },
-                            previousModelId = replyModelsBefore.getOrNull(index),
-                            // The last reply says when its last word is on screen: the turn's
-                            // finish beat (live line, follow, done signal) waits for that.
-                            onRevealChange = if (node.id == lastMessageNodeId) {
-                                { complete -> lastReplyRevealed = complete }
-                            } else {
-                                null
-                            },
-                            typingIn = typingIn,
-                        )
-                        }
-                        // Rooms: a member's message beside its face, folded when long.
-                        if (roomList != null) {
-                            RoomMessageRow(
-                                list = roomList,
-                                message = group.displayMessage,
-                                run = roomRun,
-                                model = messageModel,
-                                loading = messageLoading,
-                                typingIn = typingIn,
-                                assistantFor = assistantFor,
-                                content = chatMessage,
-                            )
-                        } else {
-                            chatMessage()
-                        }
-                        }
-                    }
-                    // Rooms: a blind vote's tally, and where the round left things.
-                    if (roomList != null && decor?.folded != true) {
-                        RoomRowFooter(
-                            list = roomList,
-                            messageId = node.currentMessage.id,
-                            index = index,
-                            conversationId = conversation.id.toString(),
-                        )
-                    }
-                }
-            }
+            // A crew chat's rows are drawn by crewItems (runs, folds, footers, swipe to reply), a
+            // 1:1 chat's plainly: chosen once for the list.
+            transcriptItems(
+                crew = roomList,
+                rows = rows,
+                presence = roomPresence,
+                onReplyTo = onReplyTo,
+                assistantFor = assistantFor,
+                conversationId = conversation.id.toString(),
+            )
 
             // Rooms: the settled round's closing line, then the asides' lines posted since.
             roomClosingItems(
@@ -2121,11 +1996,205 @@ private fun Modifier.topEdgeFade(height: androidx.compose.ui.unit.Dp, scrim: Col
             }
     }
 
-/** Rooms: the gap above a message that continues the same agent's turn. */
-private val ROOM_CONTINUATION_GAP = 6.dp
+/**
+ * A transcript row's parts that a 1:1 chat and a crew chat draw alike, made once per list:
+ * [plainItems] puts them together for a 1:1 chat, and crewItems (RoomListRows) for a crew chat,
+ * which adds its runs, folds, footers and swipe to reply around them.
+ */
+internal class ChatRows(
+    /** The rows the list shows here, in order: [all] without the asides' lines that end a crew chat. */
+    val listed: List<AutoCompactionMessageGroup>,
+    /** Every row; the one before a row is read from it. */
+    val all: List<AutoCompactionMessageGroup>,
+    /** A reply is being written in the chat. */
+    val loading: Boolean,
+    /** The last row's node: in a 1:1 chat only it streams. */
+    val lastNodeId: Uuid?,
+    private val newReplies: UnreadMark?,
+    private val briefTurns: List<UIMessage?>,
+    private val separatorDates: List<java.time.LocalDate?>,
+    private val today: java.time.LocalDate,
+    /** Rows that arrived while the chat is open; each one's entrance takes it out. */
+    private val fresh: MutableSet<Uuid>,
+    private val reducedMotion: Boolean,
+    private val selectedItems: androidx.compose.runtime.snapshots.SnapshotStateList<Uuid>,
+    private val selecting: Boolean,
+    private val modelById: Map<Uuid, me.rerere.ai.provider.Model>,
+    private val assistantById: Map<Uuid, me.rerere.rikkahub.data.model.Assistant>,
+    private val asideSeparator: String,
+    /**
+     * The message itself, ChatMessage with the list's callbacks: row [index]'s [node], drawn with
+     * [model], [loading] while it is written, [typingIn] for a held reply typing in at its turn.
+     */
+    val message: @Composable (
+        index: Int,
+        node: MessageNode,
+        group: AutoCompactionMessageGroup,
+        model: me.rerere.ai.provider.Model?,
+        loading: Boolean,
+        typingIn: Boolean
+    ) -> Unit,
+) {
+    /** The model a message names. */
+    fun modelOf(shown: UIMessage): me.rerere.ai.provider.Model? = shown.modelId?.let(modelById::get)
 
-/** Rooms: the gap above a hand-off reply, where its connector line runs. */
-private val HANDOFF_GAP = 20.dp
+    /** The new-replies line sits on [group]. */
+    fun newRepliesAt(group: AutoCompactionMessageGroup): Boolean =
+        newReplies != null && group.nodes.any { it.id == newReplies.nodeId }
+
+    /** A date line or a brief's divider opens row [index]. */
+    fun datedAt(index: Int): Boolean = separatorDates[index] != null || briefTurns.getOrNull(index) != null
+
+    /**
+     * The row around its [content], [top] below the row above. A message that arrives while the
+     * chat is open rises 20dp as it fades in; one scrolled into view, or there when the chat
+     * opened, just appears. New rows ease in instead of popping; rows never slide over one another.
+     * [modifier] covers the row with its gap (a hand-off's connector runs in the gap).
+     */
+    @Composable
+    fun Frame(
+        scope: LazyItemScope,
+        group: AutoCompactionMessageGroup,
+        top: androidx.compose.ui.unit.Dp,
+        modifier: Modifier = Modifier,
+        content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit,
+    ) {
+        val rise = remember(group.id) {
+            androidx.compose.animation.core.Animatable(if (group.id in fresh && !reducedMotion) 0f else 1f)
+        }
+        LaunchedEffect(group.id) {
+            if (rise.value < 1f) {
+                fresh.remove(group.id)
+                rise.animateTo(1f, spring(dampingRatio = 0.8f, stiffness = 500f))
+            }
+        }
+        Column(
+            modifier = Modifier
+                .chatRowAnimation(scope)
+                .graphicsLayer { translationY = (1f - rise.value) * 20.dp.toPx() }
+                .then(modifier)
+                .padding(top = top),
+            content = content,
+        )
+    }
+
+    /** The new-replies line, on the row it sits on. */
+    @Composable
+    fun NewReplies(group: AutoCompactionMessageGroup) {
+        if (newReplies != null && newRepliesAt(group)) {
+            NewRepliesDivider(count = newReplies.count)
+        }
+    }
+
+    /** Row [index]'s date line; a brief's divider carries its own day, so it stands in for it. */
+    @Composable
+    fun Dates(index: Int, group: AutoCompactionMessageGroup) {
+        val briefTurn = briefTurns.getOrNull(index)
+        if (briefTurn != null) {
+            DailyBriefDivider(
+                day = briefTurn.createdAt.toJavaLocalDateTime().toLocalDate(),
+                modifier = Modifier.testTag("chat-brief:${group.id}"),
+            )
+        } else separatorDates[index]?.let { date ->
+            ChatDateSeparator(
+                date = date,
+                today = today,
+                modifier = Modifier.testTag("chat-date:${group.id}"),
+            )
+        }
+    }
+
+    /** An aside's line: who took it aside and what came of it. */
+    @Composable
+    fun AsideLine(group: AutoCompactionMessageGroup) {
+        RoomAsideRow(line = group.displayMessage, assistantById = assistantById, separator = asideSeparator)
+    }
+
+    /** While he selects messages (Share), a row selects or clears all of its messages at once. */
+    @Composable
+    fun Selectable(group: AutoCompactionMessageGroup, content: @Composable () -> Unit) {
+        ListSelectableItem(
+            key = group.id,
+            onSelectChange = {
+                if (group.nodes.any { it.id !in selectedItems }) {
+                    selectedItems.addAll(group.nodes.map { it.id }.filterNot(selectedItems::contains))
+                } else {
+                    selectedItems.removeAll(group.nodes.map { it.id }.toSet())
+                }
+            },
+            selectedKeys = selectedItems,
+            enabled = selecting,
+            content = content,
+        )
+    }
+}
+
+/**
+ * The transcript's message rows, chosen once for the list: a crew chat's ([crew], crewItems in
+ * RoomListRows) with its runs, folds, footers and swipe to reply, else a 1:1 chat's
+ * ([plainItems]). [crew] is null exactly in a 1:1 chat (see rememberRoomListState).
+ */
+internal fun LazyListScope.transcriptItems(
+    crew: me.rerere.rikkahub.ui.pages.chat.room.RoomListState?,
+    rows: ChatRows,
+    presence: me.rerere.rikkahub.room.RoomPresence,
+    onReplyTo: ((UIMessage) -> Unit)?,
+    assistantFor: (UIMessage) -> me.rerere.rikkahub.data.model.Assistant?,
+    conversationId: String,
+) {
+    if (crew != null) {
+        crewItems(
+            list = crew,
+            rows = rows,
+            presence = presence,
+            onReplyTo = onReplyTo,
+            assistantFor = assistantFor,
+            conversationId = conversationId,
+        )
+    } else {
+        plainItems(rows)
+    }
+}
+
+/**
+ * A 1:1 chat's rows: each message under the new-replies line and its date, selectable; an aside's
+ * line (a chat that was a crew chat keeps them) as it is.
+ */
+internal fun LazyListScope.plainItems(rows: ChatRows) {
+    itemsIndexed(
+        items = rows.listed,
+        key = { _, group -> group.id },
+        // A user bubble is recycled for a user bubble, a reply for a reply, on fast flings.
+        contentType = { _, group -> group.terminalNode.currentMessage.role },
+    ) { index, group ->
+        val node = group.terminalNode
+        rows.Frame(
+            scope = this,
+            group = group,
+            top = turnGap(
+                previous = rows.all.getOrNull(index - 1)?.displayMessage?.role,
+                current = group.displayMessage.role,
+            ),
+        ) {
+            rows.NewReplies(group)
+            rows.Dates(index, group)
+            if (me.rerere.rikkahub.room.RoomAside.isLine(group.displayMessage)) {
+                rows.AsideLine(group)
+            } else {
+                rows.Selectable(group) {
+                    rows.message(
+                        index,
+                        node,
+                        group,
+                        rows.modelOf(node.currentMessage),
+                        rows.loading && node.id == rows.lastNodeId,
+                        false,
+                    )
+                }
+            }
+        }
+    }
+}
 
 /** U8b - the list row that holds a failed reply's card. */
 private const val ReplyErrorsKey = "ReplyErrors"

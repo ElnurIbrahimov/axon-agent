@@ -21,6 +21,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import me.rerere.rikkahub.data.datastore.getCurrentAssistant
+import me.rerere.rikkahub.data.model.pickableAssistants
 import me.rerere.rikkahub.ui.components.ui.AppPrimaryButton
 import me.rerere.rikkahub.ui.components.ui.AppQuietButton
 import androidx.compose.runtime.rememberCoroutineScope
@@ -122,7 +123,7 @@ fun ShareHandlerPage(text: String, images: List<String> = emptyList()) {
                             ),
                         )
                     }
-                    if (settings.assistants.size > 1) {
+                    if (settings.pickableAssistants().size > 1) {
                         AppQuietButton(onClick = { choosing = !choosing }) {
                             Text(stringResource(R.string.share_handler_change_assistant))
                         }
@@ -130,7 +131,8 @@ fun ShareHandlerPage(text: String, images: List<String> = emptyList()) {
                 }
             }
 
-            if (choosing) items(settings.assistants.filter { it.id != current.id }, key = { it.id }) { assistant ->
+            // Crew members are not shared to: they work for their lead.
+            if (choosing) items(settings.pickableAssistants().filter { it.id != current.id }, key = { it.id }) { assistant ->
                 AppCard(
                     onClick = { openIn(assistant.id) },
                     contentPadding = PaddingValues(0.dp),

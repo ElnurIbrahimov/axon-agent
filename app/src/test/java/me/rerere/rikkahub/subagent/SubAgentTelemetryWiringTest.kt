@@ -9,7 +9,8 @@ import org.junit.Test
  * `max_trips` as a per-conversation step override around the child turn and clears it in
  * the finally; the chat loop reads that override when starting generation. Before this,
  * `max_trips` was parsed, stored, and silently ignored (the child ran under the app-global
- * cap), and trip_count / tokens_in / tokens_out had no writer at all.
+ * cap), and trip_count / tokens_in / tokens_out had no writer at all. That the run's tokens land on
+ * the run and in its ledger row is now a behaviour test (CrewHelperSpendScenarioTest).
  */
 class SubAgentTelemetryWiringTest {
 
@@ -39,18 +40,6 @@ class SubAgentTelemetryWiringTest {
     fun `chat loop reads the per-conversation step limit`() {
         val source = repoFile("app/src/main/java/me/rerere/rikkahub/service/ChatService.kt").readText().replace("\r\n", "\n")
         assertTrue(source.contains(".effectiveMaxToolSteps(conversationId.toString())"))
-    }
-
-    @Test
-    fun `engine records child telemetry before the terminal branch`() {
-        val source = repoFile("app/src/main/java/me/rerere/rikkahub/subagent/SubAgentEngine.kt").readText().replace("\r\n", "\n")
-        val afterWait = source.substringAfter("val timedOut = finishSubAgentWait(")
-        val body = afterWait.substringBefore("if (timedOut)")
-        assertTrue(body.contains("stampChildUsage(runId, runConversation.id)"))
-        val stamp = source.substringAfter("private suspend fun stampChildUsage(").substringBefore("\n    }\n")
-        assertTrue(stamp.contains("childTelemetry(selected)"))
-        assertTrue(stamp.contains("it.copy(tripCount = trips, tokensIn = tokensIn, tokensOut = tokensOut)"))
-        assertTrue(stamp.contains("SubAgentBudget.metadataWithUsage("))
     }
 
     @Test

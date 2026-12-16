@@ -1119,7 +1119,6 @@ mDNS 주소: .local 호스트네임을 사용하며, IP를 몰라도 같은 네�
   <string name="assistant_page_local_tools_storage_desc">내부 및 외부 볼륨의 전체/여유/사용 중인 저장 공간을 읽습니다.</string>
   <string name="assistant_page_local_tools_storage_title">저장공간 정보</string>
   <string name="assistant_page_local_tools_sub_agents_desc">어시스턴트가 집중된 하위 작업(조사, 다단계 작업)을 독립적인 LLM 실행으로 백그라운드에서 디스패치할 수 있습니다. 각 실행은 승인제이며 상한이 있고(어시스턴트당 기본 동시 3개, 전역 16개), 내부에서도 HARDLINE이 적용됩니다.</string>
-  <string name="assistant_page_local_tools_sub_agents_title">서브 에이전트</string>
   <string name="assistant_page_local_tools_system_intents_desc">어시스턴트가 최종 확정용으로 시스템 앱을 미리 채울 수 있습니다: 캘린더 일정, 새 연락처, 이메일 작성, SMS 작성, WiFi 설정, 지도. 대상 앱에서 탭하지 않으면 아무것도 저장되거나 전송되지 않습니다.</string>
   <string name="assistant_page_local_tools_system_intents_title">시스템 인텐트</string>
   <string name="assistant_page_local_tools_telegram_desc">어시스턴트를 Telegram 봇으로 실행 — 메시지·파일 송수신, /명령 관리. 전적으로 도구로 구성(토큰, 화이트리스트, 기본 채팅 설정 후 활성화). 포그라운드 서비스가 롱 폴링을 처리합니다.</string>
@@ -1404,7 +1403,6 @@ mDNS 주소: .local 호스트네임을 사용하며, IP를 몰라도 같은 네�
   <string name="setting_page_tool_approvals_header">아래 도구는 이 기기에서 절대 묻지 않고 실행됩니다. 모델에게 이 기능을 맡기는 것을 더 이상 신뢰하지 않으면 취소하세요.</string>
   <string name="setting_page_tool_approvals_revoke">취소</string>
   <string name="setting_page_tool_approvals_revoke_all">모두 취소</string>
-  <string name="setting_page_tool_approvals_yolo_dialog_body">모든 도구 — 로컬 셸, SSH, 파일 쓰기, 화면 자동화, Telegram 발신, MCP — 가 묻지 않고 실행됩니다. 에이전트가 메시지 전송, 원격 호스트에서 명령 실행, 사진 촬영, 파일 쓰기, 작업 예약을 모두 확인 없이 할 수 있습니다.\n\nHARDLINE 보호는 여전히 적용됩니다: rm -rf /, mkfs, shutdown / reboot, 블록 장치로의 dd, 포크 폭탄, 인코딩된 페이로드 파이프 — 이것들은 계속 차단됩니다.\n\n이것은 위험한 기능입니다. 모델 + 어시스턴트 설정 + 본인의 프롬프트가 책임감 있게 동작한다고 신뢰하는 경우에만 활성화하세요.</string>
   <string name="setting_page_tool_approvals_yolo_dialog_cancel">승인 유지</string>
   <string name="setting_page_tool_approvals_yolo_dialog_confirm">예, 나는 바보입니다, 활성화</string>
   <string name="setting_page_tool_approvals_yolo_dialog_title">모든 승인 프롬프트를 끌까요?</string>

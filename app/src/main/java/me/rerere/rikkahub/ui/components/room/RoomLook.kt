@@ -76,7 +76,7 @@ fun roomPhaseKind(state: MemberState, toolName: String?): RoomPhaseKind {
         name in READ_TOOLS -> RoomPhaseKind.READING
         name.startsWith("browser") -> RoomPhaseKind.BROWSER
         name in BOARD_TOOLS -> RoomPhaseKind.BOARD
-        name.contains("delegate") || name.contains("sub_agent") || name.startsWith("spawn") -> RoomPhaseKind.HANDING_OFF
+        name.startsWith("subagent_") || name.contains("delegate") || name.contains("sub_agent") || name.startsWith("spawn") -> RoomPhaseKind.HANDING_OFF
         name.contains("memory") -> RoomPhaseKind.MEMORY
         name.contains("calendar") -> RoomPhaseKind.CALENDAR
         name in PHONE_TOOLS -> RoomPhaseKind.PHONE

@@ -1390,7 +1390,7 @@ class DeepResearchEngine(
                 val perArea = maxOf(TEAM_MIN_READS_PER_AREA, (maxReads * TEAM_FIRST_ROUND_SHARE / areas.size).toInt())
                 onStage("${areas.size} workers researching")
                 runRound(
-                    settings, guided, team, 1, areas.map { TeamTask(it.area, it.kind, it.queries, perArea, steps = TEAM_WORKER_STEPS) },
+                    settings, guided, team, 1, areas.map { ResearchAssignment(it.area, it.kind, it.queries, perArea, steps = TEAM_WORKER_STEPS) },
                     gathered, renderReader, fetchEnabled, recency, preferredModelId, onStage, { progress() }, tried,
                 )
                 roundsDone = 1
@@ -1438,8 +1438,8 @@ class DeepResearchEngine(
                 tried += queries
                 val before = team.facts.size
                 val tasks = followUpGroups(queries, workers).map { group ->
-                    TeamTask(group.first(), null, group, TEAM_FOLLOW_UP_READS_PER_QUERY * group.size)
-                } + listOfNotNull(links.takeIf { it.isNotEmpty() }?.let { TeamTask(LINKS_TASK_AREA, null, emptyList(), it.size, links = it) })
+                    ResearchAssignment(group.first(), null, group, TEAM_FOLLOW_UP_READS_PER_QUERY * group.size)
+                } + listOfNotNull(links.takeIf { it.isNotEmpty() }?.let { ResearchAssignment(LINKS_TASK_AREA, null, emptyList(), it.size, links = it) })
                 onStage("${tasks.size} workers following up")
                 runRound(
                     settings, guided, team, followUps + 2, tasks,
@@ -1496,7 +1496,7 @@ class DeepResearchEngine(
                         team.maxReads += ANSWER_CHECK_READS
                         runRound(
                             settings, guided, team, team.round + 1,
-                            listOf(TeamTask("checking the answer", null, fresh, ANSWER_CHECK_READS)),
+                            listOf(ResearchAssignment("checking the answer", null, fresh, ANSWER_CHECK_READS)),
                             gathered, renderReader, fetchEnabled, recency, preferredModelId, onStage, { progress() }, tried,
                         )
                     }
@@ -1533,7 +1533,7 @@ class DeepResearchEngine(
         guided: suspend () -> String,
         team: Team,
         round: Int,
-        tasks: List<TeamTask>,
+        tasks: List<ResearchAssignment>,
         gathered: MutableList<ResearchSource>,
         renderReader: (suspend (String) -> String?)?,
         fetchEnabled: Boolean,
@@ -1557,7 +1557,7 @@ class DeepResearchEngine(
 
     /**
      * One worker: search the task's queries, screen the results, then read and extract the picks.
-     * R6 - a first-round worker then checks its own area up to [TeamTask.steps] times: what is still
+     * R6 - a first-round worker then checks its own area up to [ResearchAssignment.steps] times: what is still
      * missing, as new searches or links inside the pages it read, or done. Its extra reads come out
      * of the team's shared budget like any other.
      */
@@ -1566,7 +1566,7 @@ class DeepResearchEngine(
         guided: suspend () -> String,
         team: Team,
         index: Int,
-        task: TeamTask,
+        task: ResearchAssignment,
         gathered: MutableList<ResearchSource>,
         renderReader: (suspend (String) -> String?)?,
         fetchEnabled: Boolean,

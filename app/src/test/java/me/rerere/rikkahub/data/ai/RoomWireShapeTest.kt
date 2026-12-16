@@ -5,6 +5,7 @@ import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlin.uuid.Uuid
@@ -163,5 +164,29 @@ class RoomWireShapeTest {
             buildWireMessages(history, "volatile"),
             buildWireMessages(history, "volatile", projection = null),
         )
+    }
+
+    @Test
+    fun `B7 a 1-1 request with a crew note has one user turn per turn, in order, one without is untouched`() {
+        val crew = me.rerere.rikkahub.data.ai.tools.CrewNotes
+        val record = msg(MessageRole.USER, "Scout: open 9 to 5").copy(appOrigin = crew.CREW_RESULTS_ORIGIN, isSynthetic = true)
+        val cue = msg(MessageRole.USER, "## Team task: plan (you lead)").copy(appOrigin = crew.CREW_CUE_ORIGIN, isSynthetic = true)
+        val request = history + msg(MessageRole.USER, "Crew task: plan the release") + record + cue
+
+        val wire = request.mergedForRoles(room = false)
+
+        wire.zipWithNext().forEach { (a, b) ->
+            assertFalse("two user turns in a row", a.role == MessageRole.USER && b.role == MessageRole.USER)
+        }
+        assertEquals(
+            listOf("Crew task: plan the release", "Scout: open 9 to 5", "## Team task: plan (you lead)"),
+            wire.last().parts.map { (it as UIMessagePart.Text).text },
+        )
+        assertFalse("his words in it: not the app's own", wire.last().isSynthetic)
+        assertEquals("the list it came from keeps them apart, origins and all", 5, request.size)
+        assertEquals(crew.CREW_CUE_ORIGIN, request.last().appOrigin)
+        // An ordinary 1:1 request goes out as it is, for prompt caching.
+        val plain = history + msg(MessageRole.USER, "a") + msg(MessageRole.USER, "b")
+        assertSame(plain, plain.mergedForRoles(room = false))
     }
 }

@@ -92,6 +92,26 @@ object RoomMention {
         return found
     }
 
+    /**
+     * Whether [text] names [name] as a whole word, with or without a leading `@`, in any case: his
+     * "Critic, check the plan" as much as "@Critic". The looser reading "only when I name it" uses
+     * (moved here from the sub-agent engine in B7, so the app has one name parser). Boundaries are
+     * Unicode-aware, as in [mentions].
+     */
+    fun namesLoosely(text: String, name: String): Boolean {
+        val wanted = name.trim().removePrefix("@")
+        if (wanted.isEmpty()) return false
+        var from = 0
+        while (true) {
+            val at = text.indexOf(wanted, from, ignoreCase = true)
+            if (at < 0) return false
+            val before = text.getOrNull(at - 1)
+            val after = text.getOrNull(at + wanted.length)
+            if ((before == null || !isNameChar(before)) && (after == null || !isNameChar(after))) return true
+            from = at + 1
+        }
+    }
+
     private class Candidate(val id: Uuid, val name: String) {
         fun matchesAt(text: String, start: Int): Boolean {
             val end = start + name.length

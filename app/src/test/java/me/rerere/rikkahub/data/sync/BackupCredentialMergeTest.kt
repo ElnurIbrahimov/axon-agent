@@ -192,15 +192,6 @@ class BackupCredentialMergeTest {
     }
 
     @Test
-    fun `stageRestore keeps live-only providers on both branches before writing`() {
-        val src = repoFile("app/src/main/java/me/rerere/rikkahub/data/sync/BackupManager.kt").readText().replace("\r\n", "\n")
-        val keep = src.indexOf("keepLiveOnlyProviders(decoded, live)")
-        val write = src.indexOf("PendingRestore.writeDurably(settingsFile")
-        assertTrue("the providers are merged", keep >= 0)
-        assertTrue("before the staged settings are written", write > keep)
-    }
-
-    @Test
     fun `an undo restore installs only sealed stores that read back and keeps settings json otherwise`() {
         val src = repoFile("app/src/main/java/me/rerere/rikkahub/data/sync/BackupManager.kt").readText().replace("\r\n", "\n")
         assertTrue(

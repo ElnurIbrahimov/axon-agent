@@ -209,9 +209,9 @@ class RoomAsideTest {
         assertEquals(mapOf(rex.toString() to RoomVoice.QUIET), config.voices)
         assertEquals(mapOf(rex.toString() to "m-rex"), config.models)
         assertEquals(2.0, config.dailyCapUsd, 0.0)
-        assertTrue(config.parallel)
-        assertFalse(config.leadFirst)
-        assertTrue(config.reactRound)
+        // The room's old turn-taking switches are read by nothing; the aside takes none of them (B7c).
+        assertEquals(RoomConfig().leadFirst, config.leadFirst)
+        assertEquals(RoomConfig().reactRound, config.reactRound)
         assertEquals(RoomSpend(), config.spend)
         assertNull(config.standupHour)
         assertEquals(

@@ -78,6 +78,25 @@ object ToolApprovalAllowList {
         return true
     }
 
+    /**
+     * RT-T: [isAllowedForChat] without its keep-alive, for a helper reading the grants of the chat
+     * that dispatched it. A helper's command never extends his grant; it still ends with his task.
+     */
+    fun liveForChat(conversationId: Uuid, toolName: String): Boolean {
+        val grant = perChat[key(conversationId, toolName)] ?: return false
+        val expires = grant.expiresAtMs ?: return true
+        return clock() < expires
+    }
+
+    /** RT-T: the hosts with a live, unpaused "Allow <host> for this task" in [conversationId]; read-only. */
+    fun liveHostGrants(conversationId: Uuid): List<String> {
+        val prefix = key(conversationId, HOST_GRANT_PREFIX)
+        val now = clock()
+        return perChat.entries
+            .filter { (key, grant) -> key.startsWith(prefix) && !grant.paused && (grant.expiresAtMs == null || now < grant.expiresAtMs) }
+            .map { it.key.removePrefix(prefix) }
+    }
+
     /** Record an "Allow for this chat" grant. */
     fun grantForChat(conversationId: Uuid, toolName: String) {
         perChat[key(conversationId, toolName)] = if (isShellTool(toolName)) {

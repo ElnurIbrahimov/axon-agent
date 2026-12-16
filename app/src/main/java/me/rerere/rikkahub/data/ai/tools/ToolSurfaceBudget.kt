@@ -40,8 +40,10 @@ object ToolSurfaceBudget {
      * (`keyboard_type`, `keyboard_read_field`, `keyboard_delete`, `keyboard_clear`,
      * `keyboard_editor_info`, `keyboard_set_cursor`, `keyboard_select_range`) left with the
      * agent-keyboard app; `keyboard_press_key` stays as Enter only under Screen automation.
+     * 2026-12-15 lowered it to 245 (B7, Crew): `room_delegate` left; a board item goes to a
+     * helper through `subagent_dispatch`'s `task_id`.
      */
-    const val MAX_REGISTERED_TOOLS = 246
+    const val MAX_REGISTERED_TOOLS = 245
 
     /** Lower-case verb_noun, 3–41 chars (e.g. `read_file`, `browser_click_and_read`). */
     val TOOL_NAME_PATTERN = Regex("^[a-z][a-z0-9_]{2,40}$")

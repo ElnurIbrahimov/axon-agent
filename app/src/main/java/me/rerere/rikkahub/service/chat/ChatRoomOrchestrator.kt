@@ -27,6 +27,7 @@ import me.rerere.rikkahub.service.ChatErrorOrigin
 import me.rerere.rikkahub.service.ChatService
 import me.rerere.rikkahub.service.ROOM_MINUTES_QUIET_MS
 import me.rerere.rikkahub.service.resolveMemoryEnabled
+import me.rerere.rikkahub.subagent.SubAgentSpend
 import java.time.LocalDate
 import kotlin.uuid.Uuid
 
@@ -45,6 +46,55 @@ internal class ChatRoomOrchestrator(private val service: ChatService) {
     init {
         // Helper calls tagged with a room count in that room's spend today (addHelperSpend).
         HelperSpend.sink = HelperSpendSink { id, _, cost -> parseConversationId(id)?.let { addHelperSpend(it, cost) } }
+        // So do the helpers (sub-agent runs) a room starts, and a room past its limit starts none.
+        SubAgentSpend.sink = object : SubAgentSpend.Sink {
+            override suspend fun book(parentChatId: String, childMessages: List<UIMessage>) {
+                parseConversationId(parentChatId)?.let { bookHelperRun(it, childMessages) }
+            }
+
+            override suspend fun refusal(parentChatId: String): String? =
+                parseConversationId(parentChatId)?.let { crewBudgetRefusal(it) }
+        }
+    }
+
+    /**
+     * A helper run the room started ([conversationId] dispatched it) into the room's spend today,
+     * as its turns would have counted had a member taken them. A room that is not open is read in
+     * first; a chat that is not a room, or is gone, gets nothing.
+     */
+    internal suspend fun bookHelperRun(conversationId: Uuid, messages: List<UIMessage>) {
+        if (messages.none { it.usage != null }) return
+        with(service) {
+            // Read first without opening anything: most helpers come from one-to-one chats.
+            val open = sessions[conversationId]?.takeIf { it.loaded.value }?.state?.value
+                ?: conversationRepo.getConversationById(conversationId)
+                ?: return
+            if (!open.roomMode.isRoom) return
+            val held = addConversationReference(conversationId)
+            try {
+                if (!held.loaded.value) initializeConversation(conversationId)
+                if (!held.state.value.roomMode.isRoom) return
+                roomParallel.recordSpend(conversationId, messages, me.rerere.rikkahub.data.datastore.loadedSettings(settingsStore.settingsFlow))
+                persistLiveState(conversationId)
+            } finally {
+                releaseConversationReference(held)
+            }
+        }
+    }
+
+    /** Why the room may start no more helpers today (its daily limit is used up), or null. */
+    internal suspend fun crewBudgetRefusal(conversationId: Uuid): String? {
+        val conversation = service.sessions[conversationId]?.takeIf { it.loaded.value }?.state?.value
+            ?: service.conversationRepo.getConversationById(conversationId)
+            ?: return null
+        if (!conversation.roomMode.isRoom) return null
+        // He said "Carry on anyway" to the task running now: its members' helpers may spend too.
+        if (roomTeam.budgetWaived(conversationId)) return null
+        val config = conversation.roomConfig
+        if (!config.overBudget(LocalDate.now().toString())) return null
+        val cap = config.capUsd?.let { "$" + String.format(java.util.Locale.US, "%.2f", it) } ?: "its limit"
+        return "today's budget for this crew chat ($cap) is used up, so no more helpers start from it today. " +
+            "Finish with what you have; the owner can lift the limit in the chat's settings."
     }
 
     /**

@@ -373,8 +373,6 @@ internal val TOOL_POLICY_CLASSES: Map<String, ToolPolicyClass> = mapOf(
         "room_task" to ToolPolicyClass.WRITE_LOCAL,
         "room_board" to ToolPolicyClass.READ_ONLY,
         "room_claims" to ToolPolicyClass.WRITE_LOCAL,
-        // Starts a sub-agent with the assistant's tools - the same class as subagent_dispatch.
-        "room_delegate" to ToolPolicyClass.PRIVILEGED,
         // A room member staying quiet (optionally with an emoji): it reads and changes nothing, the
         // room reads the call itself, so it needs no effect readback.
         "room_pass" to ToolPolicyClass.READ_ONLY,

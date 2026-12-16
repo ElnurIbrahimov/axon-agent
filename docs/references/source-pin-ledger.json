@@ -2,12 +2,12 @@
   "generatedBy": "tools/classify-source-pins.mjs",
   "notes": "Frozen baseline for P2.4.1. Counts may only go DOWN; raising one is a reviewed diff. Target: pinFiles < 60. assertions = contains( / containsMatchIn( tokens per pin file (rule in the script header); the total and each file's count may only go down.",
   "targetPinFiles": 60,
-  "totalTestFiles": 1922,
-  "pinFiles": 250,
-  "totalAssertions": 2627,
+  "totalTestFiles": 1931,
+  "pinFiles": 249,
+  "totalAssertions": 2619,
   "categories": {
-    "behavior": 1669,
-    "mixed": 179,
+    "behavior": 1679,
+    "mixed": 178,
     "source": 63,
     "other-pin": 5,
     "build": 2,
@@ -359,11 +359,6 @@
       "path": "app/src/test/java/me/rerere/rikkahub/data/codex/CodexGenerateTextStreamingTest.kt",
       "category": "mixed",
       "assertions": 3
-    },
-    {
-      "path": "app/src/test/java/me/rerere/rikkahub/data/datastore/PreferencesStoreTest.kt",
-      "category": "mixed",
-      "assertions": 4
     },
     {
       "path": "app/src/test/java/me/rerere/rikkahub/data/datastore/SettingsLoadedValueGuardTest.kt",
@@ -923,7 +918,7 @@
     {
       "path": "app/src/test/java/me/rerere/rikkahub/subagent/SubAgentTelemetryWiringTest.kt",
       "category": "mixed",
-      "assertions": 11
+      "assertions": 7
     },
     {
       "path": "app/src/test/java/me/rerere/rikkahub/subagent/SubAgentToolScopesTest.kt",

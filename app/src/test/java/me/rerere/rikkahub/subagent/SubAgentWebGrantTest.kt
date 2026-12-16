@@ -23,7 +23,6 @@ class SubAgentWebGrantTest {
         val result = SubAgentOverlay.plan(
             SubAgentRequest(task = "t", agentName = profile.name, tools = requestTools),
             lead,
-            emptyList(),
             listOf(lead),
             emptyList(),
         )

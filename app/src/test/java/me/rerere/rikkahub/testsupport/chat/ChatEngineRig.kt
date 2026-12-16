@@ -422,6 +422,8 @@ internal class ChatEngineRig(
         if (closed) return
         closed = true
         runCatching { service.cleanup() }
+        // The room side sets this process-wide on its first use; it must not outlive this rig's engine.
+        me.rerere.rikkahub.subagent.SubAgentSpend.sink = null
         stopKoin()
         if (!keepDatabase) db.close()
         runCatching {

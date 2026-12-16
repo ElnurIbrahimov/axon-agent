@@ -57,31 +57,24 @@ class RoomToolsTest {
     private fun payload(text: String) = Json.parseToJsonElement(text).jsonObject
 
     @Test
-    fun `delegation is its own tool, offered only when a worker is wired`() {
-        // It was an action of room_task, so an "Always allow" on room_task let a member start
-        // background sub-agents silently, even with the assistant's Sub-agents toggle off.
-        assertTrue(tools().none { it.name == "room_delegate" })
-        val withWorker = createRoomTools(
-            store = store,
-            invocation = ToolInvocationContext(callerAssistantId = coder, callerConversationId = conversation),
-            memberNames = names,
-            delegate = { _, _, _, _ -> true },
-        )
-        assertTrue(withWorker.any { it.name == "room_delegate" })
+    fun `there is no room_delegate, a board item goes to a helper through subagent_dispatch`() {
+        // B7: room_delegate was a second dispatch tool with its own approval floor; subagent_dispatch
+        // with task_id replaced it.
+        assertEquals(listOf("room_task", "room_board"), tools().map { it.name })
+        assertFalse("room_delegate" in ROOM_TOOL_NAMES)
+        val policy = me.rerere.rikkahub.data.ai.tools.ToolApprovalDefaults
+        assertFalse("room_delegate" in me.rerere.rikkahub.data.ai.tools.TOOL_POLICY_CLASSES)
+        assertFalse("room_delegate" in policy.ALWAYS_ASK)
+        assertFalse("room_delegate" in policy.UNATTENDED_FORBIDDEN)
+        assertFalse("room_delegate" in policy.CHAT_SCOPE_ONLY)
+        assertFalse("room_delegate" in me.rerere.rikkahub.data.ai.tools.OutwardActions.LASTING)
     }
 
     @Test
-    fun `room_task no longer delegates`() = runBlocking {
+    fun `room_task's old delegate action is just an unknown action`() = runBlocking {
         val refused = payload(call("room_task", """{"action":"delegate","task_id":"t"}"""))
         assertEquals(false, refused["ok"]!!.jsonPrimitive.content.toBoolean())
-        assertTrue(refused["error"]!!.jsonPrimitive.content.startsWith("use_room_delegate"))
-    }
-
-    @Test
-    fun `room_delegate asks every time it is used and never runs unattended`() {
-        val policy = me.rerere.rikkahub.data.ai.tools.ToolApprovalDefaults
-        assertTrue(policy.requiresApproval("room_delegate"))
-        assertFalse(policy.allowedUnattended("room_delegate"))
+        assertTrue(refused["error"]!!.jsonPrimitive.content.startsWith("unknown_action"))
     }
 
     @Test

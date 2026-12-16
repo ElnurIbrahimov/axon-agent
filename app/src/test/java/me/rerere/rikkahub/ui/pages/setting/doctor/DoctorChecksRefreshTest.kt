@@ -1,9 +1,5 @@
 package me.rerere.rikkahub.ui.pages.setting.doctor
 
-import me.rerere.ai.provider.Model
-import me.rerere.ai.provider.ModelType
-import me.rerere.ai.provider.ProviderSetting
-import me.rerere.rikkahub.subagent.SubAgentProfile
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -11,7 +7,6 @@ import org.junit.Before
 import org.junit.Test
 import java.io.File
 import java.nio.file.Files
-import kotlin.uuid.Uuid
 
 /**
  * Coverage for the pure decision functions backing the doctor-refresh rows (Shizuku, gallery
@@ -67,40 +62,8 @@ class DoctorChecksRefreshTest {
         assertEquals(2, status.orphanCount)
     }
 
-    // ----- subAgentProfileStatus (assistant.subagent_profiles) --------------------------
-
-    private val chatModel = Model(
-        id = Uuid.random(),
-        modelId = "gpt-4o",
-        displayName = "GPT-4o",
-        type = ModelType.CHAT,
-    )
-    private val providers = listOf(
-        ProviderSetting.OpenAI(
-            name = "OpenAI",
-            enabled = true,
-            models = listOf(chatModel),
-        ),
-    )
-
-    @Test fun `profile with no configured model is never broken`() {
-        val profile = SubAgentProfile(name = "inherits", modelId = null)
-        val status = subAgentProfileStatus(listOf(profile), providers)
-        assertEquals(1, status.total)
-        assertTrue(status.broken.isEmpty())
-    }
-
-    @Test fun `profile whose model id resolves is not broken`() {
-        val profile = SubAgentProfile(name = "resolvable", modelId = chatModel.id)
-        val status = subAgentProfileStatus(listOf(profile), providers)
-        assertTrue(status.broken.isEmpty())
-    }
-
-    @Test fun `profile whose model id no longer resolves is broken and named`() {
-        val profile = SubAgentProfile(name = "stale-model", modelId = Uuid.random())
-        val status = subAgentProfileStatus(listOf(profile), providers)
-        assertEquals(listOf("stale-model"), status.broken)
-    }
+    // subAgentProfileStatus (the shared library's row) went with the library (B7); the crew's
+    // model checks are DoctorCrewRosterTest.
 
     // ----- mcpServerSummary (service.mcp_servers) ----------------------------------------
 

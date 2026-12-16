@@ -296,7 +296,6 @@ They pin wiring in a screen or component (a callback passed through, a state key
 - `rikkahub/ui/pages/setting/ApprovalSuggestionsWiringTest.kt`: 2 of 2 tests; reads SettingToolApprovalsPage.kt
 - `rikkahub/ui/pages/setting/SearchCurationWiringTest.kt`: 4 of 5 tests; reads DeepResearchEngine.kt, SearchTools.kt, PreferencesStore.kt, SettingSearchPage.kt
 - `rikkahub/ui/pages/setting/SearchSettingsResidualsTest.kt`: 3 of 3 tests; reads PreferencesStore.kt, SettingSearchDetailPage.kt, SettingSearchPage.kt
-- `rikkahub/ui/pages/setting/SubAgentsToolbarInsetsTest.kt`: 1 of 1 tests; reads SettingSubAgentsPage.kt
 - `rikkahub/ui/pages/setting/VideoGenSeedingTest.kt`: 1 of 4 tests; reads SettingVideoGenPage.kt
 - `rikkahub/ui/pages/setting/doctor/DoctorBundleWiringTest.kt`: 3 of 3 tests; reads DoctorScreen.kt, DoctorViewModel.kt, strings.xml
 - `rikkahub/ui/pages/setting/scheduledjobs/DailyBriefWiringTest.kt`: 3 of 3 tests; reads DailyBriefJob.kt, ScheduledJobsScreen.kt, ScheduledJobsViewModel.kt

@@ -177,7 +177,7 @@ class SidebarTest {
             }
         }
 
-        compose.onNodeWithText("New room").performClick()
+        compose.onNodeWithText("New crew chat").performClick()
 
         assertEquals(1, rooms)
         assertEquals(1, picked)

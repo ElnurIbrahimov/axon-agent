@@ -1029,6 +1029,23 @@ class ChatVM(
     fun sumUpRoom() = chatService.sumUpRoom(_conversationId)
     fun answerRoomChatOrTask(partOfTask: Boolean) = chatService.answerRoomChatOrTask(_conversationId, partOfTask)
 
+    /**
+     * Crew (B7) - "Bring the crew in": this 1:1 chat becomes a crew chat with its lead's crew
+     * ([me.rerere.rikkahub.ui.pages.chat.room.CrewChat.bringIn]). Whoever joins without a voice
+     * card or a role gets them drafted in the background, as adding a member does.
+     */
+    fun bringCrewIn() {
+        val stored = settings.value
+        val lead = stored.getAssistantById(conversation.value.assistantId) ?: return
+        var joined = emptyList<Uuid>()
+        updateRoom { conversation ->
+            me.rerere.rikkahub.ui.pages.chat.room.CrewChat.bringIn(conversation, lead, stored.assistants).also { next ->
+                joined = if (next.roomMode.isRoom && !conversation.roomMode.isRoom) next.participants else emptyList()
+            }
+        }
+        if (joined.isNotEmpty()) me.rerere.rikkahub.room.draftMissingRoomPersonas(chatService.appScope, joined)
+    }
+
     /** Rooms: what changed the mind marked on [messageId] (asked once, then kept on the reply). */
     suspend fun explainRoomMindChange(messageId: Uuid) = chatService.explainRoomMindChange(_conversationId, messageId)
 

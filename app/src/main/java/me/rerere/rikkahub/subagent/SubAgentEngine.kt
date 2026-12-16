@@ -42,6 +42,12 @@ private const val STOP_REST_WAIT_MS = 10_000L
 /** A dispatch to an agent he set to "only when I name it", without his naming it. */
 private const val MENTION_ONLY_ERROR = "owner_names_only"
 
+/** subagent_dispatch's task_id outside a crew chat with a board. */
+private const val NO_BOARD_ERROR = "not_a_crew_chat"
+
+/** A board claim for a helper outlasts the longest run (an expired lease drops the run id, and its result is refused). */
+private const val BOARD_LEASE_MS = SubAgentDefaults.MAX_TIMEOUT_SECONDS * 1000L + 120_000L
+
 /**
  * How long a foreground team waits for its join: a minute inside the dispatch's tool envelope,
  * so the members still working are stopped and the finished ones' results come back instead of
@@ -165,30 +171,6 @@ internal object SubAgentModelResolver {
             "model_id \"$input\" did not match any model. Available models:\n" +
                 available.joinToString("\n") { candidateLine(it) }
         }
-}
-
-/** Whether [text] names [agent] as a whole word, with or without a leading `@` (any case). */
-internal fun namesAgent(text: String, agent: String): Boolean {
-    val name = agent.trim().removePrefix("@")
-    if (name.isEmpty()) return false
-    fun isWordChar(c: Char?) = c != null && (c.isLetterOrDigit() || c == '_')
-    var from = 0
-    while (true) {
-        val at = text.indexOf(name, from, ignoreCase = true)
-        if (at < 0) return false
-        if (!isWordChar(text.getOrNull(at - 1)) && !isWordChar(text.getOrNull(at + name.length))) return true
-        from = at + 1
-    }
-}
-
-/**
- * Why [profile] may not take this work, or null: an agent he set to "only when I name it" runs only
- * when [ownerText], his last message, names it. Null for an auto-delegate agent or an ad-hoc run.
- */
-internal fun mentionOnlyRefusal(profile: SubAgentProfile?, ownerText: String?): String? {
-    if (profile == null || profile.autoDelegate) return null
-    if (ownerText != null && namesAgent(ownerText, profile.name)) return null
-    return "${profile.name.trim()} works only when the owner names it"
 }
 
 /**
@@ -401,6 +383,8 @@ class SubAgentEngine(
         parentChatId: String?,
         request: SubAgentRequest,
         parentToolCallId: String? = null,
+        /** The run's id, chosen by a caller that names it before it starts (a board claim, B7); null: a new one. */
+        presetRunId: String? = null,
     ): DispatchResult = withContext(Dispatchers.Default) {
         // Recursion guard: if the caller is in a headless context already (cron job /
         // workflow / another sub-agent), reject. v1 does not allow nested sub-agents.
@@ -422,12 +406,12 @@ class SubAgentEngine(
         val settings = settingsStore.settingsFlowRaw.first()
         val parent = parentAssistantOf(parentAssistantId, settings)
             ?: return@withContext DispatchResult.Reject("bad_parent", "bad parent assistant id")
-        val plan = when (val planned = SubAgentOverlay.plan(validated, parent, settings.subAgents, settings.assistants, settings.providers)) {
+        val plan = when (val planned = SubAgentOverlay.plan(validated, parent, settings.assistants, settings.providers)) {
             is SubAgentOverlay.Result.Failed -> return@withContext DispatchResult.Reject(planned.error, planned.message)
             is SubAgentOverlay.Result.Ok -> planned.plan
         }
         // An agent he set to "only when I name it": the lead may not send it work on its own.
-        mentionOnlyRefusal(plan.profile, ownerLastText(parentChatId))
+        CrewSeats.onlyWhenNamedRefusal(plan.profile, ownerLastText(parentChatId))
             ?.let { return@withContext DispatchResult.Reject(MENTION_ONLY_ERROR, it) }
         val cleaned = SubAgentOverlay.withPlan(validated, plan)
 
@@ -435,6 +419,8 @@ class SubAgentEngine(
         // bound parallelism, not cost. Usage is summed from the ledger metadata of today's
         // sub-agent runs plus the runs still working; a runaway fan-out stops here even if slots are free.
         budgetRejection()?.let { (error, detail) -> return@withContext DispatchResult.Reject(error, detail) }
+        // A crew chat past its daily limit starts no more helpers.
+        crewRefusal(parentChatId)?.let { return@withContext DispatchResult.Reject(SubAgentSpend.CREW_BUDGET_ERROR, it) }
 
         // Concurrency cap: bounded ADMISSION WAIT instead of instant rejection. A foreground
         // caller waits for a slot (the user is waiting on the result anyway); a background
@@ -447,7 +433,7 @@ class SubAgentEngine(
             } else {
                 SubAgentDefaults.ADMISSION_WAIT_FOREGROUND_MS
             }
-        val runId = Uuid.random().toString()
+        val runId = presetRunId ?: Uuid.random().toString()
         val now = System.currentTimeMillis()
         val initialRun = SubAgentRun(
             id = runId,
@@ -543,8 +529,17 @@ class SubAgentEngine(
         waitAny: Boolean,
         /** When the call's tool envelope ends, in elapsedRealtime (null: unknown); a foreground join ends a minute before. */
         envelopeEndsAtElapsedMs: Long? = null,
+        /** He said "Carry on anyway" past the crew chat's daily limit: this team may spend. */
+        budgetWaived: Boolean = false,
+        /**
+         * Each member's run id, in [requests] order, chosen by a caller that names the runs before
+         * they start (the crew task claims its board rows for them, B7 §5.1); null: new ones.
+         */
+        runIds: List<String>? = null,
+        /** He started a crew task ("Crew task:"): his consent for its seats to work, "only when named" ones too (B7 §5.2). */
+        ownerConsent: Boolean = false,
     ): TeamResult = withContext(Dispatchers.Default) {
-        startTeam(parentAssistantId, parentChatId, teamId, parentToolCallId, requests, waitAny, envelopeEndsAtElapsedMs)
+        startTeam(parentAssistantId, parentChatId, teamId, parentToolCallId, requests, waitAny, envelopeEndsAtElapsedMs, budgetWaived, runIds, ownerConsent)
     }
 
     private suspend fun startTeam(
@@ -555,12 +550,18 @@ class SubAgentEngine(
         requests: List<SubAgentRequest>,
         waitAny: Boolean,
         envelopeEndsAtElapsedMs: Long?,
+        budgetWaived: Boolean,
+        runIds: List<String>?,
+        ownerConsent: Boolean,
     ): TeamResult {
         if (callerIsHeadless(parentChatId)) {
             return TeamResult.Reject("no_recursion", "sub-agent dispatch is not allowed from inside another headless run")
         }
         if (requests.isEmpty() || requests.size > SubAgentTeam.MAX_MEMBERS) {
             return TeamResult.Reject("invalid_tasks", "tasks takes 1-${SubAgentTeam.MAX_MEMBERS} entries; got ${requests.size}")
+        }
+        if (runIds != null && (runIds.size != requests.size || runIds.toSet().size != runIds.size)) {
+            return TeamResult.Reject("invalid_run_ids", "one distinct run id per member; got ${runIds.size} for ${requests.size}")
         }
         val notPresent = parentNotPresent(parentChatId)
         val settings = settingsStore.settingsFlowRaw.first()
@@ -573,23 +574,24 @@ class SubAgentEngine(
                     return TeamResult.Reject(validation.error, "tasks[$index]: ${validation.detail}")
                 is SubAgentRequestValidator.Result.Ok -> validation.request
             }
-            when (val plan = SubAgentOverlay.plan(validated, parent, settings.subAgents, settings.assistants, settings.providers)) {
+            when (val plan = SubAgentOverlay.plan(validated, parent, settings.assistants, settings.providers)) {
                 is SubAgentOverlay.Result.Failed -> return TeamResult.Reject(plan.error, "tasks[$index]: ${plan.message}")
                 is SubAgentOverlay.Result.Ok -> {
-                    mentionOnlyRefusal(plan.plan.profile, ownerText)
+                    CrewSeats.onlyWhenNamedRefusal(plan.plan.profile, ownerText, ownerConsent)
                         ?.let { return TeamResult.Reject(MENTION_ONLY_ERROR, "tasks[$index]: $it") }
                     SubAgentOverlay.withPlan(validated, plan.plan) to plan.plan
                 }
             }
         }
         budgetRejection()?.let { (error, detail) -> return TeamResult.Reject(error, detail) }
+        if (!budgetWaived) crewRefusal(parentChatId)?.let { return TeamResult.Reject(SubAgentSpend.CREW_BUDGET_ERROR, it) }
 
         val perAssistantCap = currentAssistantCap(parent)
         val now = System.currentTimeMillis()
-        val members = planned.map { (request, plan) ->
+        val members = planned.mapIndexed { index, (request, plan) ->
             TeamMember(
                 run = SubAgentRun(
-                    id = Uuid.random().toString(),
+                    id = runIds?.get(index) ?: Uuid.random().toString(),
                     parentChatId = parentChatId,
                     parentAssistantId = parentAssistantId,
                     label = request.label?.takeIf { it.isNotBlank() } ?: plan.agentName ?: request.task.take(60),
@@ -794,6 +796,101 @@ class SubAgentEngine(
         }
     }
 
+    /** subagent_dispatch with task_id: the run it started and the board row it claimed, or why not. */
+    sealed class BoardResult {
+        data class Ok(val run: SubAgentRun, val taskId: String) : BoardResult()
+        data class Reject(val error: String, val detail: String) : BoardResult()
+    }
+
+    /** The room board, resolved lazily like [chatService] (rooms sit above this engine). Null: no board. */
+    private val roomTaskStore: me.rerere.rikkahub.room.RoomTaskStore? by lazy {
+        runCatching { org.koin.java.KoinJavaComponent.getKoin().get<me.rerere.rikkahub.room.RoomTaskStore>() }
+            .onFailure { Log.w(TAG, "room board unavailable", it) }
+            .getOrNull()
+    }
+
+    /**
+     * subagent_dispatch with `task_id` (B7, replacing room_delegate): hands one item on the calling
+     * crew chat's board to a helper. Only a crew chat with a board (work mode, or while its crew task
+     * runs); the helper always works in the background. The claim names the run before it starts
+     * ([me.rerere.rikkahub.room.RoomDelegation]: work that is free, or the caller's own claim with no
+     * run yet), a run that cannot start releases it, and the run's result settles the row when the
+     * room next reconciles its workers. Its result posts to the chat as any background run's does.
+     */
+    suspend fun dispatchForBoardItem(
+        parentAssistantId: String,
+        parentChatId: String?,
+        taskId: String,
+        request: SubAgentRequest,
+        parentToolCallId: String? = null,
+    ): BoardResult {
+        val chat = parentChatId
+            ?.let { id -> runCatching { Uuid.parse(id) }.onFailure { me.rerere.rikkahub.data.ai.tools.logReadbackFailure(it) }.getOrNull() }
+            ?: return BoardResult.Reject(NO_BOARD_ERROR, "task_id hands an item on a crew chat's board to a helper; this call has no chat")
+        val conversation = chatService.getConversationFlow(chat).value
+        if (!conversation.roomMode.isRoom || !conversation.roomConfig.carriesWork()) {
+            return BoardResult.Reject(
+                NO_BOARD_ERROR,
+                "task_id works only in a crew chat with a board (work mode, or while its crew task runs); dispatch without it here",
+            )
+        }
+        val store = roomTaskStore ?: return BoardResult.Reject(NO_BOARD_ERROR, "the board is unavailable")
+        val id = store.resolveId(chat.toString(), taskId)
+        val row = store.find(id)?.takeIf { it.conversationId == chat.toString() }
+            ?: return BoardResult.Reject("unknown_task", "$taskId is not on this chat's board; read it with room_board")
+        var started: SubAgentRun? = null
+        var refused: DispatchResult.Reject? = null
+        val delegated = me.rerere.rikkahub.room.RoomDelegation(store).delegate(row.id, parentAssistantId, leaseMs = BOARD_LEASE_MS) { runId ->
+            when (val result = dispatch(parentAssistantId, chat.toString(), request.copy(runInBackground = true), parentToolCallId, presetRunId = runId)) {
+                is DispatchResult.Ok -> {
+                    started = result.run
+                    result.run.id
+                }
+                is DispatchResult.Reject -> {
+                    refused = result
+                    null
+                }
+            }
+        }
+        val run = started
+        val refusal = refused
+        // The crew task's item knows its run, so its proof is read from the run, not from the
+        // dispatch call that started it (B7 fix round).
+        if (delegated && run != null) {
+            chatService.updateConversationState(chat) { conv ->
+                val task = conv.roomConfig.teamTask ?: return@updateConversationState conv
+                val item = task.items[row.id] ?: return@updateConversationState conv
+                conv.copy(
+                    roomConfig = conv.roomConfig.copy(
+                        teamTask = task.copy(items = task.items + (row.id to item.copy(runId = run.id, evidence = emptyList(), proofTools = emptyList()))),
+                    ),
+                )
+            }
+        }
+        return when {
+            delegated && run != null -> BoardResult.Ok(run, row.id)
+            refusal != null -> BoardResult.Reject(refusal.error, refusal.detail)
+            else -> BoardResult.Reject("not_claimable", "$taskId is held by someone else, closed, or already has a helper")
+        }
+    }
+
+    /**
+     * RT-T: the dispatching chat, when its grants may cover this helper's Termux commands
+     * ([HelperShell]): a turn he is present for, a scope that has the shell (the narrow default, or
+     * a list naming it), and a grant there now. Null: the helper has no shell.
+     */
+    private suspend fun helperShellFrom(parentChatId: String?, plan: SubAgentChildPlan, parentNotPresent: Boolean): Uuid? {
+        if (parentNotPresent) return null
+        if (plan.tools != null && HelperShell.TOOL !in plan.tools) return null
+        val parent = parentChatId
+            ?.let { id -> runCatching { Uuid.parse(id) }.onFailure { me.rerere.rikkahub.data.ai.tools.logReadbackFailure(it) }.getOrNull() }
+            ?: return null
+        val always = cancellableCatching { toolApprovalPreferences.hasAlwaysGrant(HelperShell.TOOL) }
+            .onFailure { Log.w(TAG, "always-grant read failed; the helper's shell gets no stored grant", it) }
+            .getOrDefault(false)
+        return parent.takeIf { HelperShell.grantExists(it, always) }
+    }
+
     /**
      * The text of his own last message in the dispatching chat, or null when there is none. A
      * helper's result or an app-written message after it is not his and does not hide the names
@@ -848,6 +945,27 @@ class SubAgentEngine(
      */
     private suspend fun budgetRejection(): Pair<String, String>? =
         SubAgentBudget.admission(SubAgentBudget.usedToday(agentRunRepo))
+
+    /** Why the dispatching crew chat may start no helper now (its daily limit is used up), or null. */
+    private suspend fun crewRefusal(parentChatId: String?): String? {
+        val parent = parentChatId ?: return null
+        val sink = SubAgentSpend.sink ?: return null
+        return cancellableCatching { sink.refusal(parent) }
+            .onFailure { Log.w(TAG, "crew budget read failed for $parent; the helper may start", it) }
+            .getOrNull()
+    }
+
+    /** Runs whose spend went into their crew chat already: a run that failed after its stamp stamps again. */
+    private val crewBooked: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+
+    /** The run's assistant messages into its crew chat's spend today, once per run; a failure only logs. */
+    private suspend fun bookToCrew(runId: String, selected: List<UIMessage>) {
+        val parent = registry.get(runId)?.parentChatId ?: return
+        val sink = SubAgentSpend.sink ?: return
+        if (!crewBooked.add(runId)) return
+        cancellableCatching { sink.book(parent, selected.filter { it.role == MessageRole.ASSISTANT }) }
+            .onFailure { Log.w(TAG, "crew spend booking failed for $runId", it) }
+    }
 
     private fun activeSlots(): List<SubAgentTeam.ActiveSlot> =
         registry.activeRuns().map { SubAgentTeam.ActiveSlot(it.parentAssistantId, providerKeys[it.id]) }
@@ -971,8 +1089,8 @@ class SubAgentEngine(
         return me.rerere.rikkahub.data.ai.cost.conversationCost(messages) { id -> settings.findModelById(id) }?.usd
     }
 
-    /** What a finished run actually ran, read from its child chat; empty when it has none. */
-    private suspend fun evidenceFor(run: SubAgentRun): SubAgentEvidence {
+    /** What a finished run actually ran, read from its child chat; empty when it has none. (The crew task's proof reads it, B7.) */
+    internal suspend fun evidenceFor(run: SubAgentRun): SubAgentEvidence {
         val childId = run.childConversationId
             ?.let { id -> runCatching { Uuid.parse(id) }.onFailure { Log.w(TAG, "bad child chat id $id", it) }.getOrNull() }
             ?: return SubAgentEvidence.EMPTY
@@ -1059,7 +1177,14 @@ class SubAgentEngine(
             // read); its max_trips; its tool scope (no `tools` list = the safe narrow default, not
             // the lead's full surface); its persona and per-run token cap. Disarmed in the finally.
             // Then the whole scope is checked before anything is sent.
-            val childScope = SubAgentChildGate.Scope(runId, plan, SubAgentOverlay.webGrant(plan, inheritableWebTools(parentChatId)))
+            val webTools = SubAgentOverlay.webGrant(plan, inheritableWebTools(parentChatId))
+            val childScope = SubAgentChildGate.Scope(
+                runId,
+                plan,
+                webTools,
+                // A shell reads his files like a private read: never beside web reads (B7 fix round).
+                shellFrom = if (webTools.isEmpty()) helperShellFrom(parentChatId, plan, parentNotPresent) else null,
+            )
             SubAgentChildGate.arm(runConversation.id, childScope)
             check(SubAgentChildGate.isArmed(runConversation.id, plan)) {
                 "sub-agent chat ${runConversation.id} is not fully scoped; nothing was sent"
@@ -1198,6 +1323,7 @@ class SubAgentEngine(
             }
             if (conv == null) publishFinal(runId, emptyList())
             providerKeys.remove(runId)
+            crewBooked.remove(runId)
             registry.clearJob(runId)
         }
     }
@@ -1234,6 +1360,8 @@ class SubAgentEngine(
                         )
                     }.onFailure { Log.w(TAG, "budget metadata write failed for $runId", it) }
                 }
+                // A helper a crew chat started counts in that chat's daily spend.
+                bookToCrew(runId, selected)
             }
         }.onFailure { Log.w(TAG, "telemetry collection failed for $runId", it) }
     }

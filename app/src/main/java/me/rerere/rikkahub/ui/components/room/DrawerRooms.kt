@@ -1,7 +1,15 @@
 package me.rerere.rikkahub.ui.components.room
 
 import android.util.Log
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.background
@@ -14,10 +22,12 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -28,6 +38,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -38,8 +49,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -49,6 +64,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import me.rerere.hugeicons.HugeIcons
 import me.rerere.hugeicons.stroke.Add01
@@ -60,44 +76,67 @@ import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.Avatar
 import me.rerere.rikkahub.data.model.Conversation
+import me.rerere.rikkahub.data.model.isCrewMember
 import me.rerere.rikkahub.room.RoomScheduler
 import me.rerere.rikkahub.room.RoomText
+import me.rerere.rikkahub.subagent.MemberLive
+import me.rerere.rikkahub.subagent.SubAgentProfile
+import me.rerere.rikkahub.ui.components.subagent.LiveDot
+import me.rerere.rikkahub.ui.components.subagent.SubAgentRosterOps
+import me.rerere.rikkahub.ui.components.subagent.TeammateFace
+import me.rerere.rikkahub.ui.components.subagent.rememberTeammateInks
+import me.rerere.rikkahub.ui.components.subagent.teammateActivity
+import me.rerere.rikkahub.ui.components.subagent.teammateRingPresence
 import me.rerere.rikkahub.ui.components.ui.AppBottomSheet
 import me.rerere.rikkahub.ui.components.ui.AppPrimaryButton
 import me.rerere.rikkahub.ui.components.ui.AppQuietButton
 import me.rerere.rikkahub.ui.components.ui.AppTextField
 import me.rerere.rikkahub.ui.components.ui.rememberAppHaptics
+import me.rerere.rikkahub.ui.hooks.LocalMotionHeld
+import me.rerere.rikkahub.ui.hooks.rememberReducedMotion
 import me.rerere.rikkahub.ui.theme.AgentColors
 import me.rerere.rikkahub.ui.theme.AgentInk
 import me.rerere.rikkahub.ui.theme.AppMotion
+import me.rerere.rikkahub.ui.theme.Kiln
 import me.rerere.rikkahub.ui.theme.LocalDarkMode
 import me.rerere.rikkahub.ui.theme.appSurfaces
 import org.koin.compose.koinInject
 import kotlin.uuid.Uuid
 
-/** Rooms shown before "Show all rooms". */
+/** Crew chats shown before "Show all crew chats". */
 private const val ROOMS_FOLDED = 5
 
 private const val TAG = "CreateRoomSheet"
 
 /**
- * The drawer's Rooms section: every room across assistants, each with its members' faces, and
- * a way to start a new one. With no rooms it draws nothing (an empty "Rooms + New room" band
- * took about 100dp of the drawer); the first room starts from the More sheet.
+ * The drawer's Crew section (B7: the Team and Rooms sections in one). First the current
+ * assistant's crew in his own order: each member's face in its colour, its name and the line the
+ * lead routes on; while one works, in any chat, its ring orbits and a softly pulsing dot says what
+ * it is doing ("Searching the web"); one he turned off reads "Off". Then the crew chats across
+ * assistants, each with its members' faces, and "New crew chat". With no crew member and no crew
+ * chat it is one quiet "Add a crew member" row. Switching assistants crossfades the crew.
  */
 @Composable
-fun DrawerRoomsSection(
+fun DrawerCrewSection(
+    ownerId: Uuid,
+    seats: List<SubAgentProfile>,
+    live: StateFlow<Map<String, MemberLive>>,
     rooms: List<Conversation>,
     currentId: Uuid,
     assistants: List<Assistant>,
     running: Collection<Uuid>,
+    onOpenSeat: (SubAgentProfile) -> Unit,
+    onAddSeat: () -> Unit,
+    /** Opens a crew chat. */
     onOpen: (Conversation) -> Unit,
     onNewRoom: () -> Unit,
     modifier: Modifier = Modifier,
+    /** The side panel is open: crew members at rest turn slowly. False holds them still (no frame loop). */
+    visible: Boolean = false,
 ) {
-    if (rooms.isEmpty()) return
-    var expanded by rememberSaveable { mutableStateOf(false) }
-    val dark = LocalDarkMode.current
+    val members by live.collectAsStateWithLifecycle()
+    val reduced = rememberReducedMotion()
+    val working = remember(members, seats) { SubAgentRosterOps.workingIds(members, seats) }
     // The soft accent: primary at label size on the card was just under 4.5:1.
     val accent = MaterialTheme.appSurfaces.onAccentContainer
     Column(modifier = modifier.fillMaxWidth()) {
@@ -112,11 +151,25 @@ fun DrawerRoomsSection(
                 style = MaterialTheme.typography.labelMedium,
                 fontWeight = FontWeight.SemiBold,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier
-                    .weight(1f)
-                    .semantics { heading() },
+                modifier = Modifier.semantics { heading() },
             )
-            Surface(onClick = onNewRoom, shape = CircleShape, color = androidx.compose.ui.graphics.Color.Transparent) {
+            if (working.isNotEmpty()) {
+                Text(
+                    text = " · " + pluralStringResource(R.plurals.subagent_roster_working, working.size, working.size),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Spacer(Modifier.weight(1f))
+            val addLabel = stringResource(R.string.subagent_roster_add_label)
+            Surface(
+                onClick = onAddSeat,
+                shape = CircleShape,
+                color = Color.Transparent,
+                modifier = Modifier.semantics { contentDescription = addLabel },
+            ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -124,13 +177,221 @@ fun DrawerRoomsSection(
                 ) {
                     Icon(HugeIcons.Add01, contentDescription = null, modifier = Modifier.size(14.dp), tint = accent)
                     Text(
-                        text = stringResource(R.string.room_drawer_new),
+                        text = stringResource(R.string.subagent_roster_add),
                         style = MaterialTheme.typography.labelMedium,
                         color = accent,
                     )
                 }
             }
         }
+        if (seats.isEmpty() && rooms.isEmpty()) {
+            EmptyCrewRow(onAdd = onAddSeat)
+            return@Column
+        }
+        AnimatedContent(
+            targetState = CrewView(ownerId, seats),
+            contentKey = { it.ownerId },
+            transitionSpec = {
+                if (reduced) {
+                    EnterTransition.None togetherWith ExitTransition.None
+                } else {
+                    fadeIn(tween(CREW_SWITCH_MS)) togetherWith fadeOut(tween(CREW_SWITCH_MS))
+                }
+            },
+            label = "crewSwitch",
+        ) { view ->
+            // Closed, the panel stays composed: its rings, dots and sculptures hold still (no
+            // frame loop) and show where each run stands the moment it opens.
+            CompositionLocalProvider(LocalMotionHeld provides !visible) {
+                CrewRows(view = view, members = members, working = working, onOpen = onOpenSeat, visible = visible)
+            }
+        }
+        if (rooms.isNotEmpty()) CrewChatRows(rooms, currentId, assistants, running, onOpen, onNewRoom)
+    }
+}
+
+/** One assistant's crew, the unit the section crossfades between. */
+private data class CrewView(val ownerId: Uuid, val seats: List<SubAgentProfile>)
+
+@Composable
+private fun CrewRows(
+    view: CrewView,
+    members: Map<String, MemberLive>,
+    working: Set<Uuid>,
+    onOpen: (SubAgentProfile) -> Unit,
+    visible: Boolean,
+) {
+    val seats = view.seats
+    var expanded by rememberSaveable(view.ownerId) { mutableStateOf(false) }
+    val inks = rememberTeammateInks(seats)
+    if (seats.isEmpty()) return
+    Column(modifier = Modifier.fillMaxWidth()) {
+        SubAgentRosterOps.visibleRows(seats, expanded, working).forEach { seat ->
+            CrewMemberRow(
+                seat = seat,
+                ink = inks.getValue(seat.id),
+                runs = SubAgentRosterOps.liveRunsOf(members, seat.id),
+                onClick = { onOpen(seat) },
+                visible = visible,
+            )
+        }
+        if (seats.size > SubAgentRosterOps.FOLDED_ROWS) {
+            FoldToggle(
+                text = if (expanded) {
+                    stringResource(R.string.room_drawer_show_fewer)
+                } else {
+                    stringResource(R.string.subagent_roster_show_all, seats.size)
+                },
+                onClick = { expanded = !expanded },
+            )
+        }
+    }
+}
+
+/** A crew member: face and ring, name in its colour, what it is good at; on the right what it is doing now, or "Off". */
+@Composable
+private fun CrewMemberRow(
+    seat: SubAgentProfile,
+    ink: AgentInk,
+    runs: List<MemberLive>,
+    onClick: () -> Unit,
+    visible: Boolean,
+) {
+    val running = runs.firstOrNull()
+    Surface(
+        onClick = onClick,
+        color = Color.Transparent,
+        shape = MaterialTheme.shapes.small,
+        modifier = Modifier.padding(horizontal = 4.dp),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .padding(start = 10.dp, end = 10.dp, top = 6.dp, bottom = 6.dp),
+        ) {
+            TeammateFace(
+                name = seat.name,
+                avatar = seat.avatar,
+                ink = ink,
+                presence = teammateRingPresence(running?.state),
+                dimmed = !seat.enabled,
+                look = seat.look,
+                image = seat.image,
+                visible = visible,
+            )
+            Spacer(Modifier.size(10.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = seat.name,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (seat.enabled) ink.ink else MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    when {
+                        running != null -> Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .padding(start = 8.dp)
+                                .widthIn(max = LIVE_LABEL_MAX),
+                        ) {
+                            LiveDot()
+                            Spacer(Modifier.size(5.dp))
+                            Text(
+                                text = teammateActivity(running) + if (runs.size > 1) " ×${runs.size}" else "",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+
+                        !seat.enabled -> Text(
+                            text = stringResource(R.string.subagent_roster_off),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
+                            modifier = Modifier.padding(start = 8.dp),
+                        )
+                    }
+                }
+                if (seat.description.isNotBlank()) {
+                    Text(
+                        text = seat.description,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** No crew yet and no crew chat: one quiet row, a dashed empty face and what a crew member is for. */
+@Composable
+private fun EmptyCrewRow(onAdd: () -> Unit) {
+    val outline = MaterialTheme.colorScheme.outline
+    Surface(
+        onClick = onAdd,
+        color = Color.Transparent,
+        shape = MaterialTheme.shapes.small,
+        modifier = Modifier.padding(horizontal = 4.dp),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .padding(start = 10.dp, end = 10.dp, top = 6.dp, bottom = 6.dp),
+        ) {
+            Box(contentAlignment = Alignment.Center, modifier = Modifier.size(CREW_FACE)) {
+                Canvas(modifier = Modifier.size(CREW_FACE)) {
+                    val stroke = 1.dp.toPx()
+                    drawCircle(
+                        color = outline,
+                        radius = (size.minDimension - stroke) / 2f,
+                        style = Stroke(width = stroke, pathEffect = PathEffect.dashPathEffect(floatArrayOf(3.dp.toPx(), 3.dp.toPx()))),
+                    )
+                }
+                Icon(
+                    HugeIcons.Add01,
+                    contentDescription = null,
+                    modifier = Modifier.size(14.dp),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Spacer(Modifier.size(10.dp))
+            Text(
+                text = stringResource(R.string.subagent_roster_empty),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+/** The crew chats across assistants, folded after [ROOMS_FOLDED], then "New crew chat". */
+@Composable
+private fun CrewChatRows(
+    rooms: List<Conversation>,
+    currentId: Uuid,
+    assistants: List<Assistant>,
+    running: Collection<Uuid>,
+    onOpen: (Conversation) -> Unit,
+    onNewRoom: () -> Unit,
+) {
+    var expanded by rememberSaveable { mutableStateOf(false) }
+    val dark = LocalDarkMode.current
+    val accent = MaterialTheme.appSurfaces.onAccentContainer
+    Column(modifier = Modifier.fillMaxWidth()) {
         val shown = if (expanded) rooms else rooms.take(ROOMS_FOLDED)
         shown.forEach { room ->
             RoomRow(
@@ -143,28 +404,62 @@ fun DrawerRoomsSection(
             )
         }
         if (rooms.size > ROOMS_FOLDED) {
-            Surface(
+            FoldToggle(
+                text = if (expanded) {
+                    stringResource(R.string.room_drawer_show_fewer)
+                } else {
+                    stringResource(R.string.room_drawer_show_all, rooms.size)
+                },
                 onClick = { expanded = !expanded },
-                color = androidx.compose.ui.graphics.Color.Transparent,
-                shape = MaterialTheme.shapes.small,
-                modifier = Modifier.padding(horizontal = 4.dp),
+            )
+        }
+        Surface(
+            onClick = onNewRoom,
+            color = Color.Transparent,
+            shape = MaterialTheme.shapes.small,
+            modifier = Modifier.padding(horizontal = 4.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
             ) {
+                Icon(HugeIcons.Add01, contentDescription = null, modifier = Modifier.size(14.dp), tint = accent)
                 Text(
-                    text = if (expanded) {
-                        stringResource(R.string.room_drawer_show_fewer)
-                    } else {
-                        stringResource(R.string.room_drawer_show_all, rooms.size)
-                    },
+                    text = stringResource(R.string.room_drawer_new),
                     style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 8.dp, vertical = 8.dp),
+                    color = accent,
                 )
             }
         }
     }
 }
+
+/** "Show all (n)" / "Show fewer" under a folded list. */
+@Composable
+private fun FoldToggle(text: String, onClick: () -> Unit) {
+    Surface(
+        onClick = onClick,
+        color = Color.Transparent,
+        shape = MaterialTheme.shapes.small,
+        modifier = Modifier.padding(horizontal = 4.dp),
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 8.dp),
+        )
+    }
+}
+
+private val CREW_FACE = 30.dp
+private val LIVE_LABEL_MAX = 132.dp
+private const val CREW_SWITCH_MS = 200
 
 @Composable
 private fun RoomRow(
@@ -268,6 +563,9 @@ fun CreateRoomSheet(
     }
     val mixOptions = remember(settings.providers) { RoomModelMix.options(settings.providers) }
     val duplicates = remember(picked.toList(), assistants) { duplicateAgentNames(picked.mapNotNull { byId[it]?.name }) }
+    // New agents are named apart from the assistants he sees: a hidden crew member's name (it is
+    // only ever reached through its lead) never turns "Scout" into "Scout 2".
+    val visibleNames = remember(assistants) { visibleAgentNames(assistants) }
 
     // The one write: his agents plus the new ones (an id already there is never replaced).
     suspend fun addAgents(agents: List<Assistant>): Boolean = try {
@@ -322,7 +620,7 @@ fun CreateRoomSheet(
                         scope.launch {
                             val agents = RoomTemplates.build(
                                 template = template,
-                                existingNames = assistants.map { it.name },
+                                existingNames = visibleNames,
                                 options = mixOptions,
                                 defaultModel = settings.chatModelId,
                             )
@@ -364,7 +662,8 @@ fun CreateRoomSheet(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                assistants.forEach { assistant ->
+                // Crew members are not picked by hand: they work for their lead (and the first pick leads).
+                assistants.filterNot { it.isCrewMember() }.forEach { assistant ->
                     val order = picked.indexOf(assistant.id)
                     val ink = kilns[assistant.id]?.let { AgentColors.ink(it, dark) }
                     AgentTile(
@@ -399,7 +698,7 @@ fun CreateRoomSheet(
             }
             if (newAgentOpen) {
                 NewAgentForm(
-                    existingNames = assistants.map { it.name },
+                    existingNames = visibleNames,
                     enabled = !busy,
                     onAdd = { agent ->
                         busy = true
@@ -554,8 +853,8 @@ private fun TemplateRow(
                 agents.forEach { agent ->
                     AgentFace(
                         name = agent.name,
-                        source = assistantFaceSource(agent.name, Avatar.Dummy, look = null),
-                        ink = AgentColors.ink(agent.kiln, dark),
+                        source = assistantFaceSource(agent.name, Avatar.Dummy, look = agent.look),
+                        ink = AgentColors.ink(Kiln.fromWire(agent.accent) ?: Kiln.SLATE, dark),
                         size = TEMPLATE_FACE,
                     )
                 }
@@ -747,6 +1046,10 @@ private fun PickedAgentRow(assistant: Assistant, ink: AgentInk?, host: Boolean) 
         }
     }
 }
+
+/** The names a new agent is kept apart from: every assistant he can pick, never a hidden crew member. */
+internal fun visibleAgentNames(assistants: List<Assistant>): List<String> =
+    assistants.filterNot { it.isCrewMember() }.map { it.name }
 
 private val TEMPLATE_FACE = 24.dp
 private val TEMPLATE_FACE_GAP = 4.dp

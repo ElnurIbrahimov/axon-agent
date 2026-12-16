@@ -39,6 +39,9 @@ import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.AssistantMemory
 import me.rerere.rikkahub.data.model.Avatar
 import me.rerere.rikkahub.data.model.Tag
+import me.rerere.rikkahub.data.model.isCrewMember
+import me.rerere.rikkahub.data.model.keepingCrewTag
+import me.rerere.rikkahub.data.model.withoutUnusedTags
 import me.rerere.rikkahub.data.repository.MemoryConsolidationOutcome
 import me.rerere.rikkahub.data.repository.MemoryRepository
 import me.rerere.rikkahub.data.repository.SuspectedConflict
@@ -267,12 +270,14 @@ class AssistantDetailVM(
             val settings = settings.value
             settingsStore.update(
                 settings = settings.copy(
-                    assistantTags = tags
+                    // The crew members' tag is not his to rename or drop here.
+                    assistantTags = keepingCrewTag(tags, settings.assistantTags)
                 )
             )
             update(
                 assistant.value.copy(
-                    tags = tagIds.toList()
+                    // A crew member stays in the hidden group, and nobody joins it here.
+                    tags = me.rerere.rikkahub.data.model.keepingCrewMembership(tagIds, assistant.value.isCrewMember())
                 )
             )
             Log.d(TAG, "updateTags: ${tagIds.joinToString(",")}")
@@ -283,40 +288,10 @@ class AssistantDetailVM(
     fun cleanupUnusedTags() {
         viewModelScope.launch {
             val settings = settings.value
-            val validTagIds = settings.assistantTags.map { it.id }.toSet()
-
-            // 清理 assistant 中的无效 tag id
-            val cleanedAssistants = settings.assistants.map { assistant ->
-                val validTags = assistant.tags.filter { tagId ->
-                    validTagIds.contains(tagId)
-                }
-                if (validTags.size != assistant.tags.size) {
-                    assistant.copy(tags = validTags)
-                } else {
-                    assistant
-                }
-            }
-
-            // 获取清理后的 assistant 中使用的 tag id
-            val usedTagIds = cleanedAssistants.flatMap { it.tags }.toSet()
-
-            // 清理未使用的 tags
-            val cleanedTags = settings.assistantTags.filter { tag ->
-                usedTagIds.contains(tag.id)
-            }
-
-            // 检查是否需要更新
-            val needUpdateAssistants = cleanedAssistants != settings.assistants
-            val needUpdateTags = cleanedTags.size != settings.assistantTags.size
-
-            if (needUpdateAssistants || needUpdateTags) {
-                settingsStore.update(
-                    settings = settings.copy(
-                        assistants = cleanedAssistants,
-                        assistantTags = cleanedTags
-                    )
-                )
-            }
+            // Unknown tag ids leave the assistants, unused tags leave the list; the crew members'
+            // tag stays on them (withoutUnusedTags).
+            val cleaned = settings.withoutUnusedTags()
+            if (cleaned !== settings) settingsStore.update(settings = cleaned)
         }
     }
 
@@ -325,15 +300,18 @@ class AssistantDetailVM(
             val settings = settings.value
             settingsStore.update(
                 settings = settings.copy(
-                    assistants = settings.assistants.map {
-                        if (it.id == assistant.id) {
-                            checkAvatarDelete(old = it, new = assistant) // 删除旧头像
-                            checkBackgroundDelete(old = it, new = assistant) // 删除旧背景
-                            assistant
-                        } else {
-                            it
-                        }
-                    })
+                    assistants = withCrewSeatsFollowing(
+                        assistant,
+                        settings.assistants.map {
+                            if (it.id == assistant.id) {
+                                checkAvatarDelete(old = it, new = assistant) // 删除旧头像
+                                checkBackgroundDelete(old = it, new = assistant) // 删除旧背景
+                                assistant
+                            } else {
+                                it
+                            }
+                        },
+                    ))
             )
         }
     }
@@ -357,9 +335,12 @@ class AssistantDetailVM(
                 checkAvatarDelete(old = prior, new = next)
                 checkBackgroundDelete(old = prior, new = next)
                 current.copy(
-                    assistants = current.assistants.map {
-                        if (it.id == assistantId) next else it
-                    }
+                    assistants = withCrewSeatsFollowing(
+                        next,
+                        current.assistants.map {
+                            if (it.id == assistantId) next else it
+                        },
+                    )
                 )
             }
         }
@@ -895,3 +876,17 @@ class AssistantDetailVM(
         }
     }
 }
+
+/**
+ * [assistants] after [edited] was saved here: when it is a crew member, every seat running as it
+ * takes its name, look and colour in the same write, so the side panel, `@` and dispatch use the
+ * name he gave it (a name another seat on that crew has stays as it was there).
+ */
+internal fun withCrewSeatsFollowing(edited: Assistant, assistants: List<Assistant>): List<Assistant> =
+    if (!edited.isCrewMember()) {
+        assistants
+    } else {
+        me.rerere.rikkahub.ui.components.subagent.SubAgentRosterOps.mirrorOntoSeats(
+            assistants, edited.id, edited.name, edited.look, edited.accent,
+        )
+    }

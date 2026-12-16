@@ -147,8 +147,6 @@
   <string name="assistant_page_message_template_desc">控制聊天消息在发送给LLM之前的内容格式，通常不需要修改</string>
   <string name="assistant_page_message_template_missing_message">模板不包含 {{ message }}，用户消息将不会被发送</string>
   <string name="assistant_page_name">助手名称</string>
-  <string name="assistant_page_room_role">房间中的角色</string>
-  <string name="assistant_page_room_role_desc">一句话说明这个助手擅长什么。房间用它来决定谁回答、交接给谁，以及团队任务的每一项由谁负责。</string>
   <string name="assistant_page_preset_messages">预设聊天消息</string>
   <string name="assistant_page_preset_messages_desc">设置对话初始消息</string>
   <string name="assistant_page_quick_message_content">内容</string>
@@ -712,7 +710,6 @@
   <string name="notification_live_update_tool">正在运行工具：%s</string>
   <string name="notification_live_update_writing">正在编写回复…</string>
   <string name="notification_room_answering">%1$s 正在回复</string>
-  <string name="notification_room_replied">群里有新回复</string>
   <string name="notification_web_server_running">Web服务器运行中</string>
   <string name="notification_web_server_starting">正在启动...</string>
   <string name="notification_web_server_stop">停止</string>
@@ -1107,13 +1104,11 @@
   <string name="setting_files_page_cancel_action">取消</string>
   <string name="setting_files_page_clean_action">清理</string>
   <string name="setting_files_page_clean_all">全部文件</string>
-  <string name="setting_files_page_clean_confirm_range">将移除 %1$s（%2$s）中没有任何聊天、助手或队友使用的文件。10 分钟内仍可撤销。</string>
   <string name="setting_files_page_cleaned_detail">已移除 %1$d 个文件；保留 %2$d 个仍在使用的文件</string>
   <string name="setting_files_page_clean_nothing_to_restore">没有可恢复的文件了</string>
   <string name="setting_files_page_clean_content_description">清理文件</string>
   <string name="setting_files_page_clean_failed_toast">部分文件清理失败</string>
   <string name="setting_files_page_clean_older_than_days">%1$d 天前</string>
-  <string name="setting_files_page_clean_range_description">选择文件的时间范围。仍被聊天、助手或队友使用的文件会保留。</string>
   <string name="setting_files_page_clean_title">清理文件？</string>
   <string name="setting_files_page_delete_action">删除</string>
   <string name="setting_files_page_delete_content_description">删除</string>
@@ -1682,7 +1677,6 @@ mDNS 地址：使用 .local 主机名，同一网络中的其他设备可通过�
   <string name="assistant_page_local_tools_storage_desc">读取内部和外部存储卷的总计/可用/已用空间。</string>
   <string name="assistant_page_local_tools_storage_title">存储信息</string>
   <string name="assistant_page_local_tools_sub_agents_desc">让助手将专注的子任务（研究、多步骤工作）作为独立的大模型运行派发到后台。每次运行都需授权、有上限（每个助手默认并发 3 个，全局 16 个），且内部仍然适用 HARDLINE。</string>
-  <string name="assistant_page_local_tools_sub_agents_title">子智能体</string>
   <string name="assistant_page_local_tools_system_intents_desc">让助手为你预填系统应用，由你最终确认：日历事件、新建联系人、邮件编辑器、短信编辑器、WiFi 设置、地图。没有你在目标应用中的点击，不会保存或发送任何内容。</string>
   <string name="assistant_page_local_tools_system_intents_title">系统 Intent</string>
   <string name="assistant_page_local_tools_telegram_desc">将助手作为 Telegram 机器人运行 — 收发消息、文件，管理 /命令。完全通过工具配置（设置 token、白名单、默认聊天，然后启用）。前台服务处理长轮询。</string>
@@ -1751,11 +1745,6 @@ mDNS 地址：使用 .local 主机名，同一网络中的其他设备可通过�
   <string name="local_llm_memory_confirm_title">此设备内存可能不足以运行该模型</string>
   <string name="local_llm_memory_confirm_body">该模型建议至少 %1$d GB 内存的设备使用；当前设备为 %2$d GB。强行加载可能在使用模型时导致应用被系统终止。仍要继续吗？</string>
   <string name="local_llm_memory_confirm_load_anyway">仍要加载</string>
-  <string name="subagent_result_chip_title">子代理：%1$s</string>
-  <string name="subagent_team_title">团队</string>
-  <string name="subagent_team_member_fallback">子代理</string>
-  <string name="subagent_team_of">%1$d 人团队</string>
-  <string name="subagent_team_running_title">正在启动团队</string>
   <string name="subagent_team_stop_all">全部停止</string>
   <string name="subagent_team_stop_member">停止 %1$s</string>
   <string name="subagent_team_open">打开</string>
@@ -1771,18 +1760,13 @@ mDNS 地址：使用 .local 主机名，同一网络中的其他设备可通过�
   <string name="subagent_team_evidence_read">阅读 %1$d 个</string>
   <string name="subagent_team_evidence_unread">搜索 %1$d 次 · 未阅读来源</string>
   <string name="subagent_team_no_sources">未阅读任何来源</string>
-  <string name="subagent_team_couldnt_start">团队无法启动：%1$s</string>
   <string name="subagent_team_starting">正在启动…</string>
-  <string name="subagent_team_approval_team">启动 %1$d 人团队？</string>
-  <string name="subagent_team_approval_single">启动一个子代理？</string>
   <string name="subagent_team_approval_detail">各自独立工作，完成后汇报</string>
-  <string name="subagent_team_finished">团队已完成</string>
   <string name="subagent_team_brief">任务</string>
   <string name="subagent_team_report">报告</string>
   <string name="subagent_log_for">%1$s 为“%2$s”所做的工作</string>
   <string name="subagent_log_alone">%1$s 的工作</string>
   <string name="subagent_log_hint">只读。它独立工作。</string>
-  <string name="subagent_log_read_only">子代理的工作记录无法在此修改</string>
   <plurals name="subagent_team_working">
     <item quantity="other">%d 个工作中</item>
   </plurals>
@@ -2135,7 +2119,6 @@ mDNS 地址：使用 .local 主机名，同一网络中的其他设备可通过�
   <string name="today_yesterday_open">尚未完成</string>
   <string name="today_yesterday_todo">待办</string>
   <string name="today_yesterday_dismiss">已完成</string>
-  <string name="room_decide_title">房间的决定：%1$s</string>
   <string name="room_decide_votes">%2$d 票中 %1$d 票</string>
   <string name="room_decide_sure">把握 %1$d%%</string>
   <string name="room_decide_pick">我选这个</string>
@@ -2233,7 +2216,6 @@ mDNS 地址：使用 .local 主机名，同一网络中的其他设备可通过�
   <string name="ideas_tab_none">这里还没有内容。</string>
   <string name="ideas_origin_chat">来自 %1$s 的聊天</string>
   <string name="ideas_origin_journal">来自你的日志</string>
-  <string name="ideas_origin_room">来自一个群聊</string>
   <string name="ideas_came_back">你在 %1$s 又回到了这个想法</string>
   <string name="ideas_why">原因：%1$s</string>
   <string name="ideas_revive_if">何时重拾：%1$s</string>
@@ -2359,7 +2341,6 @@ mDNS 地址：使用 .local 主机名，同一网络中的其他设备可通过�
     <string name="runs_filter_all">全部</string>
     <string name="runs_kind_cron">定时任务</string>
     <string name="runs_kind_workflow">工作流</string>
-    <string name="runs_kind_subagent">子代理</string>
     <string name="runs_kind_telegram">Telegram</string>
     <string name="runs_kind_external">自动化</string>
     <string name="runs_kind_unknown">运行</string>
@@ -2373,7 +2354,6 @@ mDNS 地址：使用 .local 主机名，同一网络中的其他设备可通过�
     <string name="runs_action_cancel">取消运行</string>
     <string name="runs_action_open">打开</string>
     <string name="runs_action_rerun">立即运行</string>
-    <string name="runs_empty">暂无运行记录。定时任务、工作流、子代理与自动化的运行都会显示在这里。</string>
     <string name="runs_toast_fired">任务已触发</string>
     <string name="runs_toast_job_unavailable">任务不存在或已禁用</string>
   <string name="setting_page_scheduled_jobs_edit">在聊天中编辑</string>
@@ -2494,7 +2474,6 @@ mDNS 地址：使用 .local 主机名，同一网络中的其他设备可通过�
   <string name="setting_page_tool_approvals_suggest_dismiss">暂不</string>
   <string name="setting_page_tool_approvals_revoke">撤销</string>
   <string name="setting_page_tool_approvals_revoke_all">全部撤销</string>
-  <string name="setting_page_tool_approvals_yolo_dialog_body">工具将无需询问直接运行：shell、SSH、文件写入与删除、屏幕自动化、网络请求、Telegram 和短信、记忆写入。智能体可能在未确认的情况下发送消息、在远程主机上运行命令、拍照和修改文件。\n\n仍会每次询问：安装 MCP 服务器或技能。\n仍会拦截：安全底线（rm -rf /、mkfs、shutdown / reboot、向块设备 dd、fork 炸弹、编码载荷管道）。\n\n定时任务、子智能体和工作流仍遵循各自更严格的规则。</string>
   <string name="setting_page_tool_approvals_yolo_dialog_cancel">保持授权开启</string>
   <string name="setting_page_tool_approvals_yolo_dialog_confirm">开启 YOLO</string>
   <string name="setting_page_tool_approvals_yolo_dialog_title">运行工具前不再询问？</string>
@@ -3245,29 +3224,6 @@ mDNS 地址：使用 .local 主机名，同一网络中的其他设备可通过�
   <string name="accessibility_download_table">下载表格</string>
   <string name="accessibility_copy_error_message">复制错误信息</string>
   <string name="accessibility_qr_code_value">二维码：%1$s</string>
-  <string name="setting_page_sub_agents">共享子智能体</string>
-  <string name="setting_page_sub_agents_desc">所有助手都能使用的子智能体库。每个助手自己的团队在它的侧边栏中。</string>
-  <string name="setting_sub_agents_page_title">共享子智能体</string>
-  <string name="setting_sub_agents_page_shared_hint">所有助手都可以使用这些子智能体。每个助手自己的队友在它的侧边栏中，在那里选择“共享 ▸”即可把其中一个复制进去。</string>
-  <string name="setting_sub_agents_page_empty">暂无共享子智能体</string>
-  <string name="setting_sub_agents_page_empty_hint">添加一个，任何助手都可以按名称把工作交给它。</string>
-  <string name="setting_sub_agents_page_add">添加配置</string>
-  <string name="setting_sub_agents_page_name">名称</string>
-  <string name="setting_sub_agents_page_name_duplicate">已有其他配置使用此名称。子智能体派发是按名称解析配置的，因此名称必须唯一。</string>
-  <string name="setting_sub_agents_page_description">描述</string>
-  <string name="setting_sub_agents_page_description_hint">会展示给模型，以便它判断何时派发到此配置。</string>
-  <string name="setting_sub_agents_page_system_prompt">系统提示词</string>
-  <string name="setting_sub_agents_page_system_prompt_hint">派发到此配置时，会添加在子智能体任务之前。</string>
-  <string name="setting_sub_agents_page_model">模型</string>
-  <string name="setting_sub_agents_page_model_desc">留空则继承父助手的模型。</string>
-  <string name="setting_sub_agents_page_enabled">已启用</string>
-  <string name="setting_sub_agents_page_edit_title">编辑配置</string>
-  <string name="setting_sub_agents_page_unnamed">未命名配置</string>
-  <string name="setting_sub_agents_page_disabled">已禁用</string>
-  <string name="setting_sub_agents_page_edit">编辑</string>
-  <string name="setting_sub_agents_page_delete">删除</string>
-  <string name="setting_sub_agents_page_cancel">取消</string>
-  <string name="setting_sub_agents_page_confirm">保存</string>
   <string name="backup_page_import_overwrite_confirm">导入备份会覆盖 App 数据，是否继续</string>
   <string name="backup_page_import_masked_credentials_note">如果备份中的凭据已被遮蔽（***），将保留您现有的密钥。</string>
   <string name="setting_page_preferences_network_desc">User-Agent 和网络请求设置</string>
@@ -3446,7 +3402,6 @@ mDNS 地址：使用 .local 主机名，同一网络中的其他设备可通过�
     <!-- Ten-lens 08-P3: en/zh gap closure - entries translated for every value missing here. -->
   <string name="assistant_page_memory_delete_selected">删除</string>
   <string name="assistant_page_memory_extraction">自动提取记忆</string>
-  <string name="assistant_page_memory_extraction_desc">每轮对话结束后，使用提取模型从交流中提炼持久事实并存储为记忆。默认关闭；无界面会话（定时任务 / 子代理 / Telegram）不会运行</string>
   <string name="assistant_page_memory_extraction_tools">从工具结果学习</string>
   <string name="assistant_page_memory_extraction_tools_desc">同时从助手读取的日历、联系人、通话和短信中提取记忆。默认关闭。</string>
   <string name="assistant_page_memory_extraction_model">记忆提取模型</string>
@@ -3589,8 +3544,6 @@ mDNS 地址：使用 .local 主机名，同一网络中的其他设备可通过�
   <string name="doctor_check_skills_installed">已安装的技能</string>
   <string name="doctor_check_skills_seed">内置技能种子状态</string>
   <string name="doctor_check_stranded_runs">滞留的计划任务运行</string>
-  <string name="doctor_check_subagent_profiles">共享子智能体</string>
-  <string name="doctor_check_subagent_rosters">助手团队</string>
   <string name="doctor_check_termux">Termux</string>
   <string name="doctor_check_termux_installed">Termux 已安装</string>
   <string name="doctor_check_termux_perm">Termux RUN_COMMAND 权限</string>
@@ -3668,7 +3621,6 @@ mDNS 地址：使用 .local 主机名，同一网络中的其他设备可通过�
   <string name="doctor_detail_no_assistants">未配置任何助手——应用将无法开始对话。</string>
   <string name="doctor_detail_no_llama_models">未安装任何 llama.cpp 模型。</string>
   <string name="doctor_detail_no_mcp_servers">未配置任何 MCP 服务器。</string>
-  <string name="doctor_detail_no_subagents">暂无共享子智能体。</string>
   <string name="doctor_detail_rosters_ok">它们用到的模型和关联助手都还在。</string>
   <string name="doctor_detail_roster_missing_model">模型已不存在：%1$s。</string>
   <string name="doctor_detail_roster_missing_link">关联的助手已被删除：%1$s。</string>
@@ -3721,7 +3673,6 @@ mDNS 地址：使用 .local 主机名，同一网络中的其他设备可通过�
   <string name="doctor_detail_storage_not_enabled">外部存储工具未启用。非必需。</string>
   <string name="doctor_detail_subagents_broken">已配置 %1$d 个配置。其中 %2$d 个引用了无法再解析为已启用提供方聊天模型的模型：%3$s。</string>
   <string name="doctor_detail_subagents_broken_2">已配置 %1$d 个配置。其中 %2$d 个引用了无法再解析为已启用提供方聊天模型的模型：%3$s。</string>
-  <string name="doctor_detail_subagents_ok">已配置 %1$d 个配置，均解析到现有聊天模型。</string>
   <string name="doctor_detail_termux_installed">Termux 已安装。</string>
   <string name="doctor_detail_termux_installed_2">此设备已安装 com.termux。</string>
   <string name="doctor_detail_termux_not_installed">Termux 未安装；shell 命令将失败。</string>
@@ -3774,7 +3725,6 @@ mDNS 地址：使用 .local 主机名，同一网络中的其他设备可通过�
   <string name="doctor_fix_open_settings">打开设置</string>
   <string name="doctor_fix_open_shizuku">打开 Shizuku 设置</string>
   <string name="doctor_fix_open_skills">打开技能</string>
-  <string name="doctor_fix_open_subagents">打开共享子智能体</string>
   <string name="doctor_fix_open_telegram">打开 Telegram 设置</string>
   <string name="doctor_fix_open_workflows">打开工作流</string>
   <string name="doctor_fix_rebuild_index">重建搜索索引</string>
@@ -4424,7 +4374,6 @@ mDNS 地址：使用 .local 主机名，同一网络中的其他设备可通过�
   <!-- audit/rooms P4 - group chat -->
   <string name="room_answering">回复 %1$s</string>
   <string name="room_former_member">前成员</string>
-  <string name="room_message_placeholder">在群里发消息</string>
   <string name="room_phase_tool">正在使用 %1$s</string>
   <string name="room_phase_writing">正在写</string>
   <string name="room_phase_thinking">正在思考</string>
@@ -4436,13 +4385,11 @@ mDNS 地址：使用 .local 主机名，同一网络中的其他设备可通过�
   <string name="room_hop_cap_title">他们还有话要对彼此说。</string>
   <string name="room_hop_continue">让他们继续</string>
   <string name="room_hop_stop">到此为止</string>
-  <string name="room_budget_used">今天的群聊预算已用完（%1$s）。只有主持人会回答。</string>
   <string name="room_budget_raise">提高上限</string>
   <string name="room_budget_once">这次让大家都回答</string>
   <string name="room_tab_members">成员</string>
   <string name="room_tab_board">看板</string>
   <string name="room_tab_budget">预算</string>
-  <string name="room_model_here">%1$s（仅此群）</string>
   <string name="room_voice">发言积极度</string>
   <string name="room_voice_named">仅被点名时</string>
   <string name="room_voice_quiet">安静</string>
@@ -4452,12 +4399,10 @@ mDNS 地址：使用 .local 主机名，同一网络中的其他设备可通过�
   <string name="room_voice_quiet_desc">只在有别人可能不知道的内容时才回答。</string>
   <string name="room_voice_normal_desc">能帮上忙时简短回答。</string>
   <string name="room_voice_chatty_desc">随意加入，会回应和开玩笑。</string>
-  <string name="room_model_in_room">在此群使用的模型</string>
   <string name="room_model_pick">选择模型</string>
   <string name="room_model_same">与其他地方相同</string>
   <string name="room_colour">颜色</string>
   <string name="room_colour_auto">自动</string>
-  <string name="room_make_host">设为主持人</string>
   <string name="room_agent_talk">智能体可以互相交流</string>
   <string name="room_agent_talk_desc">他们可以直接互相询问，每条消息最多 3 次，然后再问你</string>
   <string name="room_purpose">用途（可选）</string>
@@ -4466,31 +4411,22 @@ mDNS 地址：使用 .local 主机名，同一网络中的其他设备可通过�
   <string name="room_budget_of">%1$s / %2$s</string>
   <string name="room_budget_daily">每日预算</string>
   <string name="room_budget_none">不限</string>
-  <string name="room_budget_desc">群聊达到预算后，只有主持人会回答，直到你解除。</string>
   <string name="room_replying_to_prefix">回复</string>
   <string name="room_reply_cancel">取消回复</string>
   <string name="room_reply_to">回复 %1$s</string>
   <string name="room_to_everyone_item">所有人</string>
   <string name="room_side_talk_done">已商量好</string>
   <string name="room_side_talk_live">正在商量</string>
-  <string name="room_drawer_section">群聊</string>
-  <string name="room_drawer_new">新建群聊</string>
-  <string name="room_drawer_show_all">显示全部群聊（%1$d）</string>
   <string name="room_drawer_show_fewer">收起</string>
   <!-- Batch 4 Team: the drawer roster, its add/edit sheet and a teammate's desk -->
-  <string name="subagent_roster_section">团队</string>
   <plurals name="subagent_roster_working">
     <item quantity="other">%1$d 个在工作</item>
   </plurals>
   <string name="subagent_roster_add">添加</string>
-  <string name="subagent_roster_add_label">添加队友</string>
-  <string name="subagent_roster_empty">添加队友：这个助手可以把工作交给它们</string>
   <string name="subagent_roster_off">已关闭</string>
   <string name="subagent_roster_show_all">显示全部（%1$d）</string>
   <string name="subagent_roster_state_queued">排队等候</string>
   <string name="subagent_roster_state_needs_you">需要你</string>
-  <string name="subagent_roster_sheet_add_title">添加到 %1$s 的团队</string>
-  <string name="subagent_roster_new_name">新队友</string>
   <string name="subagent_roster_start_from">从这里开始</string>
   <string name="subagent_roster_template_blank">空白</string>
   <string name="subagent_roster_template_researcher">研究员</string>
@@ -4498,11 +4434,8 @@ mDNS 地址：使用 .local 主机名，同一网络中的其他设备可通过�
   <string name="subagent_roster_template_critic">评审</string>
   <string name="subagent_roster_template_coder">程序员</string>
   <string name="subagent_roster_template_sceptic">怀疑者</string>
-  <string name="subagent_roster_start_assistant">我的某个助手</string>
-  <string name="subagent_roster_start_shared">共享</string>
   <string name="subagent_roster_field_name">名字</string>
   <string name="subagent_roster_name_at">不用写 @，提及时会自动加上。</string>
-  <string name="subagent_roster_name_taken">%1$s 已经有同名的队友。</string>
   <string name="subagent_roster_name_clash">也有一个助手叫 %1$s，@ 提及可能找错对象。</string>
   <string name="subagent_roster_field_form">形态</string>
   <string name="subagent_roster_form_spark">火花</string>
@@ -4517,7 +4450,6 @@ mDNS 地址：使用 .local 主机名，同一网络中的其他设备可通过�
   <string name="subagent_roster_finish_gold">金缮</string>
   <string name="subagent_roster_own_image">改用自己的图片</string>
   <string name="subagent_roster_own_image_remove">移除图片</string>
-  <string name="subagent_roster_add_named">将 %1$s 加入团队</string>
   <string name="subagent_roster_ability_web_search_hint">查找网页</string>
   <string name="subagent_roster_ability_read_pages_hint">打开找到的内容</string>
   <string name="subagent_roster_ability_digest_hint">多方来源，汇成一份简报</string>
@@ -4552,7 +4484,6 @@ mDNS 地址：使用 .local 主机名，同一网络中的其他设备可通过�
   <string name="subagent_roster_memory_none">无</string>
   <string name="subagent_roster_memory_shared">共享 %1$s 的</string>
   <string name="subagent_roster_memory_own">它自己的</string>
-  <string name="subagent_roster_memory_own_hint">要有自己的记忆，需要关联一个助手。</string>
   <string name="subagent_roster_field_limits">每次运行的上限</string>
   <string name="subagent_roster_limit_steps">步数</string>
   <string name="subagent_roster_limit_minutes">分钟</string>
@@ -4573,10 +4504,7 @@ mDNS 地址：使用 .local 主机名，同一网络中的其他设备可通过�
   <string name="subagent_roster_delegation_auto">主智能体可以自行调用它</string>
   <string name="subagent_roster_delegation_mention">只在我 @ 它时</string>
   <string name="subagent_roster_field_enabled">启用</string>
-  <string name="subagent_roster_add_action">加入团队</string>
   <string name="subagent_roster_save">保存</string>
-  <string name="subagent_roster_save_failed">无法保存团队，请重试。</string>
-  <string name="subagent_roster_team_of">%1$s 的团队成员</string>
   <string name="subagent_roster_linked_to">关联到 %1$s</string>
   <string name="subagent_roster_ask_directly">直接问它</string>
   <string name="subagent_roster_teach">教它</string>
@@ -4597,23 +4525,10 @@ mDNS 地址：使用 .local 主机名，同一网络中的其他设备可通过�
   <string name="subagent_roster_turn_off">关闭</string>
   <string name="subagent_roster_turn_on">开启</string>
   <string name="subagent_roster_remove">移除</string>
-  <string name="subagent_roster_removed">%1$s 已离开团队</string>
-  <string name="room_create_hint">选择 2 到 6 个智能体。第一个选中的担任主持；长按其他智能体可改为主持。</string>
-  <string name="room_create_host">主持</string>
-  <string name="room_create_purpose">这个群聊用来做什么？（可选）</string>
-  <string name="room_create_action">创建群聊</string>
   <string name="room_kind_chat">聊天</string>
   <string name="room_kind_work">工作</string>
   <string name="room_kind_chat_desc">普通群聊：大家像真人一样聊天，打招呼、开玩笑都可以。</string>
-  <string name="room_kind_work_desc">看板、团队任务、表决，每轮结束后有一行总结。</string>
-  <string name="room_kind_work_room">工作群聊</string>
-  <string name="room_kind_work_room_desc">看板、团队任务、表决、纪要，每轮结束后有一行总结。关闭后是普通群聊，大家像真人一样聊天。</string>
-  <plurals name="room_create_cost">
-    <item quantity="other">每条消息最多唤醒 %1$d 个智能体。每日花费上限：聊天房间 $1，工作房间 $0.50。</item>
-  </plurals>
   <string name="room_hero_ask">问 %1$s</string>
-  <string name="room_resume">恢复群聊</string>
-  <string name="room_team_title">团队任务</string>
   <string name="room_team_end">结束任务</string>
   <string name="room_team_planning">%1$s 正在规划</string>
   <string name="room_team_working">进行中 · 已完成 %1$d/%2$d</string>
@@ -4623,7 +4538,6 @@ mDNS 地址：使用 .local 主机名，同一网络中的其他设备可通过�
   <string name="room_team_waiting">等你回复：%1$s</string>
   <string name="room_team_paused">已暂停。你的下一条消息会让它继续。</string>
   <string name="room_team_carry_on">继续</string>
-  <string name="room_team_run_proposal">作为团队任务运行</string>
   <string name="room_team_proof_summary">引用的 %2$d 项中有 %1$d 项有工具结果为证</string>
   <string name="room_team_proof_verified">已验证</string>
   <string name="room_team_proof_unverified">无证据</string>
@@ -4646,10 +4560,8 @@ mDNS 地址：使用 .local 主机名，同一网络中的其他设备可通过�
   <string name="room_split_go_with_text">就这么定：%1$s</string>
   <string name="room_split_settle_text">你们意见不同。用一两句话回应对方的观点，然后商定一个方案。</string>
   <string name="room_nudge_late">%1$s 已经完成，提醒没有发出</string>
-  <string name="today_rooms">今日群聊</string>
   <string name="room_standup">晨会</string>
   <string name="room_standup_desc">每个智能体在 %1$d:00 在这里发一条简短更新；今日页显示纪要</string>
-  <string name="room_settings_title">群聊</string>
   <string name="room_board_title">任务板</string>
   <string name="room_board_empty">任务板还没有工作</string>
   <string name="room_board_more">还有 %1$d 项</string>
@@ -4661,13 +4573,10 @@ mDNS 地址：使用 .local 主机名，同一网络中的其他设备可通过�
   <string name="room_board_status_done">完成</string>
   <string name="room_board_status_dropped">已移除</string>
   <string name="room_add_member">添加助手</string>
-  <string name="room_host_badge">主持人</string>
   <string name="room_remove_member">移除</string>
-  <string name="room_end_room">结束群聊</string>
   <string name="room_pass_chip">%1$s 已跳过</string>
   <string name="room_fail_chip">%1$s 未能回答</string>
   <string name="room_pass_unknown_member">某位助手</string>
-  <string name="room_drawer_off">创建群聊</string>
   <plurals name="room_member_cap">
     <item quantity="other">最多 %1$d 位助手</item>
   </plurals>
@@ -4916,7 +4825,6 @@ mDNS 地址：使用 .local 主机名，同一网络中的其他设备可通过�
   <string name="artifact_edit_check_kind">模型返回了另一种文档。</string>
   <string name="artifact_edit_check_long">结果太长，无法保存。</string>
   <string name="artifact_edit_check_truncated">结果在结尾前被截断了。</string>
-  <string name="room_busy_try_after_round">群聊还在回答。请在本轮结束后再试。</string>
   <string name="chat_message_tool_search_web_running">正在搜索网页：%1$s</string>
   <string name="chat_message_tool_create_memory_running">正在保存记忆</string>
   <string name="chat_message_tool_edit_memory_running">正在更新记忆</string>
@@ -5019,7 +4927,6 @@ mDNS 地址：使用 .local 主机名，同一网络中的其他设备可通过�
   <string name="room_template_sparring">对练搭档</string>
   <string name="room_template_sparring_desc">一位建设者和一位怀疑者，有条件时使用不同模型</string>
   <string name="room_template_research">研究小组</string>
-  <string name="room_template_research_desc">一位负责人、两位搜索员和一位核查员；问题以团队任务运行</string>
   <plurals name="room_template_adds">
     <item quantity="other">新增 %1$d 个智能体</item>
   </plurals>
@@ -5028,7 +4935,6 @@ mDNS 地址：使用 .local 主机名，同一网络中的其他设备可通过�
   <string name="room_duplicate_names">有多个智能体叫 %1$s。请改掉一个名字，这样 @ 才能找到正确的那个。</string>
   <string name="room_new_agent">新智能体</string>
   <string name="room_new_agent_name">名字</string>
-  <string name="room_new_agent_role">在群聊中的角色（可选）</string>
   <string name="room_new_agent_renamed">%1$s 已被使用；这个将叫 %2$s</string>
   <string name="room_new_agent_add">添加智能体</string>
   <string name="room_agent_no_voice">还没有角色或说话风格</string>
@@ -5108,7 +5014,6 @@ mDNS 地址：使用 .local 主机名，同一网络中的其他设备可通过�
   <string name="composer_thinking">思考</string>
   <string name="composer_room_models_mixed">各不相同</string>
   <string name="composer_room_thinking_own">各用自己的设置</string>
-  <string name="room_choose_model_first">请为这个群选择模型</string>
   <string name="chat_bin_row">最近删除 (%1$d)</string>
   <string name="chat_bin_title">最近删除</string>
   <string name="chat_bin_hint">删除的对话会在这里保留 30 天，之后永久删除。</string>

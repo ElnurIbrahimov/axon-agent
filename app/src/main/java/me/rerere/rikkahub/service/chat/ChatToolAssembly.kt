@@ -164,7 +164,7 @@ private fun isMcpServerNameValid(name: String): Boolean =
         settings: Settings,
         enableWebSearchTools: Boolean,
         validateMcpNames: Boolean = true,
-    ): List<Tool> = forTurn(conversationId, keepUnattendedRunnable(conversationId, me.rerere.rikkahub.subagent.SubAgentToolScopes.filter(conversationId, buildList {
+    ): List<Tool> = forTurn(conversationId, helperShell(conversationId, keepUnattendedRunnable(conversationId, me.rerere.rikkahub.subagent.SubAgentToolScopes.filter(conversationId, buildList {
         val invocationCtx = me.rerere.rikkahub.data.ai.tools.ToolInvocationContext(
             callerAssistantId = assistant.id.toString(),
             callerConversationId = conversationId.toString(),
@@ -187,11 +187,12 @@ private fun isMcpServerNameValid(name: String): Boolean =
             add(researchHistoryToolFor())
         }
         addAll(service.localTools.getTools(assistant.localTools, invocationCtx))
-        // The board tools exist only inside a room. Resolved through
+        // The board tools exist inside a room, and in a one-to-one chat while its crew task runs
+        // (B7 §2.3: the lead plans and reports on the board there too). Resolved through
         // Koin rather than a constructor parameter: LocalTools/ChatService both already depend on
         // half this graph, and a new edge here is how DI cycles get built. Same lazy-Koin pattern
         // SubAgentEngine documents for its own ChatService lookup.
-        if (conversation.roomMode.isRoom) {
+        if (conversation.roomMode.isRoom || conversation.roomConfig.teamTask?.active == true) {
             // How a member stays quiet (or reacts) without a message: on every turn of a room with
             // company, whatever the turn's cue says, so the member's tool list stays the same from
             // turn to turn and its cached prefix holds.
@@ -207,46 +208,13 @@ private fun isMcpServerNameValid(name: String): Boolean =
                 // character to check a board before speaking); a work room does, and so does any
                 // room while its team task runs. N4: open board items no longer make a room work.
                 if (!conversation.roomConfig.carriesWork()) return@runCatching
-                // The worker seam. Resolved lazily for the same
-                // cycle-avoidance reason as the store: SubAgentEngine already depends on the chat
-                // service, so an eager edge here would close a loop.
-                val registry = org.koin.java.KoinJavaComponent.getKoin()
-                    .get<me.rerere.rikkahub.subagent.SubAgentRegistry>()
-                val engine = org.koin.java.KoinJavaComponent.getKoin()
-                    .get<me.rerere.rikkahub.subagent.SubAgentEngine>()
-                val worker = me.rerere.rikkahub.room.RoomWorkerWiring(
-                    store = store,
-                    lookupRun = { runId -> registry.get(runId) },
-                    dispatch = { parentChatId, request ->
-                        engine.dispatch(
-                            parentAssistantId = invocationCtx.callerAssistantId ?: assistant.id.toString(),
-                            parentChatId = parentChatId,
-                            request = request,
-                        )
-                    },
-                )
+                // B7: handing a board item to a helper is subagent_dispatch with task_id; no worker
+                // seam is wired here any more.
                 addAll(
                     me.rerere.rikkahub.room.createRoomTools(
                         store = store,
                         invocation = invocationCtx,
                         memberNames = settings.assistants.associate { it.id.toString() to it.name },
-                        // A worker IS a sub-agent: only an assistant with Sub-agents switched on
-                        // gets room_delegate.
-                        delegate = if (
-                            me.rerere.rikkahub.data.ai.tools.LocalToolOption.SubAgents in assistant.localTools
-                        ) {
-                            { taskId, memberId, title, detail ->
-                                worker.delegate(
-                                    conversationId = conversationId.toString(),
-                                    memberId = memberId,
-                                    taskId = taskId,
-                                    title = title,
-                                    detail = detail,
-                                )
-                            }
-                        } else {
-                            null
-                        },
                         team = me.rerere.rikkahub.room.RoomTeamAccess(
                             read = { service.getConversationFlow(conversationId).value.roomConfig.teamTask },
                             update = { transform ->
@@ -255,10 +223,7 @@ private fun isMcpServerNameValid(name: String): Boolean =
                                     current.copy(roomConfig = current.roomConfig.copy(teamTask = transform(task)))
                                 }
                             },
-                            roster = me.rerere.rikkahub.room.RoomScheduler.members(
-                                conversation.roomHostId ?: conversation.assistantId,
-                                conversation.participants,
-                            ).map { it.toString() },
+                            roster = crewRoster(conversation, settings).map { it.toString() },
                         ),
                         claims = org.koin.java.KoinJavaComponent.getKoin()
                             .get<me.rerere.rikkahub.room.RoomClaimStore>(),
@@ -371,7 +336,52 @@ private fun isMcpServerNameValid(name: String): Boolean =
                     )
                 )
             }
-    })))
+    }))))
+
+    /**
+     * Who a crew task's plan may assign: a room's members; in a one-to-one chat (B7 §2.3), the lead
+     * and its working seats' crew members, the roster the task itself runs with.
+     */
+    private fun crewRoster(conversation: Conversation, settings: Settings): List<Uuid> {
+        val host = conversation.roomHostId ?: conversation.assistantId
+        if (conversation.roomMode.isRoom) return me.rerere.rikkahub.room.RoomScheduler.members(host, conversation.participants)
+        val lead = settings.assistants.firstOrNull { it.id == host } ?: return listOf(host)
+        return me.rerere.rikkahub.subagent.CrewSeats.roster(lead, settings.assistants)
+    }
+
+    /**
+     * RT-T: a helper armed with its dispatching chat's grants gets termux_run_command guarded by
+     * [me.rerere.rikkahub.subagent.HelperShell] (only commands those grants cover run; anything else
+     * answers the refusal line) and no other Termux tool. Every other chat: unchanged.
+     */
+    private suspend fun helperShell(conversationId: Uuid, tools: List<Tool>): List<Tool> {
+        val parent = me.rerere.rikkahub.subagent.HelperShell.shellFrom(conversationId) ?: return tools
+        return me.rerere.rikkahub.subagent.HelperShell.guard(conversationId, tools) { input ->
+            val always = me.rerere.rikkahub.utils.cancellableCatching { service.toolApprovalPreferences.hasAlwaysGrant(me.rerere.rikkahub.subagent.HelperShell.TOOL) }
+                .onFailure { Log.w(TAG, "always-grant read failed; the helper's command gets no stored grant", it) }
+                .getOrDefault(false)
+            me.rerere.rikkahub.subagent.HelperShell.covers(
+                inputJson = input,
+                parent = parent,
+                parentMessages = parentMessagesOf(parent),
+                childMessages = service.getConversationFlow(conversationId).value.currentMessages,
+                alwaysGranted = always,
+            )
+        }
+    }
+
+    /**
+     * The dispatching chat as it stands, for a helper's shell: its open session, else the saved
+     * chat. An evicted session's flow is an empty placeholder that would hide its outside text, so
+     * it is never read; null (nothing runs) when neither can be read (B7 fix round).
+     */
+    private suspend fun parentMessagesOf(parent: Uuid): List<me.rerere.ai.ui.UIMessage>? {
+        service.sessions[parent]?.takeIf { it.loaded.value }?.let { return it.state.value.currentMessages }
+        return me.rerere.rikkahub.utils.cancellableCatching { service.conversationRepo.getConversationById(parent) }
+            .onFailure { Log.w(TAG, "the helper's chat could not be read; its command does not run", it) }
+            .getOrNull()
+            ?.currentMessages
+    }
 
     /**
      * Someone other than the owner started this turn (McpUrlGuard.isOthersTurn): the model sees only his

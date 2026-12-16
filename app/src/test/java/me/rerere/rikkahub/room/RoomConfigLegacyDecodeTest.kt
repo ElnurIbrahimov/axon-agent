@@ -228,6 +228,38 @@ class RoomConfigLegacyDecodeTest {
     }
 
     @Test
+    fun `a crew chat keeps each member's model and voice through a write`() {
+        // B7a keeps the per-chat "Model in this room" map: crew members are keyed like any member.
+        val member = "88888888-0000-0000-0000-000000000008"
+        val config = RoomConfig.decode(stored).let {
+            it.copy(models = it.models + (member to flash), voices = it.voices + (member to RoomVoice.QUIET))
+        }
+
+        val reread = RoomConfig.decode(RoomConfig.encode(config))
+
+        assertEquals(Uuid.parse(flash), reread.modelOf(Uuid.parse(member)))
+        assertEquals(Uuid.parse(flash), reread.modelOf(Uuid.parse(rex)))
+        assertEquals(RoomVoice.QUIET, reread.voiceOf(Uuid.parse(member)))
+        assertEquals(config.models, reread.models)
+        assertEquals(config.voices, reread.voices)
+    }
+
+    @Test
+    fun `B7 - a team task stored before helpers decodes fully attended, and a helper item keeps its run`() {
+        // The stored task above has no "helpers" and its item no "runId": it stays as it was planned,
+        // every item an attended turn (a helper is only for tasks begun since).
+        val old = RoomConfig.decode(stored).teamTask!!
+        assertFalse(old.helpers)
+        assertEquals(null, old.items.getValue("row-1").runId)
+        assertEquals(TeamItem.KIND_ACT, old.items.getValue("row-1").kind)
+        // A task begun now writes both, and they read back.
+        val now = old.copy(helpers = true, items = old.items.mapValues { (_, item) -> item.copy(runId = "run-7") })
+        val reread = RoomConfig.decode(RoomConfig.encode(RoomConfig(teamTask = now))).teamTask!!
+        assertTrue(reread.helpers)
+        assertEquals("run-7", reread.items.getValue("row-1").runId)
+    }
+
+    @Test
     fun `every room mode a conversation ever stored reads as its mode`() {
         assertEquals(RoomMode.NONE, decodeRoomMode(""))
         assertEquals(RoomMode.MENTION, decodeRoomMode("mention"))

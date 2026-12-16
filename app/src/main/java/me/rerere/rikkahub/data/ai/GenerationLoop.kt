@@ -1659,6 +1659,16 @@ internal fun buildWireMessages(
 }
 
 /**
+ * B7 fix round: the request with one user message per turn where the app adds user turns of its
+ * own: a room's view, and any request carrying a crew task's cue or its helpers' hidden record
+ * (CrewNotes.isCrewNote), next to his message in a 1:1. Chat templates that need roles to alternate
+ * (llama.cpp, some OpenAI-compatible servers) refuse two user turns in a row. Wire only: storage
+ * keeps them apart, origins intact, for the outside-text checks.
+ */
+internal fun List<UIMessage>.mergedForRoles(room: Boolean): List<UIMessage> =
+    if (room || any(me.rerere.rikkahub.data.ai.tools.CrewNotes::isCrewNote)) mergeUserRuns() else this
+
+/**
  * Rooms: consecutive user turns (the owner, then peers' `<msg>` turns, then the cue) become one
  * user message. Some providers reject two user turns in a row and others merge them their own
  * way; one message with the parts in order is the same everywhere. Parts are concatenated, never
@@ -4398,8 +4408,9 @@ class GenerationLoop(
             // A turn that sends its message's stored block again on a later day: today's date, in a
             // line of its own at the end of its first request, never stored (see staleDayLine).
             .let { request -> dayNote?.let { withTrailingNote(request, it) } ?: request }
-            // Rooms: a continue or wrap-up request after the cue must not make two user turns.
-            .let { request -> if (room?.projection != null) request.mergeUserRuns() else request }
+            // Rooms: a continue or wrap-up request after the cue must not make two user turns; nor
+            // a crew task's cue or helper record in a 1:1 (mergedForRoles).
+            .let { request -> request.mergedForRoles(room = room?.projection != null) }
         // The turn's first request stores its blocks on the user messages they ride, through the
         // emitted list the chat writes back by id; later turns send them again from there.
         val sentMessages = withSentContextsStored(messages, sentStamps)

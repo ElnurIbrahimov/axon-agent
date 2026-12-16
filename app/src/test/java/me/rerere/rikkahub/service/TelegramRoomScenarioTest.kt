@@ -153,6 +153,91 @@ class TelegramRoomScenarioTest {
         )
     }
 
+    @Test
+    fun `CT-7 a crew task from Telegram relays its answer once, never a helper's words, and asks for the act's OK`() {
+        // B7b, design R2: helpers work in chats of their own, so the room relay never sees them; the
+        // act item is an attended turn whose card goes to Telegram; the task's final answer goes
+        // out once, in the turn that writes it.
+        val leadModel = me.rerere.ai.provider.Model(modelId = "lead-model", displayName = "Lead model", abilities = listOf(me.rerere.ai.provider.ModelAbility.TOOL))
+        val rexModel = me.rerere.ai.provider.Model(modelId = "rex-model", displayName = "Rex model", abilities = listOf(me.rerere.ai.provider.ModelAbility.TOOL))
+        val junoModel = me.rerere.ai.provider.Model(modelId = "juno-model", displayName = "Juno model", abilities = listOf(me.rerere.ai.provider.ModelAbility.TOOL))
+        val crewRex = Assistant(name = "Rex", chatModelId = rexModel.id, tags = listOf(me.rerere.rikkahub.data.model.CREW_MEMBERS_TAG_ID), enableMemory = false)
+        val crewJuno = Assistant(name = "Juno", chatModelId = junoModel.id, tags = listOf(me.rerere.rikkahub.data.model.CREW_MEMBERS_TAG_ID), enableMemory = false)
+        val clock = me.rerere.ai.core.Tool(name = "get_time_info", description = "test tool", execute = { listOf(UIMessagePart.Text("""{"time":"10:00"}""")) })
+        val sent = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val note = me.rerere.ai.core.Tool(name = "send_note", description = "test tool", needsApproval = { true }, execute = { input ->
+            sent += input.toString()
+            listOf(UIMessagePart.Text("sent"))
+        })
+        val rig = ChatEngineRig(listOf(clock, note)) { s ->
+            val provider = s.providers.single() as me.rerere.ai.provider.ProviderSetting.OpenAI
+            s.copy(
+                providers = listOf(provider.copy(models = provider.models + leadModel + rexModel + junoModel)),
+                assistants = listOf(
+                    s.assistants.first().copy(
+                        name = "Axon",
+                        chatModelId = leadModel.id,
+                        subAgents = listOf(
+                            me.rerere.rikkahub.subagent.SubAgentProfile(name = "Rex", linkedAssistantId = crewRex.id),
+                            me.rerere.rikkahub.subagent.SubAgentProfile(name = "Juno", linkedAssistantId = crewJuno.id),
+                        ),
+                    ),
+                ) + s.assistants.drop(1) + crewRex + crewJuno,
+            )
+        }.also { rig = it }
+        var n = 0
+        rig.koin.loadModules(
+            listOf(org.koin.dsl.module { single { me.rerere.rikkahub.room.RoomTaskStore(get(), newId = { n++; "${n}a1b2c3d-0000-4000-8000-000000000000" }) } }),
+            allowOverride = true,
+        )
+        val spares = Array(12) { reply("[]") }
+        val answer = "The museum opens 9 to 5 [#1a1b2c] and the note is sent [#2a1b2c]."
+        rig.provider.script(
+            "lead-model",
+            me.rerere.rikkahub.testsupport.chat.GatedScriptedProvider.toolCall(
+                "plan-1", "room_task",
+                """{"action":"plan","items":[{"title":"Find the hours","assignee":"Rex","kind":"read"},{"title":"Send the note","assignee":"Juno","kind":"act"}]}""",
+            ),
+            reply("Rex looks; Juno sends."),
+            reply("Next: the note."),
+            reply("DONE"),
+            reply(answer),
+            *spares,
+        )
+        rig.provider.script(
+            "rex-model",
+            me.rerere.rikkahub.testsupport.chat.GatedScriptedProvider.toolCall("t-1", "get_time_info", "{}"),
+            reply("Open 9 to 5."),
+            reply("ALL OK"),
+            *spares,
+        )
+        rig.provider.script(
+            "juno-model",
+            me.rerere.rikkahub.testsupport.chat.GatedScriptedProvider.toolCall("note-1", "send_note", """{"text":"9 to 5"}"""),
+            me.rerere.rikkahub.testsupport.chat.GatedScriptedProvider.toolCall("done-2", "room_task", """{"action":"complete","task_id":"2a1b2c","result":"Sent"}"""),
+            reply("Sent."),
+            *spares,
+        )
+        rig.provider.script(MODEL_ID, *spares)
+        val id = room(rig, crewRex, crewJuno)
+        val out = FakeTelegramTurnOutput()
+
+        val first = telegramTurn(rig, id, out, "Crew task: find the hours and send the note")
+        rig.awaitState(id, timeoutMs = 60_000) { out.events.contains("approve send_note") }
+        assertTrue("nothing sent before the OK", sent.isEmpty())
+        rig.drive { rig.service.handleToolApproval(id, "note-1", approved = true) }
+        rig.drive(timeoutMs = 30_000) { first.await() }
+        val second = telegramTurn(rig, id, out, "Carry on")
+        rig.drive(timeoutMs = 60_000) { second.await() }
+
+        assertEquals(me.rerere.rikkahub.room.TeamPhase.DONE, rig.service.getConversationFlow(id).value.roomConfig.teamTask?.phase)
+        assertEquals("the act ran once, after his OK", 1, sent.size)
+        assertEquals("the act asked once", 1, out.events.count { it == "approve send_note" })
+        assertEquals("the answer went out once: ${out.finals()}", 1, out.finals().count { answer in it })
+        assertTrue("a helper's words never reach Telegram: ${out.events}", out.events.none { "Open 9 to 5." in it })
+        assertTrue(rig.uncaught.toString(), rig.uncaught.isEmpty())
+    }
+
     private companion object {
         const val PLACEHOLDER = 7L
     }

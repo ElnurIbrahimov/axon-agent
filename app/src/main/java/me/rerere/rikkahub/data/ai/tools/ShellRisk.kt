@@ -1479,9 +1479,9 @@ object ShellRisk {
      * the agent does after it.
      */
     internal fun turnStart(messages: List<UIMessage>): Int {
-        var start = messages.indexOfLast { it.role == MessageRole.USER }
+        var start = messages.indexOfLast { it.role == MessageRole.USER && !CrewNotes.isCrewNote(it) }
         while (start >= 0 && isBareGoAhead(userText(messages[start]))) {
-            val before = messages.subList(0, start).indexOfLast { it.role == MessageRole.USER }
+            val before = messages.subList(0, start).indexOfLast { it.role == MessageRole.USER && !CrewNotes.isCrewNote(it) }
             if (before < 0) break
             start = before
         }
@@ -1503,7 +1503,7 @@ object ShellRisk {
         var personalRead = false
         for (message in messages.drop(start)) {
             // A sub-agent's report arrives as a user message; its words are the child's, not his.
-            if (message.role == MessageRole.USER && message.parts.none { it is UIMessagePart.SubAgentResult }) {
+            if (message.role == MessageRole.USER && !CrewNotes.isCrewNote(message) && message.parts.none { it is UIMessagePart.SubAgentResult }) {
                 val own = TermuxIntentCheck.stripOutsideBlocks(userText(message))
                 text.append(own).append('\n')
                 queryText.append(own).append('\n')

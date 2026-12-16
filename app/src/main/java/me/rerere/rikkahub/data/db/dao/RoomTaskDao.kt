@@ -80,6 +80,18 @@ interface RoomTaskDao {
     )
     suspend fun block(id: String, member: String, reason: String, now: Long): Int
 
+    /**
+     * A team item that cannot start (its holder left, nobody can take it): blocked with why, and
+     * nobody's, whoever held it. Only an open or claimed row with no delegated run: a finished one
+     * stays as it is, and a run still working on it settles it (reconcile needs its run id).
+     */
+    @Query(
+        "UPDATE room_tasks SET status = 'blocked', blocked_on = :reason, owner_member = NULL, " +
+            "lease_until_ms = NULL, updated_at_ms = :now " +
+            "WHERE id = :id AND status IN ('open', 'claimed') AND run_id IS NULL",
+    )
+    suspend fun blockUnstartable(id: String, reason: String, now: Long): Int
+
     @Query(
         // A released claim has no worker, so it must not keep its run id:
         // reconcile() would otherwise settle a released task against a run that never started.
@@ -131,8 +143,19 @@ interface RoomTaskDao {
         now: Long,
     ): Int
 
-    @Query("UPDATE room_tasks SET run_id = :runId, updated_at_ms = :now WHERE id = :id")
+    /** Only a claimed row: a done, blocked, dropped or re-opened task takes no run (B7). */
+    @Query("UPDATE room_tasks SET run_id = :runId, updated_at_ms = :now WHERE id = :id AND status = 'claimed'")
     suspend fun attachRun(id: String, runId: String, now: Long): Int
+
+    /**
+     * B7: a run for work [member] already holds and has no run for yet, with a lease that outlasts
+     * the run (the claim's own lease may run out first, and an expired lease drops the run id).
+     */
+    @Query(
+        "UPDATE room_tasks SET run_id = :runId, lease_until_ms = :leaseUntil, updated_at_ms = :now " +
+            "WHERE id = :id AND status = 'claimed' AND owner_member = :member AND run_id IS NULL",
+    )
+    suspend fun attachRunToOwnClaim(id: String, member: String, runId: String, now: Long, leaseUntil: Long): Int
 
     @Transaction
     suspend fun expireThenRead(conversationId: String, now: Long): List<RoomTaskEntity> {

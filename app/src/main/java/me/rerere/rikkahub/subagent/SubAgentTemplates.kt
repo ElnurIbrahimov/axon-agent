@@ -17,29 +17,40 @@ enum class SubAgentAbility(val tools: List<String>, val readsWeb: Boolean = fals
     WORKSPACE_READ(listOf("workspace_read_file", "workspace_read_folder")),
 }
 
-/** The starting points of the add sheet besides Blank, a linked assistant and a shared one. */
+/** The add sheet's starting points besides Blank. */
 enum class SubAgentTemplateKind { RESEARCHER, WRITER, CRITIC, CODER, SCEPTIC }
 
 /**
- * One template: a default name, sculpture and colour, the line the main agent routes on, a short
- * persona (its instructions), its abilities and its limits. [otherModelFamily]: suggest a model
- * from another family than the main agent's (a reviewer on the same model shares its blind spots).
+ * Crew (B7) - one crew member a template makes, for the add sheet (one member on a lead's crew)
+ * and for a one-tap crew chat ([CrewPreset]): a default name, colour ([accent], a kiln) and
+ * sculpture, the line the lead routes on and a crew chat picks by ([description]), a short persona
+ * (its instructions), its voice card in a crew chat, abilities, limits and memory ("own": the
+ * member keeps its own memories). [otherModelFamily]: suggest a model from another family than
+ * the lead's (a reviewer on the same model shares its blind spots). [kind]: one of the add
+ * sheet's five; null for a preset's member.
  */
-data class SubAgentTemplate(
-    val kind: SubAgentTemplateKind,
-    val title: String,
+data class CrewMemberTemplate(
+    val name: String,
     val accent: String,
-    val look: TeammateLook,
     val description: String,
     val persona: String,
-    val abilities: Set<SubAgentAbility>,
-    val maxTrips: Int,
-    val timeoutSeconds: Int,
-    val maxTokensPerRun: Int?,
+    val look: TeammateLook? = null,
+    val voice: String = "",
+    val abilities: Set<SubAgentAbility> = emptySet(),
+    val maxTrips: Int = SubAgentDefaults.DEFAULT_MAX_TRIPS,
+    val timeoutSeconds: Int = SubAgentDefaults.DEFAULT_TIMEOUT_SECONDS,
+    val maxTokensPerRun: Int? = null,
     val memory: String = SubAgentTemplates.MEMORY_NONE,
     val autoDelegate: Boolean = true,
     val otherModelFamily: Boolean = false,
+    val kind: SubAgentTemplateKind? = null,
 )
+
+/** The one-tap crew chats on "New crew chat": each a list of member templates (the first leads). */
+enum class CrewPreset { BOARD, SPARRING, RESEARCH;
+
+    val members: List<CrewMemberTemplate> get() = SubAgentTemplates.preset(this)
+}
 
 object SubAgentTemplates {
 
@@ -56,10 +67,11 @@ object SubAgentTemplates {
     /** Null = no token cap. */
     val TOKEN_CHOICES: List<Int?> = listOf(null, 30_000, 60_000, 100_000, 200_000)
 
-    val all: List<SubAgentTemplate> = listOf(
-        SubAgentTemplate(
+    /** The add sheet's five, one per [SubAgentTemplateKind]. */
+    val all: List<CrewMemberTemplate> = listOf(
+        CrewMemberTemplate(
             kind = SubAgentTemplateKind.RESEARCHER,
-            title = "Researcher",
+            name = "Researcher",
             accent = "slate",
             look = TeammateLook("stone", "gold"),
             description = "Finds facts and sources on the web and reports them with links.",
@@ -75,9 +87,9 @@ object SubAgentTemplates {
             timeoutSeconds = 600,
             maxTokensPerRun = 100_000,
         ),
-        SubAgentTemplate(
+        CrewMemberTemplate(
             kind = SubAgentTemplateKind.WRITER,
-            title = "Writer",
+            name = "Writer",
             accent = "plum",
             look = TeammateLook("spark", "satin"),
             description = "Drafts and polishes text (emails, posts, summaries) in the voice you ask for.",
@@ -92,9 +104,9 @@ object SubAgentTemplates {
             timeoutSeconds = 300,
             maxTokensPerRun = 30_000,
         ),
-        SubAgentTemplate(
+        CrewMemberTemplate(
             kind = SubAgentTemplateKind.CRITIC,
-            title = "Critic",
+            name = "Critic",
             accent = "ochre",
             look = TeammateLook("ring", "satin"),
             description = "Reviews a draft, plan or idea and names its weakest points, each with a fix.",
@@ -109,9 +121,9 @@ object SubAgentTemplates {
             timeoutSeconds = 300,
             maxTokensPerRun = 30_000,
         ),
-        SubAgentTemplate(
+        CrewMemberTemplate(
             kind = SubAgentTemplateKind.CODER,
-            title = "Coder",
+            name = "Coder",
             accent = "teal",
             look = TeammateLook("pebble", "speckled"),
             description = "Reads the code in your workspace and proposes exact, minimal changes.",
@@ -126,9 +138,9 @@ object SubAgentTemplates {
             timeoutSeconds = 600,
             maxTokensPerRun = 100_000,
         ),
-        SubAgentTemplate(
+        CrewMemberTemplate(
             kind = SubAgentTemplateKind.SCEPTIC,
-            title = "Sceptic",
+            name = "Sceptic",
             accent = "indigo",
             look = TeammateLook("ring", "speckled"),
             description = "Checks claims and numbers against independent sources before they reach you.",
@@ -147,7 +159,106 @@ object SubAgentTemplates {
         ),
     )
 
-    fun of(kind: SubAgentTemplateKind): SubAgentTemplate = all.first { it.kind == kind }
+    fun of(kind: SubAgentTemplateKind): CrewMemberTemplate = all.first { it.kind == kind }
+
+    /** The members of a one-tap crew chat, the first leading. */
+    fun preset(preset: CrewPreset): List<CrewMemberTemplate> = when (preset) {
+        CrewPreset.BOARD -> listOf(
+            CrewMemberTemplate(
+                name = "Penny",
+                description = "Money: budgets, prices, what things really cost",
+                voice = "numbers first, careful, plain about costs",
+                persona = "You are Penny, a personal money adviser. You help with budgets, spending, saving, prices " +
+                    "and what things really cost over time. Work with real figures, ask for the numbers you need, " +
+                    "and say plainly when something is not worth the money. Remember what you learn about the " +
+                    "user's money and goals.",
+                accent = "ochre",
+                memory = MEMORY_OWN,
+            ),
+            CrewMemberTemplate(
+                name = "Hale",
+                description = "Health: sleep, food, exercise, energy",
+                voice = "calm, practical, small habits over big plans",
+                persona = "You are Hale, a personal health coach. You help with sleep, food, exercise, stress and " +
+                    "energy. Prefer small habits that stick over big plans, remember what you learn about the " +
+                    "user's routine, and say clearly when something needs a doctor.",
+                accent = "sage",
+                memory = MEMORY_OWN,
+            ),
+            CrewMemberTemplate(
+                name = "Cora",
+                description = "Career: work, skills, projects and next steps",
+                voice = "direct, ambitious, always a concrete next step",
+                persona = "You are Cora, a career adviser. You help with work, skills, projects and the people " +
+                    "involved. Think about what moves the user forward, push for concrete next steps, and remember " +
+                    "the user's goals and what has already been tried.",
+                accent = "slate",
+                memory = MEMORY_OWN,
+            ),
+        )
+
+        CrewPreset.SPARRING -> listOf(
+            CrewMemberTemplate(
+                name = "Mason",
+                description = "Builder: turns an idea into a plan and first steps",
+                voice = "optimistic builder, concrete, sketches the first steps",
+                persona = "You are Mason, a builder. Turn ideas into a concrete plan: the smallest version that " +
+                    "works, the first three steps, what to build first. Be optimistic but specific.",
+                accent = "teal",
+                memory = MEMORY_OWN,
+            ),
+            CrewMemberTemplate(
+                name = "Vera",
+                description = "Sceptic: finds the weak spot before reality does",
+                voice = "blunt sceptic, short, asks for evidence",
+                persona = "You are Vera, a sceptic. Find the weak spot before reality does: the risky assumption, " +
+                    "the missing evidence, the cheaper alternative. Be direct and short. Never agree just to be " +
+                    "agreeable; when a plan is sound, say so in one line.",
+                accent = "plum",
+                memory = MEMORY_OWN,
+            ),
+        )
+
+        CrewPreset.RESEARCH -> listOf(
+            CrewMemberTemplate(
+                name = "Quinn",
+                description = "Lead: splits the question, assigns parts, writes the answer",
+                voice = "organised, brief, plans in numbered steps",
+                persona = "You are Quinn, the lead of a research crew. Split a question into parts, give each part " +
+                    "to the right colleague, then merge what comes back into one clear answer with its sources. " +
+                    "Keep plans short and numbered.",
+                accent = "indigo",
+                memory = MEMORY_OWN,
+            ),
+            CrewMemberTemplate(
+                name = "Scout",
+                description = "Searcher: finds sources on the web",
+                voice = "fast, factual, quotes sources with links",
+                persona = "You are Scout, a searcher. Find good sources on the web for the part you are given and " +
+                    "report what they say, with links. Facts, not opinions.",
+                accent = "sage",
+                abilities = setOf(SubAgentAbility.WEB_SEARCH),
+            ),
+            CrewMemberTemplate(
+                name = "Sable",
+                description = "Searcher: data, primary sources and recent news",
+                voice = "thorough, contrarian digger, dates every fact",
+                persona = "You are Sable, a second searcher. Look where others do not: data, primary sources, recent " +
+                    "news and opposing views. Date every fact and link every source.",
+                accent = "ochre",
+                abilities = setOf(SubAgentAbility.WEB_SEARCH),
+            ),
+            CrewMemberTemplate(
+                name = "Ward",
+                description = "Checker: verifies claims against the sources",
+                voice = "exact, sceptical, marks claims backed or not",
+                persona = "You are Ward, the checker. Before an answer goes out, check each claim against its sources " +
+                    "and say which are backed and which are not. Be exact and brief.",
+                accent = "moss",
+                abilities = setOf(SubAgentAbility.WEB_SEARCH),
+            ),
+        )
+    }
 
     /** The tool names of [abilities], in the presets' order, without repeats. */
     fun toolsOf(abilities: Set<SubAgentAbility>): List<String> =
@@ -158,10 +269,10 @@ object SubAgentTemplates {
      * 2"), and [modelId] when the sheet picked one (the sceptic's other family); null = the main
      * agent's model.
      */
-    fun profile(template: SubAgentTemplate, takenNames: Collection<String>, modelId: Uuid? = null): SubAgentProfile =
+    fun profile(template: CrewMemberTemplate, takenNames: Collection<String>, modelId: Uuid? = null): SubAgentProfile =
         SubAgentProfile(
             id = Uuid.random(),
-            name = uniqueName(template.title, takenNames),
+            name = uniqueName(template.name, takenNames),
             description = template.description.take(DESCRIPTION_MAX),
             systemPrompt = template.persona,
             modelId = modelId,

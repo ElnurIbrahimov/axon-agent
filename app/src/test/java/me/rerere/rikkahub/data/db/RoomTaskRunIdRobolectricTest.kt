@@ -66,6 +66,18 @@ class RoomTaskRunIdRobolectricTest {
     }
 
     @Test
+    fun `B7 fix - a run attaches only to its holder's claim with none yet, with a lease for the run`() = runBlocking {
+        assertEquals("an open task: no claim to attach to", 0, dao.attachRunToOwnClaim("t1", "alice", "run-1", now = 10, leaseUntil = 2_000))
+        assertEquals(0, dao.attachRun("t1", "run-1", now = 10))
+        dao.claim("t1", "alice", now = 10, leaseUntil = 100)
+        assertEquals("somebody else's claim", 0, dao.attachRunToOwnClaim("t1", "bob", "run-1", now = 20, leaseUntil = 2_000))
+        assertEquals(1, dao.attachRunToOwnClaim("t1", "alice", "run-1", now = 20, leaseUntil = 2_000))
+        assertEquals(2_000L, dao.byId("t1")!!.leaseUntilMs)
+        assertEquals("it has a run already", 0, dao.attachRunToOwnClaim("t1", "alice", "run-2", now = 30, leaseUntil = 3_000))
+        assertEquals("run-1", dao.byId("t1")!!.runId)
+    }
+
+    @Test
     fun `a run settles only a task it still has claimed`() = runBlocking {
         dao.claimForRun("t1", "alice", "run-1", now = 10, leaseUntil = 100)
         dao.block("t1", "alice", "waiting on input", now = 20)

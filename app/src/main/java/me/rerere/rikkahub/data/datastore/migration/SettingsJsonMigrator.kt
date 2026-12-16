@@ -18,7 +18,8 @@ private const val TAG = "SettingsJsonMigrator"
  *
  * Restore runs this only for archives without a manifest (restorableSettingsJson): every step
  * here predates manifests. A new step needs a settings-format marker in the manifest first, or
- * it will never run for current archives.
+ * it will never run for current archives. The crew step (CrewIdentityMigration) runs on the
+ * decoded value instead, at staging and at every decode, so it reaches every archive.
  */
 object SettingsJsonMigrator {
 

@@ -46,6 +46,8 @@ import me.rerere.rikkahub.R
 import me.rerere.rikkahub.Screen
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.model.Assistant
+import me.rerere.rikkahub.data.model.pickableAssistants
+import me.rerere.rikkahub.data.model.pickableTags
 import me.rerere.rikkahub.ui.components.ui.UIAvatar
 import me.rerere.rikkahub.ui.context.LocalNavController
 import me.rerere.rikkahub.ui.hooks.rememberAssistantState
@@ -97,10 +99,12 @@ private fun AssistantPickerSheet(
 
     // 根据选中的标签过滤助手
     val filteredAssistants = remember(settings.assistants, selectedTagIds, query) {
+        // Crew members are not picked to chat with: they work for their lead.
+        val pickable = settings.pickableAssistants()
         val byTag = if (selectedTagIds.isEmpty()) {
-            settings.assistants
+            pickable
         } else {
-            settings.assistants.filter { assistant ->
+            pickable.filter { assistant ->
                 assistant.tags.any { tagId -> tagId in selectedTagIds }
             }
         }
@@ -137,12 +141,12 @@ private fun AssistantPickerSheet(
             }
 
             // 标签过滤器
-            if (settings.assistantTags.isNotEmpty()) {
+            if (settings.pickableTags().isNotEmpty()) {
                 LazyRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     contentPadding = PaddingValues(bottom = 8.dp)
                 ) {
-                    items(settings.assistantTags, key = { tag -> tag.id }) { tag ->
+                    items(settings.pickableTags(), key = { tag -> tag.id }) { tag ->
                         AppFilterChip(
                             onClick = {
                                 selectedTagIds = if (tag.id in selectedTagIds) {

@@ -17,6 +17,7 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import me.rerere.rikkahub.data.datastore.CrewIdentityMigration
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.datastore.migration.SettingsJsonMigrator
@@ -1139,8 +1140,9 @@ internal fun stagePendingSettings(
                 )
             )
         }
-        // Providers added since the backup (and their keys) are not in the archive.
-        val settings = keepLiveOnlyProviders(decoded, live)
+        // Providers added since the backup (and their keys) are not in the archive. Then the crew
+        // step: after the credential merge, so a crew member copies its lead's real header values.
+        val settings = CrewIdentityMigration.apply(keepLiveOnlyProviders(decoded, live))
         // Persist the migrated value once, including generated IDs, for restart/retry consistency.
         PendingRestore.writeDurably(settingsFile, seal(json.encodeToString(settings).toByteArray(Charsets.UTF_8)))
         null
@@ -1443,6 +1445,7 @@ internal fun readArchiveManifest(zip: ZipFile, json: Json): Pair<Boolean, Backup
  * carried a manifest (2026-09-29); an archive with one is already in the current format, and
  * re-running the steps changed deliberate values (a 2K compaction target became "automatic"). The
  * manifest entry being there is what counts, not whether its chat index could be read.
+ * The crew step (CrewIdentityMigration) is not here: it runs on the decoded value, at staging and at every decode.
  */
 internal fun restorableSettingsJson(raw: String, archiveHasManifest: Boolean): String =
     if (archiveHasManifest) raw else SettingsJsonMigrator.migrate(raw)

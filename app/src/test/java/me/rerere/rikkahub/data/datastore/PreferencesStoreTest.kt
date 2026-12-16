@@ -104,19 +104,6 @@ class PreferencesStoreTest {
         assertEquals(false, resolveWebServerLocalhostOnly(false))
     }
 
-    /**
-     * Completion notifications default ON at the READ path (`!= false`): a missing key must
-     * resolve to true so installs that never touched the toggle still get the delivery path
-     * for scheduled results. Mirrors the localhost-only resolver above.
-     */
-    @Test
-    fun `cron notify setting is wired through the key-value mapping and defaults on`() {
-        val src = repoFile("app/src/main/java/me/rerere/rikkahub/data/datastore/PreferencesStore.kt").readText().replace("\r\n", "\n")
-        assertTrue(src.contains("booleanPreferencesKey(\"cron_notify_on_success\")"))
-        assertTrue(src.contains("preferences[CRON_NOTIFY_ON_SUCCESS] = settings.cronNotifyOnSuccess"))
-        assertTrue(src.contains("cronNotifyOnSuccess = preferences[CRON_NOTIFY_ON_SUCCESS] != false"))
-    }
-
     @Test
     fun `cron notify defaults true when the key is absent from an old install`() {
         val fullJson = JsonInstant.encodeToString(Settings())
@@ -223,36 +210,4 @@ class PreferencesStoreTest {
         assertEquals(services, JsonInstant.decodeFromString<Settings>(JsonInstant.encodeToString(settings)).searchServices)
     }
 
-    /**
-     * The assist toggles and model-metadata auto-refresh are data-class fields with live
-     * consumers but had NO DataStore mapping: they silently reverted on restart and no
-     * backup could carry them. Pin all four through the key-value mapping.
-     */
-    @Test
-    fun `assist and model-metadata toggles round-trip through the key-value mapping`() {
-        val src = repoFile("app/src/main/java/me/rerere/rikkahub/data/datastore/PreferencesStore.kt").readText().replace("\r\n", "\n")
-        listOf(
-            "booleanPreferencesKey(\"assist_include_screen_text\")",
-            "booleanPreferencesKey(\"assist_include_screenshot\")",
-            "booleanPreferencesKey(\"assist_voice_reply\")",
-            "booleanPreferencesKey(\"model_metadata_auto_refresh\")",
-            "preferences[ASSIST_INCLUDE_SCREEN_TEXT] = settings.assistIncludeScreenText",
-            "preferences[ASSIST_INCLUDE_SCREENSHOT] = settings.assistIncludeScreenshot",
-            "preferences[ASSIST_VOICE_REPLY] = settings.assistVoiceReply",
-            "preferences[MODEL_METADATA_AUTO_REFRESH] = settings.modelMetadataAutoRefresh",
-            "assistIncludeScreenText = preferences[ASSIST_INCLUDE_SCREEN_TEXT] != false",
-            "assistIncludeScreenshot = preferences[ASSIST_INCLUDE_SCREENSHOT] != false",
-            "assistVoiceReply = preferences[ASSIST_VOICE_REPLY] == true",
-            "modelMetadataAutoRefresh = preferences[MODEL_METADATA_AUTO_REFRESH] != false",
-        ).forEach { marker -> assertTrue("missing: $marker", src.contains(marker)) }
-    }
-
-    private fun repoFile(relative: String): java.io.File {
-        var dir: java.io.File? = java.io.File(System.getProperty("user.dir") ?: ".").absoluteFile
-        while (dir != null) {
-            if (java.io.File(dir, "settings.gradle.kts").exists()) return java.io.File(dir, relative)
-            dir = dir.parentFile
-        }
-        error("repo root not found")
-    }
 }

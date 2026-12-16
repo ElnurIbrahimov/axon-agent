@@ -903,7 +903,10 @@ internal fun keepUnattendedRunnable(conversationId: Uuid, tools: List<Tool>): Li
     return unattendedRunnable(
         tools,
         me.rerere.rikkahub.data.ai.tools.HeadlessConversations.grantedToolNames(conversationId) +
-            me.rerere.rikkahub.data.ai.tools.HeadlessConversations.inheritedToolNames(conversationId),
+            me.rerere.rikkahub.data.ai.tools.HeadlessConversations.inheritedToolNames(conversationId) +
+            // RT-T: a helper armed with its chat's grants keeps its shell; each command is decided
+            // when it runs (HelperShell).
+            listOf(me.rerere.rikkahub.subagent.HelperShell.TOOL).filter { me.rerere.rikkahub.subagent.HelperShell.offered(conversationId, it) },
     )
 }
 

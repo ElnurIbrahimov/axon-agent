@@ -75,13 +75,14 @@ import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.findModelById
 import me.rerere.rikkahub.data.files.FilesManager
 import me.rerere.rikkahub.data.model.Assistant
-import me.rerere.rikkahub.data.model.Avatar
+import me.rerere.rikkahub.data.model.isCrewMember
+import me.rerere.rikkahub.data.model.pickableAssistants
+import me.rerere.rikkahub.subagent.CrewMemberTemplate
 import me.rerere.rikkahub.subagent.SculptFinish
 import me.rerere.rikkahub.subagent.SculptForm
 import me.rerere.rikkahub.subagent.SubAgentAbility
 import me.rerere.rikkahub.subagent.SubAgentDefaults
 import me.rerere.rikkahub.subagent.SubAgentProfile
-import me.rerere.rikkahub.subagent.SubAgentTemplate
 import me.rerere.rikkahub.subagent.SubAgentTemplateKind
 import me.rerere.rikkahub.subagent.SubAgentTemplates
 import me.rerere.rikkahub.subagent.TeammateFaceSource
@@ -94,9 +95,7 @@ import me.rerere.rikkahub.ui.components.room.ModelFamily
 import me.rerere.rikkahub.ui.components.room.RingPresence
 import me.rerere.rikkahub.ui.components.room.RoomModelMix
 import me.rerere.rikkahub.ui.components.ui.AppBottomSheet
-import me.rerere.rikkahub.ui.components.ui.AppDropdownMenu
 import me.rerere.rikkahub.ui.components.ui.AppFilterChip
-import me.rerere.rikkahub.ui.components.ui.AppMenuItem
 import me.rerere.rikkahub.ui.components.ui.AppPrimaryButton
 import me.rerere.rikkahub.ui.components.ui.AppQuietButton
 import me.rerere.rikkahub.ui.components.ui.AppTextField
@@ -109,16 +108,14 @@ import org.koin.compose.koinInject
 import java.io.File
 
 private const val START_BLANK = "blank"
-private const val START_ASSISTANT = "assistant"
-private const val START_SHARED = "shared"
 
 /**
- * Add a teammate to [owner]'s team, or edit one ([initial]). At the top its sculpture turns
- * above its name, live as he types. Start from a template (Researcher, Writer, Critic, Coder,
- * Sceptic), one of his own assistants (linked: it runs as that assistant), or a shared sub-agent;
- * then its form, glaze and finish (or his own image), the line the main agent routes on, its
- * instructions, model, abilities (only tools that run on their own), memory, limits, and whether
- * the main agent may call it unasked.
+ * Add a crew member to [owner]'s crew, or edit one ([initial]). At the top its sculpture turns
+ * above its name, live as he types. Start blank or from a template (Researcher, Writer, Critic,
+ * Coder, Sceptic); then its form, glaze and finish (or his own image), the line the lead routes
+ * on, its instructions, model, abilities (only tools that run on their own), memory, limits, and
+ * whether the lead may call it unasked. A crew member is an assistant of its own: its name,
+ * instructions, model and face are saved to it ([SubAgentRosterOps.saveCrewSeat]).
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -130,7 +127,7 @@ fun SubAgentEditSheet(
     onSave: (SubAgentProfile) -> Unit,
 ) {
     val adding = initial == null
-    var draft by remember { mutableStateOf(initial ?: blankTeammate()) }
+    var draft by remember { mutableStateOf(initial?.let { SubAgentRosterOps.draftOf(it, settings.assistants) } ?: blankTeammate()) }
     // The look the controls select: the one the hero shows (his pick, an old template's, or the name's).
     val faceName = draft.name.ifBlank { "?" }
     val look = remember(faceName, draft.look, draft.avatar) { teammateLook(faceName, draft.look, draft.avatar) }
@@ -141,29 +138,30 @@ fun SubAgentEditSheet(
     // The picture he uploaded here (or the teammate's own when editing): the only one a start point keeps.
     var uploaded by remember { mutableStateOf(initial?.image) }
     var startedFrom by remember { mutableStateOf<String?>(if (adding) START_BLANK else null) }
-    var assistantMenu by remember { mutableStateOf(false) }
-    var sharedMenu by remember { mutableStateOf(false) }
     var conflictNote by remember { mutableStateOf(false) }
     var otherFamilyNote by remember { mutableStateOf(false) }
     val presetTools = remember { SubAgentAbility.entries.flatMap { it.tools }.toSet() }
     val customChoices = remember { SubAgentTemplates.customChoices().filter { it !in presetTools } }
     var customOpen by remember { mutableStateOf(initial?.tools.orEmpty().any { it in customChoices }) }
     val haptics = rememberAppHaptics()
-    val filesManager: FilesManager = koinInject()
 
     val defaultName = stringResource(R.string.assistant_page_default_assistant)
     val ownerName = owner.name.ifBlank { defaultName }
-    val others = remember(settings.assistants, owner.id) { settings.assistants.filter { it.id != owner.id } }
     val linked = draft.linkedAssistantId?.let { id -> settings.assistants.firstOrNull { it.id == id } }
-    val linkedName = linked?.name?.ifBlank { defaultName }
+    // Linked to one of his own assistants (from before the crew): it runs as that one, unchanged here.
+    val ownAssistant = linked?.takeIf { !it.isCrewMember() }
+    val ownName = ownAssistant?.name?.ifBlank { defaultName }
+    // Linked to an assistant that is gone: no member to keep its own memory in.
+    val dangling = draft.linkedAssistantId != null && linked == null
     val rosterNames = remember(owner.subAgents, draft.id) { owner.subAgents.filter { it.id != draft.id }.map { it.name } }
     val nameCheck = remember(draft.name, draft.id, draft.linkedAssistantId, owner.subAgents, settings.assistants) {
         SubAgentRosterOps.checkName(
             name = draft.name,
             selfId = draft.id,
             roster = owner.subAgents,
-            // A linked teammate is named after its assistant on purpose: that is no clash.
-            assistantNames = settings.assistants.filter { it.id != draft.linkedAssistantId }.map { it.name },
+            // A linked one is named after its assistant on purpose, and crew members are no one
+            // he can pick: neither is a clash.
+            assistantNames = settings.pickableAssistants().filter { it.id != draft.linkedAssistantId }.map { it.name },
         )
     }
     val mainModel = settings.findModelById(owner.chatModelId ?: settings.chatModelId)
@@ -179,54 +177,14 @@ fun SubAgentEditSheet(
         customOpen = false
     }
 
-    fun startFrom(template: SubAgentTemplate) {
+    fun startFrom(template: CrewMemberTemplate) {
         val model = if (template.otherModelFamily) SubAgentTemplates.otherFamilyModel(mainFamily, familyOptions) else null
         draft = SubAgentTemplates.profile(template, rosterNames, model)
             .copy(id = draft.id, image = SubAgentRosterOps.startImage(null, uploaded))
-        startedFrom = template.kind.name
+        startedFrom = template.kind?.name
         otherFamilyNote = model != null
         conflictNote = false
         customOpen = false
-    }
-
-    // The teammate gets its own copy of the assistant's photo: a shared file dies with the
-    // assistant's next avatar, its deletion or a Files clean-up. A failed copy brings no picture
-    // (its sculpture shows); a web address is no file of ours and is kept as it is.
-    fun ownCopy(url: String): String? = when (url.toUri().scheme) {
-        "file", "content" -> runCatching { filesManager.createChatFilesByContents(listOf(url.toUri())).firstOrNull()?.toString() }.getOrNull()
-        else -> url
-    }
-
-    fun startFromAssistant(assistant: Assistant) {
-        draft = SubAgentProfile(
-            id = draft.id,
-            name = SubAgentTemplates.uniqueName(assistant.name.ifBlank { defaultName }, rosterNames),
-            description = assistant.roomRole.trim().take(SubAgentTemplates.DESCRIPTION_MAX),
-            linkedAssistantId = assistant.id,
-            avatar = (assistant.avatar as? Avatar.Emoji)?.content,
-            image = SubAgentRosterOps.startImage((assistant.avatar as? Avatar.Image)?.url?.let(::ownCopy), uploaded),
-            accent = assistant.accent,
-            // A linked assistant keeps its own memory: it is the same assistant.
-            memory = SubAgentTemplates.MEMORY_OWN,
-        )
-        startedFrom = START_ASSISTANT
-        otherFamilyNote = false
-        conflictNote = false
-        customOpen = false
-    }
-
-    fun startFromShared(shared: SubAgentProfile) {
-        draft = shared.copy(
-            id = draft.id,
-            name = SubAgentTemplates.uniqueName(shared.name, rosterNames),
-            description = shared.description.take(SubAgentTemplates.DESCRIPTION_MAX),
-            image = SubAgentRosterOps.startImage(shared.image, uploaded),
-            enabled = true,
-        )
-        startedFrom = START_SHARED
-        otherFamilyNote = false
-        conflictNote = false
-        customOpen = draft.tools.orEmpty().any { it in customChoices }
     }
 
     AppBottomSheet(
@@ -328,19 +286,20 @@ fun SubAgentEditSheet(
                             label = { Text(stringResource(R.string.subagent_roster_template_blank)) },
                         )
                         SubAgentTemplates.all.forEach { template ->
+                            val kind = template.kind ?: return@forEach
                             AppFilterChip(
-                                selected = startedFrom == template.kind.name,
+                                selected = startedFrom == kind.name,
                                 onClick = {
                                     haptics.tick()
                                     startFrom(template)
                                 },
-                                label = { Text(templateLabel(template.kind)) },
+                                label = { Text(templateLabel(kind)) },
                                 leadingIcon = {
                                     SculptureDisc(
-                                        name = templateLabel(template.kind),
+                                        name = templateLabel(kind),
                                         sculpture = TeammateFaceSource.Sculpture(
-                                            SculptForm.fromWire(template.look.form),
-                                            SculptFinish.fromWire(template.look.finish),
+                                            SculptForm.fromWire(template.look?.form),
+                                            SculptFinish.fromWire(template.look?.finish),
                                             0,
                                         ),
                                         kiln = Kiln.fromWire(template.accent) ?: Kiln.SLATE,
@@ -349,61 +308,6 @@ fun SubAgentEditSheet(
                                     )
                                 },
                             )
-                        }
-                        Box {
-                            AppFilterChip(
-                                selected = startedFrom == START_ASSISTANT,
-                                onClick = { assistantMenu = true },
-                                enabled = others.isNotEmpty(),
-                                label = { Text(stringResource(R.string.subagent_roster_start_assistant)) },
-                                trailingIcon = { Icon(HugeIcons.ArrowDown01, contentDescription = null, modifier = Modifier.size(14.dp)) },
-                            )
-                            AppDropdownMenu(expanded = assistantMenu, onDismissRequest = { assistantMenu = false }) {
-                                others.forEach { assistant ->
-                                    AppMenuItem(
-                                        text = { Text(assistant.name.ifBlank { defaultName }, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                                        onClick = {
-                                            assistantMenu = false
-                                            haptics.tick()
-                                            startFromAssistant(assistant)
-                                        },
-                                    )
-                                }
-                            }
-                        }
-                        Box {
-                            AppFilterChip(
-                                selected = startedFrom == START_SHARED,
-                                onClick = { sharedMenu = true },
-                                enabled = settings.subAgents.isNotEmpty(),
-                                label = { Text(stringResource(R.string.subagent_roster_start_shared)) },
-                                trailingIcon = { Icon(HugeIcons.ArrowDown01, contentDescription = null, modifier = Modifier.size(14.dp)) },
-                            )
-                            AppDropdownMenu(expanded = sharedMenu, onDismissRequest = { sharedMenu = false }) {
-                                settings.subAgents.forEach { shared ->
-                                    AppMenuItem(
-                                        text = {
-                                            Column {
-                                                Text(shared.name.ifBlank { defaultName }, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                                if (shared.description.isNotBlank()) {
-                                                    Text(
-                                                        text = shared.description,
-                                                        style = MaterialTheme.typography.bodySmall,
-                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                        maxLines = 1,
-                                                        overflow = TextOverflow.Ellipsis,
-                                                    )
-                                                }
-                                            }
-                                        },
-                                        onClick = {
-                                            sharedMenu = false
-                                            haptics.tick()
-                                            startFromShared(shared)
-                                        },
-                                    )
-                                }
-                            }
                         }
                     }
                 }
@@ -504,8 +408,8 @@ fun SubAgentEditSheet(
                 modifier = Modifier.fillMaxWidth(),
             )
 
-            if (linked != null) {
-                NoteRow(icon = HugeIcons.Link01, text = stringResource(R.string.subagent_roster_linked_instructions, linkedName.orEmpty()))
+            if (ownAssistant != null) {
+                NoteRow(icon = HugeIcons.Link01, text = stringResource(R.string.subagent_roster_linked_instructions, ownName.orEmpty()))
             } else {
                 AppTextField(
                     value = draft.systemPrompt,
@@ -537,7 +441,14 @@ fun SubAgentEditSheet(
                         )
                         if (draft.modelId == null) {
                             Text(
-                                text = stringResource(R.string.subagent_roster_model_same, linkedName ?: ownerName),
+                                // What it really runs on: his own assistant's model, the lead's (a new
+                                // crew member gets a copy of it), or a crew member's own empty choice,
+                                // which is the app's default chat model.
+                                text = when {
+                                    ownName != null -> stringResource(R.string.subagent_roster_model_same, ownName)
+                                    adding -> stringResource(R.string.subagent_roster_model_same, ownerName)
+                                    else -> stringResource(R.string.subagent_roster_model_app_default)
+                                },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -628,12 +539,12 @@ fun SubAgentEditSheet(
                         stringResource(R.string.subagent_roster_memory_shared, ownerName),
                         stringResource(R.string.subagent_roster_memory_own),
                     ),
-                    // Its own memory reads as picked only with a linked assistant, as save keeps it.
-                    selected = memories.indexOf(draft.memory).takeIf { it != 2 || linked != null } ?: -1,
+                    // Its own memory is the crew member's: there is none behind a link that is gone.
+                    selected = memories.indexOf(draft.memory).takeIf { it != 2 || !dangling } ?: -1,
                     onPick = { i -> draft = draft.copy(memory = memories[i]) },
-                    enabled = { i -> i != 2 || linked != null },
+                    enabled = { i -> i != 2 || !dangling },
                 )
-                if (linked == null) {
+                if (dangling) {
                     Text(
                         text = stringResource(R.string.subagent_roster_memory_own_hint),
                         style = MaterialTheme.typography.bodySmall,
@@ -708,7 +619,8 @@ fun SubAgentEditSheet(
                 AppPrimaryButton(
                     onClick = {
                         haptics.confirm()
-                        onSave(SubAgentRosterOps.sanitize(draft))
+                        // Cleaned up as it is saved, once its crew member is known (saveCrewSeat).
+                        onSave(draft)
                     },
                     enabled = nameCheck.ok,
                     modifier = Modifier.fillMaxWidth(),

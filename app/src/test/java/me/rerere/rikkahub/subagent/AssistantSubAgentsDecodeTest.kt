@@ -131,6 +131,24 @@ class AssistantSubAgentsDecodeTest {
     }
 
     @Test
+    fun `a crew lead's linked seats and its member round-trip through the stored list`() {
+        // B7a: after the crew step every seat names the assistant it runs as; the member wears the reserved tag.
+        val member = Assistant(
+            id = me.rerere.rikkahub.data.model.CrewIds.member(assistantId.toString(), first.id),
+            name = "Scout",
+            tags = listOf(me.rerere.rikkahub.data.model.CREW_MEMBERS_TAG_ID),
+        )
+        val seats = listOf(first.copy(linkedAssistantId = member.id), second.copy(linkedAssistantId = member.id, memory = "shared"))
+        val lead = Assistant(id = assistantId, name = "Main", subAgents = seats)
+
+        val (decoded, dropped) = decodeStored(JsonInstant.encodeToString(lead), JsonInstant.encodeToString(member))
+
+        assertFalse(dropped)
+        assertEquals(listOf(lead, member), decoded)
+        assertEquals(listOf(member.id, member.id), decoded.first().subAgents.map { it.linkedAssistantId })
+    }
+
+    @Test
     fun `the pure reader counts what it skipped`() {
         val roster = JsonArray(listOf(encoded(first), JsonPrimitive(42), encoded(second)))
 

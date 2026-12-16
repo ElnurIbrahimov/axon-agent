@@ -94,10 +94,10 @@ class SubAgentResultPartTest {
         assertTrue("the UI renders a chip for it", chatMessage.contains("is UIMessagePart.SubAgentResult ->"))
         assertTrue(chatMessage.contains("subagent_result_chip_title"))
 
+        // English only since B7c: the reworded "Crew helper: …" title has no translations, which
+        // fall back to it (CrewStringsTest).
         val en = repoFile("app/src/main/res/values/strings.xml").readText().replace("\r\n", "\n")
-        val zh = repoFile("app/src/main/res/values-zh/strings.xml").readText().replace("\r\n", "\n")
         assertTrue(en.contains("name=\"subagent_result_chip_title\""))
-        assertTrue(zh.contains("name=\"subagent_result_chip_title\""))
     }
 
     // 2026-10-22 ten-lens L01-6 - the child's result reaches the parent as a USER-role part, so

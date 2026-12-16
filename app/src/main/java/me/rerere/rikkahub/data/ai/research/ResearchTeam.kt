@@ -12,7 +12,7 @@ import kotlinx.serialization.json.intOrNull
 data class TeamArea(val area: String, val kind: String?, val queries: List<String>)
 
 /** One worker's job in a round: its area (or follow-up), searches, and how many pages it may read. */
-internal data class TeamTask(
+internal data class ResearchAssignment(
     val area: String,
     val kind: String?,
     val queries: List<String>,

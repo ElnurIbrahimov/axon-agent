@@ -94,6 +94,7 @@ import me.rerere.hugeicons.stroke.Add01
 import me.rerere.hugeicons.stroke.Cancel01
 import me.rerere.hugeicons.stroke.LeftToRightListBullet
 import me.rerere.hugeicons.stroke.Menu03
+import me.rerere.hugeicons.stroke.UserGroup
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.ui.components.message.tools.prettyModelName
 import me.rerere.rikkahub.data.codex.CodexAccountRepository
@@ -669,11 +670,9 @@ private fun ChatPageContent(
             }
             // SOTA plan 4.2 - "@" over conversations (pointer marker the agent can resolve).
             add(ConversationCompletionProvider(conversationDao, assistant.id.toString()))
-            // Batch 4 Team - "@" over this assistant's teammates (1:1 chats only).
-            me.rerere.rikkahub.ui.components.ai.completion.subAgentMentionProvider(assistant, conversation.roomMode.isRoom)?.let(::add)
-            // "@" over the room's members (rooms only). Members outscore the conversation
-            // palette, so in a room naming a participant is the first suggestion.
-            me.rerere.rikkahub.ui.components.ai.completion.roomMentionProvider(conversation.roomMode.isRoom, roomMembers)?.let(::add)
+            // "@" over the crew: a crew chat's members, or in a 1:1 the lead's crew. Members
+            // outscore the conversation palette, so naming one is the first suggestion.
+            me.rerere.rikkahub.ui.components.ai.completion.roomMentionProvider(conversation.roomMode.isRoom, roomMembers, assistant.subAgents)?.let(::add)
         }
     }
 
@@ -741,6 +740,18 @@ private fun ChatPageContent(
     // A chat just deleted: deleting the open chat brings up this new page with the drawer closed,
     // so its Undo shows here too (the drawer shows its own while open).
     val undoDeletedChat by drawerVm.undoDeleted.collectAsStateWithLifecycle()
+    // "Add a crew member" from the chat's options: the add sheet opens here, on this chat's
+    // assistant, whether or not the side panel is on screen.
+    val addCrewRequested by drawerVm.addCrewMember.collectAsStateWithLifecycle()
+    val addCrewLead = if (addCrewRequested) setting.getAssistantById(conversation.assistantId) else null
+    if (addCrewLead != null) {
+        me.rerere.rikkahub.ui.components.subagent.AddCrewMemberSheet(
+            lead = addCrewLead,
+            settings = setting,
+            onDismiss = { drawerVm.addCrewMember.value = false },
+            onSave = { lead, member -> drawerVm.saveSubAgent(lead.id, member) },
+        )
+    }
     val deleteFailed = stringResource(R.string.setting_files_page_delete_failed_toast)
     val chatRestored = stringResource(R.string.chat_bin_restored)
     if (showChatOptions) {
@@ -842,9 +853,20 @@ private fun ChatPageContent(
                 } else {
                     null
                 }
+                // Crew (B7): a 1:1 chat with a lead whose crew can work can become a crew chat. Read
+                // again only when the chat's kind, its assistant or the assistants change.
+                val canBringCrew = remember(conversation.roomMode, conversation.assistantId, setting.assistants, subAgentLog, room.asideOf) {
+                    subAgentLog == null && room.asideOf == null &&
+                        me.rerere.rikkahub.ui.pages.chat.room.CrewChat.canBringIn(
+                            conversation,
+                            setting.assistants.firstOrNull { it.id == conversation.assistantId },
+                            setting.assistants,
+                        )
+                }
                 TopBar(
                     roomTitle = asideTitle ?: roomTitle,
                     onAsideDone = if (room.asideOf != null) room.closeAside else null,
+                    onBringCrewIn = if (canBringCrew) vm::bringCrewIn else null,
                     waitingElsewhere = waitingElsewhere.size,
                     onOpenWaiting = { showWaiting = true },
                     onUpdateSettings = { vm.updateSettings(it) },
@@ -971,7 +993,15 @@ private fun ChatPageContent(
                     TermuxStatusBars(conversation.id)
                     OutsideTextBar(conversation.currentMessages, idle = loadingJob == null, onTrust = { vm.trustOutsideText() })
                 // Rooms: the team task, today's budget, and who the draft goes to, above the composer.
-                RoomComposerBars(room = room, conversation = conversation, vm = vm, inputState = inputState, idle = loadingJob == null)
+                RoomComposerBars(
+                    room = room,
+                    conversation = conversation,
+                    vm = vm,
+                    inputState = inputState,
+                    idle = loadingJob == null,
+                    // No "Crew task" chip in a sub-agent's log or an aside, as no "Bring the crew in".
+                    crewChip = subAgentLog == null && room.asideOf == null,
+                )
                 // A new message: in a room the armed mode goes out as its typed prefix would and
                 // the reply with it, then both are spent (1:1 chats: neither is ever set).
                 fun sendNewMessage() {
@@ -995,6 +1025,7 @@ private fun ChatPageContent(
                 // Rooms: the composer says "Message the room".
                 androidx.compose.runtime.CompositionLocalProvider(
                     me.rerere.rikkahub.ui.components.room.LocalRoomRoster provides room.roster,
+                    me.rerere.rikkahub.ui.pages.chat.room.LocalCrewRowLayer provides me.rerere.rikkahub.ui.pages.chat.room.crewRowsOf(room.roster),
                 ) {
                     ChatInput(
                         onStartVoiceMode = onStartVoiceMode,
@@ -1597,6 +1628,8 @@ private fun TopBar(
     roomTitle: (@Composable () -> Unit)? = null,
     /** Rooms (C3): an aside's Done, in place of the new-chat button; null outside an aside. */
     onAsideDone: (() -> Unit)? = null,
+    /** Crew (B7): "Bring the crew in", in a 1:1 chat whose lead has a crew that can work; null otherwise. */
+    onBringCrewIn: (() -> Unit)? = null,
 ) {
     val scope = rememberCoroutineScope()
     val toaster = LocalToaster.current
@@ -1725,6 +1758,11 @@ private fun TopBar(
             )
         },
         actions = {
+            if (onBringCrewIn != null) {
+                IconButton(onClick = onBringCrewIn) {
+                    Icon(HugeIcons.UserGroup, stringResource(R.string.room_drawer_off), modifier = Modifier.size(20.dp))
+                }
+            }
             // An aside ends with Done (it goes back to its room), not with a new chat.
             if (onAsideDone != null) {
                 AppQuietButton(onClick = onAsideDone, accent = true) {
@@ -1862,6 +1900,8 @@ private fun ChatTitleSheet(
         onRename = { drawerVm.requestRenameConversation(conversation) },
         onSetMemoryOverride = vm::setConversationMemoryEnabled,
         onOpenRoom = { vm.openRoomSheet() },
+        // No crew yet: the row adds a crew member (the side panel's add sheet).
+        onAddCrewMember = { drawerVm.addCrewMember.value = true },
         onOpenWallpaper = onOpenWallpaper,
         onSearch = onSearch.takeIf { hasMessages },
         onAskPanel = onAskPanel,

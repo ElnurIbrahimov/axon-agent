@@ -196,6 +196,15 @@ internal fun subagentDispatchSchema(agentNames: List<String>): InputSchema = Inp
             )
         })
         put("run_in_background", buildJsonObject { put("type", "boolean") })
+        put("task_id", buildJsonObject {
+            put("type", "string")
+            put(
+                "description",
+                "In a crew chat with a board: the board item this sub-agent does (its id from room_board). " +
+                    "The item is claimed for the run, which always works in the background, and the run's " +
+                    "result settles the item. Not with `tasks`.",
+            )
+        })
         put("no_result", buildJsonObject {
             put("type", "boolean")
             put(
@@ -230,7 +239,7 @@ fun subagentDispatchTool(
     engine: SubAgentEngine,
     callerContext: me.rerere.rikkahub.data.ai.tools.ToolInvocationContext =
         me.rerere.rikkahub.data.ai.tools.ToolInvocationContext.EMPTY,
-    // The calling assistant's roster then the shared library (SubAgentRoster.merged), passed in
+    // The calling assistant's roster (SubAgentRoster.merged), passed in
     // fresh at tool-construction time so the description and the `agent` enum always reflect
     // what's configured right now. The engine resolves the agent again at dispatch (snapshot).
     profiles: List<SubAgentProfile> = emptyList(),
@@ -281,7 +290,12 @@ fun subagentDispatchTool(
             val maxTrips = (params["max_trips"] as? JsonPrimitive)?.intOrNull ?: SubAgentDefaults.DEFAULT_MAX_TRIPS
 
             val tasksArg = params["tasks"]?.takeUnless { it is JsonNull }
+            // B7: a board item for one helper (what room_delegate did).
+            val taskId = stringArg(params, "task_id")
             if (tasksArg != null) {
+                if (taskId != null) {
+                    return@Tool errEnv("invalid_task_id", "task_id hands one board item to one sub-agent; it can't go with tasks")
+                }
                 val specs = SubAgentTeam.parseTasks(tasksArg)
                     ?: return@Tool errEnv("invalid_tasks", "tasks must be a list of {agent, task, label} objects, each with a task")
                 if (specs.isEmpty() || specs.size > SubAgentTeam.MAX_MEMBERS) {
@@ -340,6 +354,19 @@ fun subagentDispatchTool(
                 maxTrips = maxTrips,
                 label = stringArg(params, "label"),
             )
+            if (taskId != null) {
+                return@Tool when (val res = engine.dispatchForBoardItem(parentAssistantId, parentChatId, taskId, request, parentToolCallId = callId)) {
+                    is SubAgentEngine.BoardResult.Reject -> errEnv(res.error, res.detail)
+                    // The claim is part of the dispatch: DISPATCHED, the run is still working.
+                    is SubAgentEngine.BoardResult.Ok -> listOf(
+                        UIMessagePart.Text(
+                            boardEnvelope(res.run, res.taskId)
+                                .withEffectField(me.rerere.rikkahub.data.ai.tools.ToolEffect.DISPATCHED)
+                                .toString(),
+                        ),
+                    )
+                }
+            }
             when (val res = engine.dispatch(parentAssistantId, parentChatId, request, parentToolCallId = callId)) {
                 is SubAgentEngine.DispatchResult.Reject ->
                     return@Tool errEnv(res.error, res.detail)
@@ -356,6 +383,10 @@ fun subagentDispatchTool(
         },
     )
 }
+
+/** A board item's dispatch answer: the run, plus the item it claimed. */
+internal fun boardEnvelope(run: SubAgentRun, taskId: String): JsonObject =
+    JsonObject(encodeRun(run) + mapOf("task_id" to JsonPrimitive(taskId), "claimed" to JsonPrimitive(true)))
 
 private fun stringArg(params: JsonObject, key: String): String? =
     (params[key] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }

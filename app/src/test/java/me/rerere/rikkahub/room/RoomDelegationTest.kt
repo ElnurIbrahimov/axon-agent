@@ -65,6 +65,16 @@ class RoomDelegationTest {
     }
 
     @Test
+    fun `a stop while the run starts gives the claim back and goes on stopping`() = runBlocking {
+        // B7 fix round: runCatching swallowed the cancellation, so a stopped start looked refused.
+        val id = add()
+        val stopped = runCatching { delegation.delegate(id, member) { throw kotlinx.coroutines.CancellationException("stopped") } }
+        assertTrue("the stop was not swallowed: $stopped", stopped.exceptionOrNull() is kotlinx.coroutines.CancellationException)
+        assertEquals(RoomTaskEntity.Status.OPEN.wire, dao.rows[id]!!.status)
+        assertNull(dao.rows[id]!!.runId)
+    }
+
+    @Test
     fun `a task somebody else already holds is not delegated at all`() = runBlocking {
         val id = add()
         store.claim(id, "member-b")

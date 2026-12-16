@@ -154,7 +154,6 @@ import me.rerere.rikkahub.ui.pages.setting.SettingsSearchPage
 import me.rerere.rikkahub.ui.pages.setting.SettingAssistPage
 import me.rerere.rikkahub.ui.pages.setting.SettingSpeechPage
 import me.rerere.rikkahub.ui.pages.setting.SettingVideoGenPage
-import me.rerere.rikkahub.ui.pages.setting.SettingSubAgentsPage
 import me.rerere.rikkahub.ui.pages.setting.SettingTelegramPage
 import me.rerere.rikkahub.ui.pages.setting.SettingWebPage
 import me.rerere.rikkahub.ui.pages.share.handler.ShareHandlerPage
@@ -935,8 +934,9 @@ class RouteActivity : ComponentActivity() {
                                 McpServerDetailPage(serverId = Uuid.parse(key.serverId))
                             }
 
+                            // Crew members (B7): the assistants page showing only the crew members.
                             entry<Screen.SettingSubAgents> {
-                                SettingSubAgentsPage()
+                                AssistantPage(crewOnly = true)
                             }
 
                             entry<Screen.SettingFiles> {
