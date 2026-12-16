@@ -20,7 +20,6 @@ import {
   PinOff,
   Plus,
   RefreshCw,
-  LogOut,
   Sun,
   Trash2,
 } from "lucide-react";
@@ -69,9 +68,10 @@ import {
 } from "~/components/theme-provider";
 import { ConversationSearchButton } from "~/components/conversation-search-button";
 import { CustomThemeDialog } from "~/components/custom-theme-dialog";
+import { WebSessionMenu } from "~/components/web-session-menu";
 import { getAssistantDisplayName } from "~/lib/display";
+import { describeError } from "~/lib/error";
 import { cn } from "~/lib/utils";
-import { revokeWebSession } from "~/services/api";
 import type {
   AssistantAvatar,
   AssistantProfile,
@@ -278,7 +278,12 @@ const ConversationListRow = React.memo(
           }
         } catch (error) {
           console.error("Conversation action failed", error);
-          toast.error(messages?.error ?? t("conversation_sidebar.action_failed_retry"));
+          // Nothing to report when he cancelled the phone approval himself.
+          const detail = describeError(error, "");
+          if (detail === null) return;
+          toast.error(messages?.error ?? t("conversation_sidebar.action_failed_retry"), {
+            description: detail || undefined,
+          });
         } finally {
           setPendingAction(null);
         }
@@ -863,19 +868,6 @@ export const ConversationSidebar = React.memo(
       scrollContainer.scrollTo({ top: 0, behavior: "smooth" });
     }, []);
 
-    const handleWebLogout = React.useCallback(async () => {
-      // Audit 2026-10-18 P0.6.1 - real logout: revoke server-side (rotates the token salt
-      // and expires the HttpOnly cookie) before dropping the local token. Offline still
-      // signs this browser out; the toast says whether the server confirmed.
-      const revoked = await revokeWebSession();
-      if (revoked) {
-        toast.success("Web session revoked");
-      } else {
-        toast.error("Could not revoke the server session; signed out locally");
-      }
-      window.location.reload();
-    }, []);
-
     React.useEffect(() => {
       const scrollContainer = document.getElementById("conversationScrollTarget");
       if (!scrollContainer) return;
@@ -1133,17 +1125,7 @@ export const ConversationSidebar = React.memo(
           />
 
           <div className="flex items-center gap-2">
-            <Button
-                variant="outline"
-                size="icon-sm"
-                className="text-foreground"
-                type="button"
-                onClick={handleWebLogout}
-                aria-label="Sign out of this browser"
-                title="Sign out of this browser"
-              >
-                <LogOut className="size-4" />
-              </Button>
+            <WebSessionMenu />
 
             <LanguageSwitcher />
 

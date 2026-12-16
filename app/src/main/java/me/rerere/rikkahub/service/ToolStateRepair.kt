@@ -115,6 +115,16 @@ internal fun UIMessage.closeStaleApprovedTools(): UIMessage? {
  * flushed yet). Extracted so the decision is testable without a constructed ChatService.
  */
 /**
+ * A new chat (no row on disk yet) this session already set up, or one whose first send is under
+ * way: initializing it again must not rebuild it from the current assistant. The web companion's
+ * first message sets a new chat's assistant, model and injections before its turn writes anything,
+ * and the browser's stream, opened right after, initialized it again.
+ */
+internal fun newChatSetUp(session: ConversationSession): Boolean =
+    session.loaded.value || session.getJob() != null || session.submittingMessage != null ||
+        session.messageQueue.state.value.messages.isNotEmpty()
+
+/**
  * The auto-approval decision, extracted so the NO_ALWAYS_ALLOW precedence is
  * testable. Rules, in order:
  *  - ask_user is a question, not a permission gate: only headless runs skip it.

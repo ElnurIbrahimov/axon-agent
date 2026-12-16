@@ -24,23 +24,8 @@ class ConversationSearchScopeTest {
         error("repo root not found")
     }
 
-    @Test
-    fun `message search is scoped to the active assistant`() {
-        val routes = repoFile(
-            "app/src/main/java/me/rerere/rikkahub/web/routes/ConversationRoutes.kt",
-        ).readText().replace("\r\n", "\n")
-        val searchRoute = routes
-            .substringAfter("GET /api/conversations/search")
-            .substringBefore("// GET /api/conversations/{id}")
-        assertTrue(
-            "search must read the active assistant from settings: $searchRoute",
-            searchRoute.contains("settingsStore.settingsFlowRaw.first()"),
-        )
-        assertTrue(
-            "search must pass the assistant scope through to the repository",
-            searchRoute.contains("searchMessages(query, assistantId = settings.assistantId)"),
-        )
-    }
+    // The search's assistant scope (the browser's pick, or the phone's) is behaviour-tested in
+    // web/routes/WebParityRoutesTest.
 
     @Test
     fun `web approval card shows the call and never uses window prompt`() {

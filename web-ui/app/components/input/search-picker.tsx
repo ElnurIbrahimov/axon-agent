@@ -45,6 +45,8 @@ const SEARCH_SERVICE_LABELS: Record<string, string> = {
 export interface SearchPickerButtonProps {
   disabled?: boolean;
   className?: string;
+  /** The model picked for this chat only, when there is one. */
+  chatModelId?: string | null;
 }
 
 function getToolType(tool: BuiltInTool | string | null | undefined): string | null {
@@ -98,10 +100,10 @@ function getServiceLabel(service: SearchServiceOption, t: TFunction): string {
   return SEARCH_SERVICE_LABELS[type] ?? type;
 }
 
-export function SearchPickerButton({ disabled = false, className }: SearchPickerButtonProps) {
+export function SearchPickerButton({ disabled = false, className, chatModelId }: SearchPickerButtonProps) {
   const { t } = useTranslation("input");
   const { settings, currentAssistant } = useCurrentAssistant();
-  const { currentModel } = useCurrentModel();
+  const { currentModel } = useCurrentModel(chatModelId);
 
   const canUse = Boolean(settings && currentAssistant && !disabled);
   const { error, setError, popoverProps } = usePickerPopover(canUse);

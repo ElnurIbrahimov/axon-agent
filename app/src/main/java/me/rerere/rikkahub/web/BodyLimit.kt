@@ -17,6 +17,13 @@ class PayloadTooLargeException(message: String) : ApiException(message, HttpStat
 internal const val AUTH_BODY_LIMIT_BYTES = 8 * 1024
 
 /**
+ * Every other JSON body the web API reads (a message, an edit, a settings change). A message's text
+ * is the largest real one and attachments go up separately, so 4 MB is far above it; a signed-in
+ * browser can no longer post a body that runs the app out of memory.
+ */
+internal const val WEB_API_BODY_LIMIT_BYTES = 4 * 1024 * 1024
+
+/**
  * Reads at most [maxBytes] of the request body. Ktor's JSON converter reads a whole body into
  * memory first and no limit was installed, so one multi-gigabyte POST to the login route (which
  * needs no token) ran the whole app out of memory: the bot, running replies and all.
@@ -48,11 +55,18 @@ internal suspend inline fun <reified T> ApplicationCall.receiveBoundedJson(
     maxBytes: Int,
     json: Json = JsonInstant,
 ): T {
-    val text = receiveBoundedText(maxBytes)
-    return try {
+    return decodeBodyJson(receiveBoundedText(maxBytes), json)
+}
+
+/**
+ * A request body decoded as JSON: one that is not valid JSON for [T] is the client's mistake, a
+ * 400 "Malformed request body". This is the only place a decode failure becomes a 400; anywhere
+ * else it stays a logged 500.
+ */
+internal inline fun <reified T> decodeBodyJson(text: String, json: Json = JsonInstant): T =
+    try {
         json.decodeFromString<T>(text)
     } catch (_: IllegalArgumentException) {
         // SerializationException is an IllegalArgumentException.
         throw BadRequestException("Malformed request body")
     }
-}

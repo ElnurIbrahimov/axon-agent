@@ -5,6 +5,7 @@ import androidx.core.net.toUri
 import io.ktor.http.ContentType
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.content.PartData
+import io.ktor.server.application.ApplicationCall
 import io.ktor.server.request.receiveMultipart
 import io.ktor.server.response.header
 import io.ktor.server.response.respond
@@ -24,6 +25,8 @@ import me.rerere.rikkahub.data.files.FilesManager
 import me.rerere.rikkahub.data.files.saveUploadFromBytes
 import me.rerere.rikkahub.web.BadRequestException
 import me.rerere.rikkahub.web.NotFoundException
+import me.rerere.rikkahub.web.WebUploadOwners
+import me.rerere.rikkahub.web.draftUploadDeletableWithoutPhone
 import me.rerere.rikkahub.web.requireDeviceConfirmation
 import me.rerere.rikkahub.web.dto.UploadFilesResponseDto
 import me.rerere.rikkahub.web.dto.UploadedFileDto
@@ -37,11 +40,18 @@ private const val MAX_UPLOAD_TOTAL_BYTES = 64 * 1024 * 1024 // 64 MB across one 
 
 fun Route.filesRoutes(
     filesManager: FilesManager,
-    context: Context
+    context: Context,
+    /** W6 - which session uploaded which file. */
+    uploadOwners: WebUploadOwners,
+    /** The caller's web session, from its bearer token (null without one). */
+    callerSessionId: suspend (ApplicationCall) -> String?,
+    /** Every chat file name something still points at (the phone's Files -> Clean definition). */
+    filesInUse: suspend () -> Set<String>,
 ) {
     route("/files") {
         // POST /api/files/upload - Upload files
         post("/upload") {
+            val uploader = callerSessionId(call)
             val multipart = call.receiveMultipart()
             val uploadedFiles = mutableListOf<UploadedFileDto>()
             var partCount = 0
@@ -79,6 +89,7 @@ fun Route.filesRoutes(
                                 displayName = displayName,
                                 mimeType = mimeType,
                             )
+                            uploader?.let { uploadOwners.record(entity.id, it) }
                             uploadedFiles.add(entity.toUploadedFileDto(filesManager))
                         }
 
@@ -108,13 +119,27 @@ fun Route.filesRoutes(
             val id = idParam.toLongOrNull()
                 ?: throw BadRequestException("Invalid file id")
 
-            // Destructive: the phone must confirm.
-            if (!call.requireDeviceConfirmation(context, "Delete file", "file #$id")) return@delete
+            // W6: the composer's own fresh draft attachment, which no message uses, goes without a
+            // tap (see draftUploadDeletableWithoutPhone).
+            val ownDraft = filesManager.get(id)?.let { entity ->
+                draftUploadDeletableWithoutPhone(
+                    ownerSessionId = uploadOwners.ownerOf(id),
+                    callerSessionId = callerSessionId(call),
+                    createdAtMillis = entity.createdAt,
+                    nowMillis = System.currentTimeMillis(),
+                    referenced = { File(entity.relativePath).name in filesInUse() },
+                )
+            } == true
+            if (!ownDraft) {
+                // Destructive: the phone must confirm.
+                if (!call.requireDeviceConfirmation(context, "Delete file", "file #$id")) return@delete
+            }
 
             val deleted = filesManager.delete(id, deleteFromDisk = true)
             if (!deleted) {
                 throw NotFoundException("File not found")
             }
+            uploadOwners.forget(id)
 
             call.respond(HttpStatusCode.OK, mapOf("status" to "deleted"))
         }

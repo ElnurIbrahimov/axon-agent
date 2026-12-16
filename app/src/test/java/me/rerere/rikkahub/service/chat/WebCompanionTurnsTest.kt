@@ -115,8 +115,8 @@ class WebCompanionTurnsTest {
     fun `his taps in the app clear the mark too, a run reporting back does not`() {
         val receiver = SourcePin.text("app/src/main/java/me/rerere/rikkahub/service/ExecDoneReceiver.kt")
         assertTrue("Continue under a finished command", SourcePin.contains(receiver, "appOrigin = AppOrigin.TERMUX, ownerTyped = true)"))
-        val service = SourcePin.stripComments(SourcePin.text("app/src/main/java/me/rerere/rikkahub/service/ChatService.kt"))
-        assertTrue("a note left after the last step", "sendMessage(conversationId, listOf(UIMessagePart.Text(leftover.joinToString(\"\\n\\n\"))), ownerTyped = true)" in service)
+        // A note left after the last step: behaviour-tested in web/routes/WebParityEngineTest (his note
+        // gives YOLO back, the browser's keeps the mark).
         val vm = SourcePin.stripComments(SourcePin.text("app/src/main/java/me/rerere/rikkahub/ui/pages/chat/ChatVM.kt"))
         for (fn in listOf("fun handleMessageEdit(", "fun regenerateAtMessage(", "fun askRoomMemberInstead(", "fun continueLastReply(")) {
             val body = vm.substringAfter(fn).substringBefore("\n    }\n")

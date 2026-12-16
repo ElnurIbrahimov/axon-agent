@@ -308,6 +308,7 @@ fun ChainOfThoughtScope.ChatMessageToolStep(
                         val review = remember(tool) { me.rerere.rikkahub.data.ai.tools.ShellRisk.cardReview(tool) }
                         // C1: a read of one host offers "Allow <host> for this task" instead.
                         val hostGrant = remember(tool) { me.rerere.rikkahub.data.ai.tools.ToolApprovalDefaults.hostGrantOffered(tool) }
+                        val grantOffer = remember(tool) { me.rerere.rikkahub.data.ai.tools.ToolApprovalDefaults.grantOffer(tool) }
                         // F8 - a tap on Send / Pay / Delete / Accept / Allow names the button and the
                         // app, needs a hold, and is never covered by a chat grant. An OK / Confirm (or a
                         // control with no label) asked about because of outside text in the chat says so
@@ -347,12 +348,8 @@ fun ChainOfThoughtScope.ChatMessageToolStep(
                             onAlways = { answer(me.rerere.rikkahub.service.ChatService.ApprovalScope.Always) },
                             onDeny = { if (!inFlight) showDenyDialog = true },
                             // The install tools ask every call, so a chat grant would promise
-                            // something the next call does not do.
-                            allowChat = tool.toolName !in me.rerere.rikkahub.data.ai.tools.ToolApprovalDefaults.ARGUMENT_SCOPED &&
-                                tool.toolName !in me.rerere.rikkahub.data.ai.tools.ToolApprovalDefaults.ASK_EVEN_IN_YOLO &&
-                                tool.toolName !in me.rerere.rikkahub.data.ai.tools.ToolApprovalDefaults.NO_CHAT_GRANT &&
-                                !me.rerere.rikkahub.data.preferences.isWorkspaceToolName(tool.toolName) &&
-                                (review?.suspendsGrant != true || hostGrant != null) && sensitive == null,
+                            // something the next call does not do (the rule the web companion reads too).
+                            allowChat = grantOffer != null,
                             // A flagged call, or one the intent check says does not match the
                             // request, needs a deliberate hold.
                             holdToAllow = (sensitive != null && !cautiousPress) || review?.flags?.isNotEmpty() == true ||
@@ -362,9 +359,10 @@ fun ChainOfThoughtScope.ChatMessageToolStep(
                             holdToAllowChat = hostGrant != null,
                             // A shell tool's grant covers one task, not the whole chat; a read of one
                             // host offers that host for the task (C1).
-                            allowChatLabel = when {
-                                hostGrant != null -> stringResource(R.string.tool_approval_allow_host_task, hostGrant)
-                                tool.toolName in me.rerere.rikkahub.data.ai.tools.ToolApprovalDefaults.TASK_SCOPED_GRANTS ->
+                            allowChatLabel = when (grantOffer?.scope) {
+                                me.rerere.rikkahub.data.ai.tools.ToolApprovalDefaults.GrantOffer.Scope.HOST ->
+                                    stringResource(R.string.tool_approval_allow_host_task, grantOffer?.host.orEmpty())
+                                me.rerere.rikkahub.data.ai.tools.ToolApprovalDefaults.GrantOffer.Scope.TASK ->
                                     stringResource(R.string.tool_approval_allow_task)
                                 else -> stringResource(R.string.tool_approval_allow_chat)
                             },

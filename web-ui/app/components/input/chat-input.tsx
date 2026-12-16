@@ -3,6 +3,7 @@ import * as React from "react";
 import { fileTypeFromBuffer } from "file-type";
 import {
   ArrowUp,
+  ClockArrowUp,
   File,
   FileDown,
   Image,
@@ -23,7 +24,8 @@ import { ReasoningPickerButton } from "~/components/input/reasoning-picker";
 import { SearchPickerButton } from "~/components/input/search-picker";
 import { McpPickerButton } from "~/components/input/mcp-picker";
 import { ExtensionPickerButton } from "~/components/input/extension-picker";
-import { useSettingsStore } from "~/stores";
+import { QueuePanel } from "~/components/input/queue-panel";
+import { useChatInputStore, useSettingsStore } from "~/stores";
 import { Button } from "~/components/ui/button";
 import {
   DropdownMenu,
@@ -32,10 +34,17 @@ import {
   DropdownMenuTrigger,
 } from "~/components/ui/dropdown-menu";
 import { Textarea } from "~/components/ui/textarea";
+import { removeDraftAttachment } from "~/lib/draft-attachments";
+import { describeError } from "~/lib/error";
 import { resolveFileUrl } from "~/lib/files";
 import { cn } from "~/lib/utils";
 import api from "~/services/api";
-import type { ConversationDto, UIMessagePart, UploadFilesResponseDto } from "~/types";
+import type {
+  ConversationDto,
+  MessageQueueDto,
+  UIMessagePart,
+  UploadFilesResponseDto,
+} from "~/types";
 
 export interface ChatInputProps {
   value: string;
@@ -56,8 +65,20 @@ export interface ChatInputProps {
   onCancelEdit?: () => void;
   onSuggestionClick?: (suggestion: string) => void;
   onExportConversation?: (includeReasoning: boolean) => void;
+  /**
+   * While a reply runs: sends the typed note into the running task, as the phone's arrow does.
+   * Without it the arrow only queues ([onSend] while generating: the phone sends it after the reply).
+   */
+  onSteer?: () => Promise<void> | void;
+  /** The chat's queue: messages waiting to be sent after the running reply. */
+  queue?: MessageQueueDto | null;
+  onRemoveQueued?: (queuedId: string) => Promise<void> | void;
+  onResumeQueue?: () => Promise<void> | void;
   className?: string;
 }
+
+/** What the composer's send controls do: send, stop, or (while a reply runs) steer, queue or send an edit. */
+export type ComposerAction = "send" | "stop" | "steer" | "queue" | "send_edit";
 
 const IMAGE_UPLOAD_ACCEPT = "image/*";
 
@@ -163,11 +184,6 @@ function partIcon(part: UIMessagePart) {
   }
 }
 
-function getPartFileId(part: UIMessagePart): number | null {
-  const value = part.metadata?.fileId;
-  return typeof value === "number" ? value : null;
-}
-
 function hasFilesInDataTransfer(dataTransfer: DataTransfer | null): boolean {
   if (!dataTransfer) return false;
   if (dataTransfer.files.length > 0) return true;
@@ -193,6 +209,10 @@ function ChatInputInner({
   onCancelEdit,
   onSuggestionClick,
   onExportConversation,
+  onSteer,
+  queue = null,
+  onRemoveQueued,
+  onResumeQueue,
   className,
 }: ChatInputProps) {
   const { t } = useTranslation("input");
@@ -206,6 +226,10 @@ function ChatInputInner({
     (state) => state.settings?.displaySetting.pasteLongTextThreshold ?? 1000,
   );
   const { currentAssistant, settings } = useCurrentAssistant();
+  const draftModelId = useChatInputStore((state) =>
+    draftKey ? state.drafts[draftKey]?.chatModelId : undefined,
+  );
+  const chatModelId = conversation ? (conversation.chatModelId ?? null) : (draftModelId ?? null);
 
   const quickMessages = React.useMemo(() => {
     const ids = currentAssistant?.quickMessageIds;
@@ -237,6 +261,10 @@ function ChatInputInner({
 
   const canStop = ready && Boolean(onStop) && isGenerating && !disabled;
   const canSend = ready && !isGenerating && !disabled && !isEmpty;
+  // While a reply runs, typed text goes into the task (steer), after the reply (queue), or, for an
+  // open edit, is sent at once: the round button stays Stop, as on the phone.
+  const canFollowUp = ready && isGenerating && !disabled && !isEmpty;
+  const textOnly = attachments.length === 0;
   const canUpload =
     ready && !disabled && !isGenerating && !uploading && !submitting;
   const canSwitchModel =
@@ -295,11 +323,7 @@ function ChatInputInner({
         const parts = response.files.map(toMessagePart);
         onAddParts(parts);
       } catch (uploadError) {
-        const message =
-          uploadError instanceof Error
-            ? uploadError.message
-            : t("chat.upload_failed");
-        setError(message);
+        setError(describeError(uploadError, t("chat.upload_failed")));
       } finally {
         setUploading(false);
       }
@@ -307,33 +331,37 @@ function ChatInputInner({
     [onAddParts, ready, t],
   );
 
+  const runAction = React.useCallback(
+    async (action: ComposerAction) => {
+      if (submitting || uploading) return;
+      setSubmitting(true);
+      setError(null);
+      try {
+        if (action === "stop") await onStop?.();
+        else if (action === "steer") await onSteer?.();
+        else await onSend();
+      } catch (submitError) {
+        const message = describeError(submitError, t("chat.send_failed"));
+        if (message) setError(message);
+      } finally {
+        setSubmitting(false);
+      }
+    },
+    [onSend, onSteer, onStop, submitting, t, uploading],
+  );
+
   const handlePrimaryAction = React.useCallback(async () => {
     if (actionDisabled) {
       return;
     }
-
-    setSubmitting(true);
-    setError(null);
-
-    try {
-      if (canStop) {
-        await onStop?.();
-        return;
-      }
-
-      if (canSend) {
-        await onSend();
-      }
-    } catch (submitError) {
-      const message =
-        submitError instanceof Error
-          ? submitError.message
-          : t("chat.send_failed");
-      setError(message);
-    } finally {
-      setSubmitting(false);
+    if (canStop) {
+      await runAction("stop");
+      return;
     }
-  }, [actionDisabled, canSend, canStop, onSend, onStop, t]);
+    if (canSend) {
+      await runAction("send");
+    }
+  }, [actionDisabled, canSend, canStop, runAction]);
 
   const handleTextChange = React.useCallback(
     (event: React.ChangeEvent<HTMLTextAreaElement>) => {
@@ -379,19 +407,22 @@ function ChatInputInner({
   const handleKeyDown = React.useCallback(
     (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
       if (event.key !== "Enter") return;
-      if (isGenerating) return;
       if (event.nativeEvent.isComposing) return;
 
-      // 镜像逻辑：
-      // sendOnEnter = true: Enter 发送，Shift+Enter 换行
-      // sendOnEnter = false: Shift+Enter 发送，Enter 换行
+      // sendOnEnter = true: Enter sends, Shift+Enter is a new line; false: the other way round.
       const shouldSend = sendOnEnter ? !event.shiftKey : event.shiftKey;
       if (!shouldSend) return;
 
       event.preventDefault();
+      // During a reply the key never stops it: it queues the text for after the reply (or sends an
+      // open edit), as the phone's keyboard does.
+      if (isGenerating) {
+        if (canFollowUp) void runAction(isEditing ? "send_edit" : "queue");
+        return;
+      }
       void handlePrimaryAction();
     },
-    [handlePrimaryAction, isGenerating, sendOnEnter],
+    [canFollowUp, handlePrimaryAction, isEditing, isGenerating, runAction, sendOnEnter],
   );
 
   const handleUploadInputChange = React.useCallback(
@@ -533,6 +564,10 @@ function ChatInputInner({
             </div>
           ) : null}
 
+          {queue && queue.messages.length > 0 && onRemoveQueued && onResumeQueue ? (
+            <QueuePanel queue={queue} onRemove={onRemoveQueued} onResume={onResumeQueue} />
+          ) : null}
+
           {suggestions.length > 0 ? (
             <div className="flex gap-2 overflow-x-auto rounded-lg px-1 py-1">
               {suggestions.map((suggestion, index) => (
@@ -578,26 +613,14 @@ function ChatInputInner({
                         if (!ready || disabled || isGenerating || submitting)
                           return;
 
-                        const fileId = getPartFileId(part);
-                        if (
-                          fileId != null &&
-                          (shouldDeleteFileOnRemove?.(part) ?? true)
-                        ) {
-                          try {
-                            await api.delete<{ status: string }>(
-                              `files/${fileId}`,
-                            );
-                          } catch (deleteError) {
-                            const message =
-                              deleteError instanceof Error
-                                ? deleteError.message
-                                : t("chat.delete_attachment_failed");
-                            setError(message);
-                            return;
-                          }
-                        }
-
-                        await onRemovePart(index, part);
+                        await removeDraftAttachment({
+                          part,
+                          index,
+                          deleteUpload: shouldDeleteFileOnRemove?.(part) ?? true,
+                          removePart: onRemovePart,
+                          onError: setError,
+                          fallbackError: t("chat.delete_attachment_failed"),
+                        });
                       }}
                       type="button"
                     >
@@ -701,7 +724,7 @@ function ChatInputInner({
                   )}
                 </DropdownMenuContent>
               </DropdownMenu>
-              <SearchPickerButton disabled={!canSwitchModel} />
+              <SearchPickerButton disabled={!canSwitchModel} chatModelId={chatModelId} />
               <McpPickerButton disabled={!canSwitchModel} />
               <ExtensionPickerButton
                 conversation={conversation}
@@ -715,10 +738,52 @@ function ChatInputInner({
               />
             </div>
             <div className="flex min-w-0 shrink-0 items-center gap-0.5 sm:gap-1">
-              <ModelList disabled={!canSwitchModel} className="max-w-[120px] sm:max-w-56" />
-              <ReasoningPickerButton disabled={!canSwitchModel} />
+              <ModelList
+                disabled={!canSwitchModel}
+                className="max-w-[120px] sm:max-w-56"
+                conversation={conversation}
+                draftKey={draftKey}
+              />
+              <ReasoningPickerButton disabled={!canSwitchModel} chatModelId={chatModelId} />
+              {canFollowUp && isEditing ? (
+                <Button
+                  aria-label="Send the edit"
+                  title="Send the edit"
+                  onClick={() => void runAction("send_edit")}
+                  disabled={submitting || uploading}
+                  size="icon"
+                  className="size-9 shrink-0 rounded-full bg-primary text-primary-foreground hover:bg-primary/90"
+                >
+                  <ArrowUp className="size-4" />
+                </Button>
+              ) : null}
+              {canFollowUp && !isEditing ? (
+                <Button
+                  aria-label="Send after this reply"
+                  title="Send after this reply"
+                  onClick={() => void runAction("queue")}
+                  disabled={submitting || uploading}
+                  size="icon"
+                  variant="ghost"
+                  className="size-9 shrink-0 rounded-full"
+                >
+                  <ClockArrowUp className="size-4" />
+                </Button>
+              ) : null}
+              {canFollowUp && !isEditing && onSteer && textOnly ? (
+                <Button
+                  aria-label="Send into the running task"
+                  title="Send into the running task"
+                  onClick={() => void runAction("steer")}
+                  disabled={submitting || uploading}
+                  size="icon"
+                  className="size-9 shrink-0 rounded-full bg-primary text-primary-foreground hover:bg-primary/90"
+                >
+                  <ArrowUp className="size-4" />
+                </Button>
+              ) : null}
               <Button
-                aria-label={canStop ? "停止生成" : "发送消息"}
+                aria-label={canStop ? "Stop the reply" : "Send"}
                 title={sendHint}
                 onClick={() => {
                   void handlePrimaryAction();

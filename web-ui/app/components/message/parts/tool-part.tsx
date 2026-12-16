@@ -31,9 +31,13 @@ import {
   DrawerTitle,
 } from "~/components/ui/drawer";
 import { useIsMobile } from "~/hooks/use-mobile";
+import { toastError } from "~/lib/error";
+import { ApiError } from "~/services/api";
 import { resolveFileUrl } from "~/lib/files";
 import type {
+  GrantOfferDto,
   TextPart as UITextPart,
+  ToolApprovalHandler,
   ToolPart as UIToolPart,
 } from "~/types";
 
@@ -45,9 +49,23 @@ import { VideoPart as VideoPartRenderer } from "./video-part";
 interface ToolPartProps {
   tool: UIToolPart;
   loading?: boolean;
-  onToolApproval?: (toolCallId: string, approved: boolean, reason: string, answer?: string) => void | Promise<void>;
+  onToolApproval?: ToolApprovalHandler;
   isFirst?: boolean;
   isLast?: boolean;
+  /** The standing grant the phone's card offers for this call; none = Approve once only. */
+  grantOffer?: GrantOfferDto;
+}
+
+/** The second Allow button, worded as the phone's card words it. */
+export function grantOfferLabel(offer: GrantOfferDto): string {
+  switch (offer.scope) {
+    case "host":
+      return `Allow ${offer.host ?? "this site"} for this task`;
+    case "task":
+      return "Allow for this task";
+    default:
+      return "Allow in this chat";
+  }
 }
 
 const TOOL_NAMES = {
@@ -309,7 +327,9 @@ function AskUserToolStep({
     const payload = JSON.stringify({
       answers: Object.fromEntries(questions.map((q) => [q.id, getAnswer(q)])),
     });
-    void onToolApproval(tool.toolCallId, true, "", payload);
+    void Promise.resolve(onToolApproval(tool.toolCallId, true, "", payload)).catch((error) =>
+      toastError(error, "Could not send the answer."),
+    );
   };
 
   const setAnswer = (questionId: string, value: string) => {
@@ -433,6 +453,7 @@ export function ToolPart({
   onToolApproval,
   isFirst,
   isLast,
+  grantOffer,
 }: ToolPartProps) {
   if (tool.toolName === TOOL_NAMES.ASK_USER) {
     return (
@@ -506,7 +527,29 @@ export function ToolPart({
     if (!onToolApproval) return;
     setDenyOpen(false);
     setDenyReason("");
-    await onToolApproval(tool.toolCallId, true, "");
+    try {
+      await onToolApproval(tool.toolCallId, true, "");
+    } catch (error) {
+      toastError(error, "Could not approve the tool call.");
+    }
+  };
+
+  // The standing grant ("Allow in this chat"): the phone confirms it before it counts. A refusal
+  // because the app offers none for this call takes the button away: it could only fail again.
+  const [grantRefused, setGrantRefused] = React.useState(false);
+  const handleAllowStanding = async (event: React.MouseEvent<HTMLButtonElement>) => {
+    event.stopPropagation();
+    if (!onToolApproval) return;
+    setDenyOpen(false);
+    setDenyReason("");
+    try {
+      await onToolApproval(tool.toolCallId, true, "", undefined, "chat", tool.toolName);
+    } catch (error) {
+      if (error instanceof ApiError && error.code === 409 && error.message === "no_chat_grant") {
+        setGrantRefused(true);
+      }
+      toastError(error, "Could not approve the tool call.");
+    }
   };
 
   // P0.6.7 - the deny button opens an inline reason field instead of window.prompt (which
@@ -519,7 +562,11 @@ export function ToolPart({
   const submitDeny = async (event: React.MouseEvent<HTMLButtonElement>) => {
     event.stopPropagation();
     if (!onToolApproval) return;
-    await onToolApproval(tool.toolCallId, false, denyReason);
+    try {
+      await onToolApproval(tool.toolCallId, false, denyReason);
+    } catch (error) {
+      toastError(error, "Could not deny the tool call.");
+    }
   };
 
   return (
@@ -540,10 +587,22 @@ export function ToolPart({
         extra={
           isPending && onToolApproval ? (
             <div className="flex items-center gap-1">
-              <Button onClick={handleDenyToggle} size="icon-xs" type="button" variant="secondary">
+              <Button
+                aria-label="Deny"
+                onClick={handleDenyToggle}
+                size="icon-xs"
+                type="button"
+                variant="secondary"
+              >
                 <X className="h-3.5 w-3.5" />
               </Button>
-              <Button onClick={handleApprove} size="icon-xs" type="button" variant="secondary">
+              <Button
+                aria-label="Approve"
+                onClick={handleApprove}
+                size="icon-xs"
+                type="button"
+                variant="secondary"
+              >
                 <Check className="h-3.5 w-3.5" />
               </Button>
             </div>
@@ -570,6 +629,14 @@ export function ToolPart({
                   {argsText}
                 </pre>
               </>
+            )}
+            {grantOffer && !grantRefused && (
+              <div className="flex flex-wrap items-center gap-2">
+                <Button size="sm" variant="secondary" onClick={handleAllowStanding}>
+                  {grantOfferLabel(grantOffer)}
+                </Button>
+                <span className="text-[11px] text-muted-foreground">Your phone confirms it.</span>
+              </div>
             )}
             {denyOpen && (
               <div className="flex items-start gap-2">

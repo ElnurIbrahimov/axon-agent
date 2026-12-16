@@ -21,9 +21,14 @@ export function WebAuthGate() {
   const [submitting, setSubmitting] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
   const inputRef = React.useRef<HTMLInputElement | null>(null);
+  const openRef = React.useRef(false);
 
   React.useEffect(() => {
     return onWebAuthRequired(() => {
+      // Every request that meets the 401 reports it. Only the first opens (and clears) the form:
+      // a later one, from a background request, used to wipe what was being typed.
+      if (openRef.current) return;
+      openRef.current = true;
       setOpen(true);
       setSubmitting(false);
       setError(null);
@@ -58,6 +63,7 @@ export function WebAuthGate() {
         } else {
           await pairWebSession(pairingCode.trim());
         }
+        openRef.current = false;
         setOpen(false);
         window.location.reload();
       } catch (submitError) {

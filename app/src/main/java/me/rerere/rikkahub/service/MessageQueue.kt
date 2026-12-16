@@ -36,6 +36,13 @@ data class QueuedMessage(
      */
     val restored: Boolean = false,
     /**
+     * Sent from the web companion: its turn is the browser's (asks as if YOLO were off,
+     * WebCompanionTurns) when it is sent, however long it waited and whatever he typed meanwhile.
+     */
+    val webTurn: Boolean = false,
+    /** He typed it himself (the app, his own Telegram chat): its turn gives YOLO back when it is sent. */
+    val ownerTyped: Boolean = false,
+    /**
      * Someone else wrote it (a group's or a second person's Telegram chat): he is not present for
      * its turn, so its job holds the not-present mark (no My servers, web_fetch writes or keys),
      * however long it waited. Never kept across a restart.
@@ -113,6 +120,8 @@ class MessageQueue {
         restored: Boolean = false,
         notPresent: Boolean = false,
         senderName: String? = null,
+        webTurn: Boolean = false,
+        ownerTyped: Boolean = false,
     ) {
         if (parts.isEmptyInputMessage()) {
             reply?.complete(null)
@@ -134,6 +143,8 @@ class MessageQueue {
                 restored = restored,
                 notPresent = notPresent,
                 senderName = senderName,
+                webTurn = webTurn,
+                ownerTyped = ownerTyped,
             ),
         )
     }

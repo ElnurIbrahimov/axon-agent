@@ -1,8 +1,6 @@
 package me.rerere.rikkahub.web.routes
 
 import io.ktor.http.HttpStatusCode
-import io.ktor.server.request.receive
-import io.ktor.server.request.receiveText
 import io.ktor.server.response.respond
 import io.ktor.server.routing.post
 import io.ktor.server.routing.Route
@@ -24,6 +22,10 @@ import me.rerere.rikkahub.web.dto.UpdateFavoriteModelsRequest
 import me.rerere.rikkahub.web.dto.UpdateSearchEnabledRequest
 import me.rerere.rikkahub.web.dto.UpdateSearchServiceRequest
 import java.util.Locale
+import me.rerere.rikkahub.web.WEB_API_BODY_LIMIT_BYTES
+import me.rerere.rikkahub.web.decodeBodyJson
+import me.rerere.rikkahub.web.receiveBoundedJson
+import me.rerere.rikkahub.web.receiveBoundedText
 
 fun Route.settingsRoutes(
     settingsStore: SettingsStore,
@@ -31,7 +33,7 @@ fun Route.settingsRoutes(
 ) {
     route("/settings") {
         post("/assistant") {
-            val request = call.receive<UpdateAssistantRequest>()
+            val request = call.receiveBoundedJson<UpdateAssistantRequest>(WEB_API_BODY_LIMIT_BYTES)
             val assistantId = request.assistantId.toUuid("assistantId")
 
             settingsStore.updateAssistant(assistantId)
@@ -39,7 +41,7 @@ fun Route.settingsRoutes(
         }
 
         post("/assistant/model") {
-            val request = call.receive<UpdateAssistantModelRequest>()
+            val request = call.receiveBoundedJson<UpdateAssistantModelRequest>(WEB_API_BODY_LIMIT_BYTES)
             val assistantId = request.assistantId.toUuid("assistantId")
             val modelId = request.modelId.toUuid("modelId")
 
@@ -59,7 +61,7 @@ fun Route.settingsRoutes(
         }
 
         post("/assistant/thinking-budget") {
-            val request = call.receive<UpdateAssistantReasoningLevelRequest>()
+            val request = call.receiveBoundedJson<UpdateAssistantReasoningLevelRequest>(WEB_API_BODY_LIMIT_BYTES)
             val assistantId = request.assistantId.toUuid("assistantId")
 
             val settings = settingsStore.settingsFlow.value
@@ -76,13 +78,13 @@ fun Route.settingsRoutes(
             // changing what tools an assistant can reach requires the phone to confirm.
             // The body is read first and the approval bound to it: an approval given for one
             // change used to apply whatever body came with the confirmed retry.
-            val body = call.receiveText()
+            val body = call.receiveBoundedText(WEB_API_BODY_LIMIT_BYTES)
             val bodyHash = java.security.MessageDigest.getInstance("SHA-256")
                 .digest(body.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
             if (!call.requireDeviceConfirmation(context, "Change MCP configuration", "assistant MCP servers", key = bodyHash)) {
                 return@post
             }
-            val request = me.rerere.rikkahub.utils.JsonInstant.decodeFromString<UpdateAssistantMcpServersRequest>(body)
+            val request = decodeBodyJson<UpdateAssistantMcpServersRequest>(body)
             val assistantId = request.assistantId.toUuid("assistantId")
 
             val settings = settingsStore.settingsFlow.value
@@ -101,7 +103,7 @@ fun Route.settingsRoutes(
         }
 
         post("/assistant/injections") {
-            val request = call.receive<UpdateAssistantInjectionsRequest>()
+            val request = call.receiveBoundedJson<UpdateAssistantInjectionsRequest>(WEB_API_BODY_LIMIT_BYTES)
             val assistantId = request.assistantId.toUuid("assistantId")
 
             val settings = settingsStore.settingsFlow.value
@@ -139,7 +141,7 @@ fun Route.settingsRoutes(
         }
 
         post("/search/enabled") {
-            val request = call.receive<UpdateSearchEnabledRequest>()
+            val request = call.receiveBoundedJson<UpdateSearchEnabledRequest>(WEB_API_BODY_LIMIT_BYTES)
             val assistantId = request.assistantId.toUuid("assistantId")
 
             val settings = settingsStore.settingsFlow.value
@@ -152,7 +154,7 @@ fun Route.settingsRoutes(
         }
 
         post("/search/service") {
-            val request = call.receive<UpdateSearchServiceRequest>()
+            val request = call.receiveBoundedJson<UpdateSearchServiceRequest>(WEB_API_BODY_LIMIT_BYTES)
 
             settingsStore.update { settings ->
                 if (settings.searchServices.isEmpty()) {
@@ -167,7 +169,7 @@ fun Route.settingsRoutes(
         }
 
         post("/model/built-in-tool") {
-            val request = call.receive<UpdateBuiltInToolRequest>()
+            val request = call.receiveBoundedJson<UpdateBuiltInToolRequest>(WEB_API_BODY_LIMIT_BYTES)
             val modelId = request.modelId.toUuid("modelId")
             val targetTool = parseBuiltInTool(request.tool)
 
@@ -197,7 +199,7 @@ fun Route.settingsRoutes(
         }
 
         post("/favorite-models") {
-            val request = call.receive<UpdateFavoriteModelsRequest>()
+            val request = call.receiveBoundedJson<UpdateFavoriteModelsRequest>(WEB_API_BODY_LIMIT_BYTES)
             val favoriteModelIds = request.modelIds.map { it.toUuid("modelId") }
 
             settingsStore.update { settings ->

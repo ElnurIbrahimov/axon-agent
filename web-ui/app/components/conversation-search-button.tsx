@@ -12,6 +12,7 @@ import {
   DialogTrigger,
 } from "~/components/ui/dialog";
 import { ScrollArea } from "~/components/ui/scroll-area";
+import { useCurrentAssistant } from "~/hooks/use-current-assistant";
 import api from "~/services/api";
 import type { MessageSearchResultDto } from "~/types";
 
@@ -65,6 +66,7 @@ function formatRelativeTime(updateAt: number, t: (key: string) => string): strin
 
 export function ConversationSearchButton({ onSelect }: ConversationSearchButtonProps) {
   const { t } = useTranslation();
+  const { currentAssistantId } = useCurrentAssistant();
   const [open, setOpen] = React.useState(false);
   const [query, setQuery] = React.useState("");
   const [searching, setSearching] = React.useState(false);
@@ -96,7 +98,7 @@ export function ConversationSearchButton({ onSelect }: ConversationSearchButtonP
 
       api
         .get<MessageSearchResultDto[]>("conversations/search", {
-          searchParams: { query: keyword },
+          searchParams: { query: keyword, ...(currentAssistantId ? { assistantId: currentAssistantId } : {}) },
         })
         .then((data) => {
           if (requestId !== requestIdRef.current) return;
@@ -119,7 +121,7 @@ export function ConversationSearchButton({ onSelect }: ConversationSearchButtonP
     return () => {
       window.clearTimeout(timer);
     };
-  }, [open, query, t]);
+  }, [currentAssistantId, open, query, t]);
 
   return (
     <Dialog open={open} onOpenChange={setOpen}>

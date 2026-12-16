@@ -1011,6 +1011,34 @@ object ToolApprovalDefaults {
         return ShellRisk.hostGrantTarget(tool.toolName, tool.input)
     }
 
+    /** What the second button of an approval card grants: the chat, the task, or one host for the task. */
+    data class GrantOffer(val scope: Scope, val host: String? = null) {
+        enum class Scope { CHAT, TASK, HOST }
+    }
+
+    /**
+     * The standing grant an approval card offers for [tool], or null when it offers none. One rule
+     * for the phone's card (ChatMessageTools) and the web companion, which shows the same button and
+     * refuses a chat grant the card would not offer. None for the install tools that ask every call,
+     * the argument-scoped ones, [NO_CHAT_GRANT], workspace tools, a press on a sensitive control, or a
+     * flagged shell call (unless it is a read of one host, which offers that host for the task).
+     */
+    fun grantOffer(tool: me.rerere.ai.ui.UIMessagePart.Tool): GrantOffer? {
+        val hostGrant = hostGrantOffered(tool)
+        val offered = tool.toolName !in ARGUMENT_SCOPED &&
+            tool.toolName !in ASK_EVEN_IN_YOLO &&
+            tool.toolName !in NO_CHAT_GRANT &&
+            !me.rerere.rikkahub.data.preferences.isWorkspaceToolName(tool.toolName) &&
+            (ShellRisk.cardReview(tool)?.suspendsGrant != true || hostGrant != null) &&
+            SensitiveTargets.of(tool) == null
+        return when {
+            !offered -> null
+            hostGrant != null -> GrantOffer(GrantOffer.Scope.HOST, hostGrant)
+            tool.toolName in TASK_SCOPED_GRANTS -> GrantOffer(GrantOffer.Scope.TASK)
+            else -> GrantOffer(GrantOffer.Scope.CHAT)
+        }
+    }
+
     fun allowsAlwaysAllow(toolName: String): Boolean =
         // An MCP server's tools are its own: their text can change with any sync, and a server can
         // be swapped behind the same name, so a grant never outlives the chat.

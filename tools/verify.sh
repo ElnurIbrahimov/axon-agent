@@ -403,6 +403,9 @@ stage_guards() {
     # top-level one fails its whole file at class load (deep research, 2026-11-08).
     node tools/check-android-regex.mjs --self-test
     node tools/check-android-regex.mjs
+    # The web API reads every request body through BodyLimit.kt (no unbounded call.receive).
+    node tools/check-web-bounded-receive.mjs --self-test
+    node tools/check-web-bounded-receive.mjs
     # Native code looks up Kotlin callbacks by name (GetMethodID); R8 cannot see that, so each one
     # must be kept with its implementors, and the release smoke test never loads a model.
     node tools/check-jni-keep-rules.mjs --self-test
@@ -414,9 +417,9 @@ stage_guards() {
     node tools/check-effect-coverage.mjs --check docs/references/effect-coverage-ledger.json
     node web-ui/scripts/check-mutation-errors.mjs
     if command -v pnpm >/dev/null 2>&1 && [ -d web-ui/node_modules ]; then
-        (cd web-ui && pnpm typecheck)
+        (cd web-ui && pnpm typecheck && pnpm test)
     else
-        echo "guards: web-ui typecheck skipped (pnpm or web-ui/node_modules missing; run 'cd web-ui && pnpm install')"
+        echo "guards: web-ui typecheck + unit tests skipped (pnpm or web-ui/node_modules missing; run 'cd web-ui && pnpm install')"
     fi
 }
 

@@ -3,9 +3,11 @@ import * as React from "react";
 import { ExternalLink } from "lucide-react";
 
 import { cn } from "~/lib/utils";
-import type { UIMessageAnnotation } from "~/types";
+import type { UIMessageAnnotation, UrlCitationAnnotation } from "~/types";
 
-function getCitationLabel(annotation: UIMessageAnnotation): string {
+import { MemoryChip } from "./message-extras";
+
+function getCitationLabel(annotation: UrlCitationAnnotation): string {
   if (annotation.title.trim().length > 0) {
     return annotation.title;
   }
@@ -22,6 +24,7 @@ function getCitationLabel(annotation: UIMessageAnnotation): string {
   return annotation.url;
 }
 
+/** The chips under a message: the memories its turn used, then its citations. */
 export function ChatMessageAnnotationsRow({
   annotations,
   alignRight,
@@ -30,11 +33,22 @@ export function ChatMessageAnnotationsRow({
   alignRight: boolean;
 }) {
   const citations = React.useMemo(
-    () => annotations?.filter((annotation) => annotation.type === "url_citation") ?? [],
+    () =>
+      annotations?.filter(
+        (annotation): annotation is UrlCitationAnnotation => annotation.type === "url_citation",
+      ) ?? [],
+    [annotations],
+  );
+  const memories = React.useMemo(
+    () =>
+      annotations?.filter(
+        (annotation): annotation is Extract<UIMessageAnnotation, { type: "recalled_memory" }> =>
+          annotation.type === "recalled_memory",
+      ) ?? [],
     [annotations],
   );
 
-  if (citations.length === 0) {
+  if (citations.length === 0 && memories.length === 0) {
     return null;
   }
 
@@ -45,6 +59,7 @@ export function ChatMessageAnnotationsRow({
         alignRight ? "justify-end" : "justify-start",
       )}
     >
+      {memories.length > 0 ? <MemoryChip memories={memories} /> : null}
       {citations.map((annotation, index) => {
         const label = getCitationLabel(annotation);
 

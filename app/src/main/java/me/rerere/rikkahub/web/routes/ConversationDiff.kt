@@ -21,7 +21,11 @@ internal fun ConversationDto.singleNodeDiffOrNull(current: ConversationDto): Nod
         modeInjectionIds != current.modeInjectionIds ||
         lorebookIds != current.lorebookIds ||
         workspaceCwd != current.workspaceCwd ||
-        folderId != current.folderId
+        folderId != current.folderId ||
+        // A node update carries only the node: a change to the chat's own fields needs the snapshot.
+        chatModelId != current.chatModelId ||
+        memoryEnabled != current.memoryEnabled ||
+        queue != current.queue
     ) {
         return null
     }

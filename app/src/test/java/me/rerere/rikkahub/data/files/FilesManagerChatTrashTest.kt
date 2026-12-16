@@ -157,9 +157,8 @@ class FilesManagerChatTrashTest {
         assertTrue("the toast ends before the purge", page.contains("duration = if (result.removed == 0) ToasterDefaults.DurationDefault else FilesManager.CLEAN_UNDO_TOAST_MS.milliseconds"))
         assertTrue("a late Undo says nothing was left", page.contains("R.string.setting_files_page_clean_nothing_to_restore"))
         assertTrue(FilesManager.CLEAN_UNDO_TOAST_MS < FilesManager.CHAT_TRASH_RETENTION_MS)
-        // QueuedInputStoreTest checks that the kept parts name their files; this pins that
-        // Clean reads them, so a message queued before the app closed keeps its attachment.
-        assertTrue("Clean keeps what a kept queued message names", page.contains("queuedInputStore.allParts().forEach { collectFileNames(it, inUse) }"))
+        // That Clean keeps what a kept queued message names is behaviour-tested in FilesInUseTest
+        // (Clean and the web's draft delete share filesInUse).
     }
 
     @Test

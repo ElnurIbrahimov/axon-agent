@@ -188,7 +188,12 @@ export function useConversationList({
 
     api
       .get<PagedResult<ConversationListDto>>("conversations/paged", {
-        searchParams: { offset: 0, limit, folderId: toFolderQueryValue(folderId) },
+        searchParams: {
+          offset: 0,
+          limit,
+          folderId: toFolderQueryValue(folderId),
+          ...(currentAssistantId ? { assistantId: currentAssistantId } : {}),
+        },
       })
       .then((data) => {
         if (!active || requestEpoch !== listRequestEpochRef.current) return;
@@ -249,6 +254,7 @@ export function useConversationList({
           offset,
           limit: pageSize,
           folderId: toFolderQueryValue(folderIdRef.current),
+          ...(currentAssistantIdRef.current ? { assistantId: currentAssistantIdRef.current } : {}),
         },
       })
       .then((data) => {

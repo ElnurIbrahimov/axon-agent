@@ -14,7 +14,9 @@ import {
   GitFork,
   Pencil,
   RefreshCw,
+  Star,
   Trash2,
+  Wallet,
   Zap,
 } from "lucide-react";
 
@@ -24,11 +26,14 @@ import type {
   MessageDto,
   MessageNodeDto,
   ProviderModel,
+  CostDto,
   TokenUsage,
+  ToolApprovalHandler,
   UIMessagePart,
 } from "~/types";
 
 import { copyTextToClipboard } from "~/lib/clipboard";
+import { toastError } from "~/lib/error";
 import { convertMessageToMarkdown, downloadMarkdown } from "~/lib/export-markdown";
 import { cn } from "~/lib/utils";
 import { Button } from "~/components/ui/button";
@@ -41,6 +46,15 @@ import {
 import { ChatMessageAnnotationsRow } from "./chat-message-annotations";
 import { ChatMessageAvatarRow } from "./chat-message-avatar-row";
 import { MessageParts } from "./message-part";
+import {
+  formatCost,
+  messageExtras,
+  PlanCard,
+  ReflectionCard,
+  SteerNotes,
+  StopMarker,
+  TranslationBlock,
+} from "./message-extras";
 
 interface ChatMessageProps {
   node: MessageNodeDto;
@@ -54,7 +68,9 @@ interface ChatMessageProps {
   onSelectBranch?: (nodeId: string, selectIndex: number) => void | Promise<void>;
   onDelete?: (messageId: string) => void | Promise<void>;
   onFork?: (messageId: string) => void | Promise<void>;
-  onToolApproval?: (toolCallId: string, approved: boolean, reason: string, answer?: string) => void | Promise<void>;
+  onToolApproval?: ToolApprovalHandler;
+  /** Stars or unstars the message's node, as the app's "Add favorite" / "Remove favorite". */
+  onToggleFavorite?: (nodeId: string, favorite: boolean) => void | Promise<void>;
 }
 
 function hasRenderablePart(part: UIMessagePart): boolean {
@@ -141,6 +157,7 @@ function getNerdStats(
   createdAt: string,
   finishedAt: string | null | undefined,
   t: TFunction,
+  cost?: CostDto | null,
 ) {
   const stats: Array<{ key: string; icon: React.ReactNode; label: string }> = [];
 
@@ -185,6 +202,14 @@ function getNerdStats(
       label: t("chat_message.duration_seconds", {
         value: durationSeconds.toFixed(1),
       }),
+    });
+  }
+
+  if (cost) {
+    stats.push({
+      key: "cost",
+      icon: <Wallet className="size-3" />,
+      label: formatCost(cost),
     });
   }
 
@@ -247,6 +272,7 @@ const ChatMessageActionsRow = React.memo(({
   onSelectBranch,
   onDelete,
   onFork,
+  onToggleFavorite,
 }: {
   node: MessageNodeDto;
   message: MessageDto;
@@ -257,6 +283,7 @@ const ChatMessageActionsRow = React.memo(({
   onSelectBranch?: (nodeId: string, selectIndex: number) => void | Promise<void>;
   onDelete?: (messageId: string) => void | Promise<void>;
   onFork?: (messageId: string) => void | Promise<void>;
+  onToggleFavorite?: (nodeId: string, favorite: boolean) => void | Promise<void>;
 }) => {
   const { t } = useTranslation("message");
   const [regenerating, setRegenerating] = React.useState(false);
@@ -286,6 +313,8 @@ const ChatMessageActionsRow = React.memo(({
     setRegenerating(true);
     try {
       await onRegenerate(message.id);
+    } catch (error) {
+      toastError(error, "Could not regenerate the reply.");
     } finally {
       setRegenerating(false);
     }
@@ -300,6 +329,8 @@ const ChatMessageActionsRow = React.memo(({
       setSwitchingBranch(true);
       try {
         await onSelectBranch(node.id, selectIndex);
+      } catch (error) {
+        toastError(error, "Could not switch to that version.");
       } finally {
         setSwitchingBranch(false);
       }
@@ -316,6 +347,8 @@ const ChatMessageActionsRow = React.memo(({
     setDeleting(true);
     try {
       await onDelete(message.id);
+    } catch (error) {
+      toastError(error, "Could not delete the message.");
     } finally {
       setDeleting(false);
     }
@@ -327,10 +360,21 @@ const ChatMessageActionsRow = React.memo(({
     setForking(true);
     try {
       await onFork(message.id);
+    } catch (error) {
+      toastError(error, "Could not create the fork.");
     } finally {
       setForking(false);
     }
   }, [message.id, onFork]);
+
+  const handleToggleFavorite = React.useCallback(async () => {
+    if (!onToggleFavorite) return;
+    try {
+      await onToggleFavorite(node.id, !node.isFavorite);
+    } catch (error) {
+      toastError(error, "Could not change the favorite.");
+    }
+  }, [node.id, node.isFavorite, onToggleFavorite]);
 
   const canSwitchBranch = Boolean(onSelectBranch) && node.messages.length > 1;
   const canEdit =
@@ -458,6 +502,16 @@ const ChatMessageActionsRow = React.memo(({
             <FileDown className="size-3.5" />
             {t("chat_message.export_markdown_with_reasoning")}
           </DropdownMenuItem>
+          {onToggleFavorite && (
+            <DropdownMenuItem
+              onSelect={() => {
+                void handleToggleFavorite();
+              }}
+            >
+              <Star className={cn("size-3.5", node.isFavorite && "fill-current")} />
+              {node.isFavorite ? "Remove favorite" : "Add favorite"}
+            </DropdownMenuItem>
+          )}
           {onFork && (
             <DropdownMenuItem
               disabled={actionDisabled}
@@ -501,7 +555,7 @@ const ChatMessageNerdLineRow = React.memo(({
     return null;
   }
 
-  const stats = getNerdStats(message.usage, message.createdAt, message.finishedAt, t);
+  const stats = getNerdStats(message.usage, message.createdAt, message.finishedAt, t, message.cost);
   if (stats.length === 0) return null;
 
   return (
@@ -534,8 +588,10 @@ export const ChatMessage = React.memo(({
   onDelete,
   onFork,
   onToolApproval,
+  onToggleFavorite,
 }: ChatMessageProps) => {
   const isUser = message.role === "USER";
+  const extras = React.useMemo(() => messageExtras(message.annotations), [message.annotations]);
   const hasMessageContent = message.parts.some(hasRenderablePart);
   const showActions = isLastMessage ? !loading : hasMessageContent;
   const citationUrlMap = React.useMemo(() => buildCitationUrlMap(message.parts), [message.parts]);
@@ -576,9 +632,15 @@ export const ChatMessage = React.memo(({
               loading={loading}
               onToolApproval={onToolApproval}
               onClickCitation={handleClickCitation}
+              grantOffers={message.grantOffers}
             />
           </div>
         </div>
+        <SteerNotes notes={extras.steers} />
+        {message.translation ? <TranslationBlock translation={message.translation} /> : null}
+        {extras.plan ? <PlanCard plan={extras.plan} /> : null}
+        {extras.reflection ? <ReflectionCard reflection={extras.reflection} /> : null}
+        {message.stopReason ? <StopMarker reason={message.stopReason} /> : null}
       </div>
 
       {showActions && (
@@ -594,6 +656,7 @@ export const ChatMessage = React.memo(({
             onSelectBranch={onSelectBranch}
             onDelete={onDelete}
             onFork={onFork}
+            onToggleFavorite={onToggleFavorite}
           />
         </div>
       )}

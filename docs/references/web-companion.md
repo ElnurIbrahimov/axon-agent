@@ -15,12 +15,48 @@ served by the phone itself.
   shows which chats are streaming right now; the per-conversation SSE stream carries
   `snapshot` / `node_update` / `error` events, so a generation started on the phone
   renders token by token in the browser - continue the same conversation from the
-  desktop without touching the phone. A dropped stream reconnects with bounded exponential
-  backoff (5 attempts by default in the helper, 6 in the conversation view, 500 ms → 8 s)
-  and resumes with `Last-Event-ID`; a clean server close is treated as intentional and is
-  not reconnected.
+  desktop without touching the phone. Every stream event carries its sequence number as the
+  SSE `id`. The phone sends a heartbeat every second on the chat stream and every 5 s on the
+  shared `/api/events` stream; a connection that brings nothing for 5 s (chat) or 20 s (events)
+  counts as dropped, since a half-dead connection neither errors nor ends. A dropped stream
+  reconnects with bounded exponential backoff (6 attempts in the conversation view, 500 ms
+  doubling to 8 s; the events stream keeps trying, 1 s doubling to 30 s) while a
+  **Reconnecting…** bar shows under the header; the server answers every (re)connect with a
+  fresh `snapshot`, so nothing missed is lost (the last `id` goes back as `Last-Event-ID`, but
+  the server does not replay from it). When the chat stream's retries run out, or the phone
+  closes it, the bar says the connection is lost and offers **Retry**. A 401 is not retried:
+  the bar says **Signed out**, the sign-in form opens, and the events stream waits until this
+  browser signs in.
+- **No silent failures.** Every action that fails says so in a toast; the phone's coded refusals
+  read as sentences (`approve_in_app`: approve it in the app on the phone; `not_pending`: the
+  tool call is no longer waiting; `generation_in_progress`: stop the reply first). A
+  destructive action waiting for the phone shows **Approve on your phone…** with **Cancel**.
 - **Full conversation surface**: list/search/rename/pin/move/folders, send, stop,
-  regenerate, edit, fork, delete, node selection, tool approvals.
+  regenerate, edit, fork, delete, node selection, tool approvals. As in the app, editing a
+  question regenerates its answer, while editing a reply only corrects it.
+- **The chat reads as it does on the phone.** A message the app wrote itself (a job's task, a
+  helper's brief or results) is hidden by the phone's own rule, decided on the phone
+  (`hiddenInChat` on each message; `data/model/ChatVisibility.kt`). Under a reply: the plan and
+  reflection cards, "N memories used", the notes sent while it worked, its translation, the stop
+  marker in the phone's words, and its cost (in the token line; the chat's total sits in the
+  header from a cent, "~" when worked out from list prices). **More actions → Add favorite /
+  Remove favorite** stars a message as the app's sheet does.
+- **Typing while a reply runs.** The round button stays Stop. Typed text gets **Send into the
+  running task** (steer: read at the reply's next step, or the answer "no, do this instead" to a
+  step waiting for approval; with nothing running it is sent as a message) and **Send after this
+  reply** (queued; Enter does the same). Either way the turn stays the browser's (no YOLO), also
+  when the note lands after the reply's last step and goes out as a message of its own, and when he
+  types on the phone while a queued browser message waits. What waits shows above the composer as
+  on the phone, with **Remove** and **Resume sending**.
+- **A chat's own model, a browser's own assistant.** The model picker sets the open chat's model
+  only (`POST /api/conversations/{id}/model`), never the assistant's default; on a new chat the
+  pick goes with its first message (a pick deleted or switched off meanwhile shows as gone, and
+  the chat starts on the default). Picking an assistant in the browser is kept in that browser
+  and no longer switches the phone's: lists, folders, search and the events stream take
+  `?assistantId=`, and a new chat starts under it.
+- **Allow in this chat.** An approval card offers the standing grant the phone's card offers for
+  that call (this chat, this task, or one host for the task; none where the card has none). The
+  phone confirms it; a grant the card would not offer is refused (`409 no_chat_grant`).
 - **Installable (PWA).** Chrome/Edge: address bar -> Install app. iOS Safari: Share ->
   Add to Home Screen. The manifest carries name, icons (incl. maskable) and standalone
   display; the service worker exists for installability and **never caches a single
@@ -38,11 +74,19 @@ served by the phone itself.
   token lives in `localStorage`; the same JWT is also set as an `HttpOnly; SameSite=Strict`
   cookie that authorizes GET/HEAD requests under `/api/files/` and `/api/assets/` only - the
   images and downloads a browser loads without script (every other read, the event stream
-  included, sends the bearer header; mutations need it too, and a cross-site form cannot set it). Signing out calls `POST /api/auth/revoke`, which
-  rotates the server's token salt (every outstanding JWT stops verifying; the salt is created at
-  the first server start, so the signing key is never the password hash alone), drops every named
-  session and expires the cookie; the UI clears its local token even when the revoke request
-  fails (offline logout).
+  included, sends the bearer header; mutations need it too, and a cross-site form cannot set it).
+  The sign-out button opens **Devices**: the browsers signed in to the phone (this one marked),
+  each of the others with its own **Sign out** (`POST /api/auth/sessions/{id}/revoke`).
+  A live stream re-checks the sign-in it was opened with on every heartbeat: once a browser is
+  signed out (alone or with every other one) or the password changes, its open streams get a
+  `signed_out` event and end within a heartbeat, instead of streaming on until it reloads.
+  **Sign out of this browser** calls `POST /api/auth/logout`, which ends only this browser's
+  session and expires its cookie; every other browser stays signed in. **Sign out everywhere**
+  calls `POST /api/auth/revoke`, which rotates the server's token salt (every outstanding JWT
+  stops verifying; the salt is created at the first server start, so the signing key is never
+  the password hash alone), drops every named session and expires the cookie. Either way the UI
+  clears its local token even when the request fails or the phone does not answer within 5 s
+  (offline logout).
 - **Transport is HTTPS in LAN mode.** `localhostOnly` + `adb forward` keeps traffic on the
   loopback/USB path (plain HTTP, which never leaves the phone and the cable). LAN mode listens
   on the phone's Wi-Fi (or hotspot, or Ethernet) IPv4 address only, never on mobile data or a
@@ -62,15 +106,25 @@ served by the phone itself.
   login throttle still counts every browser separately. No HSTS is sent.
 - Auth is evaluated per request, so changing the password (or revoking) takes effect
   immediately; failed logins are throttled per-IP with a constant-time compare.
+- Request bodies are read with a cap (8 KB on the sign-in routes, 4 MB elsewhere; more is a
+  `413`), and a body that is not valid JSON for its route is a `400`. Only the body decode
+  turns a parse failure into a `400`; any other failure stays a logged `500`. The guard
+  `tools/check-web-bounded-receive.mjs` fails on a route that reads a body with Ktor's own
+  unbounded `call.receive…`.
 - **Destructive actions need the phone.** Deleting a file or conversation, changing MCP
   reach, and any other route marked destructive answers `428` with a confirmation id: the
   phone posts an Approve/Deny notification, and only a replay carrying the single-use
   `X-Device-Confirmation` header (approved, within two minutes) executes. Denying is
-  final; a browser cannot approve its own request. `scope:"always"` tool approvals (a
+  final; a browser cannot approve its own request. One exception: removing a draft attachment
+  you just uploaded needs no tap when this browser's session uploaded it (since the server
+  started), it is under 24 hours old and nothing uses it, by the same definition Files → Clean
+  uses (chats, settings, drafts, kept queued messages; a scan that fails asks the phone). The
+  composer drops the attachment at once, before the delete is answered, so a Send cannot carry
+  it. `scope:"always"` tool approvals (a
   standing grant) are refused over the web entirely.
 - Incognito conversations are hidden from every web read surface, and conversation search
-  is scoped to the active assistant (the browser search box cannot reach other
-  assistants' chats).
+  is scoped to the active assistant (this browser's pick, else the phone's; the browser search
+  box cannot reach other assistants' chats).
 - PWA installability: browsers only offer installation in a secure context whose certificate
   they trust, and they refuse to register a service worker on a page with a certificate
   warning. So the manifest/service-worker install path works on `localhost` (the `adb forward`
@@ -112,7 +166,11 @@ You do not need to run these by hand before an APK build: every Gradle build of 
 (`pnpm run build`), so the APK always embeds the current client. pnpm is the only JavaScript
 package manager the build uses: its version is the `packageManager` field of
 `web-ui/package.json`, and `web-ui/pnpm-lock.yaml` is the lockfile. `pnpm typecheck` is the
-type gate (the Vite build does not typecheck).
+type gate (the Vite build does not typecheck). `pnpm test` runs the unit tests (vitest +
+happy-dom + Testing Library, in `web-ui/tests/`): the SSE parser and reconnects, sign-in, the
+phone-approval wait, action errors, Devices, the markdown sanitizer, and what B8b brought to
+parity with the phone (hidden messages, cards and markers, queue and steer, the per-chat model
+and per-browser assistant, Allow in this chat).
 
 ## Where things live
 

@@ -38,6 +38,8 @@ data class PersistedQueuedMessage(
     val replyToMessage: String? = null,
     val whisper: Boolean = false,
     val hearOut: Boolean = false,
+    /** Sent from the web companion ([QueuedMessage.webTurn]): still the browser's when Resume sends it. */
+    val webTurn: Boolean = false,
 )
 
 /** What one chat had waiting: queued messages and mid-task steer notes. */
@@ -46,6 +48,8 @@ data class PersistedChatInput(
     val messages: List<PersistedQueuedMessage> = emptyList(),
     val steerNotes: List<String> = emptyList(),
     val savedAtMs: Long = 0L,
+    /** A steer note came from the web companion: the message they come back as is the browser's. */
+    val steerFromWeb: Boolean = false,
 ) {
     val isEmpty: Boolean get() = messages.isEmpty() && steerNotes.isEmpty()
 }
@@ -77,7 +81,12 @@ internal fun pruneInputs(state: QueuedInputState, max: Int = MAX_QUEUED_INPUT_CH
  * message someone else wrote ([QueuedMessage.notPresent]): kept, it would come back on his Resume
  * as if it were his.
  */
-internal fun persistableInput(queue: List<QueuedMessage>, steer: List<String>, nowMs: Long): PersistedChatInput? {
+internal fun persistableInput(
+    queue: List<QueuedMessage>,
+    steer: List<String>,
+    nowMs: Long,
+    steerFromWeb: Boolean = false,
+): PersistedChatInput? {
     val messages = queue
         .filter { m -> m.appOrigin == null && !m.notPresent && m.reply == null && m.parts.none { it is UIMessagePart.SubAgentResult } }
         .map { m ->
@@ -89,9 +98,12 @@ internal fun persistableInput(queue: List<QueuedMessage>, steer: List<String>, n
                 replyToMessage = m.replyToMessage?.toString(),
                 whisper = m.whisper,
                 hearOut = m.hearOut,
+                webTurn = m.webTurn,
             )
         }
-    return PersistedChatInput(messages, steer.filter { it.isNotBlank() }, nowMs).takeUnless { it.isEmpty }
+    val notes = steer.filter { it.isNotBlank() }
+    return PersistedChatInput(messages, notes, nowMs, steerFromWeb = steerFromWeb && notes.isNotEmpty())
+        .takeUnless { it.isEmpty }
 }
 
 /** What comes back of a chat's kept input, and how many messages could not be read back. */
@@ -126,12 +138,13 @@ internal fun restoredInput(input: PersistedChatInput): RestoredInput {
                 whisper = m.whisper,
                 hearOut = m.hearOut,
                 restored = true,
+                webTurn = m.webTurn,
             )
         }
     }
     val notes = input.steerNotes.filter { it.isNotBlank() }
     val steer = notes.takeIf { it.isNotEmpty() }
-        ?.let { QueuedMessage(parts = listOf(UIMessagePart.Text(it.joinToString("\n\n"))), restored = true) }
+        ?.let { QueuedMessage(parts = listOf(UIMessagePart.Text(it.joinToString("\n\n"))), restored = true, webTurn = input.steerFromWeb) }
     return RestoredInput(messages + listOfNotNull(steer), unreadable)
 }
 

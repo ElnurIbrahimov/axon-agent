@@ -192,6 +192,11 @@ jobs:
       - name: Web UI mutation-error guard
         run: node web-ui/scripts/check-mutation-errors.mjs
 
+      - name: Web API bounded request bodies
+        run: |
+          node tools/check-web-bounded-receive.mjs --self-test
+          node tools/check-web-bounded-receive.mjs
+
       - name: Source-pin budget (P2.4.1 ledger)
         run: node tools/classify-source-pins.mjs --check docs/references/source-pin-ledger.json
 
@@ -248,7 +253,7 @@ jobs:
 
 
   web-ui:
-    name: Web UI typecheck + mutation guard
+    name: Web UI typecheck + unit tests + mutation guard
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -273,6 +278,10 @@ jobs:
       - name: Typecheck
         working-directory: web-ui
         run: pnpm typecheck
+
+      - name: Unit tests
+        working-directory: web-ui
+        run: pnpm test
 
       - name: Mutation-error guard
         run: node web-ui/scripts/check-mutation-errors.mjs

@@ -18,6 +18,7 @@ import io.ktor.server.application.install
 import io.ktor.server.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.server.plugins.origin
 import io.ktor.server.plugins.statuspages.StatusPages
+import io.ktor.server.plugins.statuspages.StatusPagesConfig
 import io.ktor.server.request.httpMethod
 import io.ktor.server.request.path
 import io.ktor.server.request.receive
@@ -31,6 +32,7 @@ import io.ktor.server.routing.route
 import io.ktor.server.routing.routing
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.files.FilesManager
+import me.rerere.rikkahub.data.files.filesInUse
 import me.rerere.rikkahub.data.repository.ConversationRepository
 import me.rerere.rikkahub.data.repository.FolderRepository
 import me.rerere.rikkahub.service.ChatService
@@ -39,7 +41,6 @@ import me.rerere.rikkahub.web.dto.ErrorResponse
 import me.rerere.rikkahub.web.dto.WebAuthPairRequest
 import me.rerere.rikkahub.web.dto.WebAuthTokenRequest
 import me.rerere.rikkahub.web.dto.WebAuthTokenResponse
-import me.rerere.rikkahub.web.dto.WebSessionDto
 import me.rerere.rikkahub.web.routes.aiIconRoutes
 import me.rerere.rikkahub.web.routes.assetsRoutes
 import me.rerere.rikkahub.web.routes.conversationRoutes
@@ -112,22 +113,15 @@ fun Application.configureWebApi(
     // The JWT carries the session id; the per-request gate refuses tokens whose session is gone.
 
     install(StatusPages) {
-        status(HttpStatusCode.NotFound) { call, status ->
-            call.respond(status, ErrorResponse("Not Found", status.value))
-        }
-        exception<ApiException> { call, cause ->
-            call.respond(cause.status, ErrorResponse(cause.message, cause.status.value))
-        }
-        exception<Throwable> { call, cause ->
-            // Never echo exception text to the client - it can carry file paths, URLs with
-            // credentials, or provider error bodies. Keep the detail in the app log only.
-            runCatching { Log.e(TAG, "Unhandled web API error on ${call.request.path()}", cause) }
-            call.respond(
-                HttpStatusCode.InternalServerError,
-                ErrorResponse("Internal server error", 500)
-            )
-        }
+        webApiErrorResponses()
     }
+
+    // The live password, for the routes below that read the caller's session.
+    val currentPassword: suspend () -> String = { settingsStore.settingsFlowRaw.first().webServerAccessPassword }
+    // W6 - who uploaded which file, so a browser can remove its own fresh draft attachment.
+    val uploadOwners = WebUploadOwners()
+    // Live streams re-check the browser's sign-in on every heartbeat.
+    val streamGuard = WebStreamGuard(context.filesDir, webSessions, currentPassword)
 
     routing {
         route("/api") {
@@ -256,17 +250,14 @@ fun Application.configureWebApi(
                 call.respond(HttpStatusCode.OK, mapOf("status" to "revoked"))
             }
 
-            // P0.6.2 - connected browsers (name + created/last-seen) for the settings UI.
+            // W5 - "Sign out" ends only this browser's session; /auth/revoke above signs out everywhere.
+            webLogoutRoute(webSessions, context.filesDir, cookieFlags, currentPassword)
+
+            // P0.6.2 - connected browsers (name + created/last-seen) for the settings UI; the
+            // asking browser's own session is marked (W5, the web UI's Devices list).
             get("/auth/sessions") {
                 call.respond(
-                    webSessions.list().map { session ->
-                        WebSessionDto(
-                            id = session.id,
-                            name = session.name,
-                            createdAt = session.createdAt,
-                            lastSeenAt = session.lastSeenAt,
-                        )
-                    },
+                    webSessions.list().toWebSessionDtos(callerWebSessionId(call, currentPassword(), context.filesDir)),
                 )
             }
 
@@ -313,11 +304,21 @@ fun Application.configureWebApi(
                 )
             }
 
-            conversationRoutes(chatService, conversationRepo, folderRepo, settingsStore, context)
+            conversationRoutes(chatService, conversationRepo, folderRepo, settingsStore, context, streamGuard)
             folderRoutes(chatService, folderRepo, settingsStore)
-            eventsRoutes(chatService, conversationRepo, folderRepo, settingsStore)
+            eventsRoutes(chatService, conversationRepo, folderRepo, settingsStore, streamGuard)
             settingsRoutes(settingsStore, context)
-            filesRoutes(filesManager, context)
+            filesRoutes(
+                filesManager = filesManager,
+                context = context,
+                uploadOwners = uploadOwners,
+                callerSessionId = { call -> callerWebSessionId(call, currentPassword(), context.filesDir) },
+                // What Files -> Clean keeps: chats, settings, drafts and kept queued messages.
+                filesInUse = {
+                    val koin = org.koin.core.context.GlobalContext.get()
+                    filesInUse(conversationRepo, settingsStore, koin.get(), koin.get())
+                },
+            )
             assetsRoutes(context)
 
             // Unmatched GET /api/** paths must answer with the JSON 404
@@ -332,6 +333,30 @@ fun Application.configureWebApi(
 
         // Outside /api, so it loads before sign-in like the SPA's own files.
         mermaidVendorRoute(context)
+    }
+}
+
+/**
+ * How the web API answers a failure. An [ApiException] carries its own status: a request body that
+ * is not valid JSON for its route is one (400, raised where the body is decoded, see
+ * [decodeBodyJson]). Anything else is a 500, logged with its stack, that never echoes the
+ * exception text.
+ */
+internal fun StatusPagesConfig.webApiErrorResponses() {
+    status(HttpStatusCode.NotFound) { call, status ->
+        call.respond(status, ErrorResponse("Not Found", status.value))
+    }
+    exception<ApiException> { call, cause ->
+        call.respond(cause.status, ErrorResponse(cause.message, cause.status.value))
+    }
+    exception<Throwable> { call, cause ->
+        // Never echo exception text to the client - it can carry file paths, URLs with
+        // credentials, or provider error bodies. Keep the detail in the app log only.
+        runCatching { Log.e(TAG, "Unhandled web API error on ${call.request.path()}", cause) }
+        call.respond(
+            HttpStatusCode.InternalServerError,
+            ErrorResponse("Internal server error", 500)
+        )
     }
 }
 

@@ -4,6 +4,7 @@ import me.rerere.ai.core.MessageRole
 import me.rerere.ai.ui.UIMessage
 import me.rerere.rikkahub.data.ai.ContextCompactionPresentation
 import me.rerere.rikkahub.data.model.MessageNode
+import me.rerere.rikkahub.data.model.hiddenInChat
 import me.rerere.rikkahub.service.isDailyBriefTurn
 import kotlin.uuid.Uuid
 
@@ -40,20 +41,15 @@ internal fun List<MessageNode>.compactionGroupIndexOf(nodeId: Uuid): Int =
         .indexOfFirst { group -> group.nodes.any { it.id == nodeId } }
 
 /**
- * The nodes the chat shows. A message the app wrote itself to drive a run (UIMessage.appOrigin:
- * a scheduled job's task, a sub-agent's brief...) stays out of view; the model still reads it.
- * Rooms: an aside's line is the one app-written message that shows (a quiet centred line).
+ * The nodes the chat shows: what [hiddenInChat] (the rule the web companion reads too) hides stays
+ * out of view, and a room's near-copy folds under the reply it repeats.
  */
 internal fun List<MessageNode>.visibleInChat(): List<MessageNode> =
     filterNot { it.currentMessage.hiddenInChat() || it.currentMessage.isFoldedRoomCopy() }
 
-private fun UIMessage.hiddenInChat(): Boolean = isAppWritten() && !me.rerere.rikkahub.room.RoomAside.isLine(this)
-
 /** Rooms: a near-copy shown folded under the reply it repeats ("Rex agrees"). */
 internal fun UIMessage.isFoldedRoomCopy(): Boolean =
     annotations.any { it is me.rerere.ai.ui.UIMessageAnnotation.RoomTurn && it.reason == "duplicate" }
-
-internal fun UIMessage.isAppWritten(): Boolean = role == MessageRole.USER && appOrigin != null
 
 /**
  * For each shown group, the Daily brief turn hidden right before it, or null: the chat opens that

@@ -41,7 +41,8 @@ export function convertConversationToMarkdown(
 
   for (const node of detail.messages) {
     const message = node.messages[node.selectIndex] ?? node.messages[0];
-    if (!message) continue;
+    // What the chat hides (an app-written message) stays out of the export too, as on the phone.
+    if (!message || message.hiddenInChat) continue;
 
     const roleLabel =
       message.role === "USER"

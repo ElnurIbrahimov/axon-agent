@@ -1181,6 +1181,8 @@ class ChatService(
         conversationId: Uuid,
         selectAssistant: Boolean = false,
         restoreQueuedInput: Boolean = false,
+        /** A brand-new chat starts under this assistant (the web companion's own pick); null = the current one. */
+        newChatAssistantId: Uuid? = null,
     ) {
         val session = getOrCreateSession(conversationId) // 确保 session 存在
         try {
@@ -1209,16 +1211,23 @@ class ChatService(
                 // Once the session already contains a user message, never replace it with the
                 // assistant preset that was computed from the stale empty snapshot.
                 if (getConversationFlow(conversationId).value.messageNodes.isNotEmpty()) return
-                // 新建对话, 并添加预设消息
-                val currentSettings = settingsStore.settingsFlowRaw.first()
-                val assistant = currentSettings.getCurrentAssistant()
-                val newConversation = Conversation.ofId(
-                    id = conversationId,
-                    assistantId = assistant.id,
-                    messages = assistant.presetMessages.map { it.toMessageNode() },
-                    newConversation = true
-                )
-                mutations.updateConversation(conversationId, newConversation)
+                // Nor a new chat already set up here, or one with a send under way: the web
+                // companion's first message sets the chat's assistant, model and injections and
+                // answers before its turn has written anything, and the stream the browser opens
+                // next rebuilt the chat under the phone's assistant, dropping all three.
+                if (!newChatSetUp(session)) {
+                    // 新建对话, 并添加预设消息
+                    val currentSettings = settingsStore.settingsFlowRaw.first()
+                    val assistant = newChatAssistantId?.let { currentSettings.getAssistantById(it) }
+                        ?: currentSettings.getCurrentAssistant()
+                    val newConversation = Conversation.ofId(
+                        id = conversationId,
+                        assistantId = assistant.id,
+                        messages = assistant.presetMessages.map { it.toMessageNode() },
+                        newConversation = true
+                    )
+                    mutations.updateConversation(conversationId, newConversation)
+                }
             }
             repairDanglingGenerationArtifacts(conversationId)
             if (restoreQueuedInput) restoreQueuedInput(conversationId, session)
@@ -1252,10 +1261,12 @@ class ChatService(
             if (deletedConversations.isDeleted(conversationId)) {
                 null
             } else {
+                val notes = steerQueues[conversationId]?.toList().orEmpty()
                 persistableInput(
                     session.messageQueue.state.value.messages,
-                    steerQueues[conversationId]?.toList().orEmpty(),
+                    notes.map { it.text },
                     System.currentTimeMillis(),
+                    steerFromWeb = notes.any { it.fromWeb },
                 )
             }
         }
@@ -1315,6 +1326,7 @@ class ChatService(
                         hearOut = m.hearOut,
                         replyToMessage = m.replyToMessage,
                         restored = true,
+                        webTurn = m.webTurn,
                     )
                 }
             }
@@ -1444,6 +1456,8 @@ class ChatService(
         notPresent: Boolean = false,
         /** Who that someone else is: see [QueuedMessage.senderName]. */
         senderName: String? = null,
+        /** Sent from the web companion: its turn is the browser's when it is sent ([QueuedMessage.webTurn]). */
+        webTurn: Boolean = false,
     ) {
         if (content.isEmptyInputMessage()) {
             ticket?.drop()
@@ -1486,7 +1500,7 @@ class ChatService(
             session.messageQueue.enqueue(
                 content, answer, researchDepth = researchDepth, appOrigin = appOrigin, replyTo = replyTo, whisper = whisper,
                 ticket = ticket, hearOut = hearOut, replyToMessage = replyToMessage, notPresent = notPresent,
-                senderName = senderName,
+                senderName = senderName, webTurn = webTurn, ownerTyped = ownerTyped,
             )
             // Rooms: the owner wins. Hand-offs and members not yet started are dropped (those
             // writing finish), and approvals still waiting in the room are closed, so the new
@@ -1616,7 +1630,7 @@ class ChatService(
             if (waiting.isEmpty()) session.messageQueue.resume()
             // His spoken words in the app clear a web turn's mark like his typed ones.
             WebCompanionTurns.clear(conversationId)
-            session.messageQueue.enqueue(listOf(UIMessagePart.Text(text)), reply = reply)
+            session.messageQueue.enqueue(listOf(UIMessagePart.Text(text)), reply = reply, ownerTyped = true)
             dispatchNextQueuedMessage(conversationId)
         }
         return reply
@@ -1658,6 +1672,9 @@ class ChatService(
             // His chat-room follow-up is already in the chat: its round goes before anything queued.
             if (session.roomFollowUp && !session.messageQueue.state.value.paused) return runRoomFollowUp(session)
             val next = session.messageQueue.takeNext() ?: return null
+            // Whose turn it is goes with the message: one from the browser stays the browser's
+            // (no YOLO) even when he typed on the phone while it waited; his own gives YOLO back.
+            if (next.webTurn) WebCompanionTurns.mark(conversationId) else if (next.ownerTyped) WebCompanionTurns.clear(conversationId)
             session.submittingMessage = next
             return sendQueuedMessage(session, next)
         }
@@ -2296,14 +2313,19 @@ class ChatService(
     private fun formatUsd(usd: Double): String = "$" + java.math.BigDecimal(usd).setScale(2, java.math.RoundingMode.HALF_UP).toPlainString()
 
     /** E1 - notes sent while a turn runs, waiting for its next step. */
-    private val steerQueues = java.util.concurrent.ConcurrentHashMap<Uuid, MutableList<String>>()
+    private val steerQueues = java.util.concurrent.ConcurrentHashMap<Uuid, MutableList<SteerNote>>()
+
+    /** One mid-task note and where it came from (the web companion's keep the turn the browser's). */
+    private data class SteerNote(val text: String, val fromWeb: Boolean)
 
     /**
      * E1 - the owner redirects a running task. A step waiting for approval is answered "no" with
      * the note as the reason (what to do instead); a running turn reads the note at its next step.
-     * False: nothing is running, so the caller sends it as an ordinary message.
+     * False: nothing is running, so the caller sends it as an ordinary message. [ownerTyped]: he
+     * typed it in the app, which gives YOLO back to the chat's turns; a note from the web companion
+     * passes false and keeps the chat's web mark.
      */
-    fun steer(conversationId: Uuid, text: String): Boolean {
+    fun steer(conversationId: Uuid, text: String, ownerTyped: Boolean = true): Boolean {
         val note = text.trim().take(MAX_STEER_CHARS)
         if (note.isEmpty()) return false
         val conversation = getConversationFlow(conversationId).value
@@ -2312,13 +2334,13 @@ class ChatService(
             ?.firstOrNull { it.approvalState is me.rerere.ai.ui.ToolApprovalState.Pending }
         if (pending != null) {
             // A note he typed in the app: YOLO reaches this chat's turns again (WebCompanionTurns).
-            WebCompanionTurns.clear(conversationId)
+            if (ownerTyped) WebCompanionTurns.clear(conversationId)
             handleToolApproval(conversationId, pending.toolCallId, approved = false, reason = "The owner redirected: $note")
             return true
         }
         if (conversationId !in generatingConversationIds()) return false
-        WebCompanionTurns.clear(conversationId)
-        steerQueues.compute(conversationId) { _, queued -> (queued ?: mutableListOf()).apply { add(note) } }
+        if (ownerTyped) WebCompanionTurns.clear(conversationId)
+        steerQueues.compute(conversationId) { _, queued -> (queued ?: mutableListOf()).apply { add(SteerNote(note, fromWeb = !ownerTyped)) } }
         persistQueuedInput(conversationId)
         return true
     }
@@ -3407,7 +3429,7 @@ withContext(Dispatchers.IO) {
                 // E1 - the owner's mid-task notes (1:1 chats; a room has its own nudges).
                 steering = if (roomTurn == null) {
                     {
-                        steerQueues.remove(conversationId)?.toList().orEmpty()
+                        steerQueues.remove(conversationId)?.map { it.text }.orEmpty()
                             .also { if (it.isNotEmpty()) persistQueuedInput(conversationId) }
                     }
                 } else {
@@ -4159,7 +4181,14 @@ withContext(Dispatchers.IO) {
             // ordinary message, answered next.
             steerQueues.remove(conversationId)?.takeIf { it.isNotEmpty() }?.let { leftover ->
                 Logging.log(TAG, "handleMessageComplete: ${leftover.size} mid-task note(s) arrived after the last step; sending")
-                sendMessage(conversationId, listOf(UIMessagePart.Text(leftover.joinToString("\n\n"))), ownerTyped = true)
+                // His notes give YOLO back; one from the browser keeps the turn the browser's.
+                val fromWeb = leftover.any { it.fromWeb }
+                sendMessage(
+                    conversationId,
+                    listOf(UIMessagePart.Text(leftover.joinToString("\n\n") { it.text })),
+                    ownerTyped = !fromWeb,
+                    webTurn = fromWeb,
+                )
                 persistQueuedInput(conversationId)
             }
             val finalConversation = getConversationFlow(conversationId).value

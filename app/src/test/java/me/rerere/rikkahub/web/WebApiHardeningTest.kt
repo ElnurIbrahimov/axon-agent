@@ -147,13 +147,9 @@ class WebApiHardeningTest {
         assertTrue(gate.contains("installWebAuthGate("))
         val api = File("../web-ui/app/services/api.ts").readText().replace("\r\n", "\n")
         assertTrue("web-ui must expose a server-side revoke call", api.contains("revokeWebSession"))
-        assertTrue("revoke must post to the endpoint", api.contains("post(\"auth/revoke\")"))
-        val sidebar = File("../web-ui/app/components/conversation-sidebar.tsx").readText().replace("\r\n", "\n")
-        assertTrue("logout must call revokeWebSession", sidebar.contains("revokeWebSession()"))
-        assertFalse(
-            "the old client-only clear must not be the logout path",
-            sidebar.contains("clearWebAuthToken();"),
-        )
+        // W5 - which button calls which endpoint ("Sign out" -> /auth/logout, "Sign out everywhere"
+        // -> /auth/revoke, each with a 5 s timeout) is behaviour-tested in web-ui/tests/
+        // web-session-menu.test.tsx and sign-out-and-language.test.ts.
     }
 
     @Test

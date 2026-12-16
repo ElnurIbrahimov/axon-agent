@@ -46,7 +46,8 @@ void i18n.use(initReactI18next).init({
     },
   },
   lng: getInitialLanguage(),
-  fallbackLng: "zh-CN",
+  // A key a Chinese locale file lacks shows in English (the web UI is written in en-US first).
+  fallbackLng: "en-US",
   supportedLngs: [...SUPPORTED_LANGUAGES],
   defaultNS: "common",
   ns: ["common", "input", "markdown", "message", "page"],

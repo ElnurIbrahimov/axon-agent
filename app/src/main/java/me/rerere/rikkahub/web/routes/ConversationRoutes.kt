@@ -1,8 +1,9 @@
 package me.rerere.rikkahub.web.routes
 
 import io.ktor.http.HttpStatusCode
+import me.rerere.ai.core.MessageRole
+import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
-import io.ktor.server.request.receive
 import io.ktor.server.response.respond
 import io.ktor.server.routing.Route
 import io.ktor.server.routing.delete
@@ -11,6 +12,7 @@ import io.ktor.server.routing.post
 import io.ktor.server.routing.route
 import io.ktor.server.sse.heartbeat
 import io.ktor.server.sse.sse
+import io.ktor.sse.ServerSentEvent
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
@@ -22,9 +24,14 @@ import me.rerere.rikkahub.data.datastore.getAssistantById
 import me.rerere.rikkahub.data.repository.ChatBinNote
 import me.rerere.rikkahub.data.repository.ConversationRepository
 import me.rerere.rikkahub.data.repository.FolderRepository
+import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.service.ChatService
 import me.rerere.rikkahub.web.BadRequestException
 import me.rerere.rikkahub.web.NotFoundException
+import me.rerere.rikkahub.web.WEB_API_BODY_LIMIT_BYTES
+import me.rerere.rikkahub.web.WebStreamGuard
+import me.rerere.rikkahub.web.streamWhileSignedIn
+import me.rerere.rikkahub.web.receiveBoundedJson
 import me.rerere.rikkahub.web.requireDeviceConfirmation
 import me.rerere.rikkahub.service.chat.pendingToolForGrant
 import me.rerere.rikkahub.service.chat.WebCompanionTurns
@@ -42,12 +49,16 @@ import me.rerere.rikkahub.web.dto.PagedResult
 import me.rerere.rikkahub.web.dto.RegenerateRequest
 import me.rerere.rikkahub.web.dto.SelectMessageNodeRequest
 import me.rerere.rikkahub.web.dto.SendMessageRequest
+import me.rerere.rikkahub.web.dto.SetFavoriteRequest
+import me.rerere.rikkahub.web.dto.SteerRequest
+import me.rerere.rikkahub.web.dto.UpdateConversationModelRequest
 import me.rerere.rikkahub.web.dto.ToolApprovalRequest
 import me.rerere.rikkahub.web.dto.MessageSearchResultDto
 import me.rerere.rikkahub.web.dto.UpdateConversationInjectionsRequest
 import me.rerere.rikkahub.web.dto.UpdateConversationTitleRequest
 import me.rerere.rikkahub.web.dto.toDto
 import me.rerere.rikkahub.web.dto.toListDto
+import me.rerere.rikkahub.web.dto.webModelLookup
 import me.rerere.rikkahub.utils.JsonInstant
 import kotlin.time.Duration.Companion.seconds
 import kotlin.uuid.Uuid
@@ -57,7 +68,9 @@ fun Route.conversationRoutes(
     conversationRepo: ConversationRepository,
     folderRepo: FolderRepository,
     settingsStore: SettingsStore,
-    context: android.content.Context
+    context: android.content.Context,
+    /** Ends a live stream once the browser that opened it is signed out. */
+    streamGuard: WebStreamGuard,
 ) {
     // A locked chat opens only behind the phone's fingerprint or screen lock. The web token is
     // not that, so every web surface treats a locked chat as absent: hidden from lists and
@@ -68,13 +81,25 @@ fun Route.conversationRoutes(
         if (id.toString() in lockedIds()) throw NotFoundException("Conversation not found")
     }
 
+    // An incognito chat is absent from the web (GET /{id} and the stream read it as not found).
+    suspend fun requireNotIncognito(id: Uuid) {
+        if (incognitoForWeb(chatService.peekConversationState(id), conversationRepo.getConversationById(id))) {
+            throw NotFoundException("Conversation not found")
+        }
+    }
+
+    // The settings a decision may rest on: right after a restart the flow still holds the
+    // placeholder, whose assistants and models are not his.
+    suspend fun currentSettings() = me.rerere.rikkahub.data.datastore.loadedSettings(settingsStore.settingsFlow)
+
     route("/conversations") {
-        // GET /api/conversations - List conversations of current assistant
+        // GET /api/conversations?assistantId= - List conversations of the browser's assistant
         get {
             val settings = settingsStore.settingsFlowRaw.first()
+            val assistantId = webAssistantScope(settings, call.request.queryParameters["assistantId"])
             val generationJobs = chatService.getConversationJobs().first()
             val conversations = conversationRepo
-                .getConversationsOfAssistant(settings.assistantId)
+                .getConversationsOfAssistant(assistantId)
                 .first()
                 // Incognito conversations are hidden from every web read
                 // surface (the browser is a separate surface; the app still lists them).
@@ -86,10 +111,12 @@ fun Route.conversationRoutes(
             call.respond(conversations)
         }
 
-        // GET /api/conversations/paged?offset=0&limit=20&query=foo&folderId=none|<uuid>
+        // GET /api/conversations/paged?offset=0&limit=20&query=foo&folderId=none|<uuid>&assistantId=<uuid>
         // folderId: absent = all conversations, "none" = unfiled only, <uuid> = that folder
+        // assistantId: the browser's pick; absent = the phone's current assistant
         get("/paged") {
             val settings = settingsStore.settingsFlowRaw.first()
+            val assistantId = webAssistantScope(settings, call.request.queryParameters["assistantId"])
             val offset = call.request.queryParameters["offset"]?.toIntOrNull() ?: 0
             val limit = call.request.queryParameters["limit"]?.toIntOrNull() ?: 20
             val query = call.request.queryParameters["query"]?.trim().orEmpty()
@@ -105,21 +132,21 @@ fun Route.conversationRoutes(
             val page = when {
                 // Search ignores folder filter (searches across all conversations of the assistant)
                 query.isNotBlank() -> conversationRepo.searchConversationsOfAssistantPage(
-                    assistantId = settings.assistantId,
+                    assistantId = assistantId,
                     titleKeyword = query,
                     offset = offset,
                     limit = limit
                 )
 
                 folderParam == null -> conversationRepo.getConversationsOfAssistantPage(
-                    assistantId = settings.assistantId,
+                    assistantId = assistantId,
                     offset = offset,
                     limit = limit
                 )
 
                 folderParam.isEmpty() || folderParam == "none" ->
                     conversationRepo.getUnfiledConversationsOfAssistantPage(
-                        assistantId = settings.assistantId,
+                        assistantId = assistantId,
                         offset = offset,
                         limit = limit
                     )
@@ -154,11 +181,12 @@ fun Route.conversationRoutes(
                 return@get
             }
             // Assistant-scoped search, matching the sidebar list
-            // (which uses the active assistant). This used to be assistant-global: the
+            // (which uses the browser's assistant). This used to be assistant-global: the
             // browser search box reached conversations belonging to OTHER assistants, which
             // the list surface never shows. FTS/semantic search already exclude incognito.
             val settings = settingsStore.settingsFlowRaw.first()
-            val results = conversationRepo.searchMessages(query, assistantId = settings.assistantId)
+            val assistantId = webAssistantScope(settings, call.request.queryParameters["assistantId"])
+            val results = conversationRepo.searchMessages(query, assistantId = assistantId)
                 .filter { it.conversationId.toString() !in settings.lockedChatIds }
             call.respond(results.map { result ->
                 MessageSearchResultDto(
@@ -182,7 +210,7 @@ fun Route.conversationRoutes(
             if (conversation.isEphemeral) throw NotFoundException("Conversation not found")
 
             val isGenerating = chatService.getGenerationJobStateFlow(uuid).first() != null
-            call.respond(conversation.toDto(isGenerating))
+            call.respond(conversation.toDto(isGenerating, chatService.queueState(uuid), currentSettings().webModelLookup()))
         }
 
         // DELETE /api/conversations/{id} - Delete conversation
@@ -234,7 +262,7 @@ fun Route.conversationRoutes(
         // POST /api/conversations/{id}/title - Update conversation title
         post("/{id}/title") {
             val uuid = call.parameters["id"].toUuid("conversation id").also { requireNotLocked(it) }
-            val request = call.receive<UpdateConversationTitleRequest>()
+            val request = call.receiveBoundedJson<UpdateConversationTitleRequest>(WEB_API_BODY_LIMIT_BYTES)
             val title = request.title.trim()
 
             if (title.isEmpty()) {
@@ -253,7 +281,7 @@ fun Route.conversationRoutes(
         // POST /api/conversations/{id}/injections - Update conversation-scoped prompt injections
         post("/{id}/injections") {
             val uuid = call.parameters["id"].toUuid("conversation id").also { requireNotLocked(it) }
-            val request = call.receive<UpdateConversationInjectionsRequest>()
+            val request = call.receiveBoundedJson<UpdateConversationInjectionsRequest>(WEB_API_BODY_LIMIT_BYTES)
             conversationRepo.getConversationById(uuid)
                 ?: throw NotFoundException("Conversation not found")
 
@@ -278,13 +306,13 @@ fun Route.conversationRoutes(
             chatService.saveConversation(uuid, updatedConversation)
 
             val isGenerating = chatService.getGenerationJobStateFlow(uuid).first() != null
-            call.respond(HttpStatusCode.OK, updatedConversation.toDto(isGenerating))
+            call.respond(HttpStatusCode.OK, updatedConversation.toDto(isGenerating, chatService.queueState(uuid), settings.webModelLookup()))
         }
 
         // POST /api/conversations/{id}/move - Move conversation to another assistant
         post("/{id}/move") {
             val uuid = call.parameters["id"].toUuid("conversation id").also { requireNotLocked(it) }
-            val request = call.receive<MoveConversationRequest>()
+            val request = call.receiveBoundedJson<MoveConversationRequest>(WEB_API_BODY_LIMIT_BYTES)
             val targetAssistantId = request.assistantId.toUuid("assistant id")
 
             val settings = settingsStore.settingsFlowRaw.first()
@@ -305,7 +333,7 @@ fun Route.conversationRoutes(
         // POST /api/conversations/{id}/folder - Move conversation to a folder (null = unfiled)
         post("/{id}/folder") {
             val uuid = call.parameters["id"].toUuid("conversation id").also { requireNotLocked(it) }
-            val request = call.receive<MoveConversationToFolderRequest>()
+            val request = call.receiveBoundedJson<MoveConversationToFolderRequest>(WEB_API_BODY_LIMIT_BYTES)
 
             val conversation = conversationRepo.getConversationById(uuid)
                 ?: throw NotFoundException("Conversation not found")
@@ -326,11 +354,15 @@ fun Route.conversationRoutes(
         // POST /api/conversations/{id}/messages - Send a message
         post("/{id}/messages") {
             val uuid = call.parameters["id"].toUuid("conversation id").also { requireNotLocked(it) }
-            val request = call.receive<SendMessageRequest>()
+            val request = call.receiveBoundedJson<SendMessageRequest>(WEB_API_BODY_LIMIT_BYTES)
             val parts = sanitizeWebMessageParts(request.parts, editedFrom = null, filesDir = context.filesDir)
                 ?: throw BadRequestException("message parts must be text or this app's uploads")
+            val settings = currentSettings()
+            // A new chat starts under the browser's assistant, with the model picked for it there.
+            val newChatAssistant = request.assistantId?.let { webAssistantScope(settings, it) }
+            val chatModel = request.chatModelId?.let { webChatModelId(settings, it) }
 
-            chatService.initializeConversation(uuid)
+            chatService.initializeConversation(uuid, newChatAssistantId = newChatAssistant)
             applyInitialConversationInjections(
                 chatService = chatService,
                 settingsStore = settingsStore,
@@ -338,9 +370,10 @@ fun Route.conversationRoutes(
                 modeInjectionIds = request.modeInjectionIds,
                 lorebookIds = request.lorebookIds,
             )
-            // A turn the browser starts does not get his YOLO.
+            if (chatModel != null) chatService.updateConversationState(uuid) { it.copy(chatModelId = chatModel) }
+            // A turn the browser starts does not get his YOLO, also when it waits in the queue.
             WebCompanionTurns.mark(uuid)
-            chatService.sendMessage(uuid, parts, answer = true)
+            chatService.sendMessage(uuid, parts, answer = true, webTurn = true)
 
             call.respond(HttpStatusCode.Accepted, mapOf("status" to "accepted"))
         }
@@ -349,11 +382,12 @@ fun Route.conversationRoutes(
         post("/{id}/messages/{messageId}/edit") {
             val uuid = call.parameters["id"].toUuid("conversation id").also { requireNotLocked(it) }
             val messageId = call.parameters["messageId"].toUuid("message id")
-            val request = call.receive<EditMessageRequest>()
+            val request = call.receiveBoundedJson<EditMessageRequest>(WEB_API_BODY_LIMIT_BYTES)
 
             chatService.initializeConversation(uuid)
             chatService.ensureHydrated(uuid)
-            val original = chatService.peekConversationState(uuid)
+            val before = chatService.peekConversationState(uuid)
+            val original = before
                 ?.getMessageNodeByMessageId(messageId)
                 ?.messages
                 ?.firstOrNull { it.id == messageId }
@@ -361,14 +395,19 @@ fun Route.conversationRoutes(
                 .orEmpty()
             val parts = sanitizeWebMessageParts(request.parts, editedFrom = original, filesDir = context.filesDir)
                 ?: throw BadRequestException("an edit may keep the message's own parts and add text or uploads")
+            // Read before the edit, as the app does (ChatVM.handleMessageEdit): correcting a reply
+            // is the whole edit, and regenerating it threw the correction away.
+            val editsReply = editsAssistantReply(before, messageId)
             WebCompanionTurns.mark(uuid)
             chatService.editMessage(uuid, messageId, parts)
-            // An edit is an edit-and-resend: rewind to the selected
+            // A question edit is an edit-and-resend: rewind to the selected
             // variant and generate the reply, matching the in-app composer.
-            chatService.peekConversationState(uuid)
-                ?.getMessageNodeByMessageId(messageId)
-                ?.currentMessage
-                ?.let { chatService.regenerateAtMessage(uuid, it) }
+            if (!editsReply) {
+                chatService.peekConversationState(uuid)
+                    ?.getMessageNodeByMessageId(messageId)
+                    ?.currentMessage
+                    ?.let { chatService.regenerateAtMessage(uuid, it) }
+            }
 
             call.respond(HttpStatusCode.Accepted, mapOf("status" to "accepted"))
         }
@@ -376,7 +415,7 @@ fun Route.conversationRoutes(
         // POST /api/conversations/{id}/fork - Create a forked conversation up to message
         post("/{id}/fork") {
             val uuid = call.parameters["id"].toUuid("conversation id").also { requireNotLocked(it) }
-            val request = call.receive<ForkConversationRequest>()
+            val request = call.receiveBoundedJson<ForkConversationRequest>(WEB_API_BODY_LIMIT_BYTES)
             val messageId = request.messageId.toUuid("message id")
 
             chatService.initializeConversation(uuid)
@@ -411,7 +450,7 @@ fun Route.conversationRoutes(
         post("/{id}/nodes/{nodeId}/select") {
             val uuid = call.parameters["id"].toUuid("conversation id").also { requireNotLocked(it) }
             val nodeId = call.parameters["nodeId"].toUuid("node id")
-            val request = call.receive<SelectMessageNodeRequest>()
+            val request = call.receiveBoundedJson<SelectMessageNodeRequest>(WEB_API_BODY_LIMIT_BYTES)
 
             chatService.initializeConversation(uuid)
             chatService.selectMessageNode(uuid, nodeId, request.selectIndex)
@@ -419,15 +458,31 @@ fun Route.conversationRoutes(
             call.respond(HttpStatusCode.Accepted, mapOf("status" to "accepted"))
         }
 
+        // POST /api/conversations/{id}/nodes/{nodeId}/favorite - Star or unstar a message
+        post("/{id}/nodes/{nodeId}/favorite") {
+            val uuid = call.parameters["id"].toUuid("conversation id").also { requireNotLocked(it) }
+            requireNotIncognito(uuid)
+            val nodeId = call.parameters["nodeId"].toUuid("node id")
+            val request = call.receiveBoundedJson<SetFavoriteRequest>(WEB_API_BODY_LIMIT_BYTES)
+
+            chatService.initializeConversation(uuid)
+            chatService.ensureHydrated(uuid)
+            val conversation = chatService.getConversationFlow(uuid).value
+            val node = conversation.messageNodes.firstOrNull { it.id == nodeId }
+                ?: throw NotFoundException("Message not found")
+            val favorites = org.koin.core.context.GlobalContext.get()
+                .get<me.rerere.rikkahub.data.repository.FavoriteRepository>()
+            me.rerere.rikkahub.data.favorite.setNodeFavorite(favorites, chatService, uuid, conversation.title, node, request.favorite)
+            call.respond(HttpStatusCode.OK, mapOf("status" to "updated"))
+        }
+
         // POST /api/conversations/{id}/regenerate - Regenerate message
         post("/{id}/regenerate") {
             val uuid = call.parameters["id"].toUuid("conversation id").also { requireNotLocked(it) }
-            val request = call.receive<RegenerateRequest>()
+            val request = call.receiveBoundedJson<RegenerateRequest>(WEB_API_BODY_LIMIT_BYTES)
             val messageId = request.messageId.toUuid("message id")
 
-            val conversation = chatService.getConversationFlow(uuid).first()
-            val node = conversation.getMessageNodeByMessageId(messageId)
-            val message = node?.messages?.find { it.id == messageId }
+            val message = webRegenerateTarget(chatService, uuid, messageId)
                 ?: throw NotFoundException("Message not found")
 
             WebCompanionTurns.mark(uuid)
@@ -442,10 +497,58 @@ fun Route.conversationRoutes(
             call.respond(HttpStatusCode.OK, mapOf("status" to "stopped"))
         }
 
+        // POST /api/conversations/{id}/steer - A note into the running reply (sent as a message when none runs)
+        post("/{id}/steer") {
+            val uuid = call.parameters["id"].toUuid("conversation id").also { requireNotLocked(it) }
+            requireNotIncognito(uuid)
+            val request = call.receiveBoundedJson<SteerRequest>(WEB_API_BODY_LIMIT_BYTES)
+            val text = request.text.trim()
+            if (text.isEmpty()) throw BadRequestException("text must not be blank")
+
+            chatService.initializeConversation(uuid)
+            chatService.ensureHydrated(uuid)
+            val outcome = webSteer(chatService, uuid, text)
+            call.respond(HttpStatusCode.Accepted, mapOf("status" to outcome))
+        }
+
+        // POST /api/conversations/{id}/model - The model for this chat only
+        post("/{id}/model") {
+            val uuid = call.parameters["id"].toUuid("conversation id").also { requireNotLocked(it) }
+            requireNotIncognito(uuid)
+            val request = call.receiveBoundedJson<UpdateConversationModelRequest>(WEB_API_BODY_LIMIT_BYTES)
+            val modelId = webChatModelId(currentSettings(), request.modelId)
+            conversationRepo.getConversationById(uuid)
+                ?: throw NotFoundException("Conversation not found")
+
+            chatService.initializeConversation(uuid)
+            chatService.ensureHydrated(uuid)
+            // The phone's picker does the same (ChatVM.setChatModel): this chat, not the assistant.
+            chatService.updateConversationState(uuid) { it.copy(chatModelId = modelId) }
+            chatService.saveLiveState(uuid)
+            call.respond(HttpStatusCode.OK, mapOf("status" to "updated"))
+        }
+
+        // DELETE /api/conversations/{id}/queue/{queuedId} - Take back a message waiting to be sent
+        delete("/{id}/queue/{queuedId}") {
+            val uuid = call.parameters["id"].toUuid("conversation id").also { requireNotLocked(it) }
+            val queuedId = call.parameters["queuedId"].toUuid("queued message id")
+            chatService.removeQueuedMessage(uuid, queuedId)
+            call.respond(HttpStatusCode.OK, mapOf("status" to "removed"))
+        }
+
+        // POST /api/conversations/{id}/queue/resume - Send what waits in a paused queue
+        post("/{id}/queue/resume") {
+            val uuid = call.parameters["id"].toUuid("conversation id").also { requireNotLocked(it) }
+            // The turn it starts is the browser's.
+            WebCompanionTurns.mark(uuid)
+            chatService.resumeMessageQueue(uuid)
+            call.respond(HttpStatusCode.Accepted, mapOf("status" to "accepted"))
+        }
+
         // POST /api/conversations/{id}/tool-approval - Handle tool approval
         post("/{id}/tool-approval") {
             val uuid = call.parameters["id"].toUuid("conversation id").also { requireNotLocked(it) }
-            val request = call.receive<ToolApprovalRequest>()
+            val request = call.receiveBoundedJson<ToolApprovalRequest>(WEB_API_BODY_LIMIT_BYTES)
             // Load the conversation first: an evicted session is an empty placeholder, and the
             // gate below must judge the tool that is really pending, not an empty list.
             chatService.ensureHydrated(uuid)
@@ -496,6 +599,12 @@ fun Route.conversationRoutes(
                 // part; `once` stays frictionless, because it approves the single call the user
                 // is looking at and expires with it.
                 "chat" -> {
+                    // Only where the phone's card offers one: the browser may not ask the phone to
+                    // confirm a grant the app never offers for this call.
+                    if (webChatGrantRefused(pendingTool)) {
+                        call.respond(HttpStatusCode.Conflict, mapOf("error" to "no_chat_grant"))
+                        return@post
+                    }
                     if (!call.requireDeviceConfirmation(
                             context,
                             "Allow tool for this chat",
@@ -536,75 +645,60 @@ fun Route.conversationRoutes(
             chatService.addConversationReference(uuid)
 
             heartbeat {
-                period = 1.seconds
+                period = CONVERSATION_STREAM_HEARTBEAT
             }
 
             try {
-                var sequence = 0L
-                var previousDto: ConversationDto? = null
+                // The browser's sign-in is checked again on every heartbeat: revoking it (or every
+                // browser, or changing the password) ends this stream.
+                streamWhileSignedIn(streamGuard, CONVERSATION_STREAM_HEARTBEAT) {
+                    var sequence = 0L
+                    var previousDto: ConversationDto? = null
 
-                val knownErrorIds = chatService.errors.value.map { it.id }.toMutableSet()
+                    val knownErrorIds = chatService.errors.value.map { it.id }.toMutableSet()
 
-                val conversationEvents = combine(
-                    chatService.getConversationFlow(uuid),
-                    chatService
-                        .getGenerationJobStateFlow(uuid)
-                        .map { it != null }
-                        .distinctUntilChanged()
-                ) { conversation, isGenerating ->
-                    ConversationStreamPayload.Conversation(conversation.toDto(isGenerating))
-                }
+                    val conversationEvents = combine(
+                        chatService.getConversationFlow(uuid),
+                        chatService
+                            .getGenerationJobStateFlow(uuid)
+                            .map { it != null }
+                            .distinctUntilChanged(),
+                        // What waits to be sent after the reply, as the phone's queue panel shows it.
+                        chatService.getMessageQueueFlow(uuid),
+                    ) { conversation, isGenerating, queue ->
+                        val modelFor = currentSettings().webModelLookup()
+                        ConversationStreamPayload.Conversation(conversation.toDto(isGenerating, queue, modelFor))
+                    }
 
-                val errorEvents = chatService.errors.map { errors ->
-                    errors
-                        .asSequence()
-                        .filter { it.conversationId == uuid && knownErrorIds.add(it.id) }
-                        .map { chatError ->
-                            chatError.error.message?.takeIf { it.isNotBlank() }
-                                ?: chatError.error.toString()
-                        }
-                        .toList()
-                }.map { events ->
-                    ConversationStreamPayload.BatchErrors(events)
-                }
-
-                merge(conversationEvents, errorEvents).collect { payload ->
-                    when (payload) {
-                        is ConversationStreamPayload.Conversation -> {
-                            sequence += 1
-                            val currentDto = payload.value
-                            val nodeDiff = previousDto?.singleNodeDiffOrNull(currentDto)
-                            if (nodeDiff != null) {
-                                val json = JsonInstant.encodeToString(
-                                    ConversationNodeUpdateEvent(
-                                        seq = sequence,
-                                        conversationId = currentDto.id,
-                                        nodeId = nodeDiff.node.id,
-                                        nodeIndex = nodeDiff.nodeIndex,
-                                        node = nodeDiff.node,
-                                        updateAt = currentDto.updateAt,
-                                        isGenerating = currentDto.isGenerating
-                                    )
-                                )
-                                send(data = json, event = "node_update")
-                            } else {
-                                val json = JsonInstant.encodeToString(
-                                    ConversationSnapshotEvent(
-                                        seq = sequence,
-                                        conversation = currentDto
-                                    )
-                                )
-                                send(data = json, event = "snapshot")
+                    val errorEvents = chatService.errors.map { errors ->
+                        errors
+                            .asSequence()
+                            .filter { it.conversationId == uuid && knownErrorIds.add(it.id) }
+                            .map { chatError ->
+                                chatError.error.message?.takeIf { it.isNotBlank() }
+                                    ?: chatError.error.toString()
                             }
-                            previousDto = currentDto
-                        }
+                            .toList()
+                    }.map { events ->
+                        ConversationStreamPayload.BatchErrors(events)
+                    }
 
-                        is ConversationStreamPayload.BatchErrors -> {
-                            payload.messages.forEach { message ->
-                                val json = JsonInstant.encodeToString(
-                                    ErrorEvent(message = message)
-                                )
-                                send(data = json, event = "error")
+                    merge(conversationEvents, errorEvents).collect { payload ->
+                        when (payload) {
+                            is ConversationStreamPayload.Conversation -> {
+                                sequence += 1
+                                val currentDto = payload.value
+                                send(conversationStreamEvent(sequence, previousDto, currentDto))
+                                previousDto = currentDto
+                            }
+
+                            is ConversationStreamPayload.BatchErrors -> {
+                                payload.messages.forEach { message ->
+                                    val json = JsonInstant.encodeToString(
+                                        ErrorEvent(message = message)
+                                    )
+                                    send(data = json, event = "error")
+                                }
                             }
                         }
                     }
@@ -616,9 +710,92 @@ fun Route.conversationRoutes(
     }
 }
 
+/** The conversation stream's heartbeat, and how often it re-checks the browser's sign-in. */
+private val CONVERSATION_STREAM_HEARTBEAT = 1.seconds
+
 private sealed interface ConversationStreamPayload {
     data class Conversation(val value: ConversationDto) : ConversationStreamPayload
     data class BatchErrors(val messages: List<String>) : ConversationStreamPayload
+}
+
+/**
+ * One update of a conversation stream: only the node that changed (`node_update`), or the whole
+ * conversation (`snapshot`) when there is no earlier state or more than one node changed. Every
+ * event carries [sequence] as its SSE `id`. A browser that reconnects starts a new stream, whose
+ * first event is a fresh snapshot, so nothing it missed is lost.
+ */
+internal fun conversationStreamEvent(
+    sequence: Long,
+    previous: ConversationDto?,
+    current: ConversationDto,
+): ServerSentEvent {
+    val nodeDiff = previous?.singleNodeDiffOrNull(current)
+    return if (nodeDiff != null) {
+        ServerSentEvent(
+            data = JsonInstant.encodeToString(
+                ConversationNodeUpdateEvent(
+                    seq = sequence,
+                    conversationId = current.id,
+                    nodeId = nodeDiff.node.id,
+                    nodeIndex = nodeDiff.nodeIndex,
+                    node = nodeDiff.node,
+                    updateAt = current.updateAt,
+                    isGenerating = current.isGenerating
+                )
+            ),
+            event = "node_update",
+            id = sequence.toString(),
+        )
+    } else {
+        ServerSentEvent(
+            data = JsonInstant.encodeToString(
+                ConversationSnapshotEvent(
+                    seq = sequence,
+                    conversation = current
+                )
+            ),
+            event = "snapshot",
+            id = sequence.toString(),
+        )
+    }
+}
+
+/**
+ * A note typed in the browser while a reply runs, as the phone's steer arrow sends it: into the
+ * running task (read at its next step, or as "no, do this instead" to a step waiting for approval);
+ * with nothing running (or in a room, which never steers) it is sent as an ordinary message. The
+ * chat's turn is the browser's either way: it is marked first, and the note keeps the mark (only
+ * his own typing in the app clears it). Returns "steered" or "sent".
+ */
+internal fun webSteer(chatService: ChatService, conversationId: Uuid, text: String): String {
+    WebCompanionTurns.mark(conversationId)
+    if (chatService.steer(conversationId, text, ownerTyped = false)) return "steered"
+    chatService.sendMessage(conversationId, listOf(UIMessagePart.Text(text)), answer = true, webTurn = true)
+    return "sent"
+}
+
+/** True when the approval card offers no standing grant for [pendingTool] (or nothing is pending). */
+internal fun webChatGrantRefused(pendingTool: UIMessagePart.Tool?): Boolean =
+    pendingTool == null || ToolApprovalDefaults.grantOffer(pendingTool) == null
+
+/**
+ * True when [messageId] is shown in a reply (the version its node shows is the assistant's). An
+ * edit of a reply is a correction and never regenerates; an edit of a question regenerates the
+ * answer. Same rule as the app's composer (ChatVM.handleMessageEdit).
+ */
+internal fun editsAssistantReply(conversation: Conversation?, messageId: Uuid): Boolean =
+    conversation?.getMessageNodeByMessageId(messageId)?.currentMessage?.role == MessageRole.ASSISTANT
+
+/**
+ * The message a web regenerate names. The chat is loaded first: a session evicted while idle is an
+ * empty placeholder, and the message read as missing (404) until the phone opened the chat again.
+ */
+internal suspend fun webRegenerateTarget(chatService: ChatService, conversationId: Uuid, messageId: Uuid): UIMessage? {
+    chatService.ensureHydrated(conversationId)
+    return chatService.getConversationFlow(conversationId).value
+        .getMessageNodeByMessageId(messageId)
+        ?.messages
+        ?.find { it.id == messageId }
 }
 
 private data class ConversationInjectionIds(

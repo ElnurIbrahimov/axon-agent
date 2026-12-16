@@ -19,17 +19,23 @@ import { Button } from "~/components/ui/button";
 import { Drawer, DrawerContent } from "~/components/ui/drawer";
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "~/components/ui/resizable";
 import { TypingIndicator } from "~/components/ui/typing-indicator";
+import { ConnectionStatusBar } from "~/components/stream-status-banner";
 import { SidebarInset, SidebarProvider, SidebarTrigger } from "~/components/ui/sidebar";
 import { useIsMobile } from "~/hooks/use-mobile";
-import { toConversationSummaryUpdate, useConversationList } from "~/hooks/use-conversation-list";
+import { useConversationList } from "~/hooks/use-conversation-list";
+import { type SelectedNodeMessage, useConversationDetail } from "~/hooks/use-conversation-detail";
+import { createHomeDraftId, useDraftInputController } from "~/hooks/use-draft-input-controller";
+import { useConversationActions } from "~/hooks/use-conversation-actions";
 import { useCurrentAssistant } from "~/hooks/use-current-assistant";
 import { useFolders } from "~/hooks/use-folders";
 import { useCurrentModel } from "~/hooks/use-current-model";
 import { getAssistantDisplayName, getModelDisplayName } from "~/lib/display";
 import { convertConversationToMarkdown, downloadMarkdown } from "~/lib/export-markdown";
 import { cn } from "~/lib/utils";
-import api, { sse } from "~/services/api";
-import { useChatInputStore, useAppStore } from "~/stores";
+import api from "~/services/api";
+import { setEventsAssistant } from "~/services/events";
+import { useSettingsStore } from "~/stores";
+import { chatCost, formatCost } from "~/components/message/message-extras";
 import { WorkbenchHost } from "~/components/workbench/workbench-host";
 import {
   useWorkbench,
@@ -37,38 +43,20 @@ import {
   WorkbenchProvider,
 } from "~/components/workbench/workbench-context";
 import {
-  type ConversationDto,
-  type MessageNodeDto,
   type MessageDto,
-  type ConversationNodeUpdateEventDto,
-  type ConversationErrorEventDto,
-  type ConversationSnapshotEventDto,
   type ProviderModel,
   type Settings,
+  type ToolApprovalHandler,
   type UIMessagePart,
 } from "~/types";
 import { MessageSquare } from "lucide-react";
 import Logo from "~/components/logo";
 import type { PanelImperativeHandle } from "react-resizable-panels";
 import { useTranslation } from "react-i18next";
-import { toast } from "sonner";
-import { v4 as uuidv4 } from "uuid";
 import i18n from "~/i18n";
-
-type ConversationStreamEvent =
-  | ConversationSnapshotEventDto
-  | ConversationNodeUpdateEventDto
-  | ConversationErrorEventDto;
-
-interface SelectedNodeMessage {
-  node: MessageNodeDto;
-  message: MessageNodeDto["messages"][number];
-}
-type ConversationSummaryUpdater = (update: ReturnType<typeof toConversationSummaryUpdate>) => void;
 
 const EDIT_DRAFT_ATTACHMENT_MARK = "__from_message_attachment";
 const EDIT_DRAFT_SOURCE_INDEX = "__from_message_source_index";
-const EMPTY_INPUT_ATTACHMENTS: UIMessagePart[] = [];
 const EMPTY_SUGGESTIONS: string[] = [];
 
 interface EditDraft {
@@ -82,10 +70,6 @@ interface EditingSession {
   messageId: string;
   sourceParts: UIMessagePart[];
   textPartIndex: number | null;
-}
-
-function createHomeDraftId() {
-  return `home-${uuidv4()}`;
 }
 
 function truncatePreviewText(value: string, maxLength = 48): string {
@@ -292,283 +276,6 @@ function buildEditedParts(session: EditingSession, draftParts: UIMessagePart[]):
   return [...preservedParts, ...appendedAttachments];
 }
 
-function applyNodeUpdate(
-  conversation: ConversationDto,
-  event: ConversationNodeUpdateEventDto,
-): ConversationDto {
-  if (conversation.id !== event.conversationId) {
-    return conversation;
-  }
-
-  const nextNodes = [...conversation.messages];
-  const indexById = nextNodes.findIndex((node) => node.id === event.nodeId);
-  const targetIndex = indexById >= 0 ? indexById : event.nodeIndex;
-
-  if (targetIndex < 0) {
-    return conversation;
-  }
-
-  if (targetIndex < nextNodes.length) {
-    nextNodes[targetIndex] = event.node;
-  } else if (targetIndex === nextNodes.length) {
-    nextNodes.push(event.node);
-  } else {
-    return conversation;
-  }
-
-  return {
-    ...conversation,
-    messages: nextNodes,
-    updateAt: event.updateAt,
-    isGenerating: event.isGenerating,
-  };
-}
-
-function useConversationDetail(activeId: string | null, updateSummary: ConversationSummaryUpdater) {
-  const { t } = useTranslation("page");
-  const [detail, setDetail] = React.useState<ConversationDto | null>(null);
-  const [detailLoading, setDetailLoading] = React.useState(false);
-  const [detailError, setDetailError] = React.useState<string | null>(null);
-
-  const resetDetail = React.useCallback(() => {
-    setDetail(null);
-    setDetailError(null);
-    setDetailLoading(false);
-  }, []);
-
-  React.useEffect(() => {
-    if (!activeId) {
-      resetDetail();
-      return;
-    }
-
-    let mounted = true;
-    setDetailLoading(true);
-    setDetailError(null);
-
-    const abortController = new AbortController();
-
-    api
-      .get<ConversationDto>(`conversations/${activeId}`)
-      .then((data) => {
-        if (!mounted) return;
-        setDetail(data);
-        updateSummary(toConversationSummaryUpdate(data));
-      })
-      .catch((err: Error) => {
-        if (!mounted) return;
-        setDetailError(err.message || t("conversations.errors.load_detail_failed"));
-        setDetail(null);
-      })
-      .finally(() => {
-        if (!mounted) return;
-        setDetailLoading(false);
-      });
-
-    void sse<ConversationStreamEvent>(
-      `conversations/${activeId}/stream`,
-      {
-        onMessage: ({ event, data }) => {
-          if (!mounted) return;
-
-          if (event === "error" && data.type === "error") {
-            toast.error(data.message);
-            return;
-          }
-
-          if (event === "snapshot" && data.type === "snapshot") {
-            useAppStore.getState().setClockOffset(data.serverTime);
-            setDetail(data.conversation);
-            updateSummary(toConversationSummaryUpdate(data.conversation));
-            setDetailError(null);
-            setDetailLoading(false);
-            return;
-          }
-
-          if (event !== "node_update" || data.type !== "node_update") return;
-
-          useAppStore.getState().setClockOffset(data.serverTime);
-          setDetail((prev) => {
-            if (!prev) return prev;
-            const next = applyNodeUpdate(prev, data);
-            if (next === prev) return prev;
-            if (prev.isGenerating !== next.isGenerating) {
-              updateSummary(toConversationSummaryUpdate(next));
-            }
-            return next;
-          });
-          setDetailError(null);
-          setDetailLoading(false);
-        },
-        onError: (streamError) => {
-          if (!mounted) return;
-          console.error("Conversation detail SSE error:", streamError);
-        },
-        onReconnect: (attempt, delayMs) => {
-          if (!mounted) return;
-          console.warn(
-            `Conversation stream reconnecting (attempt ${attempt}) in ${delayMs}ms`,
-          );
-        },
-      },
-      { signal: abortController.signal },
-      { maxAttempts: 6, baseDelayMs: 500, maxDelayMs: 8_000 },
-    );
-
-    return () => {
-      mounted = false;
-      abortController.abort();
-    };
-  }, [activeId, resetDetail, t, updateSummary]);
-
-  const selectedNodeMessages = React.useMemo<SelectedNodeMessage[]>(() => {
-    if (!detail) return [];
-    return detail.messages.map((node) => ({
-      node,
-      message: node.messages[node.selectIndex] ?? node.messages[0],
-    }));
-  }, [detail]);
-
-  return {
-    detail,
-    detailLoading,
-    detailError,
-    selectedNodeMessages,
-    resetDetail,
-  };
-}
-
-function useDraftInputController({
-  activeId,
-  isHomeRoute,
-  homeDraftId,
-  setHomeDraftId,
-  useConversationPromptInjection,
-  navigate,
-  refreshList,
-}: {
-  activeId: string | null;
-  isHomeRoute: boolean;
-  homeDraftId: string;
-  setHomeDraftId: React.Dispatch<React.SetStateAction<string>>;
-  useConversationPromptInjection: boolean;
-  navigate: ReturnType<typeof useNavigate>;
-  refreshList: () => void;
-}) {
-  const draftKey = activeId ?? (isHomeRoute ? homeDraftId : null);
-  const draft = useChatInputStore(
-    React.useCallback((state) => (draftKey ? state.drafts[draftKey] : undefined), [draftKey]),
-  );
-
-  const setDraftText = useChatInputStore((state) => state.setText);
-  const addDraftParts = useChatInputStore((state) => state.addParts);
-  const removeDraftPart = useChatInputStore((state) => state.removePartAt);
-  const getSubmitParts = useChatInputStore((state) => state.getSubmitParts);
-  const getPromptInjectionIds = useChatInputStore((state) => state.getPromptInjectionIds);
-  const clearDraft = useChatInputStore((state) => state.clearDraft);
-
-  const inputText = draft?.text ?? "";
-  const inputAttachments = draft?.parts ?? EMPTY_INPUT_ATTACHMENTS;
-
-  const handleInputTextChange = React.useCallback(
-    (text: string) => {
-      if (!draftKey) return;
-      setDraftText(draftKey, text);
-    },
-    [draftKey, setDraftText],
-  );
-
-  const handleAddInputParts = React.useCallback(
-    (parts: UIMessagePart[]) => {
-      if (!draftKey || parts.length === 0) return;
-      addDraftParts(draftKey, parts);
-    },
-    [addDraftParts, draftKey],
-  );
-
-  const handleRemoveInputPart = React.useCallback(
-    (index: number) => {
-      if (!draftKey) return;
-      removeDraftPart(draftKey, index);
-    },
-    [draftKey, removeDraftPart],
-  );
-
-  const handleSubmit = React.useCallback(async () => {
-    if (!draftKey) return;
-
-    const parts = getSubmitParts(draftKey);
-    if (parts.length === 0) return;
-
-    if (activeId) {
-      await api.post<{ status: string }>(`conversations/${activeId}/messages`, { parts });
-      clearDraft(draftKey);
-      return;
-    }
-
-    const conversationId = uuidv4();
-    setHomeDraftId(createHomeDraftId());
-    const promptInjectionIds = getPromptInjectionIds(draftKey);
-
-    await api.post<{ status: string }>(`conversations/${conversationId}/messages`, {
-      parts,
-      ...(useConversationPromptInjection
-        ? {
-            modeInjectionIds: promptInjectionIds.modeInjectionIds,
-            lorebookIds: promptInjectionIds.lorebookIds,
-          }
-        : {}),
-    });
-    clearDraft(draftKey);
-
-    navigate(`/c/${conversationId}`);
-    refreshList();
-  }, [
-    activeId,
-    clearDraft,
-    draftKey,
-    getPromptInjectionIds,
-    getSubmitParts,
-    navigate,
-    refreshList,
-    setHomeDraftId,
-    useConversationPromptInjection,
-  ]);
-
-  const replaceDraft = React.useCallback(
-    (text: string, parts: UIMessagePart[]) => {
-      if (!draftKey) return;
-      clearDraft(draftKey);
-      setDraftText(draftKey, text);
-      addDraftParts(draftKey, parts);
-    },
-    [addDraftParts, clearDraft, draftKey, setDraftText],
-  );
-
-  const clearCurrentDraft = React.useCallback(() => {
-    if (!draftKey) return;
-    clearDraft(draftKey);
-  }, [clearDraft, draftKey]);
-
-  const getCurrentSubmitParts = React.useCallback(() => {
-    if (!draftKey) return [];
-    return getSubmitParts(draftKey);
-  }, [draftKey, getSubmitParts]);
-
-  return {
-    draftKey,
-    inputText,
-    inputAttachments,
-    handleInputTextChange,
-    handleAddInputParts,
-    handleRemoveInputPart,
-    handleSubmit,
-    replaceDraft,
-    clearCurrentDraft,
-    getCurrentSubmitParts,
-  };
-}
-
 const ConversationTimeline = React.memo(
   ({
     activeId,
@@ -586,6 +293,7 @@ const ConversationTimeline = React.memo(
     onRegenerate,
     onSelectBranch,
     onToolApproval,
+    onToggleFavorite,
   }: {
     activeId: string | null;
     isHomeRoute: boolean;
@@ -601,12 +309,8 @@ const ConversationTimeline = React.memo(
     onFork: (messageId: string) => Promise<void>;
     onRegenerate: (messageId: string) => Promise<void>;
     onSelectBranch: (nodeId: string, selectIndex: number) => Promise<void>;
-    onToolApproval: (
-      toolCallId: string,
-      approved: boolean,
-      reason: string,
-      answer?: string,
-    ) => Promise<void>;
+    onToolApproval: ToolApprovalHandler;
+    onToggleFavorite: (nodeId: string, favorite: boolean) => Promise<void>;
   }) => {
     const { t } = useTranslation("page");
     const canQuickJump =
@@ -686,6 +390,7 @@ const ConversationTimeline = React.memo(
                     onRegenerate={onRegenerate}
                     onSelectBranch={onSelectBranch}
                     onToolApproval={onToolApproval}
+                    onToggleFavorite={onToggleFavorite}
                   />
                 </div>
               );
@@ -741,8 +446,15 @@ function ConversationsPageInner() {
   const isMobile = useIsMobile();
   const { panel, closePanel } = useWorkbench();
 
-  const { settings, assistants, currentAssistantId, currentAssistant } = useCurrentAssistant();
-  const { currentModel, currentProvider } = useCurrentModel();
+  const { settings, assistants, currentAssistantId, currentAssistant, selectAssistant } =
+    useCurrentAssistant();
+  const webAssistantId = useSettingsStore((state) => state.webAssistantId);
+  // The list and folder events follow this browser's own pick; with none, the phone's.
+  const eventsAssistant =
+    webAssistantId && webAssistantId === currentAssistantId ? webAssistantId : null;
+  React.useEffect(() => {
+    setEventsAssistant(eventsAssistant);
+  }, [eventsAssistant]);
   const {
     folders,
     selectedFolderId,
@@ -772,8 +484,17 @@ function ConversationsPageInner() {
   const [homeDraftId, setHomeDraftId] = React.useState(() => createHomeDraftId());
   const [editingSession, setEditingSession] = React.useState<EditingSession | null>(null);
 
-  const { detail, detailLoading, detailError, selectedNodeMessages, resetDetail } =
-    useConversationDetail(activeId, updateConversationSummary);
+  const {
+    detail,
+    detailLoading,
+    detailError,
+    selectedNodeMessages,
+    resetDetail,
+    streamStatus,
+    retryStream,
+  } = useConversationDetail(activeId, updateConversationSummary);
+  const { currentModel, currentProvider } = useCurrentModel(detail?.chatModelId ?? null);
+  const totalCost = React.useMemo(() => chatCost(detail), [detail]);
 
   const {
     draftKey,
@@ -783,6 +504,7 @@ function ConversationsPageInner() {
     handleAddInputParts,
     handleRemoveInputPart,
     handleSubmit,
+    handleSteer,
     replaceDraft,
     clearCurrentDraft,
     getCurrentSubmitParts,
@@ -794,6 +516,7 @@ function ConversationsPageInner() {
     useConversationPromptInjection: currentAssistant?.allowConversationPromptInjection === true,
     navigate,
     refreshList,
+    assistantId: currentAssistantId,
   });
 
   const activeConversation = conversations.find((item) => item.id === activeId);
@@ -825,9 +548,10 @@ function ConversationsPageInner() {
     setEditingSession(null);
   }, [activeId]);
 
+  // This browser's own pick: the phone keeps its current assistant.
   const handleAssistantChange = React.useCallback(
     async (assistantId: string) => {
-      await api.post<{ status: string }>("settings/assistant", { assistantId });
+      selectAssistant(assistantId);
       setActiveId(null);
       resetDetail();
       if (routeId) {
@@ -835,21 +559,11 @@ function ConversationsPageInner() {
       }
       refreshList();
     },
-    [navigate, refreshList, resetDetail, routeId, setActiveId],
+    [navigate, refreshList, resetDetail, routeId, selectAssistant, setActiveId],
   );
 
-  const handleToolApproval = React.useCallback(
-    async (toolCallId: string, approved: boolean, reason: string, answer?: string) => {
-      if (!activeId) return;
-      await api.post<{ status: string }>(`conversations/${activeId}/tool-approval`, {
-        toolCallId,
-        approved,
-        reason,
-        ...(answer != null ? { answer } : {}),
-      });
-    },
-    [activeId],
-  );
+  const { handleToolApproval, handleToggleFavorite, handleRemoveQueued, handleResumeQueue } =
+    useConversationActions(activeId);
 
   const handleRegenerate = React.useCallback(
     async (messageId: string) => {
@@ -1097,6 +811,7 @@ function ConversationsPageInner() {
             onRegenerate={handleRegenerate}
             onSelectBranch={handleSelectBranch}
             onToolApproval={handleToolApproval}
+            onToggleFavorite={handleToggleFavorite}
           />
         </div>
       )}
@@ -1130,6 +845,10 @@ function ConversationsPageInner() {
           onRemovePart={handleRemoveInputPart}
           onSend={handleSend}
           onStop={activeId ? handleStop : undefined}
+          onSteer={activeId ? handleSteer : undefined}
+          queue={detail?.queue ?? null}
+          onRemoveQueued={handleRemoveQueued}
+          onResumeQueue={handleResumeQueue}
           onExportConversation={
             detail && detail.messages.length > 0
               ? (includeReasoning: boolean) => {
@@ -1188,10 +907,18 @@ function ConversationsPageInner() {
             {currentModel && currentProvider ? (
               <div className="truncate text-xs text-muted-foreground/80">
                 {`${getAssistantDisplayName(currentAssistant?.name)} / ${getModelDisplayName(currentModel.displayName, currentModel.modelId)} (${currentProvider.name})`}
+                {/* What this chat has cost, from a cent, as beside the phone's context ring. */}
+                {totalCost && totalCost.usd >= 0.01 ? (
+                  <span data-chat-cost>{` · ${formatCost(totalCost)}`}</span>
+                ) : null}
               </div>
             ) : null}
           </div>
         </div>
+        <ConnectionStatusBar
+          chatStatus={activeId && detail ? streamStatus : "live"}
+          onRetry={retryStream}
+        />
 
         {!isMobile ? (
           <ResizablePanelGroup orientation="horizontal" className="min-h-0 flex-1">

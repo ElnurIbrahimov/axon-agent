@@ -37,7 +37,10 @@ export function useFolders(currentAssistantId: string | null): UseFoldersResult 
     const epoch = ++requestEpochRef.current;
     setLoading(true);
     try {
-      const data = await api.get<FolderDto[]>("folders");
+      const assistantId = currentAssistantIdRef.current;
+      const data = await api.get<FolderDto[]>("folders", {
+        searchParams: assistantId ? { assistantId } : undefined,
+      });
       if (epoch !== requestEpochRef.current) return;
       setFolders(data);
     } finally {
@@ -63,7 +66,11 @@ export function useFolders(currentAssistantId: string | null): UseFoldersResult 
 
   const createFolder = React.useCallback(
     async (name: string) => {
-      const folder = await api.post<FolderDto>("folders", { name });
+      const assistantId = currentAssistantIdRef.current;
+      const folder = await api.post<FolderDto>("folders", {
+        name,
+        ...(assistantId ? { assistantId } : {}),
+      });
       await refreshFolders();
       return folder;
     },

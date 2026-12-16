@@ -1,13 +1,21 @@
 package me.rerere.rikkahub.web.dto
 
+import kotlin.uuid.Uuid
 import kotlinx.serialization.Serializable
 import me.rerere.ai.core.ReasoningLevel
 import me.rerere.ai.core.TokenUsage
 import me.rerere.ai.ui.UIMessageAnnotation
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.ai.ui.StepUsage
+import me.rerere.ai.provider.Model
+import me.rerere.rikkahub.data.ai.cost.usageCost
+import me.rerere.rikkahub.data.ai.tools.ToolApprovalDefaults
+import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.MessageNode
+import me.rerere.rikkahub.data.model.hiddenInChat
+import me.rerere.rikkahub.service.MessageQueueState
 
 // ========== Request DTOs ==========
 
@@ -16,6 +24,25 @@ data class SendMessageRequest(
     val parts: List<UIMessagePart>,
     val modeInjectionIds: List<String>? = null,
     val lorebookIds: List<String>? = null,
+    /**
+     * A new chat only: the assistant this browser has picked (the phone's own pick is not changed).
+     * Ignored for a chat that already has messages.
+     */
+    val assistantId: String? = null,
+    /** The model this browser picked for the chat before its first message (see [UpdateConversationModelRequest]). */
+    val chatModelId: String? = null,
+)
+
+/** A note typed while a reply runs: it goes into the running task, as the phone's steer arrow does. */
+@Serializable
+data class SteerRequest(
+    val text: String,
+)
+
+/** The model for this chat only; the assistant's default for every other chat stays. */
+@Serializable
+data class UpdateConversationModelRequest(
+    val modelId: String,
 )
 
 @Serializable
@@ -55,6 +82,12 @@ data class SelectMessageNodeRequest(
     val selectIndex: Int
 )
 
+/** Star ([favorite] true) or unstar a message, as the app's "Add favorite" / "Remove favorite". */
+@Serializable
+data class SetFavoriteRequest(
+    val favorite: Boolean,
+)
+
 @Serializable
 data class MoveConversationRequest(
     val assistantId: String
@@ -73,7 +106,9 @@ data class UpdateConversationInjectionsRequest(
 
 @Serializable
 data class CreateFolderRequest(
-    val name: String
+    val name: String,
+    /** The assistant this browser has picked; null = the phone's current one. */
+    val assistantId: String? = null,
 )
 
 @Serializable
@@ -214,19 +249,32 @@ data class ConversationDto(
     val folderId: String? = null,
     val createAt: Long,
     val updateAt: Long,
-    val isGenerating: Boolean = false
+    val isGenerating: Boolean = false,
+    /** The model picked for this chat only; null = the assistant's default. */
+    val chatModelId: String? = null,
+    /** Memory recall for this chat only; null = the assistant's setting. */
+    val memoryEnabled: Boolean? = null,
+    /** Messages waiting to be sent after the running reply, as the phone's queue panel shows them. */
+    val queue: MessageQueueDto = MessageQueueDto(),
 )
 
 @Serializable
 data class MessageNodeDto(
     val id: String,
     val messages: List<MessageDto>,
-    val selectIndex: Int
+    val selectIndex: Int,
+    /** Starred in the app (the favorites list). */
+    val isFavorite: Boolean = false,
 )
 
+/**
+ * One message as the web companion reads it. `sentContext` (the context block a cloud turn sent)
+ * is never part of it.
+ */
 @Serializable
 data class MessageDto(
     val id: String,
+    /** The role's name as sent: "USER", "ASSISTANT", "SYSTEM" or "TOOL". */
     val role: String,
     val parts: List<UIMessagePart>,
     val annotations: List<UIMessageAnnotation> = emptyList(),
@@ -234,7 +282,65 @@ data class MessageDto(
     val finishedAt: String? = null,
     val modelId: String? = null,
     val usage: TokenUsage? = null,
-    val translation: String? = null
+    val translation: String? = null,
+    /** Rooms: the assistant that wrote this turn; null = the chat's own assistant. */
+    val speakerId: String? = null,
+    /** Set when the app wrote this message itself (a job's task, a helper's brief...). */
+    val appOrigin: String? = null,
+    /** The research depth picked for this message ("research" | "deep"). */
+    val researchDepth: String? = null,
+    /** Why the turn was ended early (turn_budget, loop_guard, truncated, cancelled...); null = it finished. */
+    val stopReason: String? = null,
+    /** The provider's own end reason (length, max_tokens, content_filter...). */
+    val finishReason: String? = null,
+    /** One entry per model request of the turn that wrote this reply. */
+    val stepUsages: List<StepUsage> = emptyList(),
+    /** The chat does not show it ([hiddenInChat], the same rule as the phone). */
+    val hiddenInChat: Boolean = false,
+    /** For each tool waiting for approval whose card offers a standing grant: which one. */
+    val grantOffers: List<GrantOfferDto> = emptyList(),
+    /**
+     * What this message cost, priced as the phone prices it (the provider's own figure, else the
+     * model's list prices); null when it cannot be priced.
+     */
+    val cost: CostDto? = null,
+)
+
+/** A price in USD; [estimated] when worked out from list prices rather than reported. */
+@Serializable
+data class CostDto(
+    val usd: Double,
+    val estimated: Boolean,
+)
+
+/**
+ * The second Allow button the phone's approval card shows for a pending tool:
+ * [scope] "chat" (Allow in this chat), "task" (a shell tool: for this task) or "host" ([host] for this task).
+ */
+@Serializable
+data class GrantOfferDto(
+    val toolCallId: String,
+    val scope: String,
+    val host: String? = null,
+)
+
+/** The chat's queue: messages to send after the running reply, and whether it waits for Resume. */
+@Serializable
+data class MessageQueueDto(
+    val messages: List<QueuedMessageDto> = emptyList(),
+    val paused: Boolean = false,
+    /** A paused queue, or messages kept from before the app closed: only Resume sends them. */
+    val waitsForResume: Boolean = false,
+)
+
+@Serializable
+data class QueuedMessageDto(
+    val id: String,
+    val parts: List<UIMessagePart>,
+    /** Kept from before the app closed: waits for Resume. */
+    val restored: Boolean = false,
+    /** Being edited on the phone. */
+    val isEditing: Boolean = false,
 )
 
 @Serializable
@@ -261,6 +367,7 @@ data class WebAuthTokenResponse(
 /**
  * One connected browser, as shown in the phone's web-server
  * settings (name derived from its User-Agent) and used for per-device revocation.
+ * [current] marks the session of the browser that asked, in the web UI's Devices list.
  */
 @Serializable
 data class WebSessionDto(
@@ -268,6 +375,7 @@ data class WebSessionDto(
     val name: String,
     val createdAt: Long,
     val lastSeenAt: Long,
+    val current: Boolean,
 )
 
 /**
@@ -354,11 +462,16 @@ fun me.rerere.rikkahub.data.model.Folder.toDto() = FolderDto(
     createAt = createAt.toEpochMilli(),
 )
 
-fun Conversation.toDto(isGenerating: Boolean = false) = ConversationDto(
+fun Conversation.toDto(
+    isGenerating: Boolean = false,
+    queue: MessageQueueState? = null,
+    /** The model a message names, to price it (see [webModelLookup]); none = only reported costs. */
+    modelFor: (Uuid?) -> Model? = { null },
+) = ConversationDto(
     id = id.toString(),
     assistantId = assistantId.toString(),
     title = title,
-    messages = messageNodes.map { it.toDto() },
+    messages = messageNodes.map { it.toDto(modelFor) },
     chatSuggestions = chatSuggestions,
     isPinned = isPinned,
     customSystemPrompt = customSystemPrompt,
@@ -368,16 +481,20 @@ fun Conversation.toDto(isGenerating: Boolean = false) = ConversationDto(
     folderId = folderId?.toString(),
     createAt = createAt.toEpochMilli(),
     updateAt = updateAt.toEpochMilli(),
-    isGenerating = isGenerating
+    isGenerating = isGenerating,
+    chatModelId = chatModelId?.toString(),
+    memoryEnabled = memoryEnabled,
+    queue = queue?.toDto() ?: MessageQueueDto(),
 )
 
-fun MessageNode.toDto() = MessageNodeDto(
+fun MessageNode.toDto(modelFor: (Uuid?) -> Model? = { null }) = MessageNodeDto(
     id = id.toString(),
-    messages = messages.map { it.toDto() },
-    selectIndex = selectIndex
+    messages = messages.map { it.toDto(modelFor) },
+    selectIndex = selectIndex,
+    isFavorite = isFavorite,
 )
 
-fun UIMessage.toDto() = MessageDto(
+fun UIMessage.toDto(modelFor: (Uuid?) -> Model? = { null }) = MessageDto(
     id = id.toString(),
     role = role.name,
     parts = parts,
@@ -386,5 +503,41 @@ fun UIMessage.toDto() = MessageDto(
     finishedAt = finishedAt?.toString(),
     modelId = modelId?.toString(),
     usage = usage,
-    translation = translation
+    translation = translation,
+    speakerId = speakerId?.toString(),
+    appOrigin = appOrigin,
+    researchDepth = researchDepth,
+    stopReason = stopReason,
+    finishReason = finishReason,
+    stepUsages = stepUsages,
+    hiddenInChat = hiddenInChat(),
+    grantOffers = parts.filterIsInstance<UIMessagePart.Tool>()
+        .filter { it.isPending }
+        .mapNotNull { tool -> ToolApprovalDefaults.grantOffer(tool)?.toDto(tool.toolCallId) },
+    cost = usage?.let { usageCost(it, modelFor(modelId)) }?.let { CostDto(usd = it.usd, estimated = it.estimated) },
+)
+
+/** Finds a message's model by id in one lookup per message (the stream prices every chunk). */
+fun Settings.webModelLookup(): (Uuid?) -> Model? {
+    val byId = providers.flatMap { it.models }.associateBy { it.id }
+    return { id -> id?.let(byId::get) }
+}
+
+fun ToolApprovalDefaults.GrantOffer.toDto(toolCallId: String) = GrantOfferDto(
+    toolCallId = toolCallId,
+    scope = scope.name.lowercase(),
+    host = host,
+)
+
+fun MessageQueueState.toDto() = MessageQueueDto(
+    messages = messages.map { queued ->
+        QueuedMessageDto(
+            id = queued.id.toString(),
+            parts = queued.parts,
+            restored = queued.restored,
+            isEditing = queued.isEditing,
+        )
+    },
+    paused = paused,
+    waitsForResume = waitsForResume,
 )

@@ -1,7 +1,6 @@
 package me.rerere.rikkahub.web.routes
 
 import io.ktor.http.HttpStatusCode
-import io.ktor.server.request.receive
 import io.ktor.server.response.respond
 import io.ktor.server.routing.Route
 import io.ktor.server.routing.delete
@@ -18,6 +17,8 @@ import me.rerere.rikkahub.web.NotFoundException
 import me.rerere.rikkahub.web.dto.CreateFolderRequest
 import me.rerere.rikkahub.web.dto.RenameFolderRequest
 import me.rerere.rikkahub.web.dto.toDto
+import me.rerere.rikkahub.web.WEB_API_BODY_LIMIT_BYTES
+import me.rerere.rikkahub.web.receiveBoundedJson
 
 fun Route.folderRoutes(
     chatService: ChatService,
@@ -25,30 +26,31 @@ fun Route.folderRoutes(
     settingsStore: SettingsStore,
 ) {
     route("/folders") {
-        // GET /api/folders - List folders of current assistant
+        // GET /api/folders?assistantId= - List folders of the browser's assistant (absent = the phone's)
         get {
             val settings = settingsStore.settingsFlowRaw.first()
-            val folders = folderRepo.getFoldersOfAssistant(settings.assistantId).first()
+            val assistantId = webAssistantScope(settings, call.request.queryParameters["assistantId"])
+            val folders = folderRepo.getFoldersOfAssistant(assistantId).first()
             call.respond(folders.map { it.toDto() })
         }
 
-        // POST /api/folders - Create a folder under current assistant
+        // POST /api/folders - Create a folder under the browser's assistant (absent = the phone's)
         post {
-            val request = call.receive<CreateFolderRequest>()
+            val request = call.receiveBoundedJson<CreateFolderRequest>(WEB_API_BODY_LIMIT_BYTES)
             val name = request.name.trim()
             if (name.isEmpty()) {
                 throw BadRequestException("Folder name must not be blank")
             }
 
             val settings = settingsStore.settingsFlowRaw.first()
-            val folder = folderRepo.createFolder(settings.assistantId, name)
+            val folder = folderRepo.createFolder(webAssistantScope(settings, request.assistantId), name)
             call.respond(HttpStatusCode.Created, folder.toDto())
         }
 
         // POST /api/folders/{id}/rename - Rename a folder
         post("/{id}/rename") {
             val uuid = call.parameters["id"].toUuid("folder id")
-            val request = call.receive<RenameFolderRequest>()
+            val request = call.receiveBoundedJson<RenameFolderRequest>(WEB_API_BODY_LIMIT_BYTES)
             val name = request.name.trim()
             if (name.isEmpty()) {
                 throw BadRequestException("Folder name must not be blank")

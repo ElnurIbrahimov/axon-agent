@@ -47,7 +47,6 @@ import coil3.compose.AsyncImage
 import com.dokar.sonner.ToasterDefaults
 import kotlin.time.Duration.Companion.milliseconds
 import me.rerere.rikkahub.AppScope
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import me.rerere.rikkahub.data.db.entity.ManagedFileEntity
 import me.rerere.rikkahub.R
@@ -57,9 +56,8 @@ import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.files.CleanResult
 import me.rerere.rikkahub.data.files.FileFolders
 import me.rerere.rikkahub.data.files.FilesManager
+import me.rerere.rikkahub.data.files.filesInUse
 import me.rerere.rikkahub.data.repository.ConversationRepository
-import me.rerere.rikkahub.data.repository.collectFileNames
-import me.rerere.rikkahub.utils.JsonInstant
 import me.rerere.rikkahub.ui.components.ui.AppCard
 import me.rerere.rikkahub.ui.components.ui.AppPage
 import me.rerere.rikkahub.ui.components.ui.EmptyState
@@ -252,14 +250,8 @@ private suspend fun cleanKeepingInUse(
     folder: String,
     days: Int?,
 ): CleanResult {
-    // Avatars, backgrounds, teammate photos and his own avatar live in the settings.
-    val settings = settingsStore.settingsFlowRaw.first()
-    check(!settings.init) { "settings not readable" }
-    val inUse = HashSet(conversationRepo.referencedFileNames())
-    collectFileNames(JsonInstant.encodeToString(settings), inUse)
-    draftStore.allDraftParts().forEach { collectFileNames(it, inUse) }
-    // A message queued before the app closed comes back on the next open, with its attachment.
-    queuedInputStore.allParts().forEach { collectFileNames(it, inUse) }
+    // The web companion's draft delete reads the same definition (filesInUse).
+    val inUse = filesInUse(conversationRepo, settingsStore, draftStore, queuedInputStore)
     return filesManager.cleanUnused(
         folder = folder,
         cutoffMillis = days?.let { System.currentTimeMillis() - TimeUnit.DAYS.toMillis(it.toLong()) },

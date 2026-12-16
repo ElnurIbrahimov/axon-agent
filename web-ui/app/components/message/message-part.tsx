@@ -4,9 +4,11 @@ import { useTranslation } from "react-i18next";
 
 import { cn } from "~/lib/utils";
 import type {
+  GrantOfferDto,
   ReasoningPart,
   ServerToolPart,
   SubAgentResultPart,
+  ToolApprovalHandler,
   ToolPart,
   UIMessagePart,
 } from "~/types";
@@ -84,8 +86,10 @@ export function groupMessageParts(parts: UIMessagePart[]): MessagePartBlock[] {
 interface MessagePartsProps {
   parts: UIMessagePart[];
   loading?: boolean;
-  onToolApproval?: (toolCallId: string, approved: boolean, reason: string, answer?: string) => void | Promise<void>;
+  onToolApproval?: ToolApprovalHandler;
   onClickCitation?: (id: string) => void;
+  /** The standing grant each pending tool's card offers (from the phone's own rule). */
+  grantOffers?: GrantOfferDto[];
 }
 
 function ServerToolStepPart({
@@ -200,6 +204,7 @@ export const MessageParts = React.memo(({
   loading = false,
   onToolApproval,
   onClickCitation,
+  grantOffers,
 }: MessagePartsProps) => {
   const { t } = useTranslation("message");
   const groupedParts = React.useMemo(() => groupMessageParts(parts), [parts]);
@@ -262,6 +267,7 @@ export const MessageParts = React.memo(({
                     tool={step.tool}
                     loading={loading && step.tool.output.length === 0}
                     onToolApproval={onToolApproval}
+                    grantOffer={grantOffers?.find((offer) => offer.toolCallId === step.tool.toolCallId)}
                     isFirst={isFirst}
                     isLast={isLast}
                   />
@@ -284,7 +290,7 @@ export const MessageParts = React.memo(({
 interface MessagePartProps {
   part: UIMessagePart;
   loading?: boolean;
-  onToolApproval?: (toolCallId: string, approved: boolean, reason: string, answer?: string) => void | Promise<void>;
+  onToolApproval?: ToolApprovalHandler;
   onClickCitation?: (id: string) => void;
 }
 

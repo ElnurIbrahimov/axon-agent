@@ -41,6 +41,8 @@ interface ReasoningPreset {
 export interface ReasoningPickerButtonProps {
   disabled?: boolean;
   className?: string;
+  /** The model picked for this chat only, when there is one. */
+  chatModelId?: string | null;
 }
 
 function isReasoningModel(model: ProviderModel | null): boolean {
@@ -115,10 +117,10 @@ function ReasoningSlider({
   );
 }
 
-export function ReasoningPickerButton({ disabled = false, className }: ReasoningPickerButtonProps) {
+export function ReasoningPickerButton({ disabled = false, className, chatModelId }: ReasoningPickerButtonProps) {
   const { t } = useTranslation("input");
   const { settings, currentAssistant } = useCurrentAssistant();
-  const { currentModel } = useCurrentModel();
+  const { currentModel } = useCurrentModel(chatModelId);
 
   const canUse = Boolean(settings && currentAssistant && !disabled);
   const canReasoning = isReasoningModel(currentModel);
