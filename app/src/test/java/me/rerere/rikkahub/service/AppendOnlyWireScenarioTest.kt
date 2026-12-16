@@ -18,6 +18,9 @@ import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.util.KeyRoulette
 import me.rerere.rikkahub.data.ai.tools.ConversationSystemAddendum
 import me.rerere.rikkahub.data.ai.tools.TelegramOwnerChat
+import me.rerere.rikkahub.data.companion.CompanionPreferences
+import me.rerere.rikkahub.data.datastore.getCurrentAssistant
+import me.rerere.rikkahub.data.datastore.loadedSettings
 import me.rerere.rikkahub.data.db.entity.TelegramChatEntity
 import me.rerere.rikkahub.data.repository.TelegramChatRepository
 import me.rerere.rikkahub.testsupport.chat.ChatEngineRig
@@ -55,8 +58,9 @@ class AppendOnlyWireScenarioTest {
         rig?.close()
     }
 
+    // Every turn writes the continuity record: an in-memory store, made before the engine is used.
     private fun rig(tools: List<Tool> = emptyList()) =
-        ChatEngineRig(tools, configure = { it.copy(enablePlanningPass = false) }).also { rig = it }
+        ChatEngineRig(tools, configure = { it.copy(enablePlanningPass = false) }).also { rig = it; it.companionInMemory() }
 
     private val http = OkHttpClient()
 
@@ -157,6 +161,10 @@ class AppendOnlyWireScenarioTest {
     @Test
     fun `over many turns the request carries the block once and only grows by the turns`() {
         val rig = rig()
+        // He has talked with his assistant before: the continuity note is ready, and its counts
+        // move after every turn below.
+        val assistantId = rig.drive { loadedSettings(rig.settings.settingsFlow).getCurrentAssistant().id.toString() }
+        rig.drive { rig.koin.get<CompanionPreferences>().recordTurn(assistantId, "an earlier chat") }
         rig.provider.script(MODEL_ID, reply("Answer 1"), reply("Answer 2"), reply("Answer 3"), reply("Answer 4"))
         val id = rig.newChat().also { chatId = it }
         ConversationSystemAddendum.set(id, "Standing note for this chat")
@@ -172,6 +180,8 @@ class AppendOnlyWireScenarioTest {
         // Every earlier block used to be the whole block again: four notes and four dates by now.
         assertEquals(1, requests.last().occurrences("Standing note for this chat"))
         assertEquals(1, requests.last().occurrences("Today is"))
+        // The continuity note rides the chat's base only: a newer count never sends the notes again.
+        assertEquals(1, requests.last().occurrences("## Continuity"))
     }
 
     @Test
@@ -180,7 +190,7 @@ class AppendOnlyWireScenarioTest {
             configure = { s ->
                 s.copy(enablePlanningPass = false, assistants = s.assistants.map { it.copy(contextMessageLimit = 4) })
             },
-        ).also { this.rig = it }
+        ).also { this.rig = it; it.companionInMemory() }
         rig.provider.script(MODEL_ID, reply("Answer 1"), reply("Answer 2"), reply("Answer 3"))
         val id = rig.newChat().also { chatId = it }
         ConversationSystemAddendum.set(id, "Standing note for this chat")
@@ -205,7 +215,7 @@ class AppendOnlyWireScenarioTest {
     @Test
     fun `planning steps ride only the turn they were made for and are never stored`() {
         // Planning on (the default): a task-shaped first message gets a draft plan from the model.
-        val rig = ChatEngineRig().also { this.rig = it }
+        val rig = ChatEngineRig().also { this.rig = it; it.companionInMemory() }
         val task = "Look up the weather in Baku and in Paris for the weekend and then write me a short comparison of the two"
         rig.provider.script(MODEL_ID, reply("1. Check Baku\n2. Check Paris\n3. Compare them"), reply("Answer 1"), reply("Answer 2"))
         val id = rig.newChat().also { chatId = it }

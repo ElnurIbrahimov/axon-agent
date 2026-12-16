@@ -3144,9 +3144,9 @@ class ChatService(
                     conversation.currentMessages.lastOrNull { it.role == MessageRole.USER }?.toText(),
                 )
             }
+            // The continuity note goes apart (generateText's continuityNote): its counts move every turn.
             val systemAddendum = listOfNotNull(
                 me.rerere.rikkahub.data.ai.tools.ConversationSystemAddendum.get(conversationId),
-                continuitySnippet,
                 intentionLine,
                 // Someone other than the owner: who is talking and what this chat may do.
                 me.rerere.rikkahub.data.ai.tools.OTHERS_PROMPT_LINE.takeIf { othersTurn },
@@ -3420,6 +3420,7 @@ withContext(Dispatchers.IO) {
                 // for in-app conversations that didn't register one.
                 systemAddendum = listOfNotNull(systemAddendum, reflectionNote?.let { "## Reflection\n$it" })
                     .joinToString("\n\n").ifBlank { null },
+                continuityNote = continuitySnippet,
                 // audit/rooms P3 - stable group rules in the system prefix + the per-wake cue as
                 // a synthetic trailing user turn. Null for every 1:1 turn, so the request stays
                 // byte-identical outside rooms.

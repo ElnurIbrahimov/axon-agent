@@ -2127,6 +2127,9 @@ class GenerationLoop(
         // chat_id is 12345") without polluting the user message body — without this the
         // preamble is replayed in user history every turn, burning ~80 tokens × N turns.
         systemAddendum: String? = null,
+        // The continuity note (days known, turns, conversations). Its counts move every turn, so it
+        // rides the chat's full block only: a kept chat's newer message never sends it again.
+        continuityNote: String? = null,
         // audit/rooms P3 - room-only prompt slots. Null for every 1:1 turn, which is what keeps
         // a plain chat's request byte-identical (prompt caching depends on it).
         room: RoomPromptContext? = null,
@@ -2193,6 +2196,7 @@ class GenerationLoop(
             othersTurn = othersTurn,
             othersRefusal = othersRefusal,
             systemAddendum = systemAddendum,
+            continuityNote = continuityNote,
             room = room,
             conversationSystemPrompt = conversationSystemPrompt,
             conversationId = conversationId,
@@ -2267,6 +2271,7 @@ class GenerationLoop(
         private val othersTurn: Boolean,
         private val othersRefusal: String,
         private val systemAddendum: String?,
+        private val continuityNote: String?,
         private val room: RoomPromptContext?,
         private val conversationSystemPrompt: String?,
         private val conversationId: Uuid?,
@@ -3132,6 +3137,7 @@ class GenerationLoop(
                     onMemoriesSelected = { ids -> turnUsedMemories += ids },
                     settings = settings,
                     systemAddendum = systemAddendum,
+                    continuityNote = continuityNote,
                     room = room?.withNudges(),
                     planBlock = planBlockForRequest,
                     frozenVolatileBlock = turnContextBlock,
@@ -3850,6 +3856,7 @@ class GenerationLoop(
                         assistant = assistant,
                         settings = settings,
                         systemAddendum = systemAddendum,
+                        continuityNote = continuityNote,
                         room = room?.withNudges(),
                         planBlock = planBlockForRequest,
                         frozenVolatileBlock = turnContextBlock,
@@ -4034,6 +4041,7 @@ class GenerationLoop(
         onMemoriesSelected: (List<Int>) -> Unit = {},
         settings: Settings,
         systemAddendum: String? = null,
+        continuityNote: String? = null,
         planBlock: String? = null,
         // audit/rooms P3 - forwarded from generateText; see [RoomPromptContext].
         room: RoomPromptContext? = null,
@@ -4145,6 +4153,8 @@ class GenerationLoop(
         } else {
             ""
         }
+        // The full block carries the continuity note; a delta compares and sends the notes without it.
+        val addendumWithContinuity = listOfNotNull(systemAddendum, continuityNote).joinToString("\n\n").ifBlank { null }
         val (stableSystem, volatileSystem) = systemPromptBuilder.buildSections(
             assistantPrompt = promptWithRoom,
             // memoryPrompt already carries the user profile (AgentMemory builds both in the
@@ -4152,7 +4162,7 @@ class GenerationLoop(
             memoryPrompt = stylePrompt + memoryPrompt,
             recentChatsPrompt = recentChatsPrompt,
             toolPrompts = toolPrompts,
-            systemAddendum = systemAddendum,
+            systemAddendum = addendumWithContinuity,
             selfModelPrompt = selfModelPrompt,
             // On the phone the tool set is fixed: no tool_search to point at.
             toolSearch = local == null,
@@ -4264,7 +4274,7 @@ class GenerationLoop(
             // A room member's earlier messages carry no context (see attach above).
             earlierContext = room == null,
             extras = buildString {
-                if (!systemAddendum.isNullOrBlank()) append(systemAddendum)
+                if (!addendumWithContinuity.isNullOrBlank()) append(addendumWithContinuity)
                 volatilePlaceholderValues.forEach { (key, value) ->
                     appendLine()
                     append("$key: $value")
