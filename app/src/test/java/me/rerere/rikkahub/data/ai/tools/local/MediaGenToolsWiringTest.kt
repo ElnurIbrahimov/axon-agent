@@ -23,17 +23,8 @@ class MediaGenToolsWiringTest {
         error("repo root not found from ${System.getProperty("user.dir")}")
     }
 
-    @Test
-    fun `LocalTools registers both media generation tools under the new option`() {
-        val src = repoFile("app/src/main/java/me/rerere/rikkahub/data/ai/tools/LocalTools.kt").readText().replace("\r\n", "\n")
-
-        assertTrue("option enum entry must exist", src.contains("\"media_generation\""))
-        assertTrue("option class must exist", src.contains("data object MediaGeneration"))
-        // Ten-lens 2026-10-11 L10-05 - registrations now thread callerConversationId (the
-        // media-spend ledger), so the pins match the factory call, not a fixed one-liner.
-        assertTrue("generate_image must be registered", src.contains("generateImageTool("))
-        assertTrue("edit_image must be registered", src.contains("editImageTool("))
-    }
+    // The option, its stored name and the tools it brings (image, edit, video, status, music):
+    // LocalToolsWiringTest, on the real tools.
 
     @Test
     fun `tools persist through the shared media store`() {
@@ -61,13 +52,6 @@ class MediaGenToolsWiringTest {
         val src = repoFile("app/src/main/java/me/rerere/rikkahub/data/ai/tools/local/GenerateVideoTool.kt").readText().replace("\r\n", "\n")
         assertTrue("the contradictory note is gone", !src.contains("pass only a prompt here"))
         assertTrue("it says what it takes", src.contains("Takes a text prompt"))
-    }
-
-    @Test
-    fun `video tools are registered under the same option`() {
-        val src = repoFile("app/src/main/java/me/rerere/rikkahub/data/ai/tools/LocalTools.kt").readText().replace("\r\n", "\n")
-        assertTrue("generate_video must be registered", src.contains("generateVideoTool("))
-        assertTrue("video_generation_status must be registered", src.contains("tools.add(videoGenerationStatusTool(videoGenRepository))"))
     }
 
     @Test

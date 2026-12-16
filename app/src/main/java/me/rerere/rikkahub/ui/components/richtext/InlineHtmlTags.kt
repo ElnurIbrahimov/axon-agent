@@ -85,24 +85,45 @@ internal fun AnnotatedString.Builder.appendInlineChildren(
     html: InlineHtmlContext?,
     appendOne: AnnotatedString.Builder.(ASTNode) -> Unit,
 ) {
-    var i = 0
-    while (i < children.size) {
+    val tags = arrayOfNulls<InlineHtmlTag>(children.size)
+    for (i in children.indices) tags[i] = children[i].inlineTagIn(content)
+    appendInlineRange(children, 0, children.size, tags, matchingCloses(tags), content, colorScheme, html, appendOne)
+}
+
+/**
+ * Children [from] until [to] of [children]; [closes] holds each start tag's partner, found for the
+ * whole list at once. Each tag with no partner used to look for one to the end of the paragraph, so
+ * k of them cost k scans of it.
+ */
+private fun AnnotatedString.Builder.appendInlineRange(
+    children: List<ASTNode>,
+    from: Int,
+    to: Int,
+    tags: Array<InlineHtmlTag?>,
+    closes: IntArray,
+    content: String,
+    colorScheme: ColorScheme,
+    html: InlineHtmlContext?,
+    appendOne: AnnotatedString.Builder.(ASTNode) -> Unit,
+) {
+    var i = from
+    while (i < to) {
         val node = children[i]
-        val tag = node.inlineTagIn(content)
+        val tag = tags[i]
         if (tag == null) {
             appendOne(node)
             i++
             continue
         }
         if (!tag.closing) {
-            val close = matchingClose(children, i, tag.name, content)
+            // A partner past this range (the tags cross: <b><i></b></i>) is none here.
+            val close = closes[i].takeIf { it in (i + 1) until to } ?: -1
             if (close > i) {
-                val inside = children.subList(i + 1, close)
                 val href = if (tag.name == "a") htmlAttributes(tag.attrs)["href"]?.trim().orEmpty() else ""
                 if (href.isNotEmpty()) {
                     withLink(LinkAnnotation.Url(href)) {
                         withStyle(SpanStyle(color = html?.linkColor ?: colorScheme.primary, textDecoration = TextDecoration.Underline)) {
-                            appendInlineChildren(inside, content, colorScheme, html, appendOne)
+                            appendInlineRange(children, i + 1, close, tags, closes, content, colorScheme, html, appendOne)
                         }
                     }
                 } else {
@@ -110,7 +131,7 @@ internal fun AnnotatedString.Builder.appendInlineChildren(
                     val style = inlineTagStyle(tag, colorScheme).clampedSize(scale)
                     html?.fontScale = scaleAfter(style, scale)
                     withStyle(style) {
-                        appendInlineChildren(inside, content, colorScheme, html, appendOne)
+                        appendInlineRange(children, i + 1, close, tags, closes, content, colorScheme, html, appendOne)
                     }
                     html?.fontScale = scale
                 }
@@ -140,20 +161,23 @@ private fun scaleAfter(style: SpanStyle, scale: Float): Float = when {
 
 private const val BODY_SP = 16f
 
-private fun matchingClose(children: List<ASTNode>, open: Int, name: String, content: String): Int {
-    var depth = 0
-    for (j in open + 1 until children.size) {
-        val tag = children[j].inlineTagIn(content) ?: continue
-        if (tag.name != name) continue
+/**
+ * For each start tag in [tags], the index of the end tag that closes it (tags of one name nest), or
+ * -1; one pass over the list.
+ */
+internal fun matchingCloses(tags: Array<InlineHtmlTag?>): IntArray {
+    val closes = IntArray(tags.size) { -1 }
+    val waiting = HashMap<String, ArrayList<Int>>()
+    for (j in tags.indices) {
+        val tag = tags[j] ?: continue
+        val opens = waiting.getOrPut(tag.name) { ArrayList() }
         if (!tag.closing) {
-            depth++
-        } else if (depth == 0) {
-            return j
-        } else {
-            depth--
+            opens += j
+        } else if (opens.isNotEmpty()) {
+            closes[opens.removeAt(opens.lastIndex)] = j
         }
     }
-    return -1
+    return closes
 }
 
 /**

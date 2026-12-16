@@ -44,6 +44,8 @@ internal fun lastStableBoundary(content: String, beforeOpenFence: Boolean = fals
         if (nl < 0) break
         lineStart = nl + 1
     }
+    // Kept (B9c): an unclosed line-start <pre> (or comment, script...) is one block to the end, as
+    // an open fence is, so its tail is parsed again each tick; split, its second half drew as prose.
     return if ((fence || rawHtmlEnd != null) && !beforeOpenFence) -1 else lastBoundary
 }
 
@@ -114,6 +116,12 @@ internal class MarkdownRender(
 internal class MarkdownStreamState {
     var prefix: String = ""
     var pieces: List<MarkdownPiece> = emptyList()
+
+    /** What the HTML of the reply's finished blocks holds ([htmlRunsOf], [htmlOpenBefore]). */
+    val htmlScan = HtmlScanMemo()
+
+    /** The Markdown inside the HTML of the block being written, as last parsed, by its text. */
+    var htmlTexts: Map<String, ShownMarkdown> = emptyMap()
 }
 
 /** Parses of finished blocks by their text; a finished block's text never changes. */

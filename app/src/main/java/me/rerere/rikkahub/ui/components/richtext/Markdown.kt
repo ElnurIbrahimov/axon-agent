@@ -2,7 +2,6 @@ package me.rerere.rikkahub.ui.components.richtext
 
 import androidx.compose.ui.geometry.CornerRadius
 import android.os.SystemClock
-import android.util.Log
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -94,14 +93,12 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.util.fastForEach
 import androidx.compose.runtime.compositionLocalOf
 import androidx.core.net.toUri
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.conflate
-import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import me.rerere.hugeicons.HugeIcons
@@ -360,6 +357,8 @@ internal class ShownBlock(
     val nodes: List<ASTNode>,
     val contentStart: Int,
     val live: Boolean,
+    /** For the block still being written: the pieces of its HTML, parsed off the main thread ([liveHtmlParts]). */
+    val liveHtml: Map<Int, List<HtmlPart>>? = null,
 ) {
     // The nodes follow from the text, so equal text draws the same (and an unchanged block is skipped).
     override fun equals(other: Any?): Boolean = other is ShownBlock && other.start == start && other.live == live &&
@@ -373,7 +372,7 @@ internal class ShownBlock(
  * written), with the reveal marks the parse was made from ([tail], offsets into a source of
  * [sourceLength] characters) and how the live block was settled. [htmlRuns] are the <details>
  * that hold several of its blocks; [htmlOpen], per block, the drawn tags left open before it (empty
- * when none ever are).
+ * when none ever are); [htmlTexts], the Markdown inside the HTML of a reply being written, parsed.
  */
 @Immutable
 internal class ShownMarkdown(
@@ -386,9 +385,10 @@ internal class ShownMarkdown(
     val sourceLength: Int,
     /** When a held half-written structure is to show as written; null when nothing is held. */
     val releaseAtMs: Long?,
+    val htmlTexts: Map<String, ShownMarkdown> = emptyMap(),
 ) {
     fun withoutStream(): ShownMarkdown =
-        if (tail == null && releaseAtMs == null) this else ShownMarkdown(blocks, htmlRuns, htmlOpen, offsets, settled, null, sourceLength, null)
+        if (tail == null && releaseAtMs == null && htmlTexts.isEmpty()) this else ShownMarkdown(blocks, htmlRuns, htmlOpen, offsets, settled, null, sourceLength, null)
 
     companion object {
         val EMPTY = ShownMarkdown(emptyList(), emptyList(), emptyList(), MarkdownOffsets.IDENTITY, null, null, 0, null)
@@ -396,7 +396,7 @@ internal class ShownMarkdown(
 }
 
 /** The live block's held structure, kept from one parse to the next (they run one at a time). */
-private class SettleMemo {
+internal class SettleMemo {
     private var blockStart = -1
     private var held: HeldSince? = null
 
@@ -415,7 +415,7 @@ private class ParseInput(val content: String, val tail: StreamTail?, val settle:
  * block still being written is settled first (A4): its half-written Markdown is closed or held
  * back, and it is parsed from that.
  */
-private fun parseShown(
+internal fun parseShown(
     content: String,
     tail: StreamTail?,
     settle: Boolean,
@@ -443,8 +443,28 @@ private fun parseShown(
         blocks += ShownBlock(piece.start, piece.text, piece.tree.children, contentStart = piece.start, live = false)
     }
     live?.let { blocks += ShownBlock(it.start, it.content, it.nodes, contentStart = it.contentStart, live = true) }
-    // A reply being revealed is being written: its last block may still close what it opened.
-    return ShownMarkdown(blocks, htmlRunsOf(blocks, settle), htmlOpenBefore(blocks, settle), render.offsets, settled, tail, content.length, releaseAt)
+    // A reply being revealed is being written: its last block may still close what it opened. What
+    // its finished blocks hold is read once, not again on every tick (state.htmlScan).
+    val runs = htmlRunsOf(blocks, settle, state.htmlScan)
+    val open = htmlOpenBefore(blocks, settle, state.htmlScan)
+    var texts: Map<String, ShownMarkdown> = emptyMap()
+    if (settle && live != null) {
+        // The HTML of the block being written, and the Markdown in it, are parsed here, off the main
+        // thread: drawing it used to parse them in composition on every tick.
+        val last = blocks.lastIndex
+        val runHere = runs.lastOrNull()?.takeIf { it.to == last }
+        val parts = if (runHere == null) liveHtmlParts(live.nodes, live.content) else null
+        if (parts != null) blocks[last] = ShownBlock(live.start, live.content, live.nodes, contentStart = live.contentStart, live = true, liveHtml = parts)
+        val wanted = LinkedHashSet<String>()
+        parts?.values?.forEach { htmlMarkdownTexts(it, wanted) }
+        runHere?.let { htmlMarkdownTexts(it.parts, wanted) }
+        if (wanted.isNotEmpty()) {
+            val before = state.htmlTexts
+            texts = wanted.associateWith { text -> before[text] ?: parseCell(text) }
+        }
+    }
+    state.htmlTexts = texts
+    return ShownMarkdown(blocks, runs, open, render.offsets, settled, tail, content.length, releaseAt, texts)
 }
 
 /**
@@ -539,15 +559,8 @@ fun MarkdownBlock(
             .conflate()
             // A failed parse skips that text; the next one renders (a catch on the whole flow
             // used to end it, and the message stopped updating for good).
-            .mapNotNull { input ->
-                try {
-                    input.content to parseShown(input.content, input.tail, input.settle, streamState, settleMemo, SystemClock.uptimeMillis())
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    Log.e(TAG, "failed to parse markdown", e)
-                    null
-                }
+            .parsedEach(TAG) { input ->
+                input.content to parseShown(input.content, input.tail, input.settle, streamState, settleMemo, SystemClock.uptimeMillis())
             }
             .flowOn(Dispatchers.Default)
             .collect { (parsed, result) ->
@@ -598,6 +611,7 @@ internal fun ShownMarkdownColumn(
     streamOf: (ShownBlock) -> BlockStream?,
 ) {
     ProvideTextStyle(style) {
+        CompositionLocalProvider(LocalHtmlTexts provides shown.htmlTexts) {
         Column(
             modifier = modifier
         ) {
@@ -631,6 +645,7 @@ internal fun ShownMarkdownColumn(
                 index = last + 1
             }
         }
+        }
     }
 }
 
@@ -642,6 +657,12 @@ private val LocalHtmlRun = compositionLocalOf<HtmlRunHere?> { null }
 
 /** True inside the pieces of an HTML block ([HtmlParts]), whose paragraphs carry no stream of their own. */
 internal val LocalInsideHtml = compositionLocalOf { false }
+
+/** The pieces of the HTML of the block being drawn when it is being written, parsed off the main thread ([ShownBlock.liveHtml]). */
+private val LocalLiveHtmlParts = compositionLocalOf<Map<Int, List<HtmlPart>>?> { null }
+
+/** The Markdown inside the HTML of a reply being written, parsed off the main thread ([ShownMarkdown.htmlTexts]). */
+internal val LocalHtmlTexts = compositionLocalOf<Map<String, ShownMarkdown>> { emptyMap() }
 
 /**
  * A table cell's Markdown, parsed already by its table ([CellParseMemo]). Each cell used to be a
@@ -734,6 +755,7 @@ internal fun ShownMarkdownBlock(
         LocalBlockPlace provides place,
         LocalOpenHtml provides openHtml,
         LocalHtmlRun provides run,
+        LocalLiveHtmlParts provides block.liveHtml,
     ) {
         block.nodes.fastForEach { child ->
             MarkdownNode(node = child, content = block.content, onClickCitation = onClickCitation)
@@ -1136,18 +1158,36 @@ private fun HtmlBlockNode(node: ASTNode, content: String, modifier: Modifier, on
     val finished = LocalBlockStream.current?.live != true
     // A top-level block that opens a <details> running over the blocks after it draws them too.
     val run = LocalHtmlRun.current?.takeIf { node.isTopLevel() }
-    val own = remember(content, node.startOffset, node.endOffset, finished) { htmlParts(node.getTextInNode(content), finished) }
-    val parts = run?.run?.parts ?: own
+    // Its pieces: the run's (its own are not parsed too); while it is being written, the ones parsed
+    // with the reply off the main thread; else parsed here, once.
+    val parts = when {
+        run != null -> run.run.parts
+        else -> (if (finished) null else LocalLiveHtmlParts.current?.get(node.startOffset))
+            ?: remember(content, node.startOffset, node.endOffset, finished) {
+                parsedInComposition { htmlParts(htmlBlockText(node, content), finished) }
+            }
+    }
     val gap = if (hasBlockAfter(node)) ReadingSpacing.block else 0.dp
     when {
         parts.drawsNothing() -> Unit
         run == null && parts.none { it is HtmlElement } -> {
             // Read in place, so its words fade in, take the caret and light up for search and
-            // read-along like any paragraph's.
-            val paragraph = remember(content, node.startOffset, node.endOffset) {
-                parseInlineMarkdown(content, node.startOffset, node.endOffset)
+            // read-along like any paragraph's. Inside a quote or a list, its own text is read
+            // (without the quote's `>` or the item's indent on each line).
+            val own = remember(content, node.startOffset, node.endOffset) { htmlBlockText(node, content) }
+            val nested = own.length != node.endOffset - node.startOffset
+            val paragraph = remember(content, node.startOffset, node.endOffset, nested) {
+                if (nested) parseInlineMarkdown(own, 0, own.length) else parseInlineMarkdown(content, node.startOffset, node.endOffset)
             }
-            Paragraph(node = paragraph, content = content, onClickCitation = onClickCitation, modifier = modifier.padding(bottom = gap))
+            if (nested) {
+                // Its own text is not the block's: the block's reveal marks would land on the wrong
+                // words, so it is drawn as finished text.
+                CompositionLocalProvider(LocalBlockStream provides null) {
+                    Paragraph(node = paragraph, content = own, onClickCitation = onClickCitation, modifier = modifier.padding(bottom = gap))
+                }
+            } else {
+                Paragraph(node = paragraph, content = content, onClickCitation = onClickCitation, modifier = modifier.padding(bottom = gap))
+            }
         }
         // Its pieces are parsed on their own: none carries the reply's fade or caret (the reply's
         // blocks a <details> holds keep theirs).

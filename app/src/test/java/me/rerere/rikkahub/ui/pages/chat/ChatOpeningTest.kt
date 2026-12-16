@@ -1,17 +1,24 @@
 package me.rerere.rikkahub.ui.pages.chat
 
 import android.app.Application
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toPixelMap
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -37,6 +44,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 import kotlin.uuid.Uuid
 
 /**
@@ -52,37 +60,48 @@ class ChatOpeningTest {
     @get:Rule
     val compose = createComposeRule()
 
+    /** How many pixels of the chat's frame are drawn in [color]. */
+    private fun pixelsIn(color: Color): Int {
+        val pixels = compose.onNodeWithTag("chat").captureToImage().toPixelMap()
+        var count = 0
+        for (x in 0 until pixels.width) for (y in 0 until pixels.height) if (pixels[x, y] == color) count++
+        return count
+    }
+
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
     @Test
-    fun `the list is placed before it is ever shown`() {
-        // The chat page's own pieces: the hold, the placement, and what lets the hold go.
+    fun `the list is out of sight until it is at its place`() {
+        // What is drawn, not the condition: the list is laid out at its top first (the oldest rows,
+        // red here) and must draw nothing until it stands at its place (green). The old version of
+        // this test read the hold's condition itself, so it passed with the hold off.
         val state = LazyListState()
         var placed by mutableStateOf(false)
-        val seenRows = mutableListOf<Int>()
         compose.setContent {
-            LazyColumn(
-                state = state,
-                modifier = Modifier
-                    .height(400.dp)
-                    .heldOutOfSight { openingListHeld(hasMessages = true, positioned = placed) },
-            ) {
-                items(300) { row ->
-                    Box(
-                        Modifier
-                            .height(50.dp)
-                            .onPlaced { if (!openingListHeld(hasMessages = true, positioned = placed)) seenRows += row },
-                    )
+            Box(Modifier.size(120.dp, 400.dp).background(Color.White).testTag("chat")) {
+                LazyColumn(
+                    state = state,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .heldOutOfSight { openingListHeld(hasMessages = true, positioned = placed) },
+                ) {
+                    items(300) { row ->
+                        Box(Modifier.fillMaxWidth().height(50.dp).background(if (row < 200) Color.Red else Color.Green))
+                    }
                 }
             }
-            LaunchedEffect(Unit) {
-                placeChatOnOpen(state, target = 200 to 0, bottomIndex = 305, scope = this, capMs = 300, warm = { delay(50) })
-                placed = true
-            }
         }
-        compose.waitUntil(timeoutMillis = 5_000) { placed }
+        compose.waitForIdle()
+        assertEquals("held: nothing of the list is drawn", 0, pixelsIn(Color.Red) + pixelsIn(Color.Green))
+
+        compose.runOnIdle {
+            runBlocking { placeChatOnOpen(state, target = 200 to 0, bottomIndex = 305, scope = this, capMs = 300, warm = null) }
+            placed = true
+        }
         compose.waitForIdle()
 
         assertEquals(200, state.firstVisibleItemIndex)
-        assertTrue("rows shown before the place: $seenRows", seenRows.isNotEmpty() && seenRows.all { it >= 200 })
+        assertEquals("no row before the place is ever drawn", 0, pixelsIn(Color.Red))
+        assertTrue("the rows at the place are drawn", pixelsIn(Color.Green) > 0)
     }
 
     @Test

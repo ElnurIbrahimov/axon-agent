@@ -5,14 +5,14 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.mapNotNull
 
 /**
- * Parses each text of a streaming message on its own. A `catch` on the whole flow ended it at the
- * first parse error, so the message stopped updating for good; a failed text is now skipped and
- * the next one renders.
+ * Parses each text of a streaming message on its own (MarkdownBlock's parse flow). A `catch` on the
+ * whole flow ended it at the first parse error, so the message stopped updating for good; a failed
+ * text is now skipped and the next one renders.
  */
-internal fun <T : Any> Flow<String>.parsedEach(tag: String, parse: (String) -> T): Flow<Pair<String, T>> =
-    mapNotNull { text ->
+internal fun <I, T : Any> Flow<I>.parsedEach(tag: String, parse: (I) -> T): Flow<T> =
+    mapNotNull { input ->
         try {
-            text to parse(text)
+            parse(input)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

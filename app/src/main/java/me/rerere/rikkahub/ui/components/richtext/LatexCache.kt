@@ -15,7 +15,7 @@ internal data class LatexKey(
  * typeset many times a second on the main thread (G12). Here [render] runs on a miss only, one
  * typeset at a time whichever thread asks; a failed typeset is remembered too.
  */
-internal class LatexCache<T>(private val maxEntries: Int, private val render: (LatexKey) -> T) {
+internal class LatexCache<T>(val maxEntries: Int, private val render: (LatexKey) -> T) {
 
     /** A cached typeset (its value may be null or empty when the formula could not be typeset). */
     class Hit<T>(val value: T)

@@ -103,11 +103,35 @@ internal object LatexStyles {
  * caches in every style in [LatexStyles], on the calling thread: call it off the main thread.
  */
 internal fun warmFormulas(inline: List<String>, display: List<String>) {
-    for ((fontPx, color) in LatexStyles.inlineStyles()) {
-        for (formula in inline) inlineLatexCache.get(LatexKey(formula, fontPx, color, maxWidthPx = fontPx * 2))
-    }
-    for ((fontPx, color, background) in LatexStyles.displayStyles()) {
-        for (formula in display) displayLatexCache.get(LatexKey(processLatex(formula), fontPx, color, background))
+    val distinctInline = inline.distinct()
+    val distinctDisplay = display.distinct().map(::processLatex)
+    warmInto(inlineLatexCache, newestStyleFirst(LatexStyles.inlineStyles(), distinctInline) { (fontPx, color), formula ->
+        LatexKey(formula, fontPx, color, maxWidthPx = fontPx * 2)
+    })
+    warmInto(displayLatexCache, newestStyleFirst(LatexStyles.displayStyles(), distinctDisplay) { (fontPx, color, background), formula ->
+        LatexKey(formula, fontPx, color, background)
+    })
+}
+
+/**
+ * The keys to warm: every formula in the style seen last first (the one on screen now), then the
+ * older ones. [stylesOldestFirst] is LatexStyles' order; the budget used to go to the oldest style.
+ */
+internal fun <S> newestStyleFirst(stylesOldestFirst: List<S>, formulas: List<String>, key: (S, String) -> LatexKey): List<LatexKey> =
+    stylesOldestFirst.asReversed().flatMap { style -> formulas.map { formula -> key(style, formula) } }
+
+/**
+ * Typesets [keys] into [cache], in order, but no more new ones than half of it holds: a reply with
+ * more formulas than fit (times the styles in use) pushed its own first formulas out again before
+ * they were drawn, and every formula the chat on screen had typeset with them.
+ */
+internal fun <T> warmInto(cache: LatexCache<T>, keys: List<LatexKey>) {
+    var budget = cache.maxEntries / 2
+    for (key in keys) {
+        if (budget <= 0) return
+        if (cache.peek(key) != null) continue
+        cache.get(key)
+        budget--
     }
 }
 

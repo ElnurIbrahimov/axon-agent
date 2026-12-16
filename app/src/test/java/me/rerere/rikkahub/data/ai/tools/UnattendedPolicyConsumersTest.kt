@@ -98,11 +98,7 @@ class UnattendedPolicyConsumersTest {
     fun `web_fetch writes and his servers follow the one interactive definition`() {
         // M2/M5: a write method and the My servers list need him present (an in-app chat or his
         // Telegram chat), by the same isInteractiveCaller; a chat grant never covers a write.
-        val tools = read("src/main/java/me/rerere/rikkahub/data/ai/tools/LocalTools.kt")
-        assertTrue(tools.contains("allowWrite = me.rerere.rikkahub.data.ai.mcp.control.isInteractiveCaller(invocationContext)"))
-        assertTrue(tools.contains("egress = me.rerere.rikkahub.data.ai.net.egressPolicyFor("))
-        // Fix round 1, P-ex1: download_file follows the same policy (DownloadToolTest).
-        assertTrue(tools.contains("downloadTool(\n                    context,\n                    egress = me.rerere.rikkahub.data.ai.net.egressPolicyFor("))
+        // web_fetch and download_file themselves: LocalToolsWiringTest, on the real tools.
         val loop = read("src/main/java/me/rerere/rikkahub/data/ai/GenerationLoop.kt")
         assertTrue(loop.contains("ToolApprovalDefaults.grantPaused("))
         assertTrue(loop.contains("isToolAutoApproved(tool.toolName, grantPaused, tripwire)"))

@@ -74,7 +74,6 @@ class JobEditTest {
         assertTrue(tool.contains("fun editJobTool("))
         assertTrue(tool.contains("applyJobEdit(job, obj)"))
         assertTrue(tool.contains("\"no_upcoming_run\""))
-        val local = repoFile("app/src/main/java/me/rerere/rikkahub/data/ai/tools/LocalTools.kt").readText().replace("\r\n", "\n")
-        assertTrue(local.contains("editJobTool(scheduledJobRepository, cronJobScheduler,"))
+        // Registered with the CronJobs switch: LocalToolsWiringTest, on the real tools.
     }
 }

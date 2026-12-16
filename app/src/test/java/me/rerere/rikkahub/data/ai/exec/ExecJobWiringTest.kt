@@ -26,18 +26,12 @@ class ExecJobWiringTest {
 
     private fun src(path: String) = File(repoRoot(), path).readText().replace("\r\n", "\n")
 
-    private val localTools = src("app/src/main/java/me/rerere/rikkahub/data/ai/tools/LocalTools.kt")
     private val termuxTool = src("app/src/main/java/me/rerere/rikkahub/data/ai/tools/local/TermuxTool.kt")
     private val sessionTool = src("app/src/main/java/me/rerere/rikkahub/data/ai/tools/local/TermuxSessionTool.kt")
     private val policy = src("app/src/main/java/me/rerere/rikkahub/data/ai/tools/ToolPolicyMetadata.kt")
     private val app = src("app/src/main/java/me/rerere/rikkahub/AxonApp.kt")
 
-    @Test
-    fun theThreeJobToolsAreRegistered() {
-        assertTrue(localTools.contains("execJobsListTool(context, invocationContext)"))
-        assertTrue(localTools.contains("execJobReadTool(context, invocationContext)"))
-        assertTrue(localTools.contains("execJobStopTool(context, invocationContext)"))
-    }
+    // That the three job tools are offered to every assistant: LocalToolsWiringTest, on the real tools.
 
     @Test
     fun theToolsAreClassified() {

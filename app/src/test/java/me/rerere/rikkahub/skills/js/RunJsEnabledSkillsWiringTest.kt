@@ -36,16 +36,5 @@ class RunJsEnabledSkillsWiringTest {
         assertTrue("provider param must exist", src.contains("enabledSkillsProvider: () -> Set<String>"))
     }
 
-    @Test
-    fun `LocalTools supplies the caller-assistant provider`() {
-        val src = repoFile("app/src/main/java/me/rerere/rikkahub/data/ai/tools/LocalTools.kt").readText().replace("\r\n", "\n")
-        assertTrue(
-            "run_js registration must pass enabledSkillsProvider",
-            src.contains("enabledSkillsProvider = {"),
-        )
-        assertTrue(
-            "provider must resolve the calling assistant",
-            src.contains("invocationContext.callerAssistantId"),
-        )
-    }
+    // That run_js reads the CALLING assistant's skills: LocalToolsWiringTest, on the real tool.
 }

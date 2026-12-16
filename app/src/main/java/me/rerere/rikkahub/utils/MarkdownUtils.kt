@@ -3,15 +3,25 @@ package me.rerere.rikkahub.utils
 /**
  * 移除字符串中的Markdown格式
  * @return 移除Markdown格式后的纯文本
+ *
+ * [cacheHtml]: keep the HTML read as drawn for this text (find, which reads every finished message
+ * again on each refresh). [parseHtml] false: tags are taken out in one linear pass instead of read
+ * through the Markdown parse (a search drawn in composition).
  */
-fun String.stripMarkdown(): String {
+fun String.stripMarkdown(cacheHtml: Boolean = false, parseHtml: Boolean = true): String {
     // Citation chips go first: the link rule below would read them aloud as "citation, host".
     return me.rerere.rikkahub.ui.components.message.cleanSpokenText(this)
         // 移除代码块 (```...``` 和 `...`)
         .replace(Regex("```[\\s\\S]*?```|`[^`]*?`"), "")
         // HTML the reply draws as styles or structure, not as text (<kbd>, <span style>, a
         // <details>): read-along and find-in-chat then match the words on screen.
-        .let { me.rerere.rikkahub.ui.components.richtext.htmlAsDrawn(it) }
+        .let {
+            if (parseHtml) {
+                me.rerere.rikkahub.ui.components.richtext.htmlAsDrawn(it, cache = cacheHtml)
+            } else {
+                me.rerere.rikkahub.ui.components.richtext.htmlTagsDropped(it)
+            }
+        }
         // 移除图片和链接，但保留其文本内容
         .replace(Regex("!?\\[([^\\]]+)\\]\\([^\\)]*\\)"), "$1")
         // 移除加粗和斜体 (先处理两个星号的)

@@ -17,7 +17,7 @@ class MarkdownParsesTest {
     @Test
     fun `one text that fails to parse does not stop the message from updating`() = runBlocking {
         val shown = flowOf("a", "boom", "c")
-            .parsedEach("test") { if (it == "boom") error("parser bug") else it.uppercase() }
+            .parsedEach("test") { if (it == "boom") error("parser bug") else it to it.uppercase() }
             .toList()
 
         assertEquals(listOf("a" to "A", "c" to "C"), shown)

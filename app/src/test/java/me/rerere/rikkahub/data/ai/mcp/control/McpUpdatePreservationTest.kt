@@ -6,15 +6,13 @@ import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
  * deep-10 04-F2 - pins the mcp_update preservation contract: an omitted headers argument
  * keeps the stored list, an explicit array replaces it, and the OAuth state is carried
- * into the rebuilt config. The call-site wiring is pinned at source level (the builders
- * themselves live behind a live McpManager, matching the repo's pure-function + pin
- * convention for tool factories).
+ * into the rebuilt config. The tool itself is run against the app's real McpManager in
+ * LocalToolsWiringTest.
  */
 class McpUpdatePreservationTest {
 
@@ -48,16 +46,5 @@ class McpUpdatePreservationTest {
         assertEquals(listOf("X-New" to "v"), effectiveUpdateHeaders(provided, stored))
     }
 
-    @Test
-    fun `update carries the stored oauth state and header fallback`() {
-        val src = java.io.File("src/main/java/me/rerere/rikkahub/data/ai/mcp/control/McpControlTools.kt").readText().replace("\r\n", "\n")
-        assertTrue(
-            "mcp_update must preserve OAuth state",
-            src.contains("oauth = old.commonOptions.oauth"),
-        )
-        assertTrue(
-            "an omitted headers arg must fall back to the stored list",
-            src.contains("effectiveUpdateHeaders(params[\"headers\"], old.commonOptions.headers)"),
-        )
-    }
+    // That mcp_update itself keeps the stored headers and OAuth state: LocalToolsWiringTest, on the real tool.
 }

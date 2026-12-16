@@ -62,7 +62,10 @@ internal const val FIND_REFRESH_MS = 500L
 
 /** The shown text of every visible message, as the search reads it. */
 internal fun findTexts(nodes: List<MessageNode>): List<Pair<Uuid, String>> =
-    nodes.visibleInChat().map { it.id to it.currentMessage.toText().stripMarkdown() }
+    nodes.visibleInChat().map { node ->
+        // A finished message's text is kept read; one still being written changes every refresh.
+        node.id to node.currentMessage.toText().stripMarkdown(cacheHtml = node.currentMessage.finishedAt != null)
+    }
 
 /**
  * The matches for [query] as the chat's [nodes] change. The search used to restart on every

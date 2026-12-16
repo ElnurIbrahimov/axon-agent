@@ -70,6 +70,31 @@ class LatexCacheTest {
     }
 
     @Test
+    fun `warming a reply never pushes out what it typesets itself, nor most of what the chat has`() {
+        // A reply with more formulas than the cache holds used to evict its own first formulas
+        // (and every formula on screen) before they were drawn.
+        var typesets = 0
+        val cache = LatexCache<String>(maxEntries = 8) { typesets++; it.latex }
+        val onScreen = key("on screen")
+        cache.get(onScreen)
+        val reply = (1..20).map { key("f$it") }
+        warmInto(cache, reply)
+        assertEquals(1 + 4, typesets)
+        assertEquals("on screen", cache.peek(onScreen)?.value)
+        reply.take(4).forEach { assertEquals(it.latex, cache.peek(it)?.value) }
+        // What is cached already costs nothing.
+        warmInto(cache, reply.take(4))
+        assertEquals(5, typesets)
+    }
+
+    @Test
+    fun `the style on screen is warmed first`() {
+        // LatexStyles lists the oldest style first; the budget used to go to it.
+        val keys = newestStyleFirst(listOf(30f to 1, 42f to 2), listOf("a", "b")) { (fontPx, color), formula -> key(formula, fontPx, color) }
+        assertEquals(listOf(42f, 42f, 30f, 30f), keys.map { it.fontPx })
+    }
+
+    @Test
     fun `a formula that cannot be typeset is not tried again`() {
         var typesets = 0
         val cache = LatexCache<String?>(maxEntries = 8) { typesets++; null }

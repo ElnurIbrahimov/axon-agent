@@ -424,10 +424,15 @@ private val HALF_WRITTEN_TAG = Regex(
     """<(?:/?[A-Za-z][A-Za-z0-9-]*(?:\s+[A-Za-z:_][A-Za-z0-9_.:-]*(?:\s*=\s*(?:"[^"]*"?|'[^']*'?|[^\s"'=<>`]*)?)?){0,64}\s*/?|/|!(?:-(?:-[\s\S]*)?)?)?"""
 )
 
-/** Where a tag still being written at the end of text[0, end) starts (outside code); -1 when none is. */
+/**
+ * Where a tag still being written at the end of text[0, end) starts (outside code); -1 when none is.
+ * A whole tag is passed over as one: what its attributes hold (a backtick, a quote, a `<`) is not
+ * prose, and read as prose it opened a code span that hid the half-written tag after it, or made a
+ * `<` inside a value the tag's start. A tag still being written runs to the end, whatever its
+ * attributes hold so far.
+ */
 private fun halfWrittenTagStart(text: String, end: Int, fences: List<IntRange>): Int {
     var i = 0
-    var last = -1
     while (i < end) {
         val fence = fences.covers(i)
         if (fence != null) {
@@ -443,16 +448,45 @@ private fun halfWrittenTagStart(text: String, end: Int, fences: List<IntRange>):
                 i = after
             }
             '<' -> {
-                last = i
+                val tagEnd = htmlTokenEndAt(text, i)
+                if (tagEnd in (i + 1)..end) {
+                    i = tagEnd
+                    continue
+                }
+                if (mayBeHalfWrittenTag(text, i, end) && HALF_WRITTEN_TAG.toPattern().matcher(text).region(i, end).matches()) return i
                 i++
             }
             else -> i++
         }
     }
-    if (last < 0) return -1
-    val tail = text.substring(last, end)
-    if (tail.startsWith("<!--") && "-->" in tail) return -1
-    return if (HALF_WRITTEN_TAG.matches(tail)) last else -1
+    return -1
+}
+
+/** A tag still being written is no longer than this; past it, it shows as written. */
+private const val HALF_WRITTEN_TAG_CAP = 1_024
+
+/**
+ * True when text[at, end) may be one tag still being written: not over [HALF_WRITTEN_TAG_CAP], with
+ * no other `<` or `>` and no blank line in it (a tag may run over several lines, `<img\n  src=...`).
+ * A malformed tag (`<a href="https://example.com>docs</a>`, its quote never closed) otherwise matched to
+ * the end and held the rest of the reply for TAG_HOLD_MS. A comment may hold anything until its `-->`.
+ */
+private fun mayBeHalfWrittenTag(text: String, at: Int, end: Int): Boolean {
+    if (text.startsWith("<!", at)) return true
+    if (end - at > HALF_WRITTEN_TAG_CAP) return false
+    var newline = false
+    for (k in at + 1 until end) {
+        when (text[k]) {
+            '<', '>' -> return false
+            '\n' -> {
+                if (newline) return false
+                newline = true
+            }
+            ' ', '\t', '\r' -> Unit
+            else -> newline = false
+        }
+    }
+    return true
 }
 
 /** How long the tag starting at [at] may be held: longer for a comment or a tag the renderer draws. */

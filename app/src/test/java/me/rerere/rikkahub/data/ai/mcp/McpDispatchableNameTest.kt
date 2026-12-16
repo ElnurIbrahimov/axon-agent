@@ -38,8 +38,7 @@ class McpDispatchableNameTest {
     fun `registration and listing both gate on the predicate`() {
         val approval = java.io.File("src/main/java/me/rerere/rikkahub/service/chat/ChatToolAssembly.kt").readText().replace("\r\n", "\n")
         assertTrue(approval.contains("isValidDispatchableToolName(mcpToolName)"))
-        val control = java.io.File("src/main/java/me/rerere/rikkahub/data/ai/mcp/control/McpControlTools.kt").readText().replace("\r\n", "\n")
-        assertTrue(control.contains("put(\"dispatchable\", dispatchableOk)"))
+        // The listing (mcp_list_tools) marks an off-spec name not dispatchable: LocalToolsWiringTest.
         val registry = java.io.File("src/main/java/me/rerere/rikkahub/data/ai/mcp/McpSessionRegistry.kt").readText().replace("\r\n", "\n")
         assertTrue("resource reads bounded", registry.contains("boundMcpText"))
     }

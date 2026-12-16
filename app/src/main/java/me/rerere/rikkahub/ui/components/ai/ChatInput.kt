@@ -227,6 +227,10 @@ fun ChatInput(
         completionProviders + QuickMessageCompletionProvider(settings.getQuickMessagesOfAssistant(assistant))
     }
 
+    // The round button's taps, shared with the keyboard's Send: a tap on Stop right after either
+    // kind of send is the second tap of a double tap, not a Stop (sendButtonTap).
+    val sendTaps = remember { SendTaps() }
+
     fun sendMessage() {
         focusManager.clearFocus(force = true)
         keyboardController?.hide()
@@ -249,6 +253,7 @@ fun ChatInput(
             focusManager.clearFocus(force = true)
             keyboardController?.hide()
         }
+        sendTaps.keyboardSend(loading)
         onSendClick()
     }
 
@@ -502,6 +507,7 @@ fun ChatInput(
                                     onSteer = onSteerClick?.let { steer -> { steer() } },
                                     onLongClick = { sendMessageWithoutAnswer() },
                                     editing = state.isEditing(),
+                                    taps = sendTaps,
                                 )
                             }
                         },
@@ -553,6 +559,8 @@ internal fun SendButton(
     onClick: () -> Unit,
     onLongClick: () -> Unit,
     modifier: Modifier = Modifier,
+    /** Its taps and its last send; the composer shares them with the keyboard's Send. */
+    taps: SendTaps = remember { SendTaps() },
 ) {
     // Stop is reachable whenever a turn runs, not only on an
     // empty draft; typing during generation keeps the stop affordance (send-without-answer
@@ -583,7 +591,6 @@ internal fun SendButton(
     val haptics = rememberAppHaptics()
     // How the button was drawn when the finger went down, and when (see sendButtonTap).
     val drawnStop by androidx.compose.runtime.rememberUpdatedState(showStop)
-    val taps = remember { SendTaps() }
     Box(
         contentAlignment = Alignment.Center,
         modifier = modifier
@@ -1423,6 +1430,8 @@ internal fun ComposerSendControls(
     onSteer: (() -> Unit)? = null,
     /** An edit is open: the arrow sends it (the reply running stops first). */
     editing: Boolean = false,
+    /** The round button's taps and last send, shared with the keyboard's Send. */
+    taps: SendTaps = remember { SendTaps() },
 ) {
     Row(
         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -1474,6 +1483,7 @@ internal fun ComposerSendControls(
             empty = empty,
             onClick = onPrimary,
             onLongClick = onLongClick,
+            taps = taps,
         )
     }
 }
@@ -1502,11 +1512,24 @@ internal fun primaryTapAction(loading: Boolean, msSinceSend: Long): PrimaryTap =
 internal fun tapLandsAsDrawn(stopAtDown: Boolean?, stopNow: Boolean): Boolean =
     stopAtDown == null || stopAtDown == stopNow
 
-/** What the round button keeps between taps: its face and the time at the last touch-down, and its last Send. */
+/**
+ * What the round button keeps between taps: its face and the time at the last touch-down, and the
+ * last Send, its own or the keyboard's (uptime, as a touch is timed).
+ */
 internal class SendTaps {
     var stopAtDown: Boolean? = null
     var downAt = -1L
     var sentAt = -1L
+
+    /**
+     * The keyboard's Send (or Enter, the queue arrow, the full-screen editor's Send). One that starts
+     * a reply ([loading] false) turns the button into Stop under a finger that may be on its way to
+     * it, so a tap within STOP_AFTER_SEND_GUARD_MS is dropped as for the button's own Send. One sent
+     * while a reply runs changes nothing under the finger: a Stop then is meant, and stops.
+     */
+    fun keyboardSend(loading: Boolean, at: Long = android.os.SystemClock.uptimeMillis()) {
+        if (!loading) sentAt = at
+    }
 }
 
 /**

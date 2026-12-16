@@ -2,13 +2,13 @@
   "generatedBy": "tools/classify-source-pins.mjs",
   "notes": "Frozen baseline for P2.4.1. Counts may only go DOWN; raising one is a reviewed diff. Target: pinFiles < 60. assertions = contains( / containsMatchIn( tokens per pin file (rule in the script header); the total and each file's count may only go down.",
   "targetPinFiles": 60,
-  "totalTestFiles": 1969,
-  "pinFiles": 248,
-  "totalAssertions": 2596,
+  "totalTestFiles": 1973,
+  "pinFiles": 247,
+  "totalAssertions": 2568,
   "categories": {
-    "behavior": 1717,
+    "behavior": 1722,
     "mixed": 177,
-    "source": 63,
+    "source": 62,
     "other-pin": 5,
     "build": 2,
     "docs": 1,
@@ -73,7 +73,7 @@
     {
       "path": "app/src/test/java/me/rerere/rikkahub/data/ai/exec/ExecJobWiringTest.kt",
       "category": "mixed",
-      "assertions": 17
+      "assertions": 14
     },
     {
       "path": "app/src/test/java/me/rerere/rikkahub/data/ai/GenerationLoopResilienceGuardTest.kt",
@@ -86,11 +86,6 @@
       "assertions": 3
     },
     {
-      "path": "app/src/test/java/me/rerere/rikkahub/data/ai/mcp/control/McpUpdatePreservationTest.kt",
-      "category": "source",
-      "assertions": 2
-    },
-    {
       "path": "app/src/test/java/me/rerere/rikkahub/data/ai/mcp/control/McpUrlGuardHeadlessTest.kt",
       "category": "mixed",
       "assertions": 3
@@ -98,7 +93,7 @@
     {
       "path": "app/src/test/java/me/rerere/rikkahub/data/ai/mcp/McpAssistantScopingTest.kt",
       "category": "mixed",
-      "assertions": 5
+      "assertions": 2
     },
     {
       "path": "app/src/test/java/me/rerere/rikkahub/data/ai/mcp/McpC23bWiringTest.kt",
@@ -108,7 +103,7 @@
     {
       "path": "app/src/test/java/me/rerere/rikkahub/data/ai/mcp/McpDispatchableNameTest.kt",
       "category": "source",
-      "assertions": 3
+      "assertions": 2
     },
     {
       "path": "app/src/test/java/me/rerere/rikkahub/data/ai/mcp/McpOAuthEndpointWiringTest.kt",
@@ -273,7 +268,7 @@
     {
       "path": "app/src/test/java/me/rerere/rikkahub/data/ai/tools/local/JobEditTest.kt",
       "category": "mixed",
-      "assertions": 4
+      "assertions": 3
     },
     {
       "path": "app/src/test/java/me/rerere/rikkahub/data/ai/tools/local/LocalToolLikeEscapeTest.kt",
@@ -283,7 +278,7 @@
     {
       "path": "app/src/test/java/me/rerere/rikkahub/data/ai/tools/local/MediaGenToolsWiringTest.kt",
       "category": "mixed",
-      "assertions": 21
+      "assertions": 15
     },
     {
       "path": "app/src/test/java/me/rerere/rikkahub/data/ai/tools/local/PathGuardConsumersTest.kt",
@@ -333,7 +328,7 @@
     {
       "path": "app/src/test/java/me/rerere/rikkahub/data/ai/tools/UnattendedPolicyConsumersTest.kt",
       "category": "mixed",
-      "assertions": 31
+      "assertions": 28
     },
     {
       "path": "app/src/test/java/me/rerere/rikkahub/data/ai/transformers/DocumentAsPromptTransformerTest.kt",
@@ -863,7 +858,7 @@
     {
       "path": "app/src/test/java/me/rerere/rikkahub/skills/js/RunJsEnabledSkillsWiringTest.kt",
       "category": "mixed",
-      "assertions": 4
+      "assertions": 2
     },
     {
       "path": "app/src/test/java/me/rerere/rikkahub/skills/js/SkillEgressGuardTest.kt",
@@ -1238,12 +1233,12 @@
     {
       "path": "search/src/test/java/me/rerere/search/SearchEngineGateTest.kt",
       "category": "mixed",
-      "assertions": 8
+      "assertions": 7
     },
     {
       "path": "search/src/test/java/me/rerere/search/SearchProviderHardeningPinsTest.kt",
       "category": "source",
-      "assertions": 27
+      "assertions": 21
     },
     {
       "path": "workspace/src/test/java/me/rerere/workspace/RootfsInstallerTest.kt",

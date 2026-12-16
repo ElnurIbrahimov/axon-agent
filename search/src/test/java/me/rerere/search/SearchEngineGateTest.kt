@@ -55,7 +55,6 @@ class SearchEngineGateTest {
     fun `keyless engines and the chain are wired through the shared client and gate`() {
         val bing = repoFile("search/src/main/java/me/rerere/search/BingSearchService.kt").readText().replace("\r\n", "\n")
         val ddg = repoFile("search/src/main/java/me/rerere/search/DuckDuckGoSearchService.kt").readText().replace("\r\n", "\n")
-        assertTrue("Bing SERP no longer opens its own connection", !bing.contains("Jsoup.connect(url"))
         assertTrue("DDG SERP no longer opens its own connection", !ddg.contains("Jsoup.connect(url"))
         assertTrue("Bing fetch goes through the shared client", bing.contains("httpClient.withEgressGuard()"))
         assertTrue("DDG fetch goes through the shared client", ddg.contains("httpClient.withEgressGuard()"))

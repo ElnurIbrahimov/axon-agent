@@ -97,12 +97,6 @@ class McpAssistantScopingTest {
 
         val factory = java.io.File("src/main/java/me/rerere/rikkahub/data/ai/tools/ChatToolFactory.kt").readText().replace("\r\n", "\n")
         assertTrue(factory.contains("suspend fun validateMcpServerNames(assistantId: Uuid)"))
-
-        val local = java.io.File("src/main/java/me/rerere/rikkahub/data/ai/tools/LocalTools.kt").readText().replace("\r\n", "\n")
-        assertTrue(local.contains("mcpListTool(settingsStore, mcpManager, callingAssistantId)"))
-        assertTrue(local.contains("mcpAddTool(settingsStore, mcpManager, callingAssistantId, unattendedCaller)"))
-
-        val control = java.io.File("src/main/java/me/rerere/rikkahub/data/ai/mcp/control/McpControlTools.kt").readText().replace("\r\n", "\n")
-        assertTrue(control.contains("callingAssistantId = controlToolAssistant(old, callingAssistantId).id"))
+        // The control tools act for the calling assistant (mcp_list, mcp_add): LocalToolsWiringTest.
     }
 }

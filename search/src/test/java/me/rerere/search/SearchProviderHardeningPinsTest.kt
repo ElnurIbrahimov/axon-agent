@@ -14,27 +14,8 @@ class SearchProviderHardeningPinsTest {
 
     private fun read(path: String) = File(path).readText().replace("\r\n", "\n")
 
-    @Test
-    fun `tinyfish honors the result cap`() {
-        val src = read("src/main/java/me/rerere/search/TinyfishSearchService.kt")
-        assertTrue(src.contains(".take(commonOptions.resultSize.coerceAtLeast(0))"))
-    }
-
-    @Test
-    fun `tavily and perplexity send the clamped result count`() {
-        // Both vendors take at most 20 (ResultCountClampTest); a raw result size up to 50 is a fatal 400.
-        val tavily = read("src/main/java/me/rerere/search/TavilySearchService.kt")
-        assertTrue(tavily.contains("put(\"max_results\", maxResults(commonOptions.resultSize))"))
-        val perplexity = read("src/main/java/me/rerere/search/PerplexitySearchService.kt")
-        assertTrue(perplexity.contains("put(\"max_results\", JsonPrimitive(maxResults(commonOptions.resultSize)))"))
-    }
-
-    @Test
-    fun `wikipedia non-json 200 is retryable`() {
-        val src = read("src/main/java/me/rerere/search/WikipediaSearchService.kt")
-        assertTrue(src.contains("non-JSON 200"))
-        assertTrue(src.contains("SearchRetryableException("))
-    }
+    // Tinyfish's result cap, the result count Tavily and Perplexity are sent, and a non-JSON
+    // Wikipedia 200 being retryable: SearchServiceRequestTest, on the services themselves.
 
     @Test
     fun `await-based engines close their responses on every path`() {
@@ -60,7 +41,6 @@ class SearchProviderHardeningPinsTest {
         val ddg = read("src/main/java/me/rerere/search/DuckDuckGoSearchService.kt")
         val bing = read("src/main/java/me/rerere/search/BingSearchService.kt")
         assertTrue(!ddg.contains("Jsoup.connect(url"))
-        assertTrue(!bing.contains("Jsoup.connect(url"))
         assertTrue(ddg.contains("httpClient.withEgressGuard()"))
         assertTrue(bing.contains("httpClient.withEgressGuard()"))
         assertTrue("SERP bodies stay bounded", ddg.contains("boundedBody(resp, SCRAPE_BODY_CAP, allowCut = true)"))

@@ -17,6 +17,7 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.performTouchInput
@@ -208,9 +209,10 @@ class ChatHeaderTest {
     }
 
     @Test
-    fun `the title still opens the chat's options down to two thirds of its line`() {
-        // The line's targets reach 8dp up into the title line (its lower third); the title's own
-        // tap keeps the rest, the middle included.
+    fun `the title keeps its line down to the 8dp the line's targets reach into it`() {
+        // The ruling (B2 #9): a target on the line reaches 8dp up into the title line (its lower
+        // third on the phone) and no further. The old version of this test tapped the title's
+        // middle, which held whatever the reach was; this one taps either side of the boundary.
         val events = mutableListOf<String>()
         compose.setContent {
             MaterialTheme {
@@ -235,13 +237,19 @@ class ChatHeaderTest {
                 }
             }
         }
-        val title = compose.onNodeWithText("Weekly plan", useUnmergedTree = true)
-        title.performTouchInput { click(Offset(width * 0.1f, height * 0.5f)) }
-        title.performTouchInput { click(Offset(width * 0.1f, height * 0.6f)) }
-        assertEquals(listOf("options", "options"), events)
-        // Just under the title line the assistant's target takes the tap.
-        compose.onNodeWithText("Rikka", useUnmergedTree = true).performTouchInput { click(Offset(width / 2f, -6f)) }
-        assertEquals("assistant", events.last())
+        val title = compose.onNodeWithText("Weekly plan", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        val assistant = compose.onNodeWithText("Rikka").fetchSemanticsNode().boundsInRoot
+        val px = { dp: Int -> with(compose.density) { dp.dp.toPx() } }
+        // Over the title's words and the assistant's target alike.
+        val x = (maxOf(title.left, assistant.left) + minOf(title.right, assistant.right)) / 2f
+        val reachTop = title.bottom - px(8)
+        fun tapAt(y: Float) = compose.onRoot().performTouchInput { click(Offset(x, y)) }
+        // Compose widens a target under 48dp by up to 2dp each side to the finger (44dp + 2 + 2):
+        // the taps keep 3dp clear of the boundary, so a reach of 8dp passes and 12dp does not.
+        tapAt(title.top + 1f)
+        tapAt(reachTop - px(3))
+        tapAt(reachTop + px(3))
+        assertEquals(listOf("options", "options", "assistant"), events)
     }
 
     @Test

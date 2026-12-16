@@ -5,6 +5,12 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.withStyle
+import kotlinx.datetime.LocalDateTime
+import me.rerere.ai.core.MessageRole
+import me.rerere.ai.ui.UIMessage
+import me.rerere.ai.ui.UIMessagePart
+import me.rerere.rikkahub.data.model.MessageNode
+import me.rerere.rikkahub.ui.components.richtext.AsDrawnCache
 import me.rerere.rikkahub.ui.components.richtext.highlightMatches
 import me.rerere.rikkahub.utils.stripMarkdown
 import org.junit.Assert.assertEquals
@@ -34,6 +40,26 @@ class ChatFindTest {
         val shown = "Press <kbd>Ctrl</kbd> to copy. A <span style=\"color:red\">red</span> word.".stripMarkdown()
         assertEquals(1, findHits(listOf(a to shown), "Press Ctrl").size)
         assertTrue(findHits(listOf(a to shown), "color").isEmpty())
+    }
+
+    @Test
+    fun `find keeps a finished reply's text read, never one still being written`() {
+        // A reply being written changes on every refresh: kept, each refresh pushed the others out.
+        fun reply(text: String, finished: Boolean) = MessageNode(
+            messages = listOf(
+                UIMessage(
+                    role = MessageRole.ASSISTANT,
+                    parts = listOf(UIMessagePart.Text(text)),
+                    finishedAt = if (finished) LocalDateTime(2026, 12, 16, 10, 0) else null,
+                ),
+            ),
+        )
+        AsDrawnCache.clear()
+        val live = findTexts(listOf(reply("Press <kbd>Ctrl</kbd> while it is being writ", finished = false)))
+        assertEquals("Press Ctrl while it is being writ", live.single().second)
+        assertEquals(0, AsDrawnCache.size)
+        findTexts(listOf(reply("Press <kbd>Ctrl</kbd> to copy.", finished = true)))
+        assertEquals(1, AsDrawnCache.size)
     }
 
     @Test

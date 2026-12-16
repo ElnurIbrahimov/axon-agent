@@ -102,6 +102,55 @@ class SendStopGuardTest {
     }
 
     @Test
+    fun `a tap on Stop right after the keyboard's Send does not stop the reply it started`() {
+        // The guard knew only the button's own Send: after Enter on the keyboard, a tap on the
+        // button (Stop by then) stopped the reply at once.
+        val loading = mutableStateOf(false)
+        val taps = SendTaps()
+        var stops = 0
+        compose.setContent {
+            MaterialTheme {
+                SendButton(loading = loading.value, empty = false, onClick = { if (loading.value) stops++ }, onLongClick = {}, taps = taps)
+            }
+        }
+        val button = compose.onNodeWithTag("chat_send_button")
+        compose.mainClock.autoAdvance = false
+        fun frames() {
+            Snapshot.sendApplyNotifications()
+            compose.mainClock.advanceTimeByFrame()
+            compose.mainClock.advanceTimeByFrame()
+        }
+
+        // The composer marks the keyboard's Send (on the clock touches are timed on), and the reply starts.
+        taps.keyboardSend(loading = false, at = compose.mainClock.currentTime)
+        loading.value = true
+        frames()
+        compose.onNodeWithContentDescription("Stop", useUnmergedTree = true).assertExists()
+        compose.mainClock.advanceTimeBy(100)
+        button.performClick()
+        frames()
+        assertEquals(0, stops)
+
+        compose.mainClock.advanceTimeBy(STOP_AFTER_SEND_GUARD_MS)
+        button.performClick()
+        frames()
+        assertEquals(1, stops)
+    }
+
+    @Test
+    fun `only a keyboard Send that starts a reply arms the guard`() {
+        val taps = SendTaps()
+        // Queued (or sent into a task) while a reply runs: the button was Stop already, a Stop is meant.
+        taps.keyboardSend(loading = true, at = 1_000)
+        assertEquals(-1L, taps.sentAt)
+        assertEquals(PrimaryTap.STOP, sendButtonTap(stopAtDown = true, stopNow = true, downAt = 1_100, sentAt = taps.sentAt))
+        // Starting one: the tap that lands on the new Stop right after it is dropped.
+        taps.keyboardSend(loading = false, at = 2_000)
+        assertEquals(2_000L, taps.sentAt)
+        assertEquals(PrimaryTap.IGNORE, sendButtonTap(stopAtDown = true, stopNow = true, downAt = 2_100, sentAt = taps.sentAt))
+    }
+
+    @Test
     fun `the button's tap decision`() {
         assertEquals(PrimaryTap.IGNORE, sendButtonTap(stopAtDown = true, stopNow = true, downAt = 1_150, sentAt = 1_000))
         assertEquals(PrimaryTap.STOP, sendButtonTap(stopAtDown = true, stopNow = true, downAt = 1_400, sentAt = 1_000))

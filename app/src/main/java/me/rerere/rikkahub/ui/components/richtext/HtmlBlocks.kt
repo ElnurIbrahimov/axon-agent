@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.ui.components.richtext
 
+import androidx.annotation.VisibleForTesting
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -38,6 +39,7 @@ import me.rerere.hugeicons.stroke.ArrowDown01
 import me.rerere.hugeicons.stroke.ArrowRight01
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.ui.theme.ReadingSpacing
+import me.rerere.rikkahub.utils.stripMarkdown
 import org.intellij.markdown.MarkdownElementTypes
 import org.intellij.markdown.MarkdownTokenTypes
 import org.intellij.markdown.ast.ASTNode
@@ -115,6 +117,107 @@ private val HTML_TOKEN = Regex(
 )
 
 private val HTML_ATTRIBUTE = Regex("""([A-Za-z:_][A-Za-z0-9_.:-]*)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?""")
+
+/**
+ * Where the whole start tag, end tag or comment that begins at [at] of [text] ends (exclusive); -1
+ * when none begins there, or it has no `>` (a comment no `-->`) yet.
+ */
+internal fun htmlTokenEndAt(text: CharSequence, at: Int): Int {
+    val m = HTML_TOKEN.toPattern().matcher(text).region(at, text.length)
+    if (!m.lookingAt()) return -1
+    if (m.group(2) == null && !text.substring(m.start(), m.end()).endsWith("-->")) return -1
+    return m.end()
+}
+
+/**
+ * The code spans of [text] (`` `<details>` ``), as the Markdown inside an HTML block reads them, in
+ * one pass from the left where whichever starts first wins (as CommonMark reads them):
+ * - a run of backticks looks ahead for the next run of the same length, passing over whole tags
+ *   only (a backtick in an attribute value is not one); found, the whole span is code, tags in it
+ *   included (`` `</details>` ``, `` `<code>` ``);
+ * - a <code>, <pre>, <kbd> or <samp> start tag outside a span skips its body, which is code (or a
+ *   key) already: a lone backtick in `<code>`</code>` pairs with nothing.
+ * Sorted, none overlapping. A run that finds no partner is a literal backtick.
+ */
+internal fun codeSpanRanges(text: CharSequence): List<IntRange> {
+    if (text.indexOf('`') < 0) return emptyList()
+    val out = ArrayList<IntRange>()
+    // Run lengths already looked for to the end with no partner: a later run of one finds none either.
+    val noPartner = HashSet<Int>()
+    var i = 0
+    while (i < text.length) {
+        if (text[i] == '<') {
+            i = afterTagOrCodeBody(text, i)
+            continue
+        }
+        if (text[i] != '`') {
+            i++
+            continue
+        }
+        var j = i
+        while (j < text.length && text[j] == '`') j++
+        val length = j - i
+        val close = if (length in noPartner) -1 else closingRun(text, j, length)
+        if (close < 0) {
+            noPartner += length
+            i = j
+            continue
+        }
+        out += i until close + length
+        i = close + length
+    }
+    return out
+}
+
+/** Where the next run of exactly [length] backticks from [from] starts, passing over whole tags; -1 when none comes. */
+private fun closingRun(text: CharSequence, from: Int, length: Int): Int {
+    var k = from
+    while (k < text.length) {
+        when (text[k]) {
+            '<' -> {
+                val end = htmlTokenEndAt(text, k)
+                k = if (end > k) end else k + 1
+            }
+            '`' -> {
+                var m = k
+                while (m < text.length && text[m] == '`') m++
+                if (m - k == length) return k
+                k = m
+            }
+            else -> k++
+        }
+    }
+    return -1
+}
+
+/** The end tags of the elements whose body is code (or a key) already, for [codeSpanRanges]. */
+private val CODE_BODY_END: Map<String, Regex> = listOf("pre", "code", "kbd", "samp").associateWith { name ->
+    Regex("</" + name + "\\s*>", RegexOption.IGNORE_CASE)
+}
+
+/**
+ * Where to go on from a `<` at [at] of [text]: after the whole tag there, or, for a <pre>, <code>,
+ * <kbd> or <samp> start tag whose end tag comes later, after that end tag; else past the `<` alone.
+ */
+private fun afterTagOrCodeBody(text: CharSequence, at: Int): Int {
+    val end = htmlTokenEndAt(text, at)
+    if (end <= at) return at + 1
+    val tag = htmlTagParts(text.subSequence(at, end).toString())
+    val bodyEnd = tag?.takeIf { !it.closing }?.let { CODE_BODY_END[it.name] } ?: return end
+    val close = bodyEnd.find(text, end) ?: return end
+    return close.range.last + 1
+}
+
+/** The tokens of [html] outside its code spans, in order ([codeSpanRanges]). */
+private fun htmlTokensOutsideCode(html: String): Sequence<MatchResult> {
+    val code = codeSpanRanges(html)
+    if (code.isEmpty()) return HTML_TOKEN.findAll(html)
+    var c = 0
+    return HTML_TOKEN.findAll(html).filter { m ->
+        while (c < code.size && code[c].last < m.range.first) c++
+        !(c < code.size && m.range.first in code[c])
+    }
+}
 
 /** The attributes written in a tag's attribute text, by lower-case name. */
 internal fun htmlAttributes(attrs: String): Map<String, String> {
@@ -224,7 +327,10 @@ private fun MutableMap<String, Int>.release(name: String) {
  * start tag with prose after it on its line is a mention and opens nothing.
  */
 private fun countOpenHtml(html: String, open: MutableMap<String, Int>, finished: Boolean) {
-    for (m in HTML_TOKEN.findAll(html)) {
+    // Read as HtmlTreeBuilder reads it: a tag in a code span, or in a <pre>'s text, is code.
+    var skipTo = 0
+    for (m in htmlTokensOutsideCode(html)) {
+        if (m.range.first < skipTo) continue
         val name = m.groups[2]?.value?.lowercase() ?: continue
         if (name !in CONTAINER_TAGS) continue
         when {
@@ -232,6 +338,7 @@ private fun countOpenHtml(html: String, open: MutableMap<String, Int>, finished:
             finished && followedByProse(html, m.range.last + 1) -> Unit
             else -> open[name] = (open[name] ?: 0) + 1
         }
+        if (name == "pre" && m.groupValues[1] != "/") skipTo = PRE_END.find(html, m.range.last + 1)?.range?.first ?: html.length
     }
 }
 
@@ -281,31 +388,101 @@ private fun collectDrawnTags(node: ASTNode, content: String, out: MutableList<Pa
  * For each block of a reply, the drawn tags left open before it ([OpenHtml]); empty when none ever
  * are. [streaming]: the reply is being written, so its last block may still close its tags.
  */
-internal fun htmlOpenBefore(blocks: List<ShownBlock>, streaming: Boolean = false): List<OpenHtml> {
-    if (blocks.none { it.htmlSource() != null }) return emptyList()
-    val open = HashMap<String, Int>()
-    var any = false
+internal fun htmlOpenBefore(blocks: List<ShownBlock>, streaming: Boolean = false, memo: HtmlScanMemo? = null): List<OpenHtml> {
+    if (blocks.none { it.hasHtmlLead() }) {
+        memo?.keepOpen(emptyList(), emptyList(), emptyMap())
+        return emptyList()
+    }
+    val finished = finishedCount(blocks)
     val out = ArrayList<OpenHtml>(blocks.size)
-    for (block in blocks) {
-        if (open.isEmpty()) {
-            out += OpenHtml.NONE
-        } else {
-            out += OpenHtml(HashMap(open))
-            any = true
-        }
+    var open = HashMap<String, Int>()
+    var from = 0
+    if (memo != null) {
+        // The finished blocks read on an earlier parse are read the same way again: start after them.
+        from = minOf(samePrefix(memo.openBlocks, blocks), memo.openBefore.size)
+        out.addAll(memo.openBefore.subList(0, from))
+        open = HashMap(if (from < memo.openBefore.size) memo.openBefore[from].counts else memo.openAfter)
+    }
+    var openAfterFinished: Map<String, Int> = if (from == finished) HashMap(open) else emptyMap()
+    for (k in from until blocks.size) {
+        val block = blocks[k]
+        out += if (open.isEmpty()) OpenHtml.NONE else OpenHtml(HashMap(open))
         val html = block.htmlSource()
         if (html != null) {
             countOpenHtml(html, open, finished = !(streaming && block.live))
         } else if (open.isNotEmpty()) {
             block.nodes.forEach { structuralHtmlTags(it, block.content, open) }
         }
+        if (k == finished - 1) openAfterFinished = HashMap(open)
     }
-    return if (any) out else emptyList()
+    memo?.keepOpen(blocks.subList(0, finished).toList(), out.subList(0, finished).toList(), openAfterFinished)
+    return if (out.any { it.counts.isNotEmpty() }) out else emptyList()
+}
+
+/**
+ * What [htmlRunsOf] and [htmlOpenBefore] found in a streaming reply's finished blocks, kept from one
+ * parse to the next: a finished block never changes, so they are not read again on every tick
+ * (they used to be, the whole reply each time, and every <details> rebuilt). Mutated only by the
+ * reply's own parse flow, one parse at a time.
+ */
+internal class HtmlScanMemo {
+    var openBlocks: List<ShownBlock> = emptyList()
+        private set
+    var openBefore: List<OpenHtml> = emptyList()
+        private set
+    var openAfter: Map<String, Int> = emptyMap()
+        private set
+    var runBlocks: List<ShownBlock> = emptyList()
+        private set
+
+    /** The runs that ended inside [runBlocks]; the scan for runs goes on from [runsFrom]. */
+    var runs: List<HtmlRun> = emptyList()
+        private set
+    var runsFrom: Int = 0
+        private set
+
+    /** The run still open at [runsFrom] (a <details> being written, a table not closed yet), read up to its last finished block. */
+    var pending: PendingRun? = null
+        private set
+
+    /** How many blocks the run scan has read with this memo (tests check a tick reads only the tail). */
+    var blocksRead = 0
+
+    fun keepOpen(blocks: List<ShownBlock>, before: List<OpenHtml>, after: Map<String, Int>) {
+        openBlocks = blocks
+        openBefore = before
+        openAfter = after
+    }
+
+    fun keepRuns(blocks: List<ShownBlock>, runs: List<HtmlRun>, from: Int, pending: PendingRun?) {
+        runBlocks = blocks
+        this.runs = runs
+        runsFrom = from
+        this.pending = pending
+    }
+}
+
+/**
+ * An open run starting at block [start] for [tag], read up to its finished block [scannedTo]: [depth]
+ * of [tag] open after it, and (for a <details>) the builder's state after it, to go on from.
+ */
+internal class PendingRun(val start: Int, val tag: String, val scannedTo: Int, val depth: Int, val builder: HtmlTreeBuilder?)
+
+/** How many of [blocks] are finished: all but a last one still being written. */
+private fun finishedCount(blocks: List<ShownBlock>): Int = if (blocks.lastOrNull()?.live == true) blocks.size - 1 else blocks.size
+
+/** How many leading blocks of [blocks] are the same as [kept]. */
+private fun samePrefix(kept: List<ShownBlock>, blocks: List<ShownBlock>): Int {
+    val n = minOf(kept.size, blocks.size)
+    var k = 0
+    while (k < n && kept[k] == blocks[k]) k++
+    return k
 }
 
 /** Builds the pieces of an HTML block from its tags and text, closing what HTML lets a writer leave open. */
-private class HtmlTreeBuilder {
-    private class Open(val name: String, val attrs: Map<String, String>, val open: String, val prose: Boolean) {
+internal class HtmlTreeBuilder {
+    /** [midLine]: written after words on its line ("Use a <div> here"), not first on it. */
+    private class Open(val name: String, val attrs: Map<String, String>, val open: String, val prose: Boolean, val order: Int, val midLine: Boolean) {
         val children = ArrayList<HtmlPart>()
     }
 
@@ -316,7 +493,25 @@ private class HtmlTreeBuilder {
     /** The fewest elements open since [startBlock]: what is above it was opened in this block. */
     private var lowWater = 0
 
+    /** Start tags in the order written (elements and the ones kept as text past MAX_HTML_DEPTH). */
+    private var order = 0
+
+    /** The start tags kept as text past MAX_HTML_DEPTH and not ended yet, by name: their order. */
+    private val overflow = HashMap<String, ArrayList<Int>>()
+
     private fun current(): MutableList<HtmlPart> = stack.lastOrNull()?.children ?: root
+
+    /** A copy to go on from: the pieces and the open elements so far (pieces never change once made). */
+    fun copy(): HtmlTreeBuilder {
+        val c = HtmlTreeBuilder()
+        c.root.addAll(root)
+        for (o in stack) c.stack += Open(o.name, o.attrs, o.open, o.prose, o.order, o.midLine).also { it.children.addAll(o.children) }
+        c.pending.append(pending)
+        c.lowWater = lowWater
+        c.order = order
+        for ((name, kept) in overflow) c.overflow[name] = ArrayList(kept)
+        return c
+    }
 
     private fun flushText() {
         if (pending.isEmpty()) return
@@ -341,22 +536,48 @@ private class HtmlTreeBuilder {
     fun openCounts(): MutableMap<String, Int> = stack.groupingBy { it.name }.eachCount().toMutableMap()
 
     fun feed(html: String) {
+        // The text between the tags is Markdown: a tag inside its code span (`` `</details>` ``) is
+        // code, as it is in a paragraph, not structure.
+        val code = codeSpanRanges(html)
+        var c = 0
         var at = 0
         while (true) {
             val m = HTML_TOKEN.find(html, at) ?: break
+            while (c < code.size && code[c].last < m.range.first) c++
+            if (c < code.size && m.range.first in code[c]) {
+                text(html.subSequence(at, code[c].last + 1))
+                at = code[c].last + 1
+                continue
+            }
             if (m.range.first > at) text(html.subSequence(at, m.range.first))
             at = m.range.last + 1
             val name = m.groups[2]?.value?.lowercase()
             when {
                 name == null -> Unit // a comment: not drawn
                 name !in HTML_BLOCK_TAGS -> text(m.value)
-                m.groupValues[1] == "/" -> close(name)
+                m.groupValues[1] == "/" -> endTag(name, m.value)
                 // A <pre> holds its text as written: tags in it are code, not structure.
                 name == "pre" -> at = rawElement(html, at, m)
                 else -> open(name, htmlAttributes(m.groupValues[3]), m.value, followedByProse(html, at))
             }
         }
         if (at < html.length) text(html.subSequence(at, html.length))
+    }
+
+    /**
+     * An end tag: it ends a start tag kept as text past MAX_HTML_DEPTH when that one came after the
+     * open element of its name (it stays text too, so the pair reads as written and no element
+     * outside is closed early), else it closes its element.
+     */
+    private fun endTag(name: String, raw: String) {
+        val kept = overflow[name]
+        val at = stack.indexOfLast { it.name == name }
+        if (kept != null && kept.isNotEmpty() && (at < 0 || kept[kept.lastIndex] > stack[at].order)) {
+            kept.removeAt(kept.lastIndex)
+            text(raw)
+            return
+        }
+        close(name)
     }
 
     /** A <pre> and its text up to its end tag (or the end, while it is being written); returns where to go on. */
@@ -370,12 +591,23 @@ private class HtmlTreeBuilder {
         return end.range.last + 1
     }
 
-    /** Opens [name]; false (and the tag stays text) when MAX_HTML_DEPTH elements are open already. */
+    /**
+     * Opens [name]; false (and the tag stays text) when MAX_HTML_DEPTH elements are open already, or
+     * for an <img> with no source, which would draw nothing.
+     */
     private fun open(name: String, attrs: Map<String, String>, raw: String, prose: Boolean): Boolean {
-        if (name !in VOID_TAGS && stack.size >= MAX_HTML_DEPTH) {
+        if (name in VOID_TAGS && !voidDraws(name, attrs)) {
             text(raw)
             return false
         }
+        if (name !in VOID_TAGS && stack.size >= MAX_HTML_DEPTH) {
+            text(raw)
+            overflow.getOrPut(name) { ArrayList() } += order++
+            return false
+        }
+        // Words before it on its line (in the text not yet placed): a mention mid-sentence.
+        val lineStart = pending.lastIndexOf("\n") + 1
+        val midLine = (lineStart until pending.length).any { !pending[it].isWhitespace() }
         flushText()
         // A new row, cell or list item ends the one still open (HTML lets their end tags out).
         when (name) {
@@ -384,7 +616,7 @@ private class HtmlTreeBuilder {
             "thead", "tbody", "tfoot" -> closeOpen(setOf("thead", "tbody", "tfoot"), stopAt = setOf("table"))
             "li" -> closeOpen(setOf("li"), stopAt = setOf("ul", "ol"))
         }
-        if (name in VOID_TAGS) current() += HtmlElement(name, attrs, emptyList(), raw) else stack += Open(name, attrs, raw, prose)
+        if (name in VOID_TAGS) current() += HtmlElement(name, attrs, emptyList(), raw) else stack += Open(name, attrs, raw, prose, order++, midLine)
         return true
     }
 
@@ -393,24 +625,55 @@ private class HtmlTreeBuilder {
         val at = stack.indexOfLast { it.name == name }
         if (at < 0) return
         flushText()
-        while (stack.size > at) pop(closed = true)
+        popTo(at, written = true)
     }
 
     private fun closeOpen(names: Set<String>, stopAt: Set<String>) {
         for (i in stack.indices.reversed()) {
             val name = stack[i].name
             if (name in names) {
-                while (stack.size > i) pop(closed = true)
+                popTo(i, written = false)
                 return
             }
             if (name in stopAt) return
         }
     }
 
-    private fun pop(closed: Boolean) {
+    /**
+     * Ends the elements from [index] up: the one at [index] by its end tag when [written], the ones
+     * inside it by the end of their parent. A start tag kept as text inside them can no longer be
+     * ended.
+     */
+    private fun popTo(index: Int, written: Boolean) {
+        val outer = stack[index].order
+        while (stack.size > index) pop(ended = written && stack.size == index + 1)
+        overflow.values.forEach { kept -> kept.removeAll { it > outer } }
+    }
+
+    /**
+     * Ends the innermost element. One ended only by its parent's end, written mid-sentence with
+     * prose after it on its line, was a mention ("<td>Use a <div> here</td>"), as [settleMentions]
+     * reads one at the end of a block: it goes back to text, and is never written back with an end
+     * tag the writer did not write ([toHtmlSource]). One first on its line with its end tag left out
+     * (`<td><div>Cell A</td>`) is structure, drawn as a browser draws it.
+     */
+    private fun pop(ended: Boolean) {
         val top = stack.removeAt(stack.lastIndex)
         lowWater = minOf(lowWater, stack.size)
-        current() += HtmlElement(top.name, top.attrs, top.children.toList(), top.open, closed)
+        if (!ended && top.prose && top.midLine && top.name in MENTION_TAGS) {
+            backToText(top)
+            return
+        }
+        current() += HtmlElement(top.name, top.attrs, top.children.toList(), top.open, closed = true)
+    }
+
+    /** [top] (taken off the stack) as the text it was written as, joined to the text around it; what it held stays. */
+    private fun backToText(top: Open) {
+        val into = current()
+        for (piece in listOf<HtmlPart>(HtmlText(top.open)) + top.children) {
+            val last = into.lastOrNull()
+            if (piece is HtmlText && last is HtmlText) into[into.lastIndex] = HtmlText(last.text + piece.text) else into += piece
+        }
     }
 
     /**
@@ -425,11 +688,7 @@ private class HtmlTreeBuilder {
             val top = stack.last()
             if (!top.prose || top.name !in MENTION_TAGS) return
             stack.removeAt(stack.lastIndex)
-            val into = current()
-            for (piece in listOf<HtmlPart>(HtmlText(top.open)) + top.children) {
-                val last = into.lastOrNull()
-                if (piece is HtmlText && last is HtmlText) into[into.lastIndex] = HtmlText(last.text + piece.text) else into += piece
-            }
+            backToText(top)
         }
     }
 
@@ -437,9 +696,21 @@ private class HtmlTreeBuilder {
     fun build(finished: Boolean = false): List<HtmlPart> {
         settleMentions(finished)
         flushText()
-        while (stack.isNotEmpty()) pop(closed = false)
+        while (stack.isNotEmpty()) {
+            val top = stack.removeAt(stack.lastIndex)
+            current() += HtmlElement(top.name, top.attrs, top.children.toList(), top.open, closed = false)
+        }
         return root.toList()
     }
+}
+
+/**
+ * True when a void tag draws something: an <img> with a source, an <hr>, and a <progress> (one with
+ * no value is an empty bar, and its end tag goes with it).
+ */
+private fun voidDraws(name: String, attrs: Map<String, String>): Boolean = when (name) {
+    "img" -> !attrs["src"].isNullOrBlank()
+    else -> true
 }
 
 /** More open elements than this and a tag stays text: nothing is lost, and drawing stays shallow. */
@@ -461,39 +732,215 @@ private val BARE_STYLE_TAGS = INLINE_TAG_NAMES - setOf("span", "font", "a", "br"
  * partner somewhere in the text, an image with its source; a block tag leaves a line break). A tag
  * only mentioned ("List<String>", "wrap it in a <div>", "a <span>") stays, as it does on screen.
  */
-internal fun htmlAsDrawn(text: String, streaming: Boolean = false): String {
+internal fun htmlAsDrawn(
+    text: String,
+    streaming: Boolean = false,
+    cache: Boolean = false,
+    /** The Markdown parse it reads the structure from (a test hands it one that fails). */
+    parse: (String) -> ASTNode = ::parseMarkdownTree,
+): String {
     if ('<' !in text) return text
     val tokens = drawnTokens(text, streaming)
     if (tokens.isEmpty()) return text
-    val opens = HashMap<String, Int>()
-    val closes = HashMap<String, Int>()
-    for (m in tokens) {
-        val name = m.groups[2]?.value?.lowercase() ?: continue
-        val counts = if (m.groupValues[1] == "/") closes else opens
-        counts[name] = (counts[name] ?: 0) + 1
-    }
+    if (cache && !streaming) AsDrawnCache.get(text)?.let { return it }
+    // A parse that fails leaves the text as it is: read-aloud, find and copy never see the failure.
+    val structure = drawnAsStructure(text, tokens, parse) ?: return text
     val out = StringBuilder(text.length)
     var at = 0
-    for (m in tokens) {
+    var t = 0
+    while (t < tokens.size) {
+        val m = tokens[t]
         out.append(text, at, m.range.first)
         at = m.range.last + 1
         val name = m.groups[2]?.value?.lowercase()
-        val paired = name != null && (opens[name] ?: 0) > 0 && (closes[name] ?: 0) > 0
+        val closing = m.groupValues[1] == "/"
+        if (name == "pre" && structure[t] && !closing) {
+            // A <pre> is drawn as its code (lowerToMarkdown): the tags in it as written, its
+            // character references read (`&lt;` is `<` on screen, and is read aloud as one).
+            var e = t + 1
+            while (e < tokens.size && !(tokens[e].groupValues[1] == "/" && tokens[e].groupValues[2].equals("pre", ignoreCase = true))) e++
+            // One with no end tag (still being written) is code to the end, as it is drawn.
+            val stop = tokens.getOrNull(e)?.range?.first ?: text.length
+            out.append('\n').append(preCode(text.substring(at, stop)).second).append('\n')
+            at = tokens.getOrNull(e)?.range?.last?.plus(1) ?: text.length
+            t = if (e < tokens.size) e + 1 else tokens.size
+            continue
+        }
         out.append(
             when {
                 name == null -> ""
                 name == "br" -> "\n"
                 name in BARE_STYLE_TAGS -> if (m.groupValues[3].isBlank()) "" else m.value
-                name == "span" || name == "font" || name == "a" -> if (paired) "" else m.value
+                name == "span" || name == "font" || name == "a" -> if (structure[t]) "" else m.value
                 name == "hr" -> "\n"
-                name == "img" || name == "progress" -> if (inlineHtmlWidget(m.value) != null || paired) "" else m.value
-                name in HTML_BLOCK_TAGS -> if (paired) "\n" else m.value
+                // An <img> with no source is text wherever it is written.
+                name == "img" -> if (inlineHtmlWidget(m.value) != null || (closing && structure[t])) "" else m.value
+                name == "progress" -> if (inlineHtmlWidget(m.value) != null || structure[t]) "" else m.value
+                name in HTML_BLOCK_TAGS -> if (structure[t]) "\n" else m.value
                 else -> m.value
             },
         )
+        t++
     }
     out.append(text, at, text.length)
-    return out.toString()
+    return out.toString().also { result -> if (cache && !streaming) AsDrawnCache.put(text, result) }
+}
+
+/**
+ * The finished messages' text as drawn, for find (it reads every message again on each refresh): at
+ * most [MAX_ENTRIES] texts and [MAX_CHARS] characters of them. A message still being written is
+ * not kept (its caller does not ask): each refresh would add an entry and push the others out.
+ */
+internal object AsDrawnCache {
+    const val MAX_ENTRIES = 64
+    const val MAX_CHARS = 256_000
+    private val map = LinkedHashMap<String, String>(16, 0.75f, true)
+    private var chars = 0
+
+    /** How many texts, and how many characters (texts and results), are kept (tests check the bounds). */
+    val size: Int
+        @Synchronized get() = map.size
+    val keptChars: Int
+        @Synchronized get() = chars
+
+    @Synchronized
+    fun clear() {
+        map.clear()
+        chars = 0
+    }
+
+    @Synchronized
+    fun get(text: String): String? = map[text]
+
+    @Synchronized
+    fun put(text: String, drawn: String) {
+        // One entry over the budget is not kept at all: it would hold up to twice the budget.
+        if (text.length + drawn.length > MAX_CHARS) return
+        map.put(text, drawn)?.let { chars -= it.length + text.length }
+        chars += text.length + drawn.length
+        val eldest = map.entries.iterator()
+        while ((chars > MAX_CHARS || map.size > MAX_ENTRIES) && eldest.hasNext()) {
+            val entry = eldest.next()
+            if (entry.key == text) continue
+            chars -= entry.key.length + entry.value.length
+            eldest.remove()
+        }
+    }
+}
+
+/**
+ * [text] with the tags the renderer draws taken out in one linear pass (no Markdown parse): what a
+ * search of a <details>' hidden part reads while drawing. Comments go, <br> is a new line.
+ */
+internal fun htmlTagsDropped(text: String): String {
+    if ('<' !in text) return text
+    return HTML_TOKEN.replace(text) { m ->
+        val name = m.groups[2]?.value?.lowercase()
+        when {
+            name == null -> ""
+            name == "br" -> "\n"
+            isKnownHtmlTagName(name) -> ""
+            else -> m.value
+        }
+    }
+}
+
+/**
+ * For each of [tokens], true when MarkdownBlock draws it as structure, not text: read from the
+ * Markdown parse of [text] with the renderer's own rules (it used to pair tags by name over the
+ * raw text, which missed an HTML block in a list item or a quote, and took a "<pre>" in prose for
+ * code). A tag drawn as a block, in an HTML block (in a quote or a list too), is structure unless it
+ * is a start tag with prose after it on its line that its block never closes (a mention). In prose,
+ * the paragraph's structural tags ([structuralHtmlTags]: a pair, or the end of what HTML above left
+ * open). A <span>, <font> or <a> is one when it pairs among its siblings ([matchingCloses]).
+ */
+private fun drawnAsStructure(text: String, tokens: List<MatchResult>, parse: (String) -> ASTNode): BooleanArray? {
+    val blocks = ArrayList<IntRange>()
+    val structural = HashSet<Int>()
+    val pairedInline = HashSet<Int>()
+    val open = HashMap<String, Int>()
+    fun pairInline(node: ASTNode) {
+        when (node.type) {
+            MarkdownElementTypes.CODE_SPAN, MarkdownElementTypes.CODE_FENCE, MarkdownElementTypes.CODE_BLOCK,
+            MarkdownElementTypes.HTML_BLOCK -> return
+        }
+        val children = node.children
+        if (children.any { it.type == MarkdownTokenTypes.HTML_TAG }) {
+            val tags = arrayOfNulls<InlineHtmlTag>(children.size)
+            for (k in children.indices) {
+                if (children[k].type == MarkdownTokenTypes.HTML_TAG) tags[k] = inlineHtmlTag(text.substring(children[k].startOffset, children[k].endOffset))
+            }
+            val closes = matchingCloses(tags)
+            for (k in closes.indices) {
+                if (closes[k] < 0) continue
+                pairedInline += children[k].startOffset
+                pairedInline += children[closes[k]].startOffset
+            }
+        }
+        children.forEach { pairInline(it) }
+    }
+    fun visit(node: ASTNode) {
+        when {
+            node.type == MarkdownElementTypes.CODE_SPAN || node.type == MarkdownElementTypes.CODE_FENCE ||
+                node.type == MarkdownElementTypes.CODE_BLOCK -> Unit
+            node.type == MarkdownElementTypes.HTML_BLOCK -> {
+                blocks += node.startOffset until node.endOffset
+                countOpenHtml(htmlBlockText(node, text), open, finished = true)
+            }
+            node.type == MarkdownElementTypes.PARAGRAPH || node.children.any { it.type == MarkdownTokenTypes.HTML_TAG } -> {
+                structural += structuralHtmlTags(node, text, open)
+                pairInline(node)
+            }
+            else -> node.children.forEach { visit(it) }
+        }
+    }
+    try {
+        visit(parse(text))
+    } catch (e: Exception) {
+        android.util.Log.w("HtmlBlocks", "could not read the html of a message as drawn", e)
+        return null
+    } catch (e: StackOverflowError) {
+        // A very deep tree (hostile nesting) overflows the parse or the walk.
+        android.util.Log.w("HtmlBlocks", "the html of a message is nested too deep to read as drawn", e)
+        return null
+    }
+    val result = BooleanArray(tokens.size)
+    var b = 0
+    var t = 0
+    while (t < tokens.size) {
+        while (b < blocks.size && blocks[b].last < tokens[t].range.first) b++
+        val block = blocks.getOrNull(b)
+        if (block == null || tokens[t].range.first !in block) {
+            val m = tokens[t]
+            val name = m.groups[2]?.value?.lowercase()
+            result[t] = if (name == "span" || name == "font" || name == "a") m.range.first in pairedInline else m.range.first in structural
+            t++
+            continue
+        }
+        // The tokens of this HTML block, read as the tree builder reads them.
+        var end = t
+        while (end < tokens.size && tokens[end].range.first in block) end++
+        val inBlock = tokens.subList(t, end)
+        val lastClose = HashMap<String, Int>()
+        for (m in inBlock) {
+            if (m.groupValues[1] == "/") m.groups[2]?.value?.lowercase()?.let { lastClose[it] = m.range.first }
+        }
+        val inline = matchingCloses(Array(inBlock.size) { k -> inlineHtmlTag(inBlock[k].value) })
+        // Each end tag's start, so a closing span/font/a finds its partner without a scan.
+        val closesOne = BooleanArray(inBlock.size)
+        for (k in inline.indices) if (inline[k] >= 0) closesOne[inline[k]] = true
+        for (k in inBlock.indices) {
+            val m = inBlock[k]
+            val name = m.groups[2]?.value?.lowercase() ?: continue
+            result[t + k] = when {
+                name == "span" || name == "font" || name == "a" -> inline[k] >= 0 || closesOne[k]
+                m.groupValues[1] == "/" -> true
+                else -> !(name in MENTION_TAGS && followedByProse(text, m.range.last + 1) && (lastClose[name] ?: -1) < m.range.first)
+            }
+        }
+        t = end
+    }
+    return result
 }
 
 /**
@@ -565,10 +1012,34 @@ internal fun lowerToMarkdown(element: HtmlElement): String = when (element.name)
 private fun listMarkdown(list: HtmlElement): String {
     val ordered = list.name == "ol"
     var number = list.attrs["start"]?.trim()?.toIntOrNull() ?: 1
-    return list.children.filterIsInstance<HtmlElement>().filter { it.name == "li" }.joinToString("\n") { item ->
-        val marker = if (ordered) "${number++}. " else "- "
-        marker + indented(itemMarkdown(item), marker.length)
+    val out = StringBuilder()
+    // The width of the last item's marker, 0 after loose text: a list written straight inside the
+    // list (no <li> around it, as models often write a sub-list) belongs to the item above it.
+    var marker = 0
+    var afterText = false
+    for (child in list.children) {
+        if (child is HtmlElement && child.name == "li") {
+            val bullet = if (ordered) "${number++}. " else "- "
+            if (out.isNotEmpty()) out.append(if (afterText) "\n\n" else "\n")
+            out.append(bullet).append(indented(itemMarkdown(child), bullet.length))
+            marker = bullet.length
+            afterText = false
+        } else if (child is HtmlElement && (child.name == "ul" || child.name == "ol")) {
+            val nested = listMarkdown(child)
+            if (nested.isEmpty()) continue
+            if (out.isNotEmpty()) out.append(if (afterText) "\n\n" else "\n")
+            out.append(" ".repeat(marker)).append(indented(nested, marker))
+        } else {
+            // Text written in the list outside its items is kept, as a paragraph of its own.
+            val lines = listOf(child).toHtmlSource().lines().map { it.trim() }.filter { it.isNotEmpty() }
+            if (lines.isEmpty()) continue
+            if (out.isNotEmpty()) out.append("\n\n")
+            out.append(lines.joinToString("\n"))
+            marker = 0
+            afterText = true
+        }
     }
+    return out.toString()
 }
 
 /** A list item's own text on its lines (HTML's indentation dropped), its nested lists below it. */
@@ -600,20 +1071,7 @@ private fun indented(text: String, by: Int): String = text.replace("\n", "\n" + 
 
 /** A <pre> (with or without a <code class="language-x"> inside) as a fenced code block. */
 private fun codeFence(raw: String): String {
-    var language = ""
-    var code = raw
-    val trimmed = raw.trim()
-    // Only a whole <code ...> tag: one whose `>` has not come yet (a stopped or stalled reply) is
-    // kept as code, as written.
-    val end = trimmed.indexOf('>')
-    if (trimmed.startsWith("<code", ignoreCase = true) && trimmed.length > 5 && (trimmed[5] == '>' || trimmed[5].isWhitespace()) && end >= 5) {
-        language = htmlAttributes(trimmed.substring(5, end))["class"].orEmpty().split(' ')
-            .firstNotNullOfOrNull { name -> name.removePrefix("language-").takeIf { name.startsWith("language-") } ?: name.removePrefix("lang-").takeIf { name.startsWith("lang-") } }
-            .orEmpty()
-        code = trimmed.substring(end + 1)
-        if (code.endsWith("</code>", ignoreCase = true)) code = code.dropLast(7)
-    }
-    code = decodeBasicEntities(code).removePrefix("\r").removePrefix("\n").trimEnd()
+    val (language, code) = preCode(raw)
     var run = 3
     var i = 0
     while (i < code.length) {
@@ -628,6 +1086,28 @@ private fun codeFence(raw: String): String {
     }
     val fence = "`".repeat(run)
     return "$fence$language\n$code\n$fence"
+}
+
+/**
+ * A <pre>'s text as the code drawn for it: its language and its code, a whole <code ...> tag around
+ * it taken off and its character references read.
+ */
+private fun preCode(raw: String): Pair<String, String> {
+    var language = ""
+    var code = raw
+    val trimmed = raw.trim()
+    // Only a whole <code ...> tag: one whose `>` has not come yet (a stopped or stalled reply) is
+    // kept as code, as written.
+    val end = trimmed.indexOf('>')
+    if (trimmed.startsWith("<code", ignoreCase = true) && trimmed.length > 5 && (trimmed[5] == '>' || trimmed[5].isWhitespace()) && end >= 5) {
+        language = htmlAttributes(trimmed.substring(5, end))["class"].orEmpty().split(' ')
+            .firstNotNullOfOrNull { name -> name.removePrefix("language-").takeIf { name.startsWith("language-") } ?: name.removePrefix("lang-").takeIf { name.startsWith("lang-") } }
+            .orEmpty()
+        code = trimmed.substring(end + 1)
+        if (code.endsWith("</code>", ignoreCase = true)) code = code.dropLast(7)
+    }
+    code = decodeBasicEntities(code).removePrefix("\r").removePrefix("\n").trimEnd()
+    return language to code
 }
 
 /** True when a layout tag asks for its content centred: <center>, align="center" or text-align: center. */
@@ -647,7 +1127,9 @@ private fun StringBuilder.appendSource(parts: List<HtmlPart>) {
                 append(part.open)
                 if (part.name !in VOID_TAGS) {
                     appendSource(part.children)
-                    append("</").append(part.name).append('>')
+                    // A <details> still being written is written back open: with an end tag it
+                    // was never given, the cell or list it is in would draw it shut while it comes.
+                    if (part.closed || part.name != "details") append("</").append(part.name).append('>')
                 }
             }
             is HtmlBlockRef -> Unit
@@ -713,6 +1195,40 @@ internal fun htmlTableCells(table: HtmlElement): HtmlTableCells? {
     return HtmlTableCells(caption, texts(header), body.map(::texts))
 }
 
+/**
+ * What a <table> holds outside its cells and caption (a note before the first row, text between
+ * rows, a block of the reply written between them): a browser draws it above the table, and so does
+ * this renderer; it used to be dropped. Text that is only tags drawn as text elsewhere (<colgroup>)
+ * is left out.
+ */
+internal fun htmlOutsideCells(table: HtmlElement): List<HtmlPart> {
+    val out = ArrayList<HtmlPart>()
+    fun visit(parts: List<HtmlPart>) {
+        for (part in parts) {
+            when (part) {
+                is HtmlText -> if (HTML_TOKEN.replace(part.text, "").isNotBlank()) out += part
+                is HtmlBlockRef -> out += part
+                is HtmlElement -> when (part.name) {
+                    "td", "th", "caption" -> Unit
+                    "thead", "tbody", "tfoot", "tr" -> visit(part.children)
+                    else -> out += part
+                }
+            }
+        }
+    }
+    visit(table.children)
+    return out
+}
+
+/** True when a cell or the caption of this table holds a block of the reply (blank lines in it). */
+private fun HtmlElement.cellsHoldRef(): Boolean = children.any { part ->
+    part is HtmlElement && when (part.name) {
+        "td", "th", "caption" -> part.holdsRef()
+        "thead", "tbody", "tfoot", "tr" -> part.cellsHoldRef()
+        else -> false
+    }
+}
+
 /** A table as GFM Markdown, for copying. */
 internal fun gfmTable(header: List<String>, rows: List<List<String>>): String = buildString {
     fun cell(text: String) = text.replace("\r", "").replace("\n", "<br>").replace("|", "\\|")
@@ -731,77 +1247,186 @@ internal fun progressFraction(attrs: Map<String, String>): Float {
 /**
  * Blocks [from] to [to] of a reply, drawn as one: a <details> opened in block [from] holds the
  * blocks after it until the block that closes it, or (while it is being written) to the end.
- * Written the GitHub way, with blank lines around its Markdown, a <details> is several blocks.
+ * Written the GitHub way, with blank lines around its Markdown, a <details> is several blocks. So is
+ * a <table> with a blank line between its rows, up to its end tag: it used to be drawn as a table of
+ * the rows before the blank line and the rest as loose text.
  */
 internal class HtmlRun(val from: Int, val to: Int, val parts: List<HtmlPart>)
 
 private fun ShownBlock.leadNode(): ASTNode? =
     nodes.firstOrNull { it.type != MarkdownTokenTypes.EOL && it.type != MarkdownTokenTypes.WHITE_SPACE }
 
+/** True when the block starts with an HTML block (read without copying its text). */
+private fun ShownBlock.hasHtmlLead(): Boolean = leadNode()?.type == MarkdownElementTypes.HTML_BLOCK
+
 private fun ShownBlock.htmlSource(): String? {
     val lead = leadNode() ?: return null
     return if (lead.type == MarkdownElementTypes.HTML_BLOCK) content.substring(lead.startOffset, lead.endOffset) else null
 }
 
+/** The block's own text (a block still being written is read against the reply's tail). */
+private fun ShownBlock.ownText(): String = content.substring((start - contentStart).coerceIn(0, content.length))
+
 /**
- * How many <details> are open after [block], from [depth] before it: its HTML, or (for any other
- * block) the closing tags in it that end one (a pair or a lone mention in prose changes nothing).
+ * How many [tag] elements are open after [block], from [depth] before it: its HTML, or (for any
+ * other block) the closing tags in it that end one (a pair or a lone mention in prose changes nothing).
  */
-private fun detailsDepthAfter(block: ShownBlock, depth: Int, streaming: Boolean): Int {
+private fun depthAfter(block: ShownBlock, tag: String, depth: Int, streaming: Boolean): Int {
     val open = HashMap<String, Int>()
-    if (depth > 0) open["details"] = depth
+    if (depth > 0) open[tag] = depth
     val html = block.htmlSource()
     if (html != null) {
         countOpenHtml(html, open, finished = !(streaming && block.live))
     } else if (depth > 0) {
         block.nodes.forEach { structuralHtmlTags(it, block.content, open) }
     }
-    return open["details"] ?: 0
+    return open[tag] ?: 0
 }
 
 /**
- * The <details> of a reply that run over several of its blocks (parsed off the main thread).
- * [streaming]: the reply is being written, so its last block may still close its tags.
+ * True when [block] (not HTML) ends the run's [tag], [depth] of them open before it, with words
+ * after that closing tag ("The body.</details> And more."): those words are not in the run.
  */
-internal fun htmlRunsOf(blocks: List<ShownBlock>, streaming: Boolean = false): List<HtmlRun> {
+private fun closesMidParagraph(block: ShownBlock, tag: String, depth: Int): Boolean {
+    val open = hashMapOf(tag to depth)
+    val structural = HashSet<Int>()
+    block.nodes.forEach { structural += structuralHtmlTags(it, block.content, open) }
+    val closer = structural.filter { block.content.startsWith("</$tag", it, ignoreCase = true) }.maxOrNull() ?: return false
+    val end = block.content.indexOf('>', closer)
+    return end >= 0 && block.content.substring(end + 1).isNotBlank()
+}
+
+/**
+ * The <details> (and tables) of a reply that run over several of its blocks (parsed off the main
+ * thread). [streaming]: the reply is being written, so its last block may still close its tags.
+ * [memo]: what an earlier parse of the same reply found in its finished blocks, used again.
+ */
+internal fun htmlRunsOf(blocks: List<ShownBlock>, streaming: Boolean = false, memo: HtmlScanMemo? = null): List<HtmlRun> {
+    val finished = finishedCount(blocks)
     val runs = ArrayList<HtmlRun>(0)
     var i = 0
+    var same = 0
+    if (memo != null) {
+        // The runs an earlier parse found, ending in blocks that are still the same, are kept.
+        same = samePrefix(memo.runBlocks, blocks)
+        for (run in memo.runs) {
+            if (run.to >= same) break
+            runs += run
+        }
+        i = minOf(memo.runsFrom, same, memo.runs.getOrNull(runs.size)?.from ?: Int.MAX_VALUE)
+    }
+    // Blocks before [settled] are read for good: finished, and in a run that ended, or in none.
+    var settled = i
+    var settledRuns = runs.size
+    var pending: PendingRun? = null
     while (i < blocks.size) {
-        var depth = detailsDepthAfter(blocks[i], 0, streaming)
-        if (depth == 0 || blocks[i].htmlSource() == null) {
+        val first = blocks[i]
+        val html = first.htmlSource()
+        val opened = HashMap<String, Int>()
+        if (html != null) countOpenHtml(html, opened, finished = !(streaming && first.live))
+        if (memo != null) memo.blocksRead++
+        val tag = when {
+            (opened["details"] ?: 0) > 0 -> "details"
+            (opened["table"] ?: 0) > 0 -> "table"
+            else -> null
+        }
+        if (tag == null) {
+            i++
+            if (settled == i - 1 && i <= finished) settled = i
+            continue
+        }
+        // An open run an earlier parse read up to a block that is still the same goes on from there:
+        // a tick reads only the blocks after it, not the whole run again.
+        val kept = memo?.pending?.takeIf { it.start == i && it.tag == tag && it.scannedTo < same }
+        var depth = kept?.depth ?: (opened[tag] ?: 0)
+        var j = kept?.scannedTo ?: i
+        var depthBeforeLast = 0
+        // The last finished block read, and the depth after it: where the next parse may go on from.
+        var lastFinished = if (kept != null) kept.scannedTo else if (i < finished) i else -1
+        var lastFinishedDepth = depth
+        while (depth > 0 && j < blocks.lastIndex) {
+            j++
+            depthBeforeLast = depth
+            depth = depthAfter(blocks[j], tag, depth, streaming)
+            if (memo != null) memo.blocksRead++
+            if (j < finished) {
+                lastFinished = j
+                lastFinishedDepth = depth
+            }
+        }
+        // A table never closed holds nothing after it: the prose after a forgotten </table> stays
+        // where it is. (A <details> still being written holds the rest, as it always did.)
+        if (tag == "table" && depth > 0) {
+            if (settled == i && lastFinished >= i) pending = PendingRun(i, tag, lastFinished, lastFinishedDepth, null)
             i++
             continue
         }
-        var j = i
-        while (depth > 0 && j < blocks.lastIndex) {
-            j++
-            val block = blocks[j]
-            depth = detailsDepthAfter(block, depth, streaming)
+        val endsMidParagraph = depth == 0 && j > i && blocks[j].htmlSource() == null &&
+            closesMidParagraph(blocks[j], tag, depthBeforeLast)
+        val settles = depth == 0 && j < finished && settled == i
+        // An open run keeps the builder's state after its last finished block for the next parse.
+        val snapshotAt = if (!settles && settled == i) lastFinished else -1
+        val resume = kept?.builder
+        val built = buildRun(blocks, i, j, endsMidParagraph, streaming, resume, kept?.scannedTo ?: -1, snapshotAt, memo)
+        runs += HtmlRun(i, j, built.parts)
+        if (settles) {
+            settled = j + 1
+            settledRuns = runs.size
+        } else if (snapshotAt >= i) {
+            pending = PendingRun(i, tag, snapshotAt, lastFinishedDepth, built.snapshot)
         }
-        val builder = HtmlTreeBuilder()
-        for (k in i..j) {
-            val block = blocks[k]
-            val source = block.htmlSource()
-            if (source == null) {
-                builder.ref(k)
-                // A closing tag written at the end of its paragraph ("...</details>", "...</div>")
-                // ends what it closes here.
-                val open = builder.openCounts()
-                val before = HashMap(open)
-                block.nodes.forEach { structuralHtmlTags(it, block.content, open) }
-                for ((name, count) in before) repeat(count - (open[name] ?: 0)) { builder.close(name) }
-            } else {
-                if (k > i) builder.text("\n\n")
-                builder.startBlock()
-                builder.feed(source)
-                // Each block of the run by itself: a finished one's lone mentions go back to text.
-                builder.settleMentions(finished = !(streaming && block.live))
-            }
-        }
-        runs += HtmlRun(i, j, builder.build())
         i = j + 1
     }
+    memo?.keepRuns(blocks.subList(0, finished).toList(), runs.subList(0, settledRuns).toList(), settled, pending)
     return runs
+}
+
+/** A run's pieces, and the builder's state after its block snapshotAt (null when none was asked for). */
+private class BuiltRun(val parts: List<HtmlPart>, val snapshot: HtmlTreeBuilder?)
+
+/**
+ * The pieces of the run of blocks [from] to [to]; [endsMidParagraph]: its last block is a paragraph
+ * with words after the run's end tag. With [resume] (the state after block [resumeAfter] of the same
+ * run) only the blocks after it are read. [snapshotAt]: the block after which to keep the state.
+ */
+private fun buildRun(
+    blocks: List<ShownBlock>,
+    from: Int,
+    to: Int,
+    endsMidParagraph: Boolean,
+    streaming: Boolean,
+    resume: HtmlTreeBuilder? = null,
+    resumeAfter: Int = -1,
+    snapshotAt: Int = -1,
+    memo: HtmlScanMemo? = null,
+): BuiltRun {
+    val builder = resume?.copy() ?: HtmlTreeBuilder()
+    var snapshot: HtmlTreeBuilder? = if (resume != null && snapshotAt == resumeAfter) resume else null
+    val start = if (resume != null) resumeAfter + 1 else from
+    for (k in start..to) {
+        val block = blocks[k]
+        val source = block.htmlSource() ?: if (k == to && endsMidParagraph) block.ownText() else null
+        if (source == null) {
+            builder.ref(k)
+            // A closing tag written at the end of its paragraph ("...</details>", "...</div>")
+            // ends what it closes here.
+            val open = builder.openCounts()
+            val before = HashMap(open)
+            block.nodes.forEach { structuralHtmlTags(it, block.content, open) }
+            for ((name, count) in before) repeat(count - (open[name] ?: 0)) { builder.close(name) }
+        } else {
+            // An HTML block, or the paragraph that ends the run with words after its end tag: read
+            // as HTML, so those words land after the run instead of inside it.
+            if (k > from) builder.text("\n\n")
+            builder.startBlock()
+            builder.feed(source)
+            // Each block of the run by itself: a finished one's lone mentions go back to text.
+            builder.settleMentions(finished = !(streaming && block.live))
+        }
+        if (memo != null) memo.blocksRead++
+        if (k == snapshotAt) snapshot = builder.copy()
+    }
+    return BuiltRun(builder.build(), snapshot)
 }
 
 /** The reply's blocks a run holds, drawn as every other block of the reply (with their fade and caret). */
@@ -856,10 +1481,26 @@ internal fun HtmlParts(
     }
 }
 
+/**
+ * How many HTML blocks, and Markdown texts inside HTML, were parsed while drawing; a reply being
+ * written has them parsed off the main thread, so none (tests check it).
+ */
+@VisibleForTesting
+internal var htmlParsesInComposition = 0
+    private set
+
+/** [parse], run while drawing, counted in [htmlParsesInComposition]. */
+internal fun <T> parsedInComposition(parse: () -> T): T {
+    htmlParsesInComposition++
+    return parse()
+}
+
 /** Markdown source inside an HTML tag, parsed and drawn by MarkdownBlock's own blocks. */
 @Composable
 private fun HtmlMarkdown(text: String, onClickCitation: (String) -> Unit, modifier: Modifier = Modifier) {
-    val shown = remember(text) { parseCell(text) }
+    // In a reply being written, parsed with it off the main thread (parseShown); else here, once.
+    val ready = LocalHtmlTexts.current[text]
+    val shown = ready ?: remember(text) { parsedInComposition { parseCell(text) } }
     ShownMarkdownColumn(shown = shown, style = LocalTextStyle.current, modifier = modifier, onClickCitation = onClickCitation, streamOf = { null })
 }
 
@@ -945,16 +1586,33 @@ private fun HtmlDetails(element: HtmlElement, onClickCitation: (String) -> Unit,
     val summaryParts = summary?.children.orEmpty()
     val split = summaryParts.indexOfFirst { it.holdsRef() }.let { if (it < 0) summaryParts.size else it }
     val body = summaryParts.subList(split, summaryParts.size) + element.children.filter { it !== summary }
-    var chosen by rememberSaveable { mutableStateOf<Boolean?>(null) }
-    val open = chosen ?: (!element.closed || "open" in element.attrs)
-    val label = stringResource(if (open) R.string.markdown_details_hide else R.string.markdown_details_show)
     val title = summaryParts.subList(0, split).toHtmlSource().trim().ifEmpty { stringResource(R.string.markdown_details) }
+    // A tap is kept for this <details> (its tag and title), not for the place it is drawn in: a
+    // reply drawn again different (another version, an edit) does not hand it to another one.
+    var chosen by rememberSaveable(element.open, title) { mutableStateOf<Boolean?>(null) }
+    // "Search this chat" opens one whose hidden part has the words it looks for (it used to step to
+    // a match the reader could not see), until he shuts it.
+    val query = LocalChatSearch.current?.query?.trim().orEmpty()
+    // Read only while a search is open: comparing the whole element on every frame of a details
+    // being written cost a walk of it per tick.
+    val found = query.isNotEmpty() && remember(element, refs?.blocks, query) { detailsHides(body, refs, query) }
+    var chosenWhileFound by remember(query) { mutableStateOf<Boolean?>(null) }
+    // Kept: one never closed stays open after the reply ends too. Everything after its start tag is
+    // inside it, and drawn shut that would all hide behind one row.
+    val open = if (found) chosenWhileFound ?: true else chosen ?: (!element.closed || "open" in element.attrs)
+    val label = stringResource(if (open) R.string.markdown_details_hide else R.string.markdown_details_show)
     Column(modifier = modifier) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(min = 48.dp)
-                .clickable(onClickLabel = label, role = Role.Button) { chosen = !open },
+                .clickable(onClickLabel = label, role = Role.Button) {
+                    if (found) {
+                        chosenWhileFound = !open
+                    } else {
+                        chosen = !open
+                    }
+                },
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Icon(
@@ -981,17 +1639,93 @@ private fun HtmlDetails(element: HtmlElement, onClickCitation: (String) -> Unit,
 
 private val DETAILS_GAP: Dp = 6.dp
 
+/** True when the hidden part of a <details> ([body], and the reply's blocks it holds) has [query] in its words. */
+internal fun detailsHides(body: List<HtmlPart>, refs: HtmlRefs?, query: String): Boolean {
+    val text = StringBuilder()
+    fun collect(parts: List<HtmlPart>) {
+        for (part in parts) {
+            when (part) {
+                is HtmlText -> text.append(part.text).append('\n')
+                is HtmlElement -> if (part.holdsRef()) collect(part.children) else text.append(listOf(part).toHtmlSource()).append('\n')
+                is HtmlBlockRef -> refs?.blocks?.getOrNull(part.index)?.let { block ->
+                    text.append(block.content, (block.start - block.contentStart).coerceIn(0, block.content.length), block.content.length).append('\n')
+                }
+            }
+        }
+    }
+    collect(body)
+    // Linear: this runs while drawing, and the full read as drawn parses the Markdown.
+    return text.toString().stripMarkdown(parseHtml = false).contains(query, ignoreCase = true)
+}
+
+/**
+ * The Markdown texts [HtmlParts] draws for [parts] as blocks of their own ([HtmlMarkdown]): the text
+ * between tags, and what a heading, list, code or quote written in HTML stands for.
+ */
+internal fun htmlMarkdownTexts(parts: List<HtmlPart>, out: MutableSet<String>) {
+    for (part in parts) {
+        when (part) {
+            is HtmlText -> if (part.text.isNotBlank()) out += part.text
+            is HtmlElement -> if (part.name in MARKDOWN_TAGS && !part.holdsRef()) {
+                out += lowerToMarkdown(part)
+            } else {
+                // A table's caption is drawn as HtmlTable reads it: trimmed.
+                if (part.name == "table") htmlTableCells(part)?.caption?.takeIf { it.isNotBlank() }?.let { out += it }
+                htmlMarkdownTexts(part.children, out)
+            }
+            is HtmlBlockRef -> Unit
+        }
+    }
+}
+
+/**
+ * An HTML block's own text. Inside a quote or a list its lines carry the quote's `>` and the item's
+ * indent (white-space nodes of the block): they are not its text, and read again as Markdown they
+ * drew a quote inside the quote, an indented code block or a summary starting "> ".
+ */
+internal fun htmlBlockText(node: ASTNode, content: String): String {
+    if (node.children.none { it.type == MarkdownTokenTypes.WHITE_SPACE }) return content.substring(node.startOffset, node.endOffset)
+    val out = StringBuilder(node.endOffset - node.startOffset)
+    node.children.forEach { if (it.type != MarkdownTokenTypes.WHITE_SPACE) out.append(content, it.startOffset, it.endOffset) }
+    return out.toString()
+}
+
+/**
+ * The pieces of every HTML block in [nodes] (code left out), by where each starts in [content]: the
+ * block still being written, parsed off the main thread with the rest of the reply (it used to be
+ * parsed in composition, on every tick). Null when it has none.
+ */
+internal fun liveHtmlParts(nodes: List<ASTNode>, content: String): Map<Int, List<HtmlPart>>? {
+    var out: HashMap<Int, List<HtmlPart>>? = null
+    fun visit(node: ASTNode) {
+        when (node.type) {
+            MarkdownElementTypes.CODE_SPAN, MarkdownElementTypes.CODE_FENCE, MarkdownElementTypes.CODE_BLOCK -> Unit
+            MarkdownElementTypes.HTML_BLOCK -> {
+                val map = out ?: HashMap<Int, List<HtmlPart>>().also { out = it }
+                map[node.startOffset] = htmlParts(htmlBlockText(node, content), finished = false)
+            }
+            else -> node.children.forEach { visit(it) }
+        }
+    }
+    nodes.forEach { visit(it) }
+    return out
+}
+
 @Composable
 private fun HtmlTable(element: HtmlElement, onClickCitation: (String) -> Unit, refs: HtmlRefs?, modifier: Modifier) {
     val cells = remember(element) { htmlTableCells(element) }
     // No row yet (or none at all), or cells holding blocks of the reply (blank lines in a cell): what
     // it holds, so no word is lost.
-    if (cells == null || element.holdsRef()) {
+    if (cells == null || element.cellsHoldRef()) {
         HtmlParts(parts = element.children, onClickCitation = onClickCitation, refs = refs, modifier = modifier)
         return
     }
+    val outside = remember(element) { htmlOutsideCells(element) }
     val tableMarkdown = remember(cells) { gfmTable(cells.header, cells.rows) }
     Column(modifier = modifier) {
+        if (outside.isNotEmpty()) {
+            HtmlParts(parts = outside, onClickCitation = onClickCitation, refs = refs, modifier = Modifier.padding(bottom = 4.dp))
+        }
         cells.caption?.takeIf { it.isNotBlank() }?.let { caption ->
             HtmlMarkdown(text = caption, onClickCitation = onClickCitation, modifier = Modifier.padding(bottom = 4.dp))
         }
