@@ -84,9 +84,8 @@ class McpAssistantScopingTest {
 
     @Test
     fun `call sites pass the conversation assistant and builders accept the caller`() {
-        // I8.4 - the rerun site moved to ChatApprovalController; count over both files.
+        // The rerun site reaches the shared builder through ApprovalHost (B9): ChatService and the assembly hold the calls.
         val chat = java.io.File("src/main/java/me/rerere/rikkahub/service/ChatService.kt").readText().replace("\r\n", "\n") +
-            java.io.File("src/main/java/me/rerere/rikkahub/service/chat/ChatApprovalController.kt").readText().replace("\r\n", "\n") +
             java.io.File("src/main/java/me/rerere/rikkahub/service/chat/ChatToolAssembly.kt").readText().replace("\r\n", "\n")
         // dig 01 F9.1 - the shared builder holds one call; the availability probe is the
         // other remaining site.

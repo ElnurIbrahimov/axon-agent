@@ -36,7 +36,7 @@ class McpDispatchableNameTest {
 
     @Test
     fun `registration and listing both gate on the predicate`() {
-        val approval = (java.io.File("src/main/java/me/rerere/rikkahub/service/chat/ChatApprovalController.kt").readText() + java.io.File("src/main/java/me/rerere/rikkahub/service/chat/ChatToolAssembly.kt").readText()).replace("\r\n", "\n")
+        val approval = java.io.File("src/main/java/me/rerere/rikkahub/service/chat/ChatToolAssembly.kt").readText().replace("\r\n", "\n")
         assertTrue(approval.contains("isValidDispatchableToolName(mcpToolName)"))
         val control = java.io.File("src/main/java/me/rerere/rikkahub/data/ai/mcp/control/McpControlTools.kt").readText().replace("\r\n", "\n")
         assertTrue(control.contains("put(\"dispatchable\", dispatchableOk)"))

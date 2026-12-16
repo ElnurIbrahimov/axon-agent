@@ -12,13 +12,13 @@ import org.junit.Test
  * Rules pinned here:
  *  1. The public API surface survives: every member other components call stays present
  *     as `fun <name>(` (extractions may make the body a one-line delegate to a controller).
- *  2. A controller is ALWAYS constructed as `by lazy { Controller(this) }` - never eagerly
- *     (construction order) and never via DI (the split is deliberately Koin-free).
- *  3. The controller list grows one entry per extraction commit; the final state requires
- *     all five. (Kept progressive so every commit in the wave is green.)
+ *  2./3. (Retired, B9) How controllers are built is checked on the classes in
+ *     ChatServiceSeamsTest: a narrow host each, and by lazy for the room side, which still
+ *     takes the whole service.
  *  4. Controllers never call their own same-named member through `service.` - the
  *     delegate -> controller -> delegate loop recurses forever and nothing else catches
- *     it (dig 2026-10-12 report 01 Finding 6).
+ *     it (dig 2026-10-12 report 01 Finding 6). Since B9 only the room side still holds
+ *     `service`; the hosted controllers have nothing here for this rule to catch.
  *  5. Service forwards are PURE single-call delegates - `= prop.name(args)` and nothing
  *     else on the statement (extraction commits kept bodies in the controllers, not in
  *     the service).
@@ -72,24 +72,10 @@ class ChatServiceSplitPinsTest {
         assertFalse(routes.contains("saveConversation(uuid, conversation.copy(isPinned"))
         assertTrue(routes.contains("chatService.renameConversation(uuid, title)"))
         assertTrue(routes.contains("chatService.setConversationPinned(uuid"))
-        val aux = File("src/main/java/me/rerere/rikkahub/service/chat/ChatAuxJobController.kt").readText().replace("\r\n", "\n")
-        assertTrue(aux.contains("service.renameConversation(conversationId, title)"))
-        val mut = File("src/main/java/me/rerere/rikkahub/service/chat/ChatConversationMutationController.kt").readText().replace("\r\n", "\n")
-        assertTrue(mut.contains("suspend fun setConversationPinned("))
-        assertTrue(mut.contains("service.conversationRepo.updatePinStatus(conversationId, pinned)"))
+        // The engine's own title and pin writes: behaviour-tested in ChatServiceSeamsTest.
     }
 
-    @Test
-    fun `session teardown evicts the notification id sequence`() {
-        // deep-10 C03 - both teardown paths must drop the per-conversation sequence.
-        val controller = File(
-            "src/main/java/me/rerere/rikkahub/service/chat/ChatNotificationController.kt",
-        ).readText().replace("\r\n", "\n")
-        assertTrue(controller.contains("fun dropConversationSequence"))
-        val evictions = Regex(Regex.escape("notifications.dropConversationSequence("))
-            .findAll(service).count()
-        assertTrue("removeSession + dropSession must both evict (found $evictions)", evictions >= 2)
-    }
+    // The session teardown evicting the notification state is behaviour-tested in ChatServiceSeamsTest.
 
     /** Controller property in ChatService -> controller class it constructs. */
     private val controllerProps = mapOf(
@@ -121,23 +107,6 @@ class ChatServiceSplitPinsTest {
         "clearTranslationField", "stopGeneration",
     )
 
-    /** Grows one entry per extraction commit; I8.5 leaves all five present. */
-    private val extractedControllers: List<String> = listOf(
-        "ChatNotificationController",
-        "ChatAuxJobController",
-        "ChatConversationMutationController",
-        "ChatApprovalController",
-        "ChatCompactionController",
-    )
-
-    private val allControllerNames = listOf(
-        "ChatNotificationController",
-        "ChatAuxJobController",
-        "ChatConversationMutationController",
-        "ChatApprovalController",
-        "ChatCompactionController",
-    )
-
     @Test
     fun `public API surface intact`() {
         publicSurface.forEach { name ->
@@ -148,30 +117,8 @@ class ChatServiceSplitPinsTest {
         }
     }
 
-    @Test
-    fun `extracted controllers exist and are lazily constructed`() {
-        extractedControllers.forEach { name ->
-            assertTrue(
-                "$name missing in ChatService - extraction commit must wire it",
-                service.contains("by lazy { $name(this) }"),
-            )
-        }
-    }
-
-    @Test
-    fun `any controller appears only as a lazy construction`() {
-        // Applies the moment a controller name first shows up in the file: the construction
-        // form is fixed, so no eager construction can slip in during later edits.
-        allControllerNames.forEach { name ->
-            if (service.contains(name)) {
-                assertTrue(
-                    "$name must be constructed as `by lazy { $name(this) }` (found the name " +
-                        "without that construction form)",
-                    service.contains("by lazy { $name(this) }"),
-                )
-            }
-        }
-    }
+    // How a controller is built (a narrow host each, never the whole service) is checked on the
+    // classes themselves in ChatServiceSeamsTest.
 
     @Test
     fun `controllers never call their own same-named member through service`() {

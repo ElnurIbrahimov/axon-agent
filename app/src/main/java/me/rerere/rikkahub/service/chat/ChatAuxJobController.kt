@@ -7,7 +7,6 @@ import kotlin.uuid.Uuid
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import me.rerere.rikkahub.data.model.Conversation
-import me.rerere.rikkahub.service.ChatService
 import me.rerere.rikkahub.utils.applyPlaceholders
 import me.rerere.rikkahub.service.titleFallbackFrom
 import me.rerere.rikkahub.service.shouldWriteTitle
@@ -25,14 +24,14 @@ import java.util.Locale
 /**
  * I8.2 - generated titles and the post-turn memory/commitment
  * extractions extracted from ChatService. Aux jobs are self-contained (repos + prompts);
- * the service reaches this controller through `by lazy` construction.
+ * it sees the engine only through [AuxHost] (B9).
  */
 /** Same tag value as the pre-split code so logcat continuity is kept. */
 private const val TAG = "ChatService"
 
 private const val AUX_RETRY_COOLDOWN_MS = 10 * 60 * 1000L
 
-internal class ChatAuxJobController(private val service: ChatService) {
+internal class ChatAuxJobController(private val host: AuxHost) {
     // Aux retry cooldowns: a failing aux model (429, provider outage) used
     // to be re-tried once per user message because the gate is state-based (title blank)
     // and that state does not change on failure. After a failure the
@@ -68,15 +67,15 @@ internal class ChatAuxJobController(private val service: ChatService) {
             // syncs the session and the FTS index). The old shape read a row up to a
             // streaming-persist interval behind and saved the whole object, reverting any
             // newer in-memory fields via the non-CAS update.
-            val currentTitle = service.peekConversationState(conversationId)?.title
-                ?: service.conversationRepo.getConversationById(conversationId)?.title
+            val currentTitle = host.peekConversationState(conversationId)?.title
+                ?: host.conversationRepo.getConversationById(conversationId)?.title
                 ?: return
             if (!shouldWriteTitle(force, currentTitle)) return
-            service.renameConversation(conversationId, title)
+            host.renameConversation(conversationId, title)
         }
 
         runCatching {
-            val settings = me.rerere.rikkahub.data.datastore.loadedSettings(service.settingsStore.settingsFlow)
+            val settings = me.rerere.rikkahub.data.datastore.loadedSettings(host.settingsStore.settingsFlow)
             val model = titleModelFor(settings, sealed)
                 ?: run { applyTitle(fallback); return@runCatching }
             val provider = model.findProvider(settings.providers)
@@ -87,7 +86,7 @@ internal class ChatAuxJobController(private val service: ChatService) {
                 return@runCatching
             }
 
-            val providerHandler = service.providerManager.getProviderByType(provider)
+            val providerHandler = host.providerManager.getProviderByType(provider)
             val result = providerHandler.generateBackgroundText(
                 source = "title", conversationId = conversationId.toString(),
                 providerSetting = provider,
@@ -135,11 +134,11 @@ internal class ChatAuxJobController(private val service: ChatService) {
         val owner = check.ownerText(messages) ?: return
         val command = check.commandOf(tool) ?: return
         try {
-            val settings = me.rerere.rikkahub.data.datastore.loadedSettings(service.settingsStore.settingsFlow)
+            val settings = me.rerere.rikkahub.data.datastore.loadedSettings(host.settingsStore.settingsFlow)
             val model = settings.findModelById(settings.fastModelId) ?: return
             val provider = model.findProvider(settings.providers)?.takeIf { it.enabled } ?: return
             val reply = kotlinx.coroutines.withTimeoutOrNull(10_000) {
-                service.providerManager.getProviderByType(provider).generateBackgroundText(
+                host.providerManager.getProviderByType(provider).generateBackgroundText(
                     source = "intent_check", conversationId = conversationId.toString(),
                     providerSetting = provider,
                     messages = listOf(UIMessage.user(prompt = check.prompt(owner, command))),
@@ -177,7 +176,7 @@ internal class ChatAuxJobController(private val service: ChatService) {
         room: RoomExtractionView? = null,
     ) {
         runCatching {
-            val settings = me.rerere.rikkahub.data.datastore.loadedSettings(service.settingsStore.settingsFlow)
+            val settings = me.rerere.rikkahub.data.datastore.loadedSettings(host.settingsStore.settingsFlow)
             if (!me.rerere.rikkahub.data.ai.memory.shouldExtractMemories(
                     assistantMemoryEnabled = assistant.enableMemory,
                     extractionEnabled = settings.memoryExtractionEnabled,
@@ -186,7 +185,7 @@ internal class ChatAuxJobController(private val service: ChatService) {
             ) return
             // A retry of the same user turn never gets here: extractAfterTurn, the only caller,
             // holds the per-turn guard.
-            val conversation = service.getConversationFlow(conversationId).value
+            val conversation = host.getConversationFlow(conversationId).value
             val input = extractionInput(
                 conversation,
                 includeToolResults = settings.memoryExtractionFromToolsEnabled,
@@ -198,7 +197,7 @@ internal class ChatAuxJobController(private val service: ChatService) {
                 ?: return
             val provider = model.findProvider(settings.providers) ?: return
             if (!provider.enabled) return
-            val providerHandler = service.providerManager.getProviderByType(provider)
+            val providerHandler = host.providerManager.getProviderByType(provider)
             val memoryAssistantId = if (assistant.useGlobalMemory) {
                 MemoryRepository.GLOBAL_MEMORY_ID
             } else {
@@ -229,7 +228,7 @@ internal class ChatAuxJobController(private val service: ChatService) {
             } ?: return
             val ops = me.rerere.rikkahub.data.ai.memory.parseExtractionOps(reply)
             if (ops.isEmpty()) return
-            if (!extractionTurnStillCurrent(conversation.currentMessages, service.getConversationFlow(conversationId).value.currentMessages)) {
+            if (!extractionTurnStillCurrent(conversation.currentMessages, host.getConversationFlow(conversationId).value.currentMessages)) {
                 Log.i(TAG, "memory extraction skipped: the message it read was edited or replaced meanwhile")
                 return
             }
@@ -243,8 +242,8 @@ internal class ChatAuxJobController(private val service: ChatService) {
                 memoryAssistantId = memoryAssistantId,
                 sourceConversationId = conversationId.toString(),
                 replyId = lastReplyId(conversation),
-                repo = service.memoryRepository,
-                journal = service.journalStore,
+                repo = host.memoryRepository,
+                journal = host.journalStore,
                 provenanceBase = saidIn(conversationId),
                 recalledIds = recalled.toSet(),
                 ownerMessage = input.ownerText,
@@ -269,9 +268,9 @@ internal class ChatAuxJobController(private val service: ChatService) {
 
     private suspend fun checkTaskAnswerOnce(conversationId: Uuid) {
         run {
-            val settings = me.rerere.rikkahub.data.datastore.loadedSettings(service.settingsStore.settingsFlow)
+            val settings = me.rerere.rikkahub.data.datastore.loadedSettings(host.settingsStore.settingsFlow)
             if (!settings.displaySetting.checkTaskAnswers) return
-            val conversation = service.getConversationFlow(conversationId).value
+            val conversation = host.getConversationFlow(conversationId).value
             val messages = conversation.currentMessages
             val reply = messages.lastOrNull()?.takeIf { it.role == me.rerere.ai.core.MessageRole.ASSISTANT } ?: return
             if (reply.parts.any { it is me.rerere.ai.ui.UIMessagePart.Tool && it.isPending }) return
@@ -279,7 +278,7 @@ internal class ChatAuxJobController(private val service: ChatService) {
             val prompt = taskCheckPrompt(request, reply) ?: return
             val model = settings.findModelById(settings.fastModelId) ?: return
             val provider = model.findProvider(settings.providers)?.takeIf { it.enabled } ?: return
-            val providerHandler = service.providerManager.getProviderByType(provider)
+            val providerHandler = host.providerManager.getProviderByType(provider)
             val result = kotlinx.coroutines.withTimeoutOrNull(TASK_CHECK_TIMEOUT_MS) {
                 providerHandler.generateBackgroundText(
                     source = "task_check", conversationId = conversationId.toString(),
@@ -294,19 +293,19 @@ internal class ChatAuxJobController(private val service: ChatService) {
                 Log.d(TAG, "task check: the reply matches what was done")
                 return
             }
-            service.mutexFor(conversationId).withLock {
-                val current = service.getConversationFlow(conversationId).value
+            host.mutexFor(conversationId).withLock {
+                val current = host.getConversationFlow(conversationId).value
                 val node = current.messageNodes.lastOrNull() ?: return
                 val last = node.currentMessage
                 // A newer turn started, or the reply changed: the check is about something else now.
-                if (last.id != reply.id || service.sessions[conversationId]?.isGenerating == true) return
+                if (last.id != reply.id || host.isGenerating(conversationId)) return
                 val checked = last.copy(
                     parts = last.parts + me.rerere.ai.ui.UIMessagePart.Text(
-                        text = "**${service.context.getString(me.rerere.rikkahub.R.string.task_check_label)}** $finding",
+                        text = "**${host.context.getString(me.rerere.rikkahub.R.string.task_check_label)}** $finding",
                         metadata = TASK_CHECK_METADATA,
                     ),
                 )
-                service.saveConversation(
+                host.saveConversation(
                     conversationId,
                     current.copy(
                         messageNodes = current.messageNodes.dropLast(1) +
@@ -329,13 +328,13 @@ internal class ChatAuxJobController(private val service: ChatService) {
         room: RoomExtractionView? = null,
     ) {
         runCatching {
-            val settings = me.rerere.rikkahub.data.datastore.loadedSettings(service.settingsStore.settingsFlow)
+            val settings = me.rerere.rikkahub.data.datastore.loadedSettings(host.settingsStore.settingsFlow)
             // Commitments have their OWN gate: extraction used to ride
             // the MEMORY master toggle + memory-extraction setting, so turning memory off
             // silently killed the ledger. Interactive-only (the headless guard) stays.
             if (headlessAtSchedule) return
             if (!settings.commitmentExtractionEnabled) return
-            val conversation = service.getConversationFlow(conversationId).value
+            val conversation = host.getConversationFlow(conversationId).value
             val exchange = extractionInput(
                 conversation,
                 includeToolResults = settings.memoryExtractionFromToolsEnabled,
@@ -346,7 +345,7 @@ internal class ChatAuxJobController(private val service: ChatService) {
                 ?: return
             val provider = model.findProvider(settings.providers) ?: return
             if (!provider.enabled) return
-            val providerHandler = service.providerManager.getProviderByType(provider)
+            val providerHandler = host.providerManager.getProviderByType(provider)
             val result = kotlinx.coroutines.withTimeoutOrNull(15_000L) {
                 providerHandler.generateBackgroundText(
                     source = "commitments", conversationId = conversationId.toString(),
@@ -363,11 +362,11 @@ internal class ChatAuxJobController(private val service: ChatService) {
             } ?: return
             val drafts = me.rerere.rikkahub.data.commitments.parseCommitments(result.message.toText())
             if (drafts.isEmpty()) return
-            if (!extractionTurnStillCurrent(conversation.currentMessages, service.getConversationFlow(conversationId).value.currentMessages)) {
+            if (!extractionTurnStillCurrent(conversation.currentMessages, host.getConversationFlow(conversationId).value.currentMessages)) {
                 Log.i(TAG, "commitment extraction skipped: the message it read was edited or replaced meanwhile")
                 return
             }
-            service.commitmentStore.addDrafts(
+            host.commitmentStore.addDrafts(
                 drafts = drafts,
                 sourceConversationId = conversationId.toString(),
             )
@@ -391,7 +390,7 @@ internal class ChatAuxJobController(private val service: ChatService) {
     ) {
         // Incognito conversations never feed the extraction pipeline
         // (nor anything it derives).
-        if (service.getConversationFlow(conversationId).value.isEphemeral) return
+        if (host.getConversationFlow(conversationId).value.isEphemeral) return
         // Nothing from a locked chat is drawn into memories or commitments.
         if (me.rerere.rikkahub.data.lock.LockedChats.isLocked(conversationId.toString())) return
         runCatching {
@@ -406,7 +405,7 @@ internal class ChatAuxJobController(private val service: ChatService) {
             ) {
                 return
             }
-            val settings = me.rerere.rikkahub.data.datastore.loadedSettings(service.settingsStore.settingsFlow)
+            val settings = me.rerere.rikkahub.data.datastore.loadedSettings(host.settingsStore.settingsFlow)
             val wantMemories = me.rerere.rikkahub.data.ai.memory.shouldExtractMemories(
                 assistantMemoryEnabled = assistant.enableMemory,
                 extractionEnabled = settings.memoryExtractionEnabled,
@@ -417,7 +416,7 @@ internal class ChatAuxJobController(private val service: ChatService) {
             // exact-normalized + 0.85 lexical, so a reworded retry does not match what the previous
             // attempt stored and stacks a duplicate. One guard covers all three paths: memories and
             // commitments are each extracted once per user turn.
-            val userTurnId = service.getConversationFlow(conversationId).value.currentMessages
+            val userTurnId = host.getConversationFlow(conversationId).value.currentMessages
                 .lastOrNull { it.role == me.rerere.ai.core.MessageRole.USER }
                 ?.id?.toString()
             when (extractionGuard.pending(conversationId.toString(), userTurnId, wantMemories, wantCommitments)) {
@@ -440,8 +439,8 @@ internal class ChatAuxJobController(private val service: ChatService) {
         assistant: me.rerere.rikkahub.data.model.Assistant,
         room: RoomExtractionView? = null,
     ) {
-        val settings = me.rerere.rikkahub.data.datastore.loadedSettings(service.settingsStore.settingsFlow)
-        val conversation = service.getConversationFlow(conversationId).value
+        val settings = me.rerere.rikkahub.data.datastore.loadedSettings(host.settingsStore.settingsFlow)
+        val conversation = host.getConversationFlow(conversationId).value
         val input = extractionInput(
             conversation,
             includeToolResults = settings.memoryExtractionFromToolsEnabled,
@@ -453,7 +452,7 @@ internal class ChatAuxJobController(private val service: ChatService) {
             ?: return
         val provider = model.findProvider(settings.providers) ?: return
         if (!provider.enabled) return
-        val providerHandler = service.providerManager.getProviderByType(provider)
+        val providerHandler = host.providerManager.getProviderByType(provider)
         val memoryAssistantId = if (assistant.useGlobalMemory) {
             MemoryRepository.GLOBAL_MEMORY_ID
         } else {
@@ -477,7 +476,7 @@ internal class ChatAuxJobController(private val service: ChatService) {
             ).message.toText()
         } ?: return
         val (memOps, drafts) = me.rerere.rikkahub.data.ai.parseCombinedExtraction(reply)
-        if (!extractionTurnStillCurrent(conversation.currentMessages, service.getConversationFlow(conversationId).value.currentMessages)) {
+        if (!extractionTurnStillCurrent(conversation.currentMessages, host.getConversationFlow(conversationId).value.currentMessages)) {
             Log.i(TAG, "merged extraction skipped: the message it read was edited or replaced meanwhile")
             return
         }
@@ -489,15 +488,15 @@ internal class ChatAuxJobController(private val service: ChatService) {
                 memoryAssistantId = memoryAssistantId,
                 sourceConversationId = conversationId.toString(),
                 replyId = lastReplyId(conversation),
-                repo = service.memoryRepository,
-                journal = service.journalStore,
+                repo = host.memoryRepository,
+                journal = host.journalStore,
                 provenanceBase = saidIn(conversationId),
                 recalledIds = recalled.toSet(),
                 ownerMessage = input.ownerText,
             )
         }
         if (drafts.isNotEmpty()) {
-            service.commitmentStore.addDrafts(
+            host.commitmentStore.addDrafts(
                 drafts = drafts,
                 sourceConversationId = conversationId.toString(),
             )
@@ -515,7 +514,7 @@ internal class ChatAuxJobController(private val service: ChatService) {
         recalled: List<Int> = emptyList(),
     ): List<Pair<Int, String>> =
         try {
-            val repo = service.memoryRepository
+            val repo = host.memoryRepository
             val nearest = repo.extractionCandidates(
                 memoryAssistantId,
                 probe,
@@ -624,7 +623,7 @@ internal class ChatAuxJobController(private val service: ChatService) {
     internal suspend fun refreshUserProfile(assistant: me.rerere.rikkahub.data.model.Assistant) {
         runCatching {
             if (!assistant.enableMemory) return
-            val settings = me.rerere.rikkahub.data.datastore.loadedSettings(service.settingsStore.settingsFlow)
+            val settings = me.rerere.rikkahub.data.datastore.loadedSettings(host.settingsStore.settingsFlow)
             // Do NOT gate this on memoryExtractionEnabled.
             // That toggle means "stop recording new memories about me"; the profile is a
             // local read plus one cheap call, and turning extraction off used to freeze the
@@ -635,11 +634,11 @@ internal class ChatAuxJobController(private val service: ChatService) {
             } else {
                 assistant.id.toString()
             }
-            val current = service.memoryRepository.getUserProfile(scope)
-            val all = service.memoryRepository.getMemoriesOfAssistant(scope)
+            val current = host.memoryRepository.getUserProfile(scope)
+            val all = host.memoryRepository.getMemoriesOfAssistant(scope)
             // "Don't bring this up": the profile is injected every turn, so a quiet row stays out of it.
             val quietIds = try {
-                service.memoryRepository.beliefs?.views(all.map { it.id })
+                host.memoryRepository.beliefs?.views(all.map { it.id })
                     ?.filterValues { it.quiet }?.keys.orEmpty()
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
@@ -660,7 +659,7 @@ internal class ChatAuxJobController(private val service: ChatService) {
                 ?: return
             val provider = model.findProvider(settings.providers) ?: return
             if (!provider.enabled) return
-            val providerHandler = service.providerManager.getProviderByType(provider)
+            val providerHandler = host.providerManager.getProviderByType(provider)
             val result = kotlinx.coroutines.withTimeoutOrNull(20_000L) {
                 providerHandler.generateBackgroundText(
                     source = "profile",
@@ -683,7 +682,7 @@ internal class ChatAuxJobController(private val service: ChatService) {
             if (text.isBlank()) return
             // A reply cut off by the token limit is trimmed back to its last whole sentence.
             val profile = me.rerere.rikkahub.data.ai.synthesizedUserProfile(text, result.finishReason)
-            service.memoryRepository.setUserProfile(scope, profile, reason = "synthesis")
+            host.memoryRepository.setUserProfile(scope, profile, reason = "synthesis")
         }.onFailure { Log.w(TAG, "refreshUserProfile failed", it) }
     }
 
@@ -706,13 +705,13 @@ internal class ChatAuxJobController(private val service: ChatService) {
     ) {
         // Same incognito gate as post-turn extraction above. Compaction
         // distillation was the one memory writer without it.
-        if (service.getConversationFlow(conversationId).value.isEphemeral) return
+        if (host.getConversationFlow(conversationId).value.isEphemeral) return
         // Nothing from a locked chat is drawn into memories or commitments.
         if (me.rerere.rikkahub.data.lock.LockedChats.isLocked(conversationId.toString())) return
         // A chat that read outside text he has not cleared ("I trust this chat") is not distilled:
         // its summary retells that text as the chat's own, and post-turn extraction there reads
         // only his own words. The walk over the whole chat runs off the main thread.
-        val messages = service.getConversationFlow(conversationId).value.currentMessages
+        val messages = host.getConversationFlow(conversationId).value.currentMessages
         val outside = withContext(Dispatchers.Default) {
             me.rerere.rikkahub.data.ai.tools.ShellRisk.untrustedSourceInChat(messages)
         }
@@ -723,7 +722,7 @@ internal class ChatAuxJobController(private val service: ChatService) {
         runCatching {
             val trimmed = summary.trim()
             if (trimmed.length < 80) return
-            val settings = me.rerere.rikkahub.data.datastore.loadedSettings(service.settingsStore.settingsFlow)
+            val settings = me.rerere.rikkahub.data.datastore.loadedSettings(host.settingsStore.settingsFlow)
             if (!me.rerere.rikkahub.data.ai.memory.shouldExtractMemories(
                     assistantMemoryEnabled = assistant.enableMemory,
                     extractionEnabled = settings.memoryExtractionEnabled,
@@ -735,14 +734,14 @@ internal class ChatAuxJobController(private val service: ChatService) {
                 ?: return
             val provider = model.findProvider(settings.providers) ?: return
             if (!provider.enabled) return
-            val providerHandler = service.providerManager.getProviderByType(provider)
+            val providerHandler = host.providerManager.getProviderByType(provider)
             val memoryAssistantId = if (assistant.useGlobalMemory) {
                 MemoryRepository.GLOBAL_MEMORY_ID
             } else {
                 assistant.id.toString()
             }
             val existing = runCatching {
-                service.memoryRepository.searchForTool(
+                host.memoryRepository.searchForTool(
                     memoryAssistantId,
                     trimmed.take(500),
                     me.rerere.rikkahub.data.ai.memory.MEMORY_OFFER_LIMIT,
@@ -777,8 +776,8 @@ internal class ChatAuxJobController(private val service: ChatService) {
                 offeredIds = me.rerere.rikkahub.data.ai.memory.updatableOfferIds(existing),
                 memoryAssistantId = memoryAssistantId,
                 sourceConversationId = conversationId.toString(),
-                repo = service.memoryRepository,
-                journal = service.journalStore,
+                repo = host.memoryRepository,
+                journal = host.journalStore,
                 // Plan 1.5 - read from a summary, not his own message: starts a little less sure.
                 provenanceBase = saidIn(conversationId).copy(viaCompaction = true),
             )

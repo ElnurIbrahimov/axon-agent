@@ -111,17 +111,5 @@ class Phase8WiringTest {
         assertTrue(vm.contains("chatService.saveIfSessionTracked(conversation.id, updatedConversation)"))
     }
 
-    // ---- 8.6 wiring: stamp before execute ----
-
-    @Test
-    fun `rerunTool stamps executionStartedAt before the tool runs`() {
-        // I8.4 - the rerun body moved to ChatApprovalController.
-        val svc = repoFile("app/src/main/java/me/rerere/rikkahub/service/chat/ChatApprovalController.kt").readText().replace("\r\n", "\n")
-        val fnStart = svc.indexOf("suspend fun rerunToolInternal(")
-        assertTrue("rerunToolInternal exists", fnStart >= 0)
-        val preStamp = svc.indexOf("part.copy(executionStartedAt = startedAt)", fnStart)
-        // The FIRST occurrence in rerunTool must precede its tool.execute call.
-        val execute = svc.indexOf("tool.execute(toolPart.inputAsJson())", fnStart)
-        assertTrue("pre-execute stamp present", preStamp in fnStart until execute)
-    }
+    // 8.6 (a re-run stamps the call before it runs) is behaviour-tested in ApprovalSeamScenarioTest.
 }

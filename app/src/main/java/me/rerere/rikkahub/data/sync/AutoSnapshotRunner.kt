@@ -6,6 +6,7 @@ import androidx.datastore.preferences.core.PreferencesSerializer
 import androidx.work.ExistingWorkPolicy
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -42,18 +43,25 @@ object AutoSnapshotRunner {
     /** Unique work name for the background auto-snapshot scheduler (10-BG-05). */
     const val WORK_NAME = "auto_snapshot"
 
+    /** S11: the same snapshot without the charger, once it is [AutoSnapshotPolicy.UNCHARGED_AFTER_MS] late. */
+    const val UNCHARGED_WORK_NAME = "auto_snapshot_uncharged"
+
+    /** One snapshot at a time: the charging work and the late one can both find it due. */
+    private val runLock = kotlinx.coroutines.sync.Mutex()
+
     /**
      * Runs the snapshot when due and returns the stamp the scheduler should arm from:
      * - not due yet -> the stored last-run stamp (re-arm at the remaining delay)
      * - snapshot succeeded -> the NEW last-run stamp
-     * - snapshot failed (or the outcome threw) -> null; the caller should NOT re-arm, the
-     *   launch sweep retries on the next app start (timestamp advances only on success).
+     * - snapshot failed (or the outcome threw) -> null; the caller should NOT re-arm: the other
+     *   pending request (charging or uncharged) retries, and the next launch re-arms both
+     *   (timestamp advances only on success).
      */
     suspend fun runIfDue(
         context: Context,
         backupManager: BackupManager,
         settingsStore: SettingsStore,
-    ): Long? = withContext(Dispatchers.IO) {
+    ): Long? = withContext(Dispatchers.IO) { runLock.withLock {
         val settings = settingsStore.settingsFlowRaw.first()
         if (!AutoSnapshotPolicy.isDue(
                 enabled = settings.autoSnapshotEnabled,
@@ -94,13 +102,18 @@ object AutoSnapshotRunner {
             current.copy(autoSnapshotLastRunAt = stamp)
         }
         stamp
-    }
+    } }
 
     /**
      * L10 10-BG-05 - (re-)arm the background auto-snapshot. Cancels the pending work when
      * the feature is off; otherwise enqueues a one-shot at the due time (zero delay = due
      * now). Called at every launch and by the worker after each successful run, so the
      * chain survives process death and the snapshot happens even when the app stays closed.
+     *
+     * S11: that one-shot waits for the charger, so the backup zip is never built while he uses
+     * the phone; a second one under [UNCHARGED_WORK_NAME] takes it without the charger once it
+     * is two days late, so a phone that is rarely charged still gets its snapshot. Whichever
+     * runs first takes it; the other then finds it not due.
      */
     fun scheduleNext(
         context: Context,
@@ -115,15 +128,36 @@ object AutoSnapshotRunner {
             nowEpochMs = System.currentTimeMillis(),
             intervalDays = intervalDays,
         )
-        if (delayMs == null) {
+        val unchargedDelayMs = AutoSnapshotPolicy.unchargedDelayMs(
+            enabled = enabled,
+            lastRunAtEpochMs = lastRunAtEpochMs,
+            nowEpochMs = System.currentTimeMillis(),
+            intervalDays = intervalDays,
+        )
+        if (delayMs == null || unchargedDelayMs == null) {
             workManager.cancelUniqueWork(WORK_NAME)
+            workManager.cancelUniqueWork(UNCHARGED_WORK_NAME)
             return
         }
         val request = OneTimeWorkRequestBuilder<me.rerere.rikkahub.service.AutoSnapshotWorker>()
             .setInitialDelay(delayMs, TimeUnit.MILLISECONDS)
+            // S11 - a full backup zip: taken while the phone charges, never while he uses it.
+            .setConstraints(SNAPSHOT_CONSTRAINTS)
             .build()
         workManager.enqueueUniqueWork(WORK_NAME, ExistingWorkPolicy.REPLACE, request)
+        val uncharged = OneTimeWorkRequestBuilder<me.rerere.rikkahub.service.AutoSnapshotWorker>()
+            .setInitialDelay(unchargedDelayMs, TimeUnit.MILLISECONDS)
+            .build()
+        // A first snapshot has no due time to count the two days from: its uncharged request is
+        // kept from the first arming (KEEP), so the re-arm at every launch cannot push it out for good.
+        val unchargedPolicy = if (lastRunAtEpochMs <= 0L) ExistingWorkPolicy.KEEP else ExistingWorkPolicy.REPLACE
+        workManager.enqueueUniqueWork(UNCHARGED_WORK_NAME, unchargedPolicy, uncharged)
     }
+
+    /** When the auto snapshot may run: on the charger (S11; [UNCHARGED_WORK_NAME] is the late fallback). */
+    internal val SNAPSHOT_CONSTRAINTS: androidx.work.Constraints = androidx.work.Constraints.Builder()
+        .setRequiresCharging(true)
+        .build()
 
     /** The directory snapshots are written to, under an app-internal base (noBackupFilesDir). */
     internal fun snapshotDirectory(base: File): File = File(base, "backups/auto")

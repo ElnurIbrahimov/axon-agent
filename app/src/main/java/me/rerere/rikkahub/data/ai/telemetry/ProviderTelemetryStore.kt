@@ -33,6 +33,9 @@ class ProviderTelemetryStore(
         }
     }
 
+    /** The samples recorded since [sinceMs] (Doctor's provider health row). */
+    suspend fun samplesSince(sinceMs: Long): List<ProviderTelemetryEntity> = dao.since(sinceMs)
+
     /** Fire-and-forget record of one streaming attempt of the main chat model. */
     /** Each model's record over the last [windowMs], keyed by model id. */
     suspend fun recentHealthByModel(windowMs: Long = 24L * 60 * 60 * 1000): Map<String, ProviderHealthRow> =

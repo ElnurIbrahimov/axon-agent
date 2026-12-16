@@ -2,12 +2,12 @@
   "generatedBy": "tools/classify-source-pins.mjs",
   "notes": "Frozen baseline for P2.4.1. Counts may only go DOWN; raising one is a reviewed diff. Target: pinFiles < 60. assertions = contains( / containsMatchIn( tokens per pin file (rule in the script header); the total and each file's count may only go down.",
   "targetPinFiles": 60,
-  "totalTestFiles": 1931,
-  "pinFiles": 249,
-  "totalAssertions": 2619,
+  "totalTestFiles": 1964,
+  "pinFiles": 248,
+  "totalAssertions": 2596,
   "categories": {
-    "behavior": 1679,
-    "mixed": 178,
+    "behavior": 1713,
+    "mixed": 177,
     "source": 63,
     "other-pin": 5,
     "build": 2,
@@ -418,7 +418,7 @@
     {
       "path": "app/src/test/java/me/rerere/rikkahub/data/files/FilesManagerChatTrashTest.kt",
       "category": "mixed",
-      "assertions": 3
+      "assertions": 2
     },
     {
       "path": "app/src/test/java/me/rerere/rikkahub/data/forge/ForgeWiringTest.kt",
@@ -433,7 +433,7 @@
     {
       "path": "app/src/test/java/me/rerere/rikkahub/data/preferences/ScreenPackageGrantTest.kt",
       "category": "mixed",
-      "assertions": 8
+      "assertions": 6
     },
     {
       "path": "app/src/test/java/me/rerere/rikkahub/data/preferences/TermuxPreferencesSeedTest.kt",
@@ -708,7 +708,7 @@
     {
       "path": "app/src/test/java/me/rerere/rikkahub/service/ChatDurabilityTest.kt",
       "category": "source",
-      "assertions": 12
+      "assertions": 8
     },
     {
       "path": "app/src/test/java/me/rerere/rikkahub/service/ChatLifecycleGuardTest.kt",
@@ -723,7 +723,7 @@
     {
       "path": "app/src/test/java/me/rerere/rikkahub/service/ChatServiceSplitPinsTest.kt",
       "category": "source",
-      "assertions": 24
+      "assertions": 17
     },
     {
       "path": "app/src/test/java/me/rerere/rikkahub/service/CommitmentNudgeSelectionTest.kt",
@@ -903,7 +903,7 @@
     {
       "path": "app/src/test/java/me/rerere/rikkahub/subagent/SubAgentResultPartTest.kt",
       "category": "mixed",
-      "assertions": 18
+      "assertions": 17
     },
     {
       "path": "app/src/test/java/me/rerere/rikkahub/subagent/SubAgentRunRecoveryTest.kt",
@@ -1091,11 +1091,6 @@
       "assertions": 6
     },
     {
-      "path": "app/src/test/java/me/rerere/rikkahub/ui/pages/setting/SubAgentsToolbarInsetsTest.kt",
-      "category": "mixed",
-      "assertions": 2
-    },
-    {
       "path": "app/src/test/java/me/rerere/rikkahub/ui/pages/setting/VideoGenSeedingTest.kt",
       "category": "source",
       "assertions": 2
@@ -1133,7 +1128,7 @@
     {
       "path": "app/src/test/java/me/rerere/rikkahub/utils/PrivacyPackTest.kt",
       "category": "mixed",
-      "assertions": 19
+      "assertions": 18
     },
     {
       "path": "app/src/test/java/me/rerere/rikkahub/utils/QuickEntryTest.kt",
@@ -1163,7 +1158,7 @@
     {
       "path": "app/src/test/java/me/rerere/rikkahub/web/ConversationSearchScopeTest.kt",
       "category": "mixed",
-      "assertions": 24
+      "assertions": 22
     },
     {
       "path": "app/src/test/java/me/rerere/rikkahub/web/DeviceConfirmationWiringTest.kt",
@@ -1183,7 +1178,7 @@
     {
       "path": "app/src/test/java/me/rerere/rikkahub/web/WebApiHardeningTest.kt",
       "category": "source",
-      "assertions": 18
+      "assertions": 15
     },
     {
       "path": "app/src/test/java/me/rerere/rikkahub/workflow/execution/WorkflowRunLifecycleTest.kt",

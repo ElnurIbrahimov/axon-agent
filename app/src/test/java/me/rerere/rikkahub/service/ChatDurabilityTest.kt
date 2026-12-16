@@ -26,10 +26,6 @@ class ChatDurabilityTest {
     private fun svc(): String =
         File("src/main/java/me/rerere/rikkahub/service/ChatService.kt").readText().replace("\r\n", "\n").replace(crlf, lf)
 
-    private fun approval(): String =
-        File("src/main/java/me/rerere/rikkahub/service/chat/ChatApprovalController.kt")
-            .readText().replace("\r\n", "\n").replace(crlf, lf)
-
     private fun notifications(): String =
         File("src/main/java/me/rerere/rikkahub/service/chat/ChatNotificationController.kt")
             .readText().replace("\r\n", "\n").replace(crlf, lf)
@@ -51,28 +47,14 @@ class ChatDurabilityTest {
         )
     }
 
-    @Test
-    fun `boot sweep is query-based and evicts what it hydrated`() {
-        val svc = svc()
-        // I8.4 - the boot sweep moved to ChatApprovalController. Which chats it finds (the newest
-        // shown node holds a pending call) is behaviour, tested in PendingToolFlagTest.
-        val approval = approval()
-        // A conversation already live in this process is skipped (its pending approval may be a
-        // card or a Telegram keyboard waiting for a tap); a session the sweep created is evicted.
-        assertTrue(approval.contains("if (service.sessions.containsKey(conversationId)) continue"))
-        assertTrue(approval.contains("removeSession(conversationId)"))
-        assertFalse(
-            "the newest-N scan must be gone (01-F2)",
-            approval.contains("getRecentConversations(assistant.id"),
-        )
-    }
+    // The boot sweep (skips a chat live in this process, evicts what it hydrated) is behaviour-tested in
+    // ApprovalSeamScenarioTest; which chats it finds, in PendingToolFlagTest.
 
     @Test
     fun `the stop repair survives a dead caller scope`() {
         val svc = svc()
         // joinThenRepair runs the repair under NonCancellable (StopJoinTest drives it).
         assertTrue(svc.contains("joinThenRepair(jobs, STOP_JOIN_TIMEOUT_MS, appScope) {\n            approval.repairPendingTools(conversationId)"))
-        assertTrue(approval().contains("internal suspend fun repairPendingTools(conversationId: Uuid)"))
     }
 
     @Test

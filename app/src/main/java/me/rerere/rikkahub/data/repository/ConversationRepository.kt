@@ -726,6 +726,21 @@ class ConversationRepository(
         database.openHelper.writableDatabase.execSQL("REINDEX")
     }
 
+    /** The database file's schema version; -1 when it cannot be read (Doctor's db.version row). */
+    suspend fun databaseVersion(): Int = withContext(Dispatchers.IO) {
+        runCatching { database.openHelper.readableDatabase.version }.getOrDefault(-1)
+    }
+
+    /** SQLite's integrity check, its first line ("ok" when sound); null when it gave none. */
+    suspend fun integrityCheck(): String? = withContext(Dispatchers.IO) {
+        database.openHelper.readableDatabase
+            .query("PRAGMA integrity_check;")
+            .use { c -> if (c.moveToFirst()) c.getString(0) else null }
+    }
+
+    /** How many chats have a stored summary (Doctor's compaction row). */
+    suspend fun countCompactions(): Int = conversationCompactionDAO.countAll()
+
     /**
      * The ids of [assistantId]'s chats, locked and incognito ones included. Deleting an assistant
      * goes through them one by one, each chat loading only its own messages.

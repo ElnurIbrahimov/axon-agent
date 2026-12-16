@@ -12,7 +12,6 @@ import me.rerere.rikkahub.service.MAX_PARALLEL_COMPACTION_REQUESTS
 import me.rerere.rikkahub.service.MAX_FULL_CONTEXT_MAP_GROUPS
 import me.rerere.rikkahub.service.COMPACTION_TAIL_BUDGET_PERCENT
 import me.rerere.rikkahub.service.MIN_AUTOMATIC_TAIL_BUDGET_TOKENS
-import me.rerere.rikkahub.service.ChatService
 import me.rerere.rikkahub.service.automaticCompactionNoOpResult
 import me.rerere.rikkahub.service.backgroundTextGenerationParams
 import me.rerere.rikkahub.service.compactionContextLength
@@ -91,7 +90,7 @@ internal suspend fun <T> withCompactionTimeout(
 /** The newest calls of a reply still being written that a mid-turn compaction always keeps raw. */
 internal const val MIN_RAW_CALLS_IN_FLIGHT = 5
 
-internal class ChatCompactionController(private val service: ChatService) {
+internal class ChatCompactionController(private val host: CompactionHost) {
     // ---- 压缩对话历史 ----
 
     internal suspend fun prepareMessagesForGeneration(
@@ -119,7 +118,7 @@ internal class ChatCompactionController(private val service: ChatService) {
     ): CompactedMessageView {
         fun clipped(whole: Conversation): Conversation =
             if (endExclusive == null) whole else whole.copy(messageNodes = whole.messageNodes.take(endExclusive))
-        fun current(): Conversation = clipped(if (midTurnReplyId != null) conversation else service.getConversationFlow(conversation.id).value)
+        fun current(): Conversation = clipped(if (midTurnReplyId != null) conversation else host.getConversationFlow(conversation.id).value)
         var view = loadCompactedMessageView(clipped(conversation))
         if (!settings.enableAutoCompaction) {
             return if (view.compaction?.isAuto == true) {
@@ -149,10 +148,10 @@ internal class ChatCompactionController(private val service: ChatService) {
                 "provider usage reached the configured threshold or context limit, " +
                 "modelContext=${model.contextLength}",
         )
-        processingStatus.value = service.context.getString(R.string.chat_page_compressing)
+        processingStatus.value = host.context.getString(R.string.chat_page_compressing)
         try {
             var newlyCreatedAutoCompaction: ConversationCompaction? = null
-            val compaction = service.compactionMutexFor(conversation.id).withLock {
+            val compaction = host.compactionMutexFor(conversation.id).withLock {
                 val latestConversation = current()
                 view = loadCompactedMessageView(latestConversation)
                 val inFlightIndex = midTurnReplyId
@@ -251,7 +250,7 @@ internal class ChatCompactionController(private val service: ChatService) {
     }
 
     internal suspend fun loadCompactedMessageView(conversation: Conversation): CompactedMessageView {
-        val compaction = service.conversationRepo.getCompaction(conversation.id)
+        val compaction = host.conversationRepo.getCompaction(conversation.id)
             ?: return CompactedMessageView(
                 messages = conversation.currentMessages,
                 compaction = null,
@@ -265,7 +264,7 @@ internal class ChatCompactionController(private val service: ChatService) {
                     "(sourceEnd=${compaction.sourceEndNodeId}, tailStart=${compaction.tailStartNodeId}, " +
                     "nodes=${conversation.messageNodes.size}); clearing",
             )
-            service.conversationRepo.clearCompaction(conversation.id)
+            host.conversationRepo.clearCompaction(conversation.id)
         }
         return view
     }
@@ -280,10 +279,10 @@ internal class ChatCompactionController(private val service: ChatService) {
         after: List<MessageNode>,
         reason: String,
     ) {
-        val compaction = service.conversationRepo.getCompaction(conversationId) ?: return
+        val compaction = host.conversationRepo.getCompaction(conversationId) ?: return
         if (ContextCompactionView.compactedPrefixUnchanged(compaction, before, after)) return
         Log.i(TAG, "Clearing compaction for $conversationId: compacted prefix changed ($reason)")
-        service.conversationRepo.clearCompaction(conversationId)
+        host.conversationRepo.clearCompaction(conversationId)
     }
 
     /**
@@ -304,7 +303,7 @@ internal class ChatCompactionController(private val service: ChatService) {
         inFlightIndex: Int? = null,
     ): ConversationCompaction? {
         if (conversation.messageNodes.size < 2) {
-            throw IllegalStateException(service.context.getString(R.string.chat_page_compress_not_enough_messages))
+            throw IllegalStateException(host.context.getString(R.string.chat_page_compress_not_enough_messages))
         }
 
         val plan = automaticCompactionPlan(
@@ -326,7 +325,7 @@ internal class ChatCompactionController(private val service: ChatService) {
         // leaving the persisted summary as the only request-context prefix. The summary
         // entity uses a null tailStartNodeId to represent this boundary at messageNodes.size.
         if (rawTailStartIndex !in 1..conversation.messageNodes.size) {
-            throw IllegalStateException(service.context.getString(R.string.chat_page_compress_not_enough_messages))
+            throw IllegalStateException(host.context.getString(R.string.chat_page_compress_not_enough_messages))
         }
         // The boundary can fail to advance even after the skip-guard one level up in
         // handleAutomaticCompaction (e.g. a provider-reported boundary racing a tool result
@@ -391,7 +390,7 @@ internal class ChatCompactionController(private val service: ChatService) {
         messageId: Uuid,
         compaction: ConversationCompaction,
     ) {
-        service.updateConversationState(conversationId) { current ->
+        host.updateConversationState(conversationId) { current ->
             ContextCompactionPresentation.attachToMessage(
                 conversation = current,
                 messageId = messageId,
@@ -407,20 +406,20 @@ internal class ChatCompactionController(private val service: ChatService) {
         targetTokens: Int,
         keepRecentMessages: Int = 32
     ): Result<Unit> {
-        val releaseForegroundWork = service.foregroundWorkTracker.acquire()
+        val releaseForegroundWork = host.foregroundWorkTracker.acquire()
         return runCatching {
-            service.awaitForegroundWorkReady()
-            service.compactionMutexFor(conversationId).withLock {
-                val latestConversation = service.getConversationFlow(conversationId).value
+            host.awaitForegroundWorkReady()
+            host.compactionMutexFor(conversationId).withLock {
+                val latestConversation = host.getConversationFlow(conversationId).value
                     .takeIf { it.messageNodes.isNotEmpty() }
                     ?: conversation
                 val allMessages = latestConversation.currentMessages
                 if (allMessages.isEmpty()) {
                     throw IllegalStateException(
-                        service.context.getString(R.string.chat_page_compress_not_enough_messages)
+                        host.context.getString(R.string.chat_page_compress_not_enough_messages)
                     )
                 }
-                val settings = me.rerere.rikkahub.data.datastore.loadedSettings(service.settingsStore.settingsFlow)
+                val settings = me.rerere.rikkahub.data.datastore.loadedSettings(host.settingsStore.settingsFlow)
                 val chatModel = settings.findModelById(
                     latestConversation.chatModelId
                         ?: settings.getAssistantById(latestConversation.assistantId)?.chatModelId
@@ -428,7 +427,7 @@ internal class ChatCompactionController(private val service: ChatService) {
                 )
                 if (!compactsChatOn(settings, chatModel)) {
                     throw IllegalStateException(
-                        service.context.getString(R.string.chat_page_compress_on_device_needs_model)
+                        host.context.getString(R.string.chat_page_compress_on_device_needs_model)
                     )
                 }
 
@@ -487,7 +486,7 @@ internal class ChatCompactionController(private val service: ChatService) {
         additionalPrompt: String,
         targetTokens: Int,
         keepRecentMessages: Int = 32,
-    ): Deferred<Result<Unit>> = service.appScope.async {
+    ): Deferred<Result<Unit>> = host.appScope.async {
         compressConversation(
             conversationId = conversationId,
             conversation = conversation,
@@ -495,10 +494,10 @@ internal class ChatCompactionController(private val service: ChatService) {
             targetTokens = targetTokens,
             keepRecentMessages = keepRecentMessages,
         ).onFailure {
-            service.addError(
+            host.addError(
                 it,
                 conversationId = conversationId,
-                title = service.context.getString(R.string.error_title_compress_conversation),
+                title = host.context.getString(R.string.error_title_compress_conversation),
             )
         }
     }
@@ -532,7 +531,7 @@ internal class ChatCompactionController(private val service: ChatService) {
             )
         }
 
-        val providerHandler = service.providerManager.getProviderByType(provider)
+        val providerHandler = host.providerManager.getProviderByType(provider)
         // In token-threshold mode the user has supplied an explicit request-size ceiling for
         // this model family. Prefer it over missing/stale provider metadata. In percent mode we
         // still use the model's advertised context, falling back to the planner's conservative
@@ -723,7 +722,7 @@ internal class ChatCompactionController(private val service: ChatService) {
         val expectedBoundary = conversation.messageNodes
             .take(rawTailStartIndex)
             .map { node -> node.id to node.currentMessage.id }
-        val latestBoundary = service.getConversationFlow(conversation.id).value.messageNodes
+        val latestBoundary = host.getConversationFlow(conversation.id).value.messageNodes
             .take(rawTailStartIndex)
             .map { node -> node.id to node.currentMessage.id }
         check(expectedBoundary == latestBoundary) {
@@ -745,7 +744,7 @@ internal class ChatCompactionController(private val service: ChatService) {
             sourceTokenEstimate = ContextBudgetPlanner.estimateInputTokens(messagesToCompress, model.modelId),
             createdAt = Instant.now(),
         )
-        service.conversationRepo.upsertCompaction(compaction)
+        host.conversationRepo.upsertCompaction(compaction)
         compaction
     }
 }

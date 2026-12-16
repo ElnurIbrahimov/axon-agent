@@ -74,6 +74,26 @@ object AutoSnapshotPolicy {
         return (dueAt - nowEpochMs).coerceAtLeast(0L)
     }
 
+    /** S11: how long past its due time a snapshot waits for a charger before it runs anyway. */
+    const val UNCHARGED_AFTER_MS = 48L * 60 * 60 * 1000
+
+    /**
+     * S11: the delay until the snapshot runs without a charger: [UNCHARGED_AFTER_MS] past its due
+     * time (a first snapshot: that long from now); zero when already that late, null when the
+     * feature is off.
+     */
+    fun unchargedDelayMs(
+        enabled: Boolean,
+        lastRunAtEpochMs: Long,
+        nowEpochMs: Long,
+        intervalDays: Int,
+    ): Long? {
+        if (!enabled) return null
+        if (lastRunAtEpochMs <= 0L) return UNCHARGED_AFTER_MS
+        val dueAt = lastRunAtEpochMs + intervalDays.coerceAtLeast(1) * DAY_MS
+        return (dueAt + UNCHARGED_AFTER_MS - nowEpochMs).coerceAtLeast(0L)
+    }
+
     /**
      * True when a new snapshot is under half the size of the newest earlier one (of at least
      * 1 MB): more likely lost data than a cleanup, so nothing older is pruned this time.

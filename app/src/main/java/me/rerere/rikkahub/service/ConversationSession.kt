@@ -120,6 +120,8 @@ class ConversationSession(
         _generationJob.value = job
         if (cancelPrevious) previous?.cancel()
         if (job != null) activeJobs.add(job)
+        // A turn started while the web companion's mark is on keeps it for its whole run (B9).
+        if (job != null) me.rerere.rikkahub.service.chat.WebCompanionTurns.turnStarted(id, job)
         job?.invokeOnCompletion { cause ->
             synchronized(this) {
                 activeJobs.remove(job)

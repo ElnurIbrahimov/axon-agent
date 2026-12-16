@@ -49,7 +49,7 @@ private const val TAG = "ChatService"
 
 /**
  * I8.4 - tool-approval decisions, reruns and pending-tool repair extracted from
- * ChatService. The service reaches this controller through `by lazy` construction;
+ * ChatService. It sees the engine only through [ApprovalHost] (B9);
  * handleToolApproval / rerunTool / repairOrphanedPendingToolsOnBoot stay public there
  * as one-line delegates (view models, receivers and boot paths call them).
  */
@@ -172,21 +172,21 @@ internal fun withOutsideTextCleared(conversation: Conversation, atMs: Long): Con
     return conversation.copy(messageNodes = updated)
 }
 
-internal class ChatApprovalController(private val service: ChatService) {
+internal class ChatApprovalController(private val host: ApprovalHost) {
     /**
      * His "I trust this chat": outside text read in it so far no longer makes risky actions ask
      * (ShellRisk.untrustedSourceInChat). The mark is saved with the chat ([withOutsideTextCleared]).
      * Not while a reply is being written: the loop's next save would write over it. True when saved.
      */
     suspend fun trustOutsideText(conversationId: Uuid): Boolean =
-        service.mutexFor(conversationId).withLock {
+        host.mutexFor(conversationId).withLock {
             // Hydrate first: a blank post-restart session saved back would overwrite the chat.
-            service.ensureHydrated(conversationId)
-            val session = service.getOrCreateSession(conversationId)
+            host.ensureHydrated(conversationId)
+            val session = host.getOrCreateSession(conversationId)
             if (session.isGenerating) return@withLock false
             val updated = withOutsideTextCleared(session.state.value, System.currentTimeMillis())
                 ?: return@withLock false
-            service.saveConversation(conversationId, updated)
+            host.saveConversation(conversationId, updated)
             true
         }
 
@@ -205,10 +205,10 @@ internal class ChatApprovalController(private val service: ChatService) {
         scope: ChatService.ApprovalScope = ChatService.ApprovalScope.Once,
         toolName: String? = null,
     ) {
-        val session = service.getOrCreateSession(conversationId)
-        val convMutex = service.mutexFor(conversationId)
+        val session = host.getOrCreateSession(conversationId)
+        val convMutex = host.mutexFor(conversationId)
         // The tap already answered the prompt, wherever it came from.
-        service.cancelToolApprovalNotification(conversationId)
+        host.cancelToolApprovalNotification(conversationId)
 
         // Snapshot the prior generation job BEFORE the appScope.launch below replaces it
         // via setJob. session.setJob runs synchronously after launch returns; the launched
@@ -228,10 +228,10 @@ internal class ChatApprovalController(private val service: ChatService) {
         // shown. The write stays NonCancellable - a rapid second tap must not cancel it away -
         // it just happens after the decision is committed instead of before it is validated.
 
-        val releaseForegroundWork = service.foregroundWorkTracker.acquire()
-        val job = service.appScope.launch {
+        val releaseForegroundWork = host.foregroundWorkTracker.acquire()
+        val job = host.appScope.launch {
             try {
-                service.awaitForegroundWorkReady()
+                host.awaitForegroundWorkReady()
                 // Only a tap that actually resolved a pending tool may kick the
                 // resume. A duplicate tap falls through the stale guard below and used to
                 // start a second generation on the finished turn (extra billed request,
@@ -254,7 +254,7 @@ internal class ChatApprovalController(private val service: ChatService) {
                     // path). Without this, the snapshot read below sees an empty
                     // Conversation and the saveConversation downstream OVERWRITES the
                     // persisted Pending tool with empty content — silent data loss.
-                    service.ensureHydrated(conversationId)
+                    host.ensureHydrated(conversationId)
                     // audit/rooms P5 - resume as the member whose turn parked this tool. Without
                     // it a room answers an approval in the host's voice: the tool result lands in
                     // one member's turn and the generation that follows speaks as someone else.
@@ -315,14 +315,15 @@ internal class ChatApprovalController(private val service: ChatService) {
                             )
                         }
                         val updatedConversation = conversation.copy(messageNodes = updatedNodes)
-                        service.saveConversation(conversationId, updatedConversation)
+                        host.saveConversation(conversationId, updatedConversation)
                         decisionApplied = true
                         // The decision is committed, so the grant may be recorded. Still on a
                         // NonCancellable appScope launch: the outer job can be cancelled by a
                         // rapid second tap, and a grant the user watched themselves make must
-                        // survive that.
+                        // survive that. Off Main like the stats write below (B9): the Always grant
+                        // is a DataStore write that holds the store's lock while it runs.
                         if (approved && scope != ChatService.ApprovalScope.Once) {
-                            service.appScope.launch(NonCancellable) {
+                            host.appScope.launch(NonCancellable + Dispatchers.IO) {
                                 runCatching { applyApprovalGrant(conversationId, pendingPart, effectiveGrantScope(pendingPart.toolName, scope)) }
                                     .onFailure { Log.w(TAG, "approval grant write failed", it) }
                             }
@@ -330,10 +331,10 @@ internal class ChatApprovalController(private val service: ChatService) {
                         // Off Main: the store runs the update on the caller's dispatcher while it holds
                         // its lock, so from Main every other write waited for Main (for good in tests,
                         // whose Main queue is cleared between tests).
-                        service.appScope.launch(NonCancellable + Dispatchers.IO) {
+                        host.appScope.launch(NonCancellable + Dispatchers.IO) {
                             val decisionScope = if (approved) scope.name else null
                             runCatching {
-                                service.toolApprovalStats.record(pendingPart.toolName, approved, decisionScope)
+                                host.toolApprovalStats.record(pendingPart.toolName, approved, decisionScope)
                             }.onFailure { Log.w(TAG, "approval stats write failed", it) }
                         }
                     }
@@ -344,7 +345,7 @@ internal class ChatApprovalController(private val service: ChatService) {
                 // through generation would block every subsequent state mutation for the turn.)
                 val live = session.state.value
                 // The parked reply as it stands before the resume writes into it (TurnDone).
-                val replyBefore = service.replyMark(conversationId)
+                val replyBefore = host.replyMark(conversationId)
                 val roomMember = live.roomMode.isRoom && parkedSpeaker != null && parkedMessageId != null
                 // In a room, where members park on their own, only this member's message counts:
                 // another member waiting on its own approval must not hold this one back.
@@ -359,20 +360,20 @@ internal class ChatApprovalController(private val service: ChatService) {
                 var resumed = false
                 try {
                     if (decisionApplied && !pendingNow && roomMember) {
-                        service.roomParallel.resume(conversationId, parkedSpeaker!!, parkedMessageId!!)
+                        host.resumeRoomMember(conversationId, parkedSpeaker!!, parkedMessageId!!)
                         resumed = true
                     } else if (decisionApplied && !pendingNow) {
                         // The parked reply is written into again: what it cost before the park stays
                         // on it, and a Stop or a failure marks it (see reenterReply).
-                        service.reenterReply(
+                        host.reenterReply(
                             conversationId,
                             parkedMessageId,
                             me.rerere.rikkahub.service.TurnAttempt(
                                 speakerAssistantId = parkedSpeaker,
-                                turnDeadlineMs = service.longTaskDeadline(conversationId),
+                                turnDeadlineMs = host.longTaskDeadline(conversationId),
                             ),
                         )
-                        service.continueLongTask(conversationId)
+                        host.continueLongTask(conversationId)
                         resumed = true
                     }
                 } finally {
@@ -383,18 +384,18 @@ internal class ChatApprovalController(private val service: ChatService) {
                     // reply, so a duplicate tap or a tap that leaves other calls waiting sends none.
                     // An approval goes on with a turn already under way, wherever he gave it: the
                     // reply belongs where that turn came from (his app turn stays in the app).
-                    service._generationDoneFlow.emit(
+                    host.emitTurnDone(
                         me.rerere.rikkahub.service.TurnDone(conversationId, replyBefore, startedInApp = session.turnStartedInApp),
                     )
                 }
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
-                service.endLongTaskOnFailure(conversationId)
+                host.endLongTaskOnFailure(conversationId)
                 session.messageQueue.pause()
-                service.addError(
+                host.addError(
                     e,
                     conversationId,
-                    title = service.context.getString(R.string.error_title_tool_approval),
+                    title = host.context.getString(R.string.error_title_tool_approval),
                     origin = me.rerere.rikkahub.service.ChatErrorOrigin.REPLY,
                 )
             } finally {
@@ -404,7 +405,7 @@ internal class ChatApprovalController(private val service: ChatService) {
         // A resume cancelled before it ran (Stop right after Approve, /new) skips its finally.
         job.invokeOnCompletion { releaseForegroundWork() }
 
-        service.beginMainGeneration(conversationId)
+        host.beginMainGeneration(conversationId)
         session.setJob(job, cancelPrevious = false)
     }
 
@@ -414,8 +415,8 @@ internal class ChatApprovalController(private val service: ChatService) {
      * nothing. Reads the live chat, else the saved one, without opening a session.
      */
     suspend fun isPending(conversationId: Uuid, toolCallId: String): Boolean {
-        val conversation = service.sessions[conversationId]?.state?.value?.takeIf { it.messageNodes.isNotEmpty() }
-            ?: service.conversationRepo.getConversationById(conversationId)
+        val conversation = host.sessionOf(conversationId)?.state?.value?.takeIf { it.messageNodes.isNotEmpty() }
+            ?: host.conversationRepo.getConversationById(conversationId)
             ?: return false
         return pendingToolForGrant(conversation.currentMessages.flatMap { it.getTools() }, toolCallId) != null
     }
@@ -467,9 +468,9 @@ internal class ChatApprovalController(private val service: ChatService) {
         // none (accessibility off, or Axon itself in front) it falls back to a chat-scoped
         // grant instead of silently granting nothing.
         if (me.rerere.rikkahub.data.ai.tools.ToolApprovalDefaults.isScopedScreenTool(toolName)) {
-            val foregroundPackage = screenGrantPackage(pendingPart, service.context.packageName)
+            val foregroundPackage = screenGrantPackage(pendingPart, host.context.packageName)
             if (foregroundPackage != null) {
-                service.toolApprovalPreferences.grantScreenPackage(foregroundPackage)
+                host.toolApprovalPreferences.grantScreenPackage(foregroundPackage)
                 Log.i(TAG, "scoped screen grant for '$toolName' -> $foregroundPackage (8h)")
             } else {
                 me.rerere.rikkahub.data.ai.tools
@@ -478,13 +479,13 @@ internal class ChatApprovalController(private val service: ChatService) {
             return
         }
         if (isWorkspaceToolName(toolName)) {
-            val conversation = service.conversationRepo.getConversationById(conversationId)
+            val conversation = host.conversationRepo.getConversationById(conversationId)
             val assistant = conversation?.let {
-                me.rerere.rikkahub.data.datastore.loadedSettings(service.settingsStore.settingsFlow).getAssistantById(it.assistantId)
+                me.rerere.rikkahub.data.datastore.loadedSettings(host.settingsStore.settingsFlow).getAssistantById(it.assistantId)
             }
             val workspaceId = assistant?.workspaceId?.toString()
             val granted = workspaceId != null &&
-                service.workspaceRepository.setToolApproval(workspaceId, toolName, needsApproval = false)
+                host.workspaceRepository.setToolApproval(workspaceId, toolName, needsApproval = false)
             if (!granted) {
                 // Workspace row missing (delete/grant race) or unresolvable - fall back to
                 // the chat-scoped grant so the user's Always tap never silently does nothing.
@@ -495,7 +496,7 @@ internal class ChatApprovalController(private val service: ChatService) {
                     .ToolApprovalAllowList.grantForChat(conversationId, toolName)
             }
         } else {
-            service.toolApprovalPreferences.grantAlways(toolName)
+            host.toolApprovalPreferences.grantAlways(toolName)
         }
     }
 
@@ -520,13 +521,13 @@ internal class ChatApprovalController(private val service: ChatService) {
      * dismiss/navigate-away instead of losing the result silently.
      */
     suspend fun rerunTool(conversationId: Uuid, toolCallId: String): ChatService.RerunToolResult {
-        val session = service.getOrCreateSession(conversationId)
+        val session = host.getOrCreateSession(conversationId)
         val result = kotlinx.coroutines.CompletableDeferred<ChatService.RerunToolResult>()
         synchronized(session) {
             if (session.isGenerating) {
                 return ChatService.RerunToolResult.Failure("a generation is already running for this conversation")
             }
-            val job = service.appScope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
+            val job = host.appScope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
                 try {
                     result.complete(rerunToolInternal(conversationId, toolCallId))
                 } catch (e: Exception) {
@@ -542,7 +543,7 @@ internal class ChatApprovalController(private val service: ChatService) {
     }
 
     private suspend fun rerunToolInternal(conversationId: Uuid, toolCallId: String): ChatService.RerunToolResult {
-        val session = service.getOrCreateSession(conversationId)
+        val session = host.getOrCreateSession(conversationId)
         // Pin the session for the rest of this function. The job slot rerunTool holds keeps it
         // in use too; the pin is kept for the write-back below.
         // acquire()/release() pins the same way addConversationReference does (refCount),
@@ -559,20 +560,20 @@ internal class ChatApprovalController(private val service: ChatService) {
             // class doc's "persist boundaries only" contract. tool.execute() (up to 60s)
             // below runs UNLOCKED so a concurrent handleToolApproval/stopGeneration on this
             // conversation doesn't block on this rerun.
-            val (toolPart, tool) = service.mutexFor(conversationId).withLock {
+            val (toolPart, tool) = host.mutexFor(conversationId).withLock {
                 // Re-resolve the session under the lock instead of trusting `session`
                 // pinned above: dropSession() (e.g. /new) removes it from the map
                 // regardless of refcount, so a racing caller could have dropped it and
                 // had a fresh session recreated for the same conversationId while we
                 // waited for this lock. Checking/reading through the stale object would
                 // miss a generation that started on the replacement session.
-                val liveSession = service.getOrCreateSession(conversationId)
+                val liveSession = host.getOrCreateSession(conversationId)
                 // This session's job is this re-run itself.
                 if (liveSession !== session && liveSession.isGenerating) {
                     return ChatService.RerunToolResult.Failure("a generation is already running for this conversation")
                 }
 
-                service.ensureHydrated(conversationId)
+                host.ensureHydrated(conversationId)
                 val conversation = liveSession.state.value
                 val toolPart = findToolCallPart(conversation, toolCallId)
                     ?: return ChatService.RerunToolResult.Failure("tool call not found")
@@ -593,13 +594,13 @@ internal class ChatApprovalController(private val service: ChatService) {
                     return ChatService.RerunToolResult.Failure("blocked: $hardlineReason")
                 }
 
-                val settings = me.rerere.rikkahub.data.datastore.loadedSettings(service.settingsStore.settingsFlow)
+                val settings = me.rerere.rikkahub.data.datastore.loadedSettings(host.settingsStore.settingsFlow)
                 val assistant = settings.getAssistantById(conversation.assistantId) ?: settings.getCurrentAssistant()
                 val model = settings.findModelById(
                     conversation.chatModelId ?: assistant.chatModelId ?: settings.chatModelId
                 ) ?: return ChatService.RerunToolResult.Failure("no chat model selected")
 
-                val tools = service.toolAssembly.buildConversationTools(
+                val tools = host.conversationTools(
                     assistant = assistant,
                     conversationId = conversationId,
                     conversation = conversation,
@@ -620,9 +621,9 @@ internal class ChatApprovalController(private val service: ChatService) {
             // process kill or user stop mid-execute leaves a detectable breadcrumb, and
             // cancelToolByUser's 8.1 check needs the marker set). The post-execute
             // replacer below re-applies the same timestamp together with the output.
-            service.mutexFor(conversationId).withLock {
-                if (service.sessions.containsKey(conversationId)) {
-                    service.updateConversationState(conversationId) { current ->
+            host.mutexFor(conversationId).withLock {
+                if (host.sessionOf(conversationId) != null) {
+                    host.updateConversationState(conversationId) { current ->
                         replaceToolCallPart(current, toolCallId) { part ->
                             part.copy(executionStartedAt = startedAt)
                         }
@@ -662,9 +663,9 @@ internal class ChatApprovalController(private val service: ChatService) {
                 applied = true
                 it.copy(output = output, executionStartedAt = startedAt)
             }
-            val sessionStillTracked = service.mutexFor(conversationId).withLock {
-                if (!service.sessions.containsKey(conversationId)) return@withLock false
-                service.updateConversationState(conversationId) { current ->
+            val sessionStillTracked = host.mutexFor(conversationId).withLock {
+                if (host.sessionOf(conversationId) == null) return@withLock false
+                host.updateConversationState(conversationId) { current ->
                     replaceToolCallPart(current, toolCallId, toolReplacer)
                 }
                 true
@@ -680,7 +681,7 @@ internal class ChatApprovalController(private val service: ChatService) {
                 // mid-execute. Saving the old object's state here would silently revert
                 // the update just made. Saved as settled: while this re-run holds the job slot a
                 // live save would mark the chat's last reply "interrupted" on disk.
-                service.saveSettledState(conversationId)
+                host.saveSettledState(conversationId)
             } else {
                 // The session is gone despite the pin above (e.g. an explicit
                 // dropSession() elsewhere ignores refcount). updateConversationState
@@ -688,13 +689,13 @@ internal class ChatApprovalController(private val service: ChatService) {
                 // instead apply straight to the repository-loaded conversation and
                 // persist it there - mirrors renameConversation's sync-memory-then-persist
                 // rule - so a completed re-run is never discarded.
-                val stored = service.conversationRepo.getConversationById(conversationId)
+                val stored = host.conversationRepo.getConversationById(conversationId)
                     ?: return ChatService.RerunToolResult.Failure("conversation no longer exists")
                 val updated = replaceToolCallPart(stored, toolCallId, toolReplacer)
                 if (!applied) {
                     return ChatService.RerunToolResult.Failure("tool call not found")
                 }
-                service.saveConversation(conversationId, updated)
+                host.saveConversation(conversationId, updated)
             }
             return ChatService.RerunToolResult.Success
         } finally {
@@ -705,7 +706,7 @@ internal class ChatApprovalController(private val service: ChatService) {
     // ---- 检查无效消息 ----
 
     internal suspend fun checkInvalidMessages(conversationId: Uuid) {
-        val conversation = service.getConversationFlow(conversationId).value
+        val conversation = host.getConversationFlow(conversationId).value
         var messagesNodes = conversation.messageNodes
 
         // Close unresolved Auto/Pending tools left by a killed process, but keep the assistant
@@ -745,7 +746,7 @@ internal class ChatApprovalController(private val service: ChatService) {
         messagesNodes = messagesNodes.filter { it.messages.isNotEmpty() }
 
         if (messagesNodes != conversation.messageNodes) {
-            service.clearCompactionIfPrefixChanged(
+            host.clearCompactionIfPrefixChanged(
                 conversationId,
                 before = conversation.messageNodes,
                 after = messagesNodes,
@@ -753,7 +754,7 @@ internal class ChatApprovalController(private val service: ChatService) {
             )
             // Persist the repair before the model request starts. If the process is killed again
             // during the continuation, the historical tool call remains visible and replayable.
-            service.saveConversation(conversationId, conversation.copy(messageNodes = messagesNodes))
+            host.saveConversation(conversationId, conversation.copy(messageNodes = messagesNodes))
         }
     }
 
@@ -770,7 +771,7 @@ internal class ChatApprovalController(private val service: ChatService) {
      */
     suspend fun repairOrphanedPendingToolsOnBoot() {
         runCatching {
-            val pendingIds = service.conversationRepo.getConversationIdsWithPendingTool()
+            val pendingIds = host.conversationRepo.getConversationIdsWithPendingTool()
             for (rawId in pendingIds) {
                 val conversationId = runCatching { Uuid.parse(rawId) }
                     .onFailure { Log.w(TAG, "pending-tool repair: bad id $rawId") }
@@ -778,20 +779,20 @@ internal class ChatApprovalController(private val service: ChatService) {
                 // A conversation with a session in THIS process is in use: its pending approval is
                 // live (a card on screen, or a Telegram keyboard waiting for a tap). This sweep runs
                 // at the first foreground, possibly long after start, and used to cancel those.
-                if (service.sessions.containsKey(conversationId)) continue
-                service.getOrCreateSession(conversationId)
-                service.ensureHydrated(conversationId)
+                if (host.sessionOf(conversationId) != null) continue
+                host.getOrCreateSession(conversationId)
+                host.ensureHydrated(conversationId)
                 // A call waiting for his answer survives the restart, with the rest of its reply:
                 // his tap (app, shade, Telegram) answers it and the turn goes on, or Stop closes it.
                 // Until then, in a 1:1 chat, every later message (his, Telegram's, a scheduled
                 // job's) waits in the queue behind the card. It used to be cancelled here in his
                 // name, and a later tap did nothing.
-                val waits = service.getConversationFlow(conversationId).value.currentMessages.lastOrNull()
+                val waits = host.getConversationFlow(conversationId).value.currentMessages.lastOrNull()
                     ?.parts?.any { it is UIMessagePart.Tool && it.isPending } == true
                 if (!waits) finishInterruptedPendingTools(conversationId)
                 // Do not pin every repaired conversation for the process lifetime: the session
                 // this sweep created is evicted again right after.
-                service.removeSession(conversationId)
+                host.removeSession(conversationId)
             }
         }.onFailure { Log.w(TAG, "repairOrphanedPendingToolsOnBoot failed", it) }
     }
@@ -805,7 +806,7 @@ internal class ChatApprovalController(private val service: ChatService) {
      * deterministic outcome and the user can re-request.
      */
     internal suspend fun closeStaleApprovedToolsBeforeSend(conversationId: Uuid) {
-        val currentConversation = service.getConversationFlow(conversationId).value
+        val currentConversation = host.getConversationFlow(conversationId).value
         val lastNode = currentConversation.messageNodes.lastOrNull() ?: return
         val lastMessage = lastNode.currentMessage
         val updatedMessage = lastMessage.closeStaleApprovedTools() ?: return
@@ -816,11 +817,11 @@ internal class ChatApprovalController(private val service: ChatService) {
                 }
             )
         )
-        service.saveConversation(conversationId, updatedConversation)
+        host.saveConversation(conversationId, updatedConversation)
     }
 
     internal suspend fun finishInterruptedPendingTools(conversationId: Uuid) {
-        val currentConversation = service.getConversationFlow(conversationId).value
+        val currentConversation = host.getConversationFlow(conversationId).value
         val lastNode = currentConversation.messageNodes.lastOrNull() ?: return
         val lastMessage = lastNode.currentMessage
         // Scope matches the sweep's intent (close Auto/Pending); an
@@ -840,7 +841,7 @@ internal class ChatApprovalController(private val service: ChatService) {
                 }
             )
         )
-        service.saveConversation(conversationId, updatedConversation)
+        host.saveConversation(conversationId, updatedConversation)
     }
 
 
@@ -850,15 +851,15 @@ internal class ChatApprovalController(private val service: ChatService) {
      * conversation wedged on a stale Pending tool.
      */
     internal suspend fun repairPendingTools(conversationId: Uuid) {
-        val convMutex = service.mutexFor(conversationId)
+        val convMutex = host.mutexFor(conversationId)
         convMutex.withLock {
             // Hydrate from disk so we mark Pending tools cancelled even when the user
             // hits /stop after a process restart (sessions map is empty post-restart;
             // the old code returned early on the !sessions[id]?.getJob() check, leaving
             // the persisted Pending tool stranded forever).
-            service.ensureHydrated(conversationId)
+            host.ensureHydrated(conversationId)
 
-            val currentConversation = service.getConversationFlow(conversationId).value
+            val currentConversation = host.getConversationFlow(conversationId).value
             // Walk EVERY node, not just the last — Pending tools can appear on a non-last
             // node after branching / regenerate. finishPendingTools is now scoped to
             // tools that are NOT already in a terminal state, so a hardline-blocked
@@ -877,7 +878,7 @@ internal class ChatApprovalController(private val service: ChatService) {
             if (!changed) return@withLock
 
             val updatedConversation = currentConversation.copy(messageNodes = updatedNodes)
-            service.saveConversation(conversationId, updatedConversation)
+            host.saveConversation(conversationId, updatedConversation)
         }
     }
 

@@ -69,9 +69,19 @@ class AppStartupBudgetTest {
         val names = Regex("""AppInitializer\("([a-z0-9-]+)"\)""").findAll(app).map { it.groupValues[1] }.toList()
         assertTrue("the launch sweep cluster is registered (${names.size} entries)", names.size >= 20)
         assertTrue("initializer names are unique", names.toSet().size == names.size)
-        // Ordering contract: destructive cleanups first, launch accounting last.
-        assertEquals("delete-temp-files", names.first())
-        assertEquals("increment-launch-count", names.last())
+        // Ordering contract (B9: the queue runs them one at a time): the protective sweeps before
+        // every slow one, the pending-tool repair first and the managed-file walk last.
+        assertEquals("run-chat-pending-tool-boot-repair", names.first())
+        assertEquals("sync-managed-files", names.last())
+        val protective = listOf(
+            "run-chat-pending-tool-boot-repair", "sweep-local-llm-native-crashes", "record-exit-reasons",
+            "run-agent-run-boot-recovery", "sweep-stranded-cron-run-rows", "sweep-orphaned-workflow-runs",
+            "increment-launch-count",
+        )
+        val slow = listOf("refresh-model-metadata-if-stale", "rebuild-message-index-after-restore", "sync-managed-files")
+        for (first in protective) for (later in slow) {
+            assertTrue("$first before $later", names.indexOf(first) in 0 until names.indexOf(later))
+        }
         assertTrue(AppStartupBudget.REGISTRATION_BUDGET_MS in 1..100)
         assertTrue(AppStartupBudget.PER_INITIALIZER_WARN_MS in 1..AppStartupBudget.REGISTRATION_BUDGET_MS)
     }

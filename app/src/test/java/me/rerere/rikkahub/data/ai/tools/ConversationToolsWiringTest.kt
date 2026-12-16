@@ -25,7 +25,7 @@ class ConversationToolsWiringTest {
 
     @Test
     fun `the recent-chats toggle registers the conversation tools in the live assembly`() {
-        val approval = (repoFile("app/src/main/java/me/rerere/rikkahub/service/chat/ChatApprovalController.kt").readText() + repoFile("app/src/main/java/me/rerere/rikkahub/service/chat/ChatToolAssembly.kt").readText()).replace("\r\n", "\n")
+        val approval = repoFile("app/src/main/java/me/rerere/rikkahub/service/chat/ChatToolAssembly.kt").readText().replace("\r\n", "\n")
         assertTrue(
             "buildConversationTools must add the conversation tools when the toggle is on",
             approval.contains("if (assistant.enableRecentChatsReference)"),

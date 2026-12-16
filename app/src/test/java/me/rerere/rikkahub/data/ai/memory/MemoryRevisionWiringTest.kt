@@ -77,7 +77,7 @@ class MemoryRevisionWiringTest {
     @Test
     fun `both post-turn extractions apply nothing once the message they read is gone`() {
         val aux = File("src/main/java/me/rerere/rikkahub/service/chat/ChatAuxJobController.kt").readText().replace("\r\n", "\n")
-        val check = "extractionTurnStillCurrent(conversation.currentMessages, service.getConversationFlow(conversationId).value.currentMessages)"
+        val check = "extractionTurnStillCurrent(conversation.currentMessages, host.getConversationFlow(conversationId).value.currentMessages)"
         for (path in listOf("fun extractMemoriesAfterTurn(", "fun extractMerged(")) {
             val body = aux.substringAfter(path).substringBefore("\n    }\n")
             assertTrue(path, body.contains(check))
@@ -88,7 +88,7 @@ class MemoryRevisionWiringTest {
     @Test
     fun `commitments-only extraction adds nothing once the message it read is gone`() {
         val aux = File("src/main/java/me/rerere/rikkahub/service/chat/ChatAuxJobController.kt").readText().replace("\r\n", "\n")
-        val check = "extractionTurnStillCurrent(conversation.currentMessages, service.getConversationFlow(conversationId).value.currentMessages)"
+        val check = "extractionTurnStillCurrent(conversation.currentMessages, host.getConversationFlow(conversationId).value.currentMessages)"
         val body = aux.substringAfter("fun extractCommitmentsAfterTurn(").substringBefore("\n    }\n")
         assertTrue(body, body.contains(check))
         assertTrue(body, body.indexOf(check) in 0 until body.indexOf("addDrafts("))

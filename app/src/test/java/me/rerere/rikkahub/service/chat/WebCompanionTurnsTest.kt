@@ -65,6 +65,28 @@ class WebCompanionTurnsTest {
     }
 
     @Test
+    fun `a browser turn keeps its mark when he types on the phone while it runs`() {
+        val rig = yoloRig()
+        val id = rig.newChat().also(marked::add)
+        // The browser's turn pauses as its call starts; his phone message is the turn after it.
+        rig.provider.script(MODEL_ID, toolCall("call-1", "send_note", "{}").copy(pauseAfterChunk = 0), reply("done"), reply("ok"))
+        WebCompanionTurns.mark(id)
+        rig.drive { rig.service.sendMessage(id, listOf(UIMessagePart.Text("send it")), webTurn = true) }
+        val gate = rig.provider.gate(MODEL_ID, 1)
+        rig.awaitGate(gate)
+        rig.drive { rig.service.sendMessage(id, listOf(UIMessagePart.Text("one more thing")), ownerTyped = true) }
+        gate.release()
+        // The running turn is still the browser's: its call asks, YOLO or not.
+        val chat = rig.awaitState(id) { c ->
+            c.currentMessages.flatMap { it.getTools() }.any { it.approvalState is ToolApprovalState.Pending }
+        }
+        assertFalse(chat.currentMessages.flatMap { it.getTools() }.any { it.isExecuted })
+        // It has ended (parked on the card): his own turn starts without the mark.
+        rig.awaitIdle(id)
+        rig.awaitValue(what = { "the ended turn kept the mark" }) { true.takeIf { !WebCompanionTurns.isWebTurn(id) } }
+    }
+
+    @Test
     fun `his own next message from the app gives YOLO back`() {
         val rig = yoloRig()
         val id = rig.newChat().also(marked::add)
@@ -105,6 +127,8 @@ class WebCompanionTurnsTest {
         WebCompanionTurns.mark(id)
         rig.drive { rig.service.sendMessage(id, listOf(UIMessagePart.Text("send it"))) }
         rig.awaitState(id) { c -> c.currentMessages.flatMap { it.getTools() }.any { it.approvalState is ToolApprovalState.Pending } }
+        // Waiting: the turn that parked on the card has ended (a running one keeps its mark, B9).
+        rig.awaitIdle(id)
         // The composer steers a running or waiting turn instead of queueing a message.
         assertTrue(rig.drive { rig.service.steer(id, "no, do not send it") })
         assertFalse(WebCompanionTurns.isWebTurn(id))

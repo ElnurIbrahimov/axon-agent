@@ -47,8 +47,8 @@ import java.util.Locale
 
 /**
  * I8.3 - conversation state, persistence and message operations extracted from
- * ChatService. The service reaches this controller through `by lazy` construction and
- * keeps one-line delegates for the public entry points other components call.
+ * ChatService. It sees the engine only through [MutationHost] (B9); ChatService keeps
+ * one-line delegates for the public entry points other components call.
  */
 /** Same tag value as the pre-split code so logcat continuity is kept. */
 private const val TAG = "ChatService"
@@ -65,12 +65,12 @@ internal fun forkedFileUrl(url: String, filesDir: java.io.File, copy: (String) -
     return copy(url) ?: url
 }
 
-internal class ChatConversationMutationController(private val service: ChatService) {
+internal class ChatConversationMutationController(private val host: MutationHost) {
     // ---- 对话状态更新 ----
 
     internal fun updateConversation(conversationId: Uuid, conversation: Conversation) {
         if (conversation.id != conversationId) return
-        val session = service.getOrCreateSession(conversationId)
+        val session = host.getOrCreateSession(conversationId)
         checkFilesDelete(conversation, session.state.value)
         session.state.value = conversation
     }
@@ -80,7 +80,7 @@ internal class ChatConversationMutationController(private val service: ChatServi
         // race on read-modify-write (each reading the SAME pre-state and overwriting
         // each other). Also routes through checkFilesDelete so attached files keep
         // being garbage-collected when removed from the conversation.
-        val session = service.getOrCreateSession(conversationId)
+        val session = host.getOrCreateSession(conversationId)
         var change: Pair<Conversation, Conversation>? = null
         session.state.update { current ->
             val next = update(current)
@@ -106,10 +106,10 @@ internal class ChatConversationMutationController(private val service: ChatServi
      * the new value), then write the column.
      */
     suspend fun setConversationMemoryEnabled(conversationId: Uuid, enabled: Boolean?) {
-        if (service.sessions.containsKey(conversationId)) {
+        if (host.sessions.containsKey(conversationId)) {
             updateConversationState(conversationId) { it.copy(memoryEnabled = enabled) }
         }
-        service.conversationRepo.updateConversationMemoryEnabled(conversationId, enabled)
+        host.conversationRepo.updateConversationMemoryEnabled(conversationId, enabled)
     }
 
     /**
@@ -119,10 +119,10 @@ internal class ChatConversationMutationController(private val service: ChatServi
      * later whole-object save could revert the pin in either direction.
      */
     suspend fun setConversationPinned(conversationId: Uuid, pinned: Boolean) {
-        if (service.sessions.containsKey(conversationId)) {
+        if (host.sessions.containsKey(conversationId)) {
             updateConversationState(conversationId) { it.copy(isPinned = pinned) }
         }
-        service.conversationRepo.updatePinStatus(conversationId, pinned)
+        host.conversationRepo.updatePinStatus(conversationId, pinned)
     }
 
     /**
@@ -134,10 +134,10 @@ internal class ChatConversationMutationController(private val service: ChatServi
      * 先改内存可确保这段窗口内的整对象保存也带上新 folderId。
      */
     suspend fun moveConversationToFolder(conversationId: Uuid, folderId: Uuid?) {
-        if (service.sessions.containsKey(conversationId)) {
+        if (host.sessions.containsKey(conversationId)) {
             updateConversationState(conversationId) { it.copy(folderId = folderId) }
         }
-        service.conversationRepo.updateConversationFolderId(conversationId, folderId)
+        host.conversationRepo.updateConversationFolderId(conversationId, folderId)
     }
 
     /**
@@ -146,10 +146,10 @@ internal class ChatConversationMutationController(private val service: ChatServi
      * 后续任意 saveConversation(id, state.value) 会用整对象把标题覆盖回旧值，导致重命名丢失。
      */
     suspend fun renameConversation(conversationId: Uuid, title: String) {
-        if (service.sessions.containsKey(conversationId)) {
+        if (host.sessions.containsKey(conversationId)) {
             updateConversationState(conversationId) { it.copy(title = title) }
         }
-        service.conversationRepo.renameConversation(conversationId, title)
+        host.conversationRepo.renameConversation(conversationId, title)
     }
 
     /**
@@ -157,7 +157,7 @@ internal class ChatConversationMutationController(private val service: ChatServi
      * 仅活跃 session 可能在生成；内存态 folderId 为权威（移动会先同步内存态）。
      */
     fun hasGeneratingConversationInFolder(folderId: Uuid): Boolean {
-        return service.sessions.values.any { it.isGenerating && it.state.value.folderId == folderId }
+        return host.sessions.values.any { it.isGenerating && it.state.value.folderId == folderId }
     }
 
     /**
@@ -168,21 +168,21 @@ internal class ChatConversationMutationController(private val service: ChatServi
      * 后续整对象保存会写回一个已被删除的 folder_id，导致会话在列表中悬空。
      */
     suspend fun deleteFolder(folderId: Uuid) {
-        service.sessions.values
+        host.sessions.values
             .filter { it.state.value.folderId == folderId }
             .forEach { updateConversationState(it.id) { c -> c.copy(folderId = null) } }
-        service.folderRepository.deleteFolder(folderId)
+        host.folderRepository.deleteFolder(folderId)
     }
 
     private fun checkFilesDelete(newConversation: Conversation, oldConversation: Conversation) {
-        val session = service.sessions[newConversation.id]
+        val session = host.sessions[newConversation.id]
         val queuedFiles = (session?.messageQueue?.state?.value?.messages.orEmpty() +
                 listOfNotNull(session?.submittingMessage))
             .flatMap { it.parts }.localFileUrls()
         val deletedFiles = me.rerere.rikkahub.data.model.filesDroppedBy(oldConversation, newConversation, queuedFiles)
             .map { it.toUri() }
         if (deletedFiles.isNotEmpty()) {
-            service.filesManager.deleteChatFiles(deletedFiles, immediate = newConversation.isEphemeral)
+            host.filesManager.deleteChatFiles(deletedFiles, immediate = newConversation.isEphemeral)
             Log.w(TAG, "checkFilesDelete: $deletedFiles")
         }
     }
@@ -195,7 +195,7 @@ internal class ChatConversationMutationController(private val service: ChatServi
      * row directly, mirroring the folder/rename single-write path).
      */
     suspend fun saveIfSessionTracked(conversationId: Uuid, conversation: Conversation): Boolean {
-        if (!service.sessions.containsKey(conversationId)) return false
+        if (!host.sessions.containsKey(conversationId)) return false
         saveConversation(conversationId, conversation)
         return true
     }
@@ -208,12 +208,12 @@ internal class ChatConversationMutationController(private val service: ChatServi
      * is still being written it is persisted in place instead of swapped in.
      */
     suspend fun saveLiveState(conversationId: Uuid) {
-        if (conversationId in service.generatingConversationIds()) {
-            service.persistLiveState(conversationId)
+        if (conversationId in host.generatingConversationIds()) {
+            host.persistLiveState(conversationId)
             return
         }
-        service.persistenceMutexFor(conversationId).withLock {
-            persistConversationSnapshot(conversationId, service.getConversationFlow(conversationId).value.copy())
+        host.persistenceMutexFor(conversationId).withLock {
+            persistConversationSnapshot(conversationId, host.getConversationFlow(conversationId).value.copy())
         }
     }
 
@@ -223,12 +223,12 @@ internal class ChatConversationMutationController(private val service: ChatServi
      * the "interrupted" mark the stream save puts on a reply still being written.
      */
     suspend fun saveSettledState(conversationId: Uuid) {
-        service.streamingPersistence.mark(conversationId)
-        service.streamingPersistence.persistNow(conversationId, updateSearchIndex = true, settled = true)
+        host.streamingPersistence.mark(conversationId)
+        host.streamingPersistence.persistNow(conversationId, updateSearchIndex = true, settled = true)
     }
 
     suspend fun saveConversation(conversationId: Uuid, conversation: Conversation) {
-        service.persistenceMutexFor(conversationId).withLock {
+        host.persistenceMutexFor(conversationId).withLock {
             val updatedConversation = conversation.copy()
             if (!persistConversationSnapshot(conversationId, updatedConversation)) return@withLock
             updateConversation(conversationId, updatedConversation)
@@ -242,14 +242,14 @@ internal class ChatConversationMutationController(private val service: ChatServi
      * reply ends, and writing a lagging copy back would lose the reply.
      */
     suspend fun stripDailyBriefPrompt(conversationId: Uuid, title: String) {
-        service.persistenceMutexFor(conversationId).withLock {
-            val current = service.sessions[conversationId]?.state?.value?.takeIf { it.messageNodes.isNotEmpty() }
-                ?: service.conversationRepo.getConversationById(conversationId)
+        host.persistenceMutexFor(conversationId).withLock {
+            val current = host.sessions[conversationId]?.state?.value?.takeIf { it.messageNodes.isNotEmpty() }
+                ?: host.conversationRepo.getConversationById(conversationId)
                 ?: return@withLock
             val compacted = compactBriefPrompts(current, briefRequestLabel(), title)
             if (compacted === current) return@withLock
             if (!persistConversationSnapshot(conversationId, compacted)) return@withLock
-            service.sessions[conversationId]?.let { it.state.value = compacted }
+            host.sessions[conversationId]?.let { it.state.value = compacted }
         }
     }
 
@@ -259,12 +259,12 @@ internal class ChatConversationMutationController(private val service: ChatServi
      * chat. Removes it in place from the first user turn; no-op when absent.
      */
     suspend fun stripCronDeliveryDirective(conversationId: Uuid) {
-        service.persistenceMutexFor(conversationId).withLock {
-            val current = service.conversationRepo.getConversationById(conversationId) ?: return@withLock
+        host.persistenceMutexFor(conversationId).withLock {
+            val current = host.conversationRepo.getConversationById(conversationId) ?: return@withLock
             val stripped = stripCronDirectiveFromConversation(current)
             if (stripped == current) return@withLock
             persistConversationSnapshot(conversationId, stripped)
-            service.sessions[conversationId]?.let { it.state.value = stripped }
+            host.sessions[conversationId]?.let { it.state.value = stripped }
         }
     }
 
@@ -276,7 +276,7 @@ internal class ChatConversationMutationController(private val service: ChatServi
      * repository row).
      */
     fun peekConversationState(conversationId: Uuid): Conversation? =
-        service.sessions[conversationId]?.state?.value
+        host.sessions[conversationId]?.state?.value
 
     /** Room write shared by explicit saves and stream snapshots. Caller holds the persistence mutex. */
     internal suspend fun persistConversationSnapshot(
@@ -287,11 +287,11 @@ internal class ChatConversationMutationController(private val service: ChatServi
         // A deleted conversation must never be resurrected by a
         // straggler: the !exists insert branch re-created the row within ~500 ms of a
         // delete while the model kept generating. Refuse both insert and update.
-        if (service.deletedConversations.isDeleted(conversationId)) {
+        if (host.deletedConversations.isDeleted(conversationId)) {
             Log.d(TAG, "persistConversationSnapshot: refusing write for deleted conversation $conversationId")
             return false
         }
-        val exists = service.conversationRepo.existsConversationById(conversation.id)
+        val exists = host.conversationRepo.existsConversationById(conversation.id)
         if (!exists && conversation.title.isBlank() && conversation.messageNodes.isEmpty()) {
             return false // 新会话且为空时不保存
         }
@@ -304,7 +304,7 @@ internal class ChatConversationMutationController(private val service: ChatServi
             // Unreadable is not empty: when the stored row can't be read, assume it has content
             // and refuse, rather than write an empty chat over it.
             val storedHasContent = runCatching {
-                service.conversationRepo.getConversationById(conversation.id)?.messageNodes?.isNotEmpty() == true
+                host.conversationRepo.getConversationById(conversation.id)?.messageNodes?.isNotEmpty() == true
             }.onFailure { Log.w(TAG, "saveConversation: stored row of $conversationId unreadable; keeping it", it) }
                 .getOrDefault(true)
             if (storedHasContent) {
@@ -314,12 +314,12 @@ internal class ChatConversationMutationController(private val service: ChatServi
         }
 
         if (!exists) {
-            service.conversationRepo.insertConversation(
+            host.conversationRepo.insertConversation(
                 conversation = conversation,
                 updateSearchIndex = updateSearchIndex,
             )
         } else {
-            service.conversationRepo.updateConversation(
+            host.conversationRepo.updateConversation(
                 conversation = conversation,
                 updateSearchIndex = updateSearchIndex,
             )
@@ -327,7 +327,7 @@ internal class ChatConversationMutationController(private val service: ChatServi
 
         // 删除消息或切换分支也可能解除工具审批阻塞，保存成功后重新检查队列。
         // 调度器仍会检查当前生成任务、待审批工具、暂停状态及编辑占位。
-        service.dispatchNextQueuedMessage(conversationId)
+        host.dispatchNextQueuedMessage(conversationId)
         return true
     }
 
@@ -338,9 +338,9 @@ internal class ChatConversationMutationController(private val service: ChatServi
         message: UIMessage,
         targetLanguage: Locale
     ) {
-        service.appScope.launch(Dispatchers.IO) {
+        host.appScope.launch(Dispatchers.IO) {
             try {
-                val settings = me.rerere.rikkahub.data.datastore.loadedSettings(service.settingsStore.settingsFlow)
+                val settings = me.rerere.rikkahub.data.datastore.loadedSettings(host.settingsStore.settingsFlow)
 
                 val messageText = message.parts.filterIsInstance<UIMessagePart.Text>()
                     .joinToString("\n\n") { it.text }
@@ -349,10 +349,10 @@ internal class ChatConversationMutationController(private val service: ChatServi
                 if (messageText.isBlank()) return@launch
 
                 // Set loading state for translation
-                val loadingText = service.context.getString(R.string.translating)
+                val loadingText = host.context.getString(R.string.translating)
                 updateTranslationField(conversationId, message.id, loadingText)
 
-                service.translationHandler.translateText(
+                host.translationHandler.translateText(
                     settings = settings,
                     sourceText = messageText,
                     targetLanguage = targetLanguage
@@ -366,7 +366,7 @@ internal class ChatConversationMutationController(private val service: ChatServi
             } catch (e: Exception) {
                 // Clear translation field on error
                 clearTranslationField(conversationId, message.id)
-                service.addError(e, conversationId, title = service.context.getString(R.string.error_title_translate_message))
+                host.addError(e, conversationId, title = host.context.getString(R.string.error_title_translate_message))
             }
         }
     }
@@ -376,7 +376,7 @@ internal class ChatConversationMutationController(private val service: ChatServi
         messageId: Uuid,
         translationText: String
     ) {
-        val currentConversation = service.getConversationFlow(conversationId).value
+        val currentConversation = host.getConversationFlow(conversationId).value
         val updatedNodes = currentConversation.messageNodes.map { node ->
             if (node.messages.any { it.id == messageId }) {
                 val updatedMessages = node.messages.map { msg ->
@@ -406,8 +406,8 @@ internal class ChatConversationMutationController(private val service: ChatServi
      * and the change then applies to the settled tree.
      */
     private suspend fun stopReplyBeforeTreeChange(conversationId: Uuid) {
-        if (conversationId in service.generatingConversationIds()) {
-            service.stopGeneration(conversationId)
+        if (conversationId in host.generatingConversationIds()) {
+            host.stopGeneration(conversationId)
         }
     }
 
@@ -419,11 +419,11 @@ internal class ChatConversationMutationController(private val service: ChatServi
         if (parts.isEmptyInputMessage()) return
         stopReplyBeforeTreeChange(conversationId)
 
-        val currentConversation = service.getConversationFlow(conversationId).value
-        val settings = me.rerere.rikkahub.data.datastore.loadedSettings(service.settingsStore.settingsFlow)
+        val currentConversation = host.getConversationFlow(conversationId).value
+        val settings = me.rerere.rikkahub.data.datastore.loadedSettings(host.settingsStore.settingsFlow)
         val assistant = settings.getAssistantById(currentConversation.assistantId)
             ?: settings.getCurrentAssistant()
-        val processedParts = service.preprocessUserInputParts(parts, assistant)
+        val processedParts = host.preprocessUserInputParts(parts, assistant)
         val role = currentConversation.getMessageNodeByMessageId(messageId)?.role ?: return
         // Rooms: an edit keeps who it was for (a whisper stays private, a reply stays a reply).
         val roomTurns = currentConversation.currentMessages.firstOrNull { it.id == messageId }
@@ -434,7 +434,7 @@ internal class ChatConversationMutationController(private val service: ChatServi
             UIMessage(role = role, parts = processedParts, annotations = roomTurns),
         )?.messageNodes ?: return
 
-        service.clearCompactionIfPrefixChanged(
+        host.clearCompactionIfPrefixChanged(
             conversationId,
             before = currentConversation.messageNodes,
             after = updatedNodes,
@@ -447,7 +447,7 @@ internal class ChatConversationMutationController(private val service: ChatServi
         conversationId: Uuid,
         messageId: Uuid
     ): Conversation {
-        val currentConversation = service.getConversationFlow(conversationId).value
+        val currentConversation = host.getConversationFlow(conversationId).value
         val targetNodeIndex = currentConversation.messageNodes.indexOfFirst { node ->
             node.messages.any { it.id == messageId }
         }
@@ -483,7 +483,7 @@ internal class ChatConversationMutationController(private val service: ChatServi
         prompt: String,
         modelIds: List<Uuid>,
     ): List<ChatService.PanelAnswer> = coroutineScope {
-        val settings = me.rerere.rikkahub.data.datastore.loadedSettings(service.settingsStore.settingsFlow)
+        val settings = me.rerere.rikkahub.data.datastore.loadedSettings(host.settingsStore.settingsFlow)
         val bounded = prompt.take(PANEL_PROMPT_MAX_CHARS)
         val boundedThread = thread.takeLast(PANEL_THREAD_MAX_TURNS)
         modelIds.distinct().take(PANEL_MAX_MODELS).map { modelId ->
@@ -493,7 +493,7 @@ internal class ChatConversationMutationController(private val service: ChatServi
                     val model = settings.findModelById(modelId) ?: error("model not found")
                     val provider = model.findProvider(settings.providers) ?: error("provider not found")
                     if (!provider.enabled) error("provider disabled")
-                    val handler = service.providerManager.getProviderByType(provider)
+                    val handler = host.providerManager.getProviderByType(provider)
                     val messages = panelMessagesFor(boundedThread, bounded, label)
                     val result = kotlinx.coroutines.withTimeoutOrNull(PANEL_TIMEOUT_MS) {
                         handler.generateBackgroundText(
@@ -523,7 +523,7 @@ internal class ChatConversationMutationController(private val service: ChatServi
         nodeId: Uuid,
         selectIndex: Int
     ) {
-        val currentConversation = service.getConversationFlow(conversationId).value
+        val currentConversation = host.getConversationFlow(conversationId).value
         val targetNode = currentConversation.messageNodes.firstOrNull { it.id == nodeId }
             ?: throw NotFoundException("Message node not found")
 
@@ -531,7 +531,7 @@ internal class ChatConversationMutationController(private val service: ChatServi
             throw BadRequestException("Invalid selectIndex")
         }
         // Switching while a reply streams would save the other branch under the streaming reply.
-        if (conversationId in service.generatingConversationIds()) {
+        if (conversationId in host.generatingConversationIds()) {
             throw BadRequestException("A reply is being generated")
         }
 
@@ -542,7 +542,7 @@ internal class ChatConversationMutationController(private val service: ChatServi
         val nodeIndex = currentConversation.messageNodes.indexOfFirst { it.id == nodeId }
         val updatedNodes = currentConversation.switchVariant(nodeIndex, selectIndex).messageNodes
 
-        service.clearCompactionIfPrefixChanged(
+        host.clearCompactionIfPrefixChanged(
             conversationId,
             before = currentConversation.messageNodes,
             after = updatedNodes,
@@ -557,7 +557,7 @@ internal class ChatConversationMutationController(private val service: ChatServi
         failIfMissing: Boolean = true,
     ) {
         stopReplyBeforeTreeChange(conversationId)
-        val currentConversation = service.getConversationFlow(conversationId).value
+        val currentConversation = host.getConversationFlow(conversationId).value
         val updatedConversation = conversationAfterMessageDelete(currentConversation, messageId)
 
         if (updatedConversation == null) {
@@ -567,7 +567,7 @@ internal class ChatConversationMutationController(private val service: ChatServi
             return
         }
 
-        service.clearCompactionIfPrefixChanged(
+        host.clearCompactionIfPrefixChanged(
             conversationId,
             before = currentConversation.messageNodes,
             after = updatedConversation.messageNodes,
@@ -584,8 +584,8 @@ internal class ChatConversationMutationController(private val service: ChatServi
     }
 
     private fun UIMessagePart.copyWithForkedFileUrl(): UIMessagePart {
-        fun copyLocalFileIfNeeded(url: String): String = forkedFileUrl(url, service.context.filesDir) { local ->
-            service.filesManager.createChatFilesByContents(listOf(local.toUri())).firstOrNull()?.toString()
+        fun copyLocalFileIfNeeded(url: String): String = forkedFileUrl(url, host.context.filesDir) { local ->
+            host.filesManager.createChatFilesByContents(listOf(local.toUri())).firstOrNull()?.toString()
         }
 
         return when (this) {
@@ -598,7 +598,7 @@ internal class ChatConversationMutationController(private val service: ChatServi
     }
 
     fun clearTranslationField(conversationId: Uuid, messageId: Uuid) {
-        val currentConversation = service.getConversationFlow(conversationId).value
+        val currentConversation = host.getConversationFlow(conversationId).value
         val updatedNodes = currentConversation.messageNodes.map { node ->
             if (node.messages.any { it.id == messageId }) {
                 val updatedMessages = node.messages.map { msg ->

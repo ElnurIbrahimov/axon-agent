@@ -129,20 +129,9 @@ class ScreenPackageGrantTest {
     }
 
     @Test
-    fun `the always-allow write path is scoped before the global grant`() {
-        val controller = repoFile(
-            "app/src/main/java/me/rerere/rikkahub/service/chat/ChatApprovalController.kt",
-        ).readText().replace("\r\n", "\n")
-        val grantFunction = controller
-            .substringAfter("private suspend fun grantAlwaysScope")
-            .substringBefore("private suspend fun rerunTool")
-        val scopedIndex = grantFunction.indexOf("isScopedScreenTool(toolName)")
-        val globalIndex = grantFunction.indexOf("grantAlways(toolName)")
-        assertTrue("the scoped branch exists", scopedIndex >= 0)
-        assertTrue("the global grant is only reached after the scoped branch", globalIndex > scopedIndex)
-        assertTrue("the scoped branch writes a per-package grant", grantFunction.contains("grantScreenPackage("))
-        assertTrue("no foreground package -> chat-scoped fallback", grantFunction.contains("grantForChat(conversationId, toolName)"))
-
+    fun `the auto-approval reads the scoped screen grants`() {
+        // The write path (an Always on a screen read grants that app, never the tool everywhere)
+        // is behaviour-tested in service/ApprovalSeamScenarioTest.
         val service = repoFile("app/src/main/java/me/rerere/rikkahub/service/chat/ChatToolAutoApproval.kt").readText().replace("\r\n", "\n")
         assertTrue(service.contains("isScopedScreenTool(toolName)"))
         assertTrue(service.contains("currentScreenPackageGrants()"))

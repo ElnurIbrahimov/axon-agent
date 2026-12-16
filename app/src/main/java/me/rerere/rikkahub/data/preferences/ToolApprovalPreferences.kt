@@ -83,8 +83,12 @@ internal fun migrateUngrantableToolsFrom(stored: Set<String>): Pair<Set<String>,
  * [me.rerere.rikkahub.data.ai.tools.ToolApprovalAllowList] and resets on /new or app
  * process restart.
  */
-class ToolApprovalPreferences(private val context: Context) {
-    private val store = context.toolApprovalDataStore
+class ToolApprovalPreferences(
+    context: Context,
+    /** The app's tool_approval store; a test passes its own. */
+    private val store: androidx.datastore.core.DataStore<androidx.datastore.preferences.core.Preferences> =
+        context.toolApprovalDataStore,
+) {
     private val K_ALWAYS_ALLOW = stringSetPreferencesKey("always_allow_tool_names")
     private val K_GLOBAL_YOLO = booleanPreferencesKey("global_auto_approve_yolo")
 

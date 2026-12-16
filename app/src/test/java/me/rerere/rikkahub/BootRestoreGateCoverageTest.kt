@@ -33,8 +33,13 @@ class BootRestoreGateCoverageTest {
         val awaits = Regex(Regex.escape("bootRestoreGate.await()")).findAll(app).count()
         assertTrue("expected >= 13 gate awaits, found $awaits", awaits >= 13)
         assertTrue(app.contains("bootRestoreGate.complete(Unit)"))
-        // the deferral path for main-thread-only initializers must stay wired
-        assertEquals(2, Regex(Regex.escape("deferUntilRestoredOnMain {")).findAll(app).count())
+        // The eager ChatService build waits for the gate (S10: off Main; buildOffMainThenStart itself
+        // is behaviour-tested in AppStartupOrderTest), and it is built nowhere else at boot.
+        val code = me.rerere.rikkahub.testsupport.SourcePin.stripComments(app)
+        val prime = code.substringAfter("buildOffMainThenStart(").substringBefore("\n            )")
+        assertTrue("the engine waits for the restore gate", Regex(Regex.escape("gate = { bootRestoreGate.await() }")).find(prime) != null)
+        assertTrue("the engine is built behind it", Regex(Regex.escape("build = { eagerlyInitChatService() }")).find(prime) != null)
+        assertEquals("built nowhere else", 1, Regex("(?<!fun )eagerlyInitChatService\\(\\)").findAll(code).count())
     }
 
     // Wave 4 (the pre-upgrade copy is kept whatever the staged restore came to) is behaviour-tested

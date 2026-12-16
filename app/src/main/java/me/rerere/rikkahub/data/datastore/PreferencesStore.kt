@@ -66,8 +66,7 @@ import me.rerere.rikkahub.data.model.QuickMessage
 import me.rerere.rikkahub.data.model.Tag
 import me.rerere.rikkahub.data.sync.s3.S3Config
 import me.rerere.rikkahub.subagent.SubAgentProfile
-import me.rerere.rikkahub.ui.theme.CustomTheme
-import me.rerere.rikkahub.ui.theme.PresetThemes
+import me.rerere.rikkahub.data.model.CustomTheme
 import me.rerere.rikkahub.utils.JsonInstant
 import me.rerere.search.SearchCommonOptions
 import me.rerere.search.SearchServiceOptions
@@ -766,7 +765,7 @@ class SettingsStore(
                 } ?: emptySet(),
                 assistants = preferences.decodeList<Assistant>(ASSISTANTS) ?: emptyList(),
                 dynamicColor = preferences[DYNAMIC_COLOR] == true,
-                themeId = preferences[THEME_ID] ?: PresetThemes[0].id,
+                themeId = preferences[THEME_ID] ?: DEFAULT_THEME_ID,
                 customThemes = preferences.decodeList<CustomTheme>(CUSTOM_THEMES) ?: emptyList(),
                 developerMode = preferences[DEVELOPER_MODE] == true,
                 displaySetting = preferences.decodeSection(DISPLAY_SETTING, DisplaySetting()).withCalmChrome(),
@@ -1237,12 +1236,15 @@ class SettingsStore(
     }
 }
 
+/** The theme a fresh install starts on: the first preset (Clay), kept here so the data layer needs no UI import (E12). */
+const val DEFAULT_THEME_ID = "clay"
+
 @Serializable
 data class Settings(
     @Transient
     val init: Boolean = false,
     val dynamicColor: Boolean = false,
-    val themeId: String = PresetThemes[0].id,
+    val themeId: String = DEFAULT_THEME_ID,
     val customThemes: List<CustomTheme> = emptyList(),
     val developerMode: Boolean = false,
     val displaySetting: DisplaySetting = DisplaySetting(),

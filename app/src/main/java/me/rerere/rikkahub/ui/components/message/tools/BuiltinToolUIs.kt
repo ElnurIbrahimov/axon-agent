@@ -89,7 +89,6 @@ import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.ai.research.ResearchPlanPreview
 import me.rerere.rikkahub.data.ai.research.ResearchRequest
 import me.rerere.rikkahub.data.ai.research.planNotes
-import me.rerere.rikkahub.data.db.dao.ResearchRunDao
 import me.rerere.rikkahub.data.db.entity.ResearchRunEntity
 import me.rerere.rikkahub.data.event.AppEvent
 import me.rerere.rikkahub.data.event.AppEventBus
@@ -1247,11 +1246,10 @@ object DeepResearchToolUI : ToolUIRenderer {
 @Composable
 private fun BackgroundResearchSummary(runId: String, showStop: Boolean = true, inline: Boolean = false) {
     val context = LocalContext.current
-    val dao: ResearchRunDao = koinInject()
-    val checkpoints: me.rerere.rikkahub.data.ai.research.ResearchCheckpointStore = koinInject()
+    val runs: me.rerere.rikkahub.service.ResearchRuns = koinInject()
     // The app's scope: a Stop must finish even when the card or sheet leaves the screen.
     val scope: me.rerere.rikkahub.AppScope = koinInject()
-    val load by remember(runId) { dao.observe(runId).map { RowLoad.Loaded(it) } }.collectAsState(initial = RowLoad.Loading)
+    val load by remember(runId) { runs.observe(runId).map { RowLoad.Loaded(it) } }.collectAsState(initial = RowLoad.Loading)
     val live by remember(runId) { me.rerere.rikkahub.data.ai.research.ResearchLive.observe(runId) }.collectAsState(initial = null)
     val row = (load as? RowLoad.Loaded)?.row
     val running = cardRunning(load, live != null)
@@ -1328,7 +1326,7 @@ private fun BackgroundResearchSummary(runId: String, showStop: Boolean = true, i
                 }
             }
             if (showStop) {
-                AppSecondaryButton(onClick = { scope.launch { me.rerere.rikkahub.service.ResearchWork.stop(context, dao, checkpoints, runId) } }) {
+                AppSecondaryButton(onClick = { scope.launch { runs.stop(context, runId) } }) {
                     Text(stringResource(R.string.research_stop))
                 }
             }
@@ -1392,11 +1390,10 @@ private fun BackgroundResearchPreview(
     onDismissRequest: () -> Unit,
 ) {
     val context = LocalContext.current
-    val dao: ResearchRunDao = koinInject()
-    val checkpoints: me.rerere.rikkahub.data.ai.research.ResearchCheckpointStore = koinInject()
+    val runs: me.rerere.rikkahub.service.ResearchRuns = koinInject()
     // The app's scope: a Stop must finish even when the card or sheet leaves the screen.
     val scope: me.rerere.rikkahub.AppScope = koinInject()
-    val load by remember(runId) { dao.observe(runId).map { RowLoad.Loaded(it) } }.collectAsState(initial = RowLoad.Loading)
+    val load by remember(runId) { runs.observe(runId).map { RowLoad.Loaded(it) } }.collectAsState(initial = RowLoad.Loading)
     val row = (load as? RowLoad.Loaded)?.row
     Column(
         modifier = Modifier
@@ -1445,7 +1442,7 @@ private fun BackgroundResearchPreview(
                 }
                 AppSecondaryButton(
                     onClick = {
-                        scope.launch { me.rerere.rikkahub.service.ResearchWork.stop(context, dao, checkpoints, runId) }
+                        scope.launch { runs.stop(context, runId) }
                         onDismissRequest()
                     },
                 ) {
@@ -1460,13 +1457,13 @@ private fun BackgroundResearchPreview(
 @Composable
 private fun ResearchPlanEditor(plan: ResearchPlanPreview, request: ResearchRequest, onStarted: () -> Unit) {
     val context = LocalContext.current
-    val dao: ResearchRunDao = koinInject()
+    val runs: me.rerere.rikkahub.service.ResearchRuns = koinInject()
     val scope = rememberCoroutineScope()
     var subQuestions by remember(plan) { mutableStateOf(plan.subQuestions.joinToString("\n")) }
     val answers = remember(plan) { androidx.compose.runtime.mutableStateListOf(*Array(plan.questions.size) { "" }) }
     fun start(notes: String?) {
         scope.launch {
-            me.rerere.rikkahub.service.ResearchWork.startPlanned(context, dao, request, notes)
+            runs.startPlanned(context, request, notes)
             onStarted()
         }
     }

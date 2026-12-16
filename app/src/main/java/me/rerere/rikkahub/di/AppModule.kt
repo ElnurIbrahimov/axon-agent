@@ -450,7 +450,8 @@ val appModule = module {
             scheduledJobRepository = get(),
             scheduledJobRunRepository = get(),
             conversationRepository = get(),
-            database = get(),
+            genMediaRepository = get(),
+            providerTelemetry = get(),
             // Pass 3: surface the browser write-tools-enabled INFO row + profile-dir AutoFix.
             browserPreferences = get(),
             // Phase 25: surface the SAF granted-directories live count.

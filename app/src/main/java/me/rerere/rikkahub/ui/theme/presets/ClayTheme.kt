@@ -9,7 +9,7 @@ import me.rerere.rikkahub.R
 import me.rerere.rikkahub.ui.theme.AppSurfaces
 import me.rerere.rikkahub.ui.theme.PresetTheme
 
-const val CLAY_THEME_ID = "clay"
+const val CLAY_THEME_ID = me.rerere.rikkahub.data.datastore.DEFAULT_THEME_ID
 
 /**
  * Paper & Clay, the default theme: warm paper surfaces, a terracotta accent and no neutral

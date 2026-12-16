@@ -135,7 +135,7 @@ class SubAgentToolScopesTest {
         // dig 01 F9.1 - the two assembly sites now share ONE builder in the approval
         // controller; the scope filter lives there, and both entry points call the builder.
         val svc = repoFile("app/src/main/java/me/rerere/rikkahub/service/ChatService.kt").readText().replace("\r\n", "\n")
-        val approval = (repoFile("app/src/main/java/me/rerere/rikkahub/service/chat/ChatApprovalController.kt").readText() + repoFile("app/src/main/java/me/rerere/rikkahub/service/chat/ChatToolAssembly.kt").readText()).replace("\r\n", "\n")
+        val approval = repoFile("app/src/main/java/me/rerere/rikkahub/service/chat/ChatToolAssembly.kt").readText().replace("\r\n", "\n")
         val sites = Regex("SubAgentToolScopes\\.filter\\(conversationId").findAll(svc + approval).count()
         assertEquals("the shared builder carries the single scope filter", 1, sites)
         assertTrue("generation path must use the shared builder", svc.contains("toolAssembly.buildConversationTools("))

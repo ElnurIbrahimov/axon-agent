@@ -22,7 +22,6 @@ import me.rerere.rikkahub.data.datastore.AutoCompactionThresholdMode
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.datastore.isUsable
 import me.rerere.rikkahub.data.datastore.getCurrentAssistant
-import me.rerere.rikkahub.data.db.AppDatabase
 import me.rerere.rikkahub.data.files.SkillManager
 import me.rerere.rikkahub.data.model.isCrewMember
 import me.rerere.rikkahub.data.repository.ConversationRepository
@@ -163,7 +162,9 @@ class DoctorChecks(
     private val scheduledJobRepository: ScheduledJobRepository,
     private val scheduledJobRunRepository: ScheduledJobRunRepository,
     private val conversationRepository: ConversationRepository,
-    private val database: AppDatabase,
+    // E12: the database rows read through their repositories, not the database itself.
+    private val genMediaRepository: me.rerere.rikkahub.data.repository.GenMediaRepository,
+    private val providerTelemetry: me.rerere.rikkahub.data.ai.telemetry.ProviderTelemetryStore,
     // Pass 3: per-tool browser toggle store. Used by the browser write-tools-enabled INFO
     // row so the user can spot-check which side-effecting tools are currently switched on.
     // Optional + nullable so callers that don't construct this DoctorChecks via the DI
@@ -941,7 +942,7 @@ class DoctorChecks(
 
     private suspend fun databaseChecks(enabled: Set<LocalToolOption>): List<DoctorCheck> = buildList {
         // Migration version
-        val version = runCatching { database.openHelper.readableDatabase.version }.getOrDefault(-1)
+        val version = conversationRepository.databaseVersion()
         add(
             DoctorCheck(
                 id = "db.version",
@@ -959,11 +960,7 @@ class DoctorChecks(
         )
         // Integrity check
         val integrity = runCatching {
-            withTimeoutOrNull(5_000L) {
-                database.openHelper.readableDatabase
-                    .query("PRAGMA integrity_check;")
-                    .use { c -> if (c.moveToFirst()) c.getString(0) else null }
-            }
+            withTimeoutOrNull(5_000L) { conversationRepository.integrityCheck() }
         }.getOrNull()
         // Offer an AutoFix only when the corruption mentions message_fts — that's the one
         // we know how to repair (DROP + recreate + reindex from the messages table). For
@@ -1084,8 +1081,7 @@ class DoctorChecks(
      */
     private suspend fun providerHealthChecks(): List<DoctorCheck> = buildList {
         runCatching {
-            val rows = database.providerTelemetryDao()
-                .since(System.currentTimeMillis() - 24L * 60 * 60 * 1000)
+            val rows = providerTelemetry.samplesSince(System.currentTimeMillis() - 24L * 60 * 60 * 1000)
             val health = me.rerere.rikkahub.data.ai.telemetry.computeProviderHealth(rows)
                 .filter { it.samples >= 5 }
             if (health.isEmpty()) return@runCatching
@@ -1796,7 +1792,7 @@ class DoctorChecks(
      */
     private suspend fun storageChecks(): List<DoctorCheck> = buildList {
         runCatching {
-            val entities = database.genMediaDao().getAllMedia()
+            val entities = genMediaRepository.getAllMediaList()
             val absolutePaths = entities.map { File(context.filesDir, it.path).absolutePath }
             val status = galleryOrphanStatus(absolutePaths)
             add(
@@ -1867,7 +1863,7 @@ class DoctorChecks(
     private suspend fun compactionChecks(): List<DoctorCheck> = buildList {
         runCatching {
             val settings = settingsStore.settingsFlow.first()
-            val count = database.conversationCompactionDao().countAll()
+            val count = conversationRepository.countCompactions()
             val thresholdDesc = when (settings.autoCompactionThresholdMode) {
                 AutoCompactionThresholdMode.PERCENT -> "${settings.autoCompactionThresholdPercent}% of context"
                 AutoCompactionThresholdMode.TOKENS -> "${settings.autoCompactionThresholdTokensK}k tokens"

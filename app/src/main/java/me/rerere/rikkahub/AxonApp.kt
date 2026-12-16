@@ -26,6 +26,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.plus
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.map
@@ -265,10 +266,19 @@ class AxonApp : Application() {
         startWebServerIfEnabled()
 
 
-        // Eagerly construct ChatService (it can be built on any thread now: its lifecycle
-        // observer is posted to main) and start the reply bubble with it. Constructing it opens
-        // restored stores, so it waits for the restore gate.
-        deferUntilRestoredOnMain { eagerlyInitChatService() }
+        // S10 - eagerly construct ChatService on IO (building it builds LocalTools, McpManager,
+        // WorkflowEngine, TTS, SubAgentEngine and more; its lifecycle observer is posted to Main) and
+        // post only the reply bubble's start to Main. Constructing it opens restored stores, so it
+        // waits for the restore gate.
+        get<AppScope>().launch(Dispatchers.IO) {
+            buildOffMainThenStart(
+                gate = { bootRestoreGate.await() },
+                build = { eagerlyInitChatService() },
+                startOnMain = { bubble ->
+                    runCatching { bubble?.start() }.onFailure { Log.w(TAG, "reply bubble start failed", it) }
+                },
+            )
+        }
 
         // Start Telegram bot if previously enabled — service is START_NOT_STICKY so OS won't
         // auto-revive it after a process kill; we need to bring it back ourselves.
@@ -341,9 +351,9 @@ class AxonApp : Application() {
         // storage friction. Termux-style: private, persistent, OS-blessed.
         me.rerere.rikkahub.data.ai.tools.local.AgentWorkspace.init(this)
 
-        // TermuxPreferences is already constructed transitively via eagerlyInitChatService()
-        // above (ChatService -> LocalTools -> TermuxPreferences), which runs its init{}
-        // restore + persister wiring for TermuxIntegration.lastVerifiedOkAtMs (GitHub #14).
+        // TermuxPreferences is normally constructed transitively by the eager ChatService build
+        // above (on IO since B9: ChatService -> LocalTools -> TermuxPreferences), which runs its
+        // init{} restore + persister wiring for TermuxIntegration.lastVerifiedOkAtMs (GitHub #14).
         // This explicit touch is a decoupled safety net so that persistence still initializes
         // if that construction chain is later refactored or throws before reaching
         // termuxPreferences.
@@ -420,25 +430,44 @@ class AxonApp : Application() {
         // Composer.setDiagnosticStackTraceMode(ComposeStackTraceMode.Auto)
     }
 
+    /** S11 - the launch sweeps' work, in the order they register it (see [LaunchSweepQueue]). */
+    private val launchSweeps = LaunchSweepQueue()
+
+    /** Queues one launch sweep's work behind the ones before it. */
+    private fun sweep(block: suspend CoroutineScope.() -> Unit) = launchSweeps.add(block)
+
     /**
      * The once-per-launch sweep cluster. Every member is marker/flag-guarded
      * or naturally idempotent, so a background-only process start merely defers the work to
      * the next real user launch instead of paying it on every WorkManager wakeup.
      *
      * The sweeps are now an explicit ORDERED registry with stable
-     * names. Each entry only registers/starts its own off-main work; the registry measures
+     * names. Each entry only queues its own off-main work (S11: the queue runs it one sweep after
+     * another on one IO coroutine, see [LaunchSweepQueue]); the registry measures
      * the registration cost against [AppStartupBudget] so a newly added initializer cannot
      * silently stretch every launch. A throwing initializer is logged and skipped instead of
      * aborting the rest of boot.
+     *
+     * The order matters since the queue runs them one at a time (B9): the protective sweeps
+     * come first (the pending-tool repair, the native-crash sweep that pins a crashing model to
+     * the CPU, the exit reasons, the run recoveries, the launch count), the slow ones last (the
+     * index rebuild after a restore, the managed-file walk). The models.dev refresh is a
+     * network fetch and runs on its own launch, outside the queue.
      */
     private fun runUserLaunchSweeps() {
         val initializers = listOf(
+            // Protective first: each guards against a crash, a lost run or a stuck chat.
+            AppInitializer("run-chat-pending-tool-boot-repair") { runChatPendingToolBootRepair() },
+            AppInitializer("sweep-local-llm-native-crashes") { sweepLocalLlmNativeCrashes() },
+            AppInitializer("record-exit-reasons") { recordExitReasons() },
+            AppInitializer("run-agent-run-boot-recovery") { runAgentRunBootRecovery() },
+            AppInitializer("sweep-stranded-cron-run-rows") { sweepStrandedCronRunRows() },
+            AppInitializer("sweep-orphaned-workflow-runs") { sweepOrphanedWorkflowRuns() },
+            AppInitializer("increment-launch-count") { incrementLaunchCount() },
             AppInitializer("delete-temp-files") { deleteTempFiles() },
             AppInitializer("cleanup-tool-outputs") { cleanupToolOutputs() },
             AppInitializer("cleanup-workspace-temp-dirs") { cleanupWorkspaceTempDirs() },
             AppInitializer("check-workspace-integrity") { checkWorkspaceIntegrity() },
-            AppInitializer("sync-managed-files") { syncManagedFiles() },
-            AppInitializer("rebuild-message-index-after-restore") { rebuildMessageIndexAfterRestore() },
             AppInitializer("rearm-schedules-after-restore") { rearmSchedulesAfterRestore() },
             AppInitializer("apply-portable-credentials-after-restore") { applyPortableCredentialsAfterRestore() },
             AppInitializer("heal-pending-fts-sync") { healPendingFtsSync() },
@@ -449,16 +478,13 @@ class AxonApp : Application() {
             AppInitializer("prune-chat-bin") { pruneChatBin() },
             AppInitializer("finish-assistant-deletes") { finishAssistantDeletes() },
             AppInitializer("prune-notification-history") { pruneNotificationHistory() },
+            AppInitializer("arm-auto-snapshot") { armAutoSnapshot() },
+            // Its own launch (a network fetch, up to 2 minutes on a bad network): not queued.
             AppInitializer("refresh-model-metadata-if-stale") { refreshModelMetadataIfStale() },
-            AppInitializer("run-auto-snapshot-if-due") { runAutoSnapshotIfDue() },
-            AppInitializer("run-agent-run-boot-recovery") { runAgentRunBootRecovery() },
-            AppInitializer("sweep-stranded-cron-run-rows") { sweepStrandedCronRunRows() },
-            AppInitializer("sweep-orphaned-workflow-runs") { sweepOrphanedWorkflowRuns() },
-            AppInitializer("run-chat-pending-tool-boot-repair") { runChatPendingToolBootRepair() },
-            AppInitializer("sweep-local-llm-native-crashes") { sweepLocalLlmNativeCrashes() },
-            AppInitializer("record-exit-reasons") { recordExitReasons() },
-            AppInitializer("increment-launch-count") { incrementLaunchCount() },
-        )
+            // Slow last: they can take long on a big history or a full disk.
+            AppInitializer("rebuild-message-index-after-restore") { rebuildMessageIndexAfterRestore() },
+            AppInitializer("sync-managed-files") { syncManagedFiles() },
+        ).map { entry -> AppInitializer(entry.name) { launchSweeps.named(entry.name, entry.launch) } }
         val totalMs = measureStartupInitializers(
             initializers = initializers,
             clock = { android.os.SystemClock.elapsedRealtime() },
@@ -478,6 +504,13 @@ class AxonApp : Application() {
                     "(budget ${AppStartupBudget.REGISTRATION_BUDGET_MS}ms)",
             )
         }
+        // S11 - their work runs one after another, not all at once; a slow one is left to
+        // finish while the queue moves on (LAUNCH_SWEEP_WAIT_MS).
+        launchSweeps.start(
+            scope = get<AppScope>() + Dispatchers.IO,
+            onFailure = { name, failure -> Log.w(TAG, "launch sweep '$name' failed", failure) },
+            onSlow = { name -> Log.w(TAG, "launch sweep '$name' still runs after ${LAUNCH_SWEEP_WAIT_MS}ms; the next ones go on") },
+        )
     }
 
     /**
@@ -500,7 +533,7 @@ class AxonApp : Application() {
 
     /** ANRs and the system's kills of earlier processes, into the crash history (API 30+). */
     private fun recordExitReasons() {
-        get<AppScope>().launch(Dispatchers.IO) {
+        sweep {
             try {
                 CrashHandler.recordExitReasons(this@AxonApp)
             } catch (e: Exception) {
@@ -524,7 +557,7 @@ class AxonApp : Application() {
      * start is worse than a skipped sweep.
      */
     private fun sweepLocalLlmNativeCrashes() {
-        get<AppScope>().launch(Dispatchers.IO) {
+        sweep {
             // The runtime store is one of the files a staged restore replaces.
             bootRestoreGate.await()
             val prefs = get<me.rerere.locallm.LocalRuntimePreferences>()
@@ -565,7 +598,7 @@ class AxonApp : Application() {
                 } catch (e: Exception) {
                     Log.w(TAG, "clearing the local runtime markers failed", e)
                 }
-                return@launch
+                return@sweep
             }
             try {
                 sweepLocalRuntimeExits(prefs, liteRt)
@@ -659,7 +692,7 @@ class AxonApp : Application() {
      * the IO dispatcher off [AppScope] and swallows its own failures.
      */
     private fun runAgentRunBootRecovery() {
-        get<AppScope>().launch(Dispatchers.IO) {
+        sweep {
             runCatching {
                 get<me.rerere.rikkahub.data.agentrun.AgentRunBootRecovery>().runRecovery()
                 // Checkpoints of background research nobody resumed for a week.
@@ -694,7 +727,7 @@ class AxonApp : Application() {
      * block app start.
      */
     private fun sweepStrandedCronRunRows() {
-        get<AppScope>().launch(Dispatchers.IO) {
+        sweep {
             runCatching {
                 me.rerere.rikkahub.service.CronRunSweep.sweepAndNotify(
                     context = this@AxonApp,
@@ -714,7 +747,7 @@ class AxonApp : Application() {
      * all (the run simply vanished from history).
      */
     private fun sweepOrphanedWorkflowRuns() {
-        get<AppScope>().launch(Dispatchers.IO) {
+        sweep {
             runCatching {
                 // Phase 3 - durable runs: a run with a clean checkpoint resumes; one that died
                 // inside a step that may have acted is closed, never repeated.
@@ -744,8 +777,10 @@ class AxonApp : Application() {
                 }
                 val recovered = repository.recoverOrphanedRuns(keep = (resumable + live).map { it.runRowId })
                 val engine = get<me.rerere.rikkahub.workflow.execution.WorkflowEngine>()
+                // Each resume runs the rest of its workflow (waits, model steps): detached, as it
+                // always was, so the next sweeps never wait for it.
                 resumable.forEach { cp ->
-                    launch {
+                    get<AppScope>().launch(Dispatchers.IO) {
                         runCatching { engine.resume(cp) }
                             .onFailure { Log.w(TAG, "resuming workflow run ${cp.runRowId} failed", it) }
                     }
@@ -765,7 +800,7 @@ class AxonApp : Application() {
      * failed repair must never block app start.
      */
     private fun runChatPendingToolBootRepair() {
-        get<AppScope>().launch(Dispatchers.IO) {
+        sweep {
             runCatching {
                 get<me.rerere.rikkahub.service.ChatService>().repairOrphanedPendingToolsOnBoot()
             }.onFailure {
@@ -996,7 +1031,7 @@ class AxonApp : Application() {
     }
 
     private fun incrementLaunchCount() {
-        get<AppScope>().launch(Dispatchers.IO) {
+        sweep {
             // A full settings write: it must not land under a staged restore's settings
             // install, and must be derived from loaded settings, never the placeholder.
             bootRestoreGate.await()
@@ -1019,23 +1054,23 @@ class AxonApp : Application() {
         )
     }
 
-    private fun eagerlyInitChatService() {
-        try {
-            // Just resolving the singleton triggers Koin's factory; the side effect we care
-            // about is the LifecycleRegistry.addObserver call inside ChatService.<init>,
-            // which Android requires to happen on the main thread.
-            get<me.rerere.rikkahub.service.ChatService>()
-            // The floating reply bubble follows the chats' replies; it needs ChatService (and
-            // so the database), which may only open once the restore gate is past.
-            runCatching { get<me.rerere.rikkahub.service.bubble.ReplyBubbleController>().start() }
-                .onFailure { Log.w(TAG, "reply bubble start failed", it) }
-        } catch (t: Throwable) {
-            Log.e(TAG, "eagerlyInitChatService failed", t)
-        }
+    /**
+     * Builds ChatService (off Main, S10: ChatService.<init> posts its lifecycle observer to Main
+     * itself) and the floating reply bubble that follows the chats' replies; the bubble is
+     * returned for its start on Main, null when either could not be built.
+     */
+    private fun eagerlyInitChatService(): me.rerere.rikkahub.service.bubble.ReplyBubbleController? = try {
+        get<me.rerere.rikkahub.service.ChatService>()
+        runCatching { get<me.rerere.rikkahub.service.bubble.ReplyBubbleController>() }
+            .onFailure { Log.w(TAG, "reply bubble unavailable", it) }
+            .getOrNull()
+    } catch (t: Throwable) {
+        Log.e(TAG, "eagerlyInitChatService failed", t)
+        null
     }
 
-    // Decoupled safety net: normally a no-op since eagerlyInitChatService() already
-    // constructed TermuxPreferences transitively; kept independent in case that chain changes.
+    // Decoupled safety net: normally a no-op since the eager ChatService build constructs
+    // TermuxPreferences transitively; kept independent in case that chain changes.
     private fun eagerlyInitTermuxPreferences() {
         try {
             get<me.rerere.rikkahub.data.preferences.TermuxPreferences>()
@@ -1045,8 +1080,8 @@ class AxonApp : Application() {
     }
 
     /**
-     * Main-thread-only boot initializers (ChatService priming, Termux prefs
-     * touch) must not race a staged restore install; defer them until it settles.
+     * Main-thread boot initializers (the Termux prefs touch; ChatService is built on IO since B9,
+     * see buildOffMainThenStart) must not race a staged restore install; defer them until it settles.
      */
     private fun deferUntilRestoredOnMain(block: () -> Unit) {
         get<AppScope>().launch(Dispatchers.IO) {
@@ -1267,7 +1302,7 @@ class AxonApp : Application() {
     }
 
     private fun cleanupWorkspaceTempDirs() {
-        get<AppScope>().launch(Dispatchers.IO) {
+        sweep {
             runCatching {
                 get<WorkspaceManager>().cleanupAllTempDirs()
             }.onFailure {
@@ -1289,7 +1324,7 @@ class AxonApp : Application() {
     }
 
     private fun checkWorkspaceIntegrity() {
-        get<AppScope>().launch(Dispatchers.IO) {
+        sweep {
             runCatching {
                 get<WorkspaceRepository>().checkIntegrity()
             }.onFailure {
@@ -1299,7 +1334,7 @@ class AxonApp : Application() {
     }
 
     private fun deleteTempFiles() {
-        get<AppScope>().launch(Dispatchers.IO) {
+        sweep {
             val dir = appTempFolder
             if (dir.exists()) {
                 dir.deleteRecursively()
@@ -1308,7 +1343,7 @@ class AxonApp : Application() {
     }
 
     private fun cleanupToolOutputs() {
-        get<AppScope>().launch(Dispatchers.IO) {
+        sweep {
             runCatching {
                 val dir = File(filesDir, FileFolders.TOOL_OUTPUTS)
                 if (!dir.exists()) return@runCatching
@@ -1336,7 +1371,7 @@ class AxonApp : Application() {
     private fun rearmSchedulesAfterRestore() {
         val marker = File(noBackupFilesDir, me.rerere.rikkahub.service.CRON_REARM_MARKER)
         if (!marker.exists()) return
-        get<AppScope>().launch(Dispatchers.IO) {
+        sweep {
             bootRestoreGate.await()
             try {
                 me.rerere.rikkahub.service.rearmAfterRestore(
@@ -1384,7 +1419,7 @@ class AxonApp : Application() {
     private fun rebuildMessageIndexAfterRestore() {
         val marker = File(noBackupFilesDir, BackupManager.FTS_REBUILD_MARKER)
         if (!marker.exists()) return
-        get<AppScope>().launch(Dispatchers.IO) {
+        sweep {
             runCatching {
                 // The restored database brings its own index and embeddings; only a missing
                 // keyword index is rebuilt (the full rebuild re-embedded the whole history).
@@ -1404,7 +1439,7 @@ class AxonApp : Application() {
      * deleted on success and retried next launch on failure.
      */
     private fun applyPortableCredentialsAfterRestore() {
-        get<AppScope>().launch(Dispatchers.IO) {
+        sweep {
             runCatching { get<BackupManager>().applyPortableCredentials() }
                 .onFailure { Log.w(TAG, "Portable credential apply failed; will retry next launch", it) }
         }
@@ -1418,7 +1453,7 @@ class AxonApp : Application() {
     private fun healPendingFtsSync() {
         val pending = FtsSyncGuard.pendingIds()
         if (pending.isEmpty()) return
-        get<AppScope>().launch(Dispatchers.IO) {
+        sweep {
             runCatching {
                 val repo = get<ConversationRepository>()
                 pending.forEach { id ->
@@ -1470,7 +1505,7 @@ class AxonApp : Application() {
      * fails expired ones, re-delivers skipped terminal notifications and applies retention.
      */
     private fun sweepVideoGenTasks() {
-        get<AppScope>().launch(Dispatchers.IO) {
+        sweep {
             runCatching { get<me.rerere.rikkahub.videogen.VideoGenRepository>().resumeSweep() }
                 .onFailure { Log.w(TAG, "video gen resume sweep failed", it) }
         }
@@ -1478,7 +1513,7 @@ class AxonApp : Application() {
 
     /** "Recently deleted" chats older than 30 days go for good, with their files. */
     private fun pruneChatBin() {
-        get<AppScope>().launch(Dispatchers.IO) {
+        sweep {
             bootRestoreGate.await()
             runCatching { get<me.rerere.rikkahub.service.ChatService>().pruneChatBin() }
                 .onSuccess { pruned -> if (pruned > 0) Log.i(TAG, "pruneChatBin: $pruned chats deleted for good") }
@@ -1488,7 +1523,7 @@ class AxonApp : Application() {
 
     /** An assistant deletion a restart cut short (its chats half gone) is finished. */
     private fun finishAssistantDeletes() {
-        get<AppScope>().launch(Dispatchers.IO) {
+        sweep {
             bootRestoreGate.await()
             runCatching { get<me.rerere.rikkahub.service.AssistantDeletion>().resumePending() }
                 .onFailure { Log.w(TAG, "finishing a cut-short assistant deletion failed; the next start tries again", it) }
@@ -1497,7 +1532,7 @@ class AxonApp : Application() {
 
     /** The notification history keeps 3 days (the nightly pass needs charging + idle). */
     private fun pruneNotificationHistory() {
-        get<AppScope>().launch(Dispatchers.IO) {
+        sweep {
             bootRestoreGate.await()
             runCatching { get<me.rerere.rikkahub.data.notifications.NotificationHistoryStore>().prune() }
                 .onSuccess { pruned -> if (pruned > 0) Log.i(TAG, "pruneNotificationHistory: $pruned rows deleted") }
@@ -1506,7 +1541,7 @@ class AxonApp : Application() {
     }
 
     private fun syncManagedFiles() {
-        get<AppScope>().launch(Dispatchers.IO) {
+        sweep {
             runCatching {
                 val filesManager = get<FilesManager>()
                 // Deleted chat files whose undo window passed before the process ended.
@@ -1573,6 +1608,8 @@ class AxonApp : Application() {
      * the user has auto-refresh enabled. Best-effort: failures keep the previous snapshot.
      */
     private fun refreshModelMetadataIfStale() {
+        // S11 - a network fetch (its client allows 2 minutes): on its own launch, never in the
+        // launch-sweep queue, where a bad network held every sweep after it.
         get<AppScope>().launch(Dispatchers.IO) {
             runCatching {
                 val settings = get<SettingsStore>().settingsFlowRaw.first()
@@ -1588,32 +1625,24 @@ class AxonApp : Application() {
     }
 
     /**
-     * Runs the local auto snapshot when the user enabled it and the interval elapsed.
-     * Best-effort: failures retry on the next start since the timestamp only advances
-     * on success.
+     * S11 - (re-)arms the local auto snapshot when the user enabled it. It no longer builds the
+     * backup zip at launch, next to the chat loading: AutoSnapshotWorker takes it once the interval
+     * elapsed and the phone is charging, or two days later without the charger
+     * (AutoSnapshotRunner.scheduleNext). The stamp only advances on success, so a failed or
+     * missed snapshot is due again at the next arming.
      */
-    private fun runAutoSnapshotIfDue() {
-        get<AppScope>().launch(Dispatchers.IO) {
+    private fun armAutoSnapshot() {
+        sweep {
             runCatching {
-                val stamp = me.rerere.rikkahub.data.sync.AutoSnapshotRunner.runIfDue(
-                    context = this@AxonApp,
-                    backupManager = get(),
-                    settingsStore = get(),
-                )
-                // 10-BG-05 - also (re-)arm the background scheduler so a due snapshot is
-                // taken even if the app is closed before the interval elapses. runIfDue
-                // returns the stamp to arm from (fresh success stamp / stored stamp / null
-                // on failure); null falls back to the stored stamp (remaining delay, never
-                // a zero-delay hot loop).
                 val settings = get<SettingsStore>().settingsFlowRaw.first()
                 me.rerere.rikkahub.data.sync.AutoSnapshotRunner.scheduleNext(
                     context = this@AxonApp,
                     enabled = settings.autoSnapshotEnabled,
-                    lastRunAtEpochMs = stamp ?: settings.autoSnapshotLastRunAt,
+                    lastRunAtEpochMs = settings.autoSnapshotLastRunAt,
                     intervalDays = settings.autoSnapshotIntervalDays,
                 )
             }.onFailure {
-                Log.w(TAG, "runAutoSnapshotIfDue failed", it)
+                Log.w(TAG, "arming the auto snapshot failed", it)
             }
         }
     }

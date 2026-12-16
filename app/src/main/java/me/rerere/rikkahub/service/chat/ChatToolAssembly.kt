@@ -8,7 +8,6 @@ import me.rerere.rikkahub.service.PENDING_TOOL_JSON_MARKER
 import me.rerere.rikkahub.service.closeStaleApprovedTools
 import me.rerere.rikkahub.service.afterPreviousGeneration
 import me.rerere.ai.ui.finishPendingTools
-import me.rerere.rikkahub.service.ChatService
 import me.rerere.rikkahub.service.cancelledToolByUser
 import me.rerere.rikkahub.service.closeOrphanedTools
 import me.rerere.rikkahub.service.findToolCallPart
@@ -51,17 +50,17 @@ private const val TAG = "ChatService"
  * tools, filtered by the assistant and the invocation. Moved out of ChatApprovalController as it
  * was: it decides what the model may call, not whether a call is approved.
  */
-internal class ChatToolAssembly(private val service: ChatService) {
+internal class ChatToolAssembly(private val host: ToolAssemblyHost) {
 
     /** F3: deep-research engine over the app's DI singletons (built once, reused). */
     private val deepResearchEngine: me.rerere.rikkahub.data.ai.research.DeepResearchEngine by lazy {
         me.rerere.rikkahub.data.ai.research.DeepResearchEngine.real(
-            providerManager = service.providerManager,
-            httpClient = service.okHttpClient,
-            tempDir = service.context.cacheDir,
+            providerManager = host.providerManager,
+            httpClient = host.okHttpClient,
+            tempDir = host.context.cacheDir,
             readerUserAgent = {
                 me.rerere.rikkahub.data.ai.net.ReaderAgent.resolve(
-                    service.settingsStore.settingsFlow.value.networkSetting.userAgent,
+                    host.settingsStore.settingsFlow.value.networkSetting.userAgent,
                 )
             },
         )
@@ -72,17 +71,17 @@ internal class ChatToolAssembly(private val service: ChatService) {
      * timeout really ends a slow read (a coroutine timeout cannot interrupt a blocking call).
      */
     private val searchPageReader: suspend (String) -> String? by lazy {
-        val client = service.okHttpClient.newBuilder()
+        val client = host.okHttpClient.newBuilder()
             .callTimeout(me.rerere.rikkahub.data.ai.research.SEARCH_READ_TIMEOUT_MS, java.util.concurrent.TimeUnit.MILLISECONDS)
             .build()
         val reader: suspend (String) -> String? = { url ->
             kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                 me.rerere.rikkahub.data.ai.research.readViaHttp(
                     httpClient = client,
-                    tempDir = service.context.cacheDir,
+                    tempDir = host.context.cacheDir,
                     source = me.rerere.rikkahub.data.ai.research.ResearchSource("search", "", url, ""),
                     userAgent = me.rerere.rikkahub.data.ai.net.ReaderAgent.resolve(
-                        service.settingsStore.settingsFlow.value.networkSetting.userAgent,
+                        host.settingsStore.settingsFlow.value.networkSetting.userAgent,
                     ),
                 ).takeIf { it.readError == null }?.text
             }
@@ -96,8 +95,8 @@ internal class ChatToolAssembly(private val service: ChatService) {
         invocationContext: me.rerere.rikkahub.data.ai.tools.ToolInvocationContext,
     ): me.rerere.ai.core.Tool = me.rerere.rikkahub.data.ai.tools.deepResearchTool(
         engine = deepResearchEngine,
-        dao = service.researchRunDao,
-        runRepository = service.agentRunRepository,
+        dao = host.researchRunDao,
+        runRepository = host.agentRunRepository,
         settings = settings,
         invocationContext = invocationContext,
         // Free-reading round - research reads fall back to an on-device render for
@@ -105,7 +104,7 @@ internal class ChatToolAssembly(private val service: ChatService) {
         renderReader = invocationContext.callerConversationId
             ?.takeIf { settings.enableWebFetchTools }
             ?.let { callerConvId ->
-                { url -> me.rerere.rikkahub.browser.RenderReader.read(service.context, callerConvId, url) }
+                { url -> me.rerere.rikkahub.browser.RenderReader.read(host.context, callerConvId, url) }
             },
         // The "Web fetch and extract" switch also governs
         // research: with it off, no direct reads and no render fallback (search-only run).
@@ -113,7 +112,7 @@ internal class ChatToolAssembly(private val service: ChatService) {
         // Research upgrade R3.2 - deep runs in a chat continue in the background; unattended
         // and incognito runs stay inline (nothing to post back into, or nothing to keep).
         startInBackground = if (!invocationContext.isHeadless && !invocationContext.isEphemeral) {
-            { request -> me.rerere.rikkahub.service.ResearchWork.enqueue(service.context, request) }
+            { request -> me.rerere.rikkahub.service.ResearchWork.enqueue(host.context, request) }
         } else {
             null
         },
@@ -121,7 +120,7 @@ internal class ChatToolAssembly(private val service: ChatService) {
 
     /** Read-only saved-research lookup (no egress, no spend). */
     internal fun researchHistoryToolFor(): me.rerere.ai.core.Tool =
-        me.rerere.rikkahub.data.ai.tools.researchHistoryTool(dao = service.researchRunDao)
+        me.rerere.rikkahub.data.ai.tools.researchHistoryTool(dao = host.researchRunDao)
 
     /** The snippet-only digest sibling (unattended-legal). */
     internal fun researchDigestToolFor(
@@ -129,8 +128,8 @@ internal class ChatToolAssembly(private val service: ChatService) {
         invocationContext: me.rerere.rikkahub.data.ai.tools.ToolInvocationContext,
     ): me.rerere.ai.core.Tool = me.rerere.rikkahub.data.ai.tools.researchDigestTool(
         engine = deepResearchEngine,
-        dao = service.researchRunDao,
-        runRepository = service.agentRunRepository,
+        dao = host.researchRunDao,
+        runRepository = host.agentRunRepository,
         settings = settings,
         invocationContext = invocationContext,
     )
@@ -186,7 +185,7 @@ private fun isMcpServerNameValid(name: String): Boolean =
             add(researchDigestToolFor(settings, invocationCtx))
             add(researchHistoryToolFor())
         }
-        addAll(service.localTools.getTools(assistant.localTools, invocationCtx))
+        addAll(host.localTools.getTools(assistant.localTools, invocationCtx))
         // The board tools exist inside a room, and in a one-to-one chat while its crew task runs
         // (B7 §2.3: the lead plans and reports on the board there too). Resolved through
         // Koin rather than a constructor parameter: LocalTools/ChatService both already depend on
@@ -216,9 +215,9 @@ private fun isMcpServerNameValid(name: String): Boolean =
                         invocation = invocationCtx,
                         memberNames = settings.assistants.associate { it.id.toString() to it.name },
                         team = me.rerere.rikkahub.room.RoomTeamAccess(
-                            read = { service.getConversationFlow(conversationId).value.roomConfig.teamTask },
+                            read = { host.getConversationFlow(conversationId).value.roomConfig.teamTask },
                             update = { transform ->
-                                service.updateConversationState(conversationId) { current ->
+                                host.updateConversationState(conversationId) { current ->
                                     val task = current.roomConfig.teamTask ?: return@updateConversationState current
                                     current.copy(roomConfig = current.roomConfig.copy(teamTask = transform(task)))
                                 }
@@ -234,11 +233,11 @@ private fun isMcpServerNameValid(name: String): Boolean =
             }
         }
         addAll(
-            service.createWorkspaceToolsIfReady(assistant.workspaceId?.toString(), conversation.workspaceCwd) {
+            createWorkspaceToolsIfReady(assistant.workspaceId?.toString(), conversation.workspaceCwd) {
                 // Wave 1, B6: /upload shows only this conversation's attachments.
                 me.rerere.rikkahub.data.ai.tools.conversationUploads(
-                    service.getConversationFlow(conversationId).value.currentMessages,
-                    java.io.File(service.context.filesDir, me.rerere.rikkahub.data.files.FileFolders.UPLOAD),
+                    host.getConversationFlow(conversationId).value.currentMessages,
+                    java.io.File(host.context.filesDir, me.rerere.rikkahub.data.files.FileFolders.UPLOAD),
                 )
             },
         )
@@ -253,8 +252,8 @@ private fun isMcpServerNameValid(name: String): Boolean =
             addAll(
                 createSkillTools(
                     enabledSkills = assistant.enabledSkills,
-                    allSkills = service.skillManager.listSkills(),
-                    skillManager = service.skillManager,
+                    allSkills = host.skillManager.listSkills(),
+                    skillManager = host.skillManager,
                     inlineAutoLoad = me.rerere.rikkahub.data.ai.tools.inlinesAutoLoadSkills(assistant, sharedRoom),
                 )
             )
@@ -268,17 +267,17 @@ private fun isMcpServerNameValid(name: String): Boolean =
         if (assistant.enableRecentChatsReference) {
             addAll(
                 me.rerere.rikkahub.data.ai.tools.createConversationTools(
-                    conversationRepo = service.conversationRepo,
+                    conversationRepo = host.conversationRepo,
                     assistantId = assistant.id,
                 )
             )
         }
-        val allMcp = service.mcpManager.getAllAvailableTools(assistant.id)
+        val allMcp = host.mcpManager.getAllAvailableTools(assistant.id)
         val invalidNames = allMcp.map { it.second }.distinct().filter { !isMcpServerNameValid(it) }
         if (validateMcpNames && invalidNames.isNotEmpty()) {
-            service.addError(
+            host.addError(
                 error = IllegalStateException(
-                    service.context.getString(
+                    host.context.getString(
                         R.string.error_mcp_invalid_server_name,
                         invalidNames.joinToString(", ")
                     )
@@ -323,7 +322,7 @@ private fun isMcpServerNameValid(name: String): Boolean =
                             )
                         },
                         execute = {
-                            service.mcpManager.callTool(
+                            host.mcpManager.callTool(
                                 serverId = serverId,
                                 toolName = mcpTool.name,
                                 args = it.jsonObject,
@@ -337,6 +336,24 @@ private fun isMcpServerNameValid(name: String): Boolean =
                 )
             }
     }))))
+
+    /** The workspace tools of [workspaceId] once its shell is READY (moved from ChatService, B9). */
+    private suspend fun createWorkspaceToolsIfReady(
+        workspaceId: String?,
+        cwd: String? = null,
+        uploads: () -> List<java.io.File> = { emptyList() },
+    ): List<Tool> {
+        if (workspaceId.isNullOrBlank()) return emptyList()
+        val workspace = host.workspaceRepository.getById(workspaceId) ?: return emptyList()
+        if (workspace.shellStatus != me.rerere.workspace.WorkspaceShellStatus.READY.name) {
+            Log.d(
+                TAG,
+                "createWorkspaceToolsIfReady: skip workspace tools, workspace=$workspaceId, status=${workspace.shellStatus}"
+            )
+            return emptyList()
+        }
+        return createWorkspaceTools(workspaceId, host.workspaceRepository, cwd, uploads)
+    }
 
     /**
      * Who a crew task's plan may assign: a room's members; in a one-to-one chat (B7 §2.3), the lead
@@ -357,14 +374,14 @@ private fun isMcpServerNameValid(name: String): Boolean =
     private suspend fun helperShell(conversationId: Uuid, tools: List<Tool>): List<Tool> {
         val parent = me.rerere.rikkahub.subagent.HelperShell.shellFrom(conversationId) ?: return tools
         return me.rerere.rikkahub.subagent.HelperShell.guard(conversationId, tools) { input ->
-            val always = me.rerere.rikkahub.utils.cancellableCatching { service.toolApprovalPreferences.hasAlwaysGrant(me.rerere.rikkahub.subagent.HelperShell.TOOL) }
+            val always = me.rerere.rikkahub.utils.cancellableCatching { host.toolApprovalPreferences.hasAlwaysGrant(me.rerere.rikkahub.subagent.HelperShell.TOOL) }
                 .onFailure { Log.w(TAG, "always-grant read failed; the helper's command gets no stored grant", it) }
                 .getOrDefault(false)
             me.rerere.rikkahub.subagent.HelperShell.covers(
                 inputJson = input,
                 parent = parent,
                 parentMessages = parentMessagesOf(parent),
-                childMessages = service.getConversationFlow(conversationId).value.currentMessages,
+                childMessages = host.getConversationFlow(conversationId).value.currentMessages,
                 alwaysGranted = always,
             )
         }
@@ -376,8 +393,8 @@ private fun isMcpServerNameValid(name: String): Boolean =
      * it is never read; null (nothing runs) when neither can be read (B7 fix round).
      */
     private suspend fun parentMessagesOf(parent: Uuid): List<me.rerere.ai.ui.UIMessage>? {
-        service.sessions[parent]?.takeIf { it.loaded.value }?.let { return it.state.value.currentMessages }
-        return me.rerere.rikkahub.utils.cancellableCatching { service.conversationRepo.getConversationById(parent) }
+        host.loadedMessages(parent)?.let { return it }
+        return me.rerere.rikkahub.utils.cancellableCatching { host.conversationRepo.getConversationById(parent) }
             .onFailure { Log.w(TAG, "the helper's chat could not be read; its command does not run", it) }
             .getOrNull()
             ?.currentMessages

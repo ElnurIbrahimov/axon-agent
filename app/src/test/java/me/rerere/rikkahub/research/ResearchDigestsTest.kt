@@ -25,7 +25,7 @@ class ResearchDigestsTest {
         assertTrue(tool.contains("name = \"research_digest\""))
         assertTrue(tool.contains("fetchEnabled = false"))
 
-        val ctrl = (repoFile("app/src/main/java/me/rerere/rikkahub/service/chat/ChatApprovalController.kt").readText() + repoFile("app/src/main/java/me/rerere/rikkahub/service/chat/ChatToolAssembly.kt").readText()).replace("\r\n", "\n")
+        val ctrl = repoFile("app/src/main/java/me/rerere/rikkahub/service/chat/ChatToolAssembly.kt").readText().replace("\r\n", "\n")
         assertTrue(ctrl.contains("researchDigestToolFor("))
         assertTrue(ctrl.contains("add(researchDigestToolFor(settings, invocationCtx))"))
 

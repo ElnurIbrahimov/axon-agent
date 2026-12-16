@@ -1,5 +1,7 @@
 package me.rerere.rikkahub
 
+import kotlinx.coroutines.launch
+
 /**
  * Startup initializers.
  *
@@ -65,4 +67,86 @@ internal fun measureStartupInitializers(
         onMeasured(initializer.name, elapsed)
     }
     return total
+}
+
+/** S11: how long the launch-sweep queue waits for one sweep before it moves on (the sweep goes on). */
+internal const val LAUNCH_SWEEP_WAIT_MS = 30_000L
+
+/**
+ * S11 - the launch sweeps' work, one after another. Each sweep used to launch its own IO
+ * coroutine, so about 23 of them hit the database at the same moment, just as he started to use
+ * the app. A sweep that fails is reported and the next one still runs; one still running after
+ * [waitMs] is left to finish on its own and the queue moves on, so a hang never holds the rest.
+ */
+internal class LaunchSweepQueue(private val waitMs: Long = LAUNCH_SWEEP_WAIT_MS) {
+    private val work = kotlinx.coroutines.channels.Channel<Pair<String, suspend kotlinx.coroutines.CoroutineScope.() -> Unit>>(
+        kotlinx.coroutines.channels.Channel.UNLIMITED,
+    )
+    private val started = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    /** The name of the sweep being registered now (registration is one call at a time). */
+    @Volatile
+    private var naming: String? = null
+
+    /** Runs [register]; the work it queues is logged as [name]. */
+    fun <T> named(name: String, register: () -> T): T {
+        naming = name
+        try {
+            return register()
+        } finally {
+            naming = null
+        }
+    }
+
+    /** Queues [block] behind the work already queued. */
+    fun add(block: suspend kotlinx.coroutines.CoroutineScope.() -> Unit) {
+        work.trySend((naming ?: "launch sweep") to block)
+    }
+
+    /**
+     * Runs the queued work in order for as long as [scope] lives; only the first call starts it.
+     * Each sweep runs with [scope] as its receiver, so a coroutine it launches (a workflow run it
+     * resumes) is detached as it always was and never holds the queue.
+     */
+    fun start(
+        scope: kotlinx.coroutines.CoroutineScope,
+        onFailure: (name: String, failure: Throwable) -> Unit,
+        onSlow: (name: String) -> Unit = {},
+    ) {
+        if (!started.compareAndSet(false, true)) return
+        scope.launch {
+            for ((name, block) in work) {
+                val sweep = scope.launch {
+                    try {
+                        block(scope)
+                    } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                        // Its own cancellation (a timeout inside it), not the queue's: reported, so a
+                        // sweep cut short shows in the log.
+                        if (scope.coroutineContext[kotlinx.coroutines.Job]?.isActive != false) onFailure(name, cancelled)
+                        throw cancelled
+                    } catch (failure: Throwable) {
+                        onFailure(name, failure)
+                    }
+                }
+                if (kotlinx.coroutines.withTimeoutOrNull(waitMs) { sweep.join() } == null) onSlow(name)
+            }
+        }
+    }
+}
+
+/**
+ * S10 - the chat engine is built off the main thread (resolving ChatService builds about 40
+ * dependencies, which ran on Main while the first chat frames were drawn), after [gate]; only
+ * [startOnMain] (the reply bubble's start) runs on [main].
+ */
+internal suspend fun <T> buildOffMainThenStart(
+    gate: suspend () -> Unit,
+    build: () -> T,
+    startOnMain: (T) -> Unit,
+    io: kotlinx.coroutines.CoroutineDispatcher = kotlinx.coroutines.Dispatchers.IO,
+    main: kotlinx.coroutines.CoroutineDispatcher = kotlinx.coroutines.Dispatchers.Main,
+) {
+    gate()
+    val built = kotlinx.coroutines.withContext(io) { build() }
+    kotlinx.coroutines.withContext(main) { startOnMain(built) }
 }

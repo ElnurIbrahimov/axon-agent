@@ -22,9 +22,12 @@ private const val TAG = "AutoSnapshotWorker"
  * L10 10-BG-05 - the auto-snapshot runner previously ran only inside the launch-sweep
  * cluster, so a due snapshot was never taken while the app stayed closed. This worker is
  * scheduled for the due time (AutoSnapshotRunner.scheduleNext) and re-arms itself after a
- * successful run, so snapshots keep happening in the background. Failures intentionally do
- * not re-arm: the timestamp only advances on success, so the launch sweep retries on the
- * next app start (same semantics the runner always had).
+ * successful run, so snapshots keep happening in the background. Since S11 it is the only
+ * place a snapshot is taken: the due one waits for the charger, and a second request takes it
+ * without the charger once it is two days late (AutoSnapshotPolicy.UNCHARGED_AFTER_MS);
+ * whichever runs first takes it. Failures intentionally do not re-arm: the timestamp only
+ * advances on success, so the other request, or the re-arm at the next app start (the launch
+ * sweep only arms, it never builds the zip), tries again.
  */
 class AutoSnapshotWorker(
     appContext: Context,
@@ -37,8 +40,9 @@ class AutoSnapshotWorker(
         // A WorkManager-only wakeup must not race a staged restore install.
         bootRestoreGate.await()
         // The runner returns the stamp to arm from: a fresh success stamp, the stored stamp
-        // when not due yet, or null on failure. null -> no re-arm (the launch sweep retries
-        // on the next app start, matching the runner's success-only timestamp advance).
+        // when not due yet, or null on failure. null -> no re-arm (the other request, charging
+        // or uncharged, is still pending and retries; the launch only re-arms both, matching the
+        // runner's success-only timestamp advance).
         val stamp = runCatching {
             AutoSnapshotRunner.runIfDue(
                 context = applicationContext,

@@ -125,10 +125,6 @@ class ToolApprovalAllowListTest {
             "the send and continue paths end the task when a round throws",
             Regex("""if \(e is CancellationException\) throw e\s+endLongTaskOnFailure\(conversationId\)""").findAll(service).count() >= 2,
         )
-        val approvals = SourcePin.stripComments(SourcePin.text("app/src/main/java/me/rerere/rikkahub/service/chat/ChatApprovalController.kt"))
-        assertTrue(
-            "the approval resume path does the same",
-            Regex("""if \(e is CancellationException\) throw e\s+service\.endLongTaskOnFailure\(conversationId\)""").containsMatchIn(approvals),
-        )
+        // The approval resume path does the same: behaviour-tested in ApprovalSeamScenarioTest.
     }
 }

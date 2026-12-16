@@ -139,7 +139,7 @@ class McpReadOnlyPolicyTest {
         // The central policy must keep failing closed for the opaque mcp__ surface.
         assertTrue(ToolApprovalDefaults.requiresApproval("mcp__docs__search"))
         // ...and the readOnly predicate is what the controller now consults.
-        val controller = (repoFile("app/src/main/java/me/rerere/rikkahub/service/chat/ChatApprovalController.kt").readText() + repoFile("app/src/main/java/me/rerere/rikkahub/service/chat/ChatToolAssembly.kt").readText()).replace("\r\n", "\n")
+        val controller = repoFile("app/src/main/java/me/rerere/rikkahub/service/chat/ChatToolAssembly.kt").readText().replace("\r\n", "\n")
         assertTrue(controller.contains("mcpToolRequiresApproval("))
         assertTrue(controller.contains("isMcpServerReadOnly("))
         // The hardline name lists and the delete/send verbs, read off the server's own name for the

@@ -18,7 +18,6 @@ import me.rerere.rikkahub.costguards.TokenBudgetTracker
 import me.rerere.rikkahub.room.RoomNowBar
 import me.rerere.rikkahub.room.RoomPresence
 import me.rerere.rikkahub.service.ChatNotificationActionReceiver
-import me.rerere.rikkahub.service.ChatService
 import me.rerere.rikkahub.service.liveUpdateSegmentColors
 import me.rerere.rikkahub.service.liveUpdateStageIndex
 import me.rerere.rikkahub.utils.NotificationProgressSpec
@@ -27,14 +26,18 @@ import me.rerere.rikkahub.utils.sendNotification
 
 /**
  * I8.1 - chat notification production extracted from ChatService (completion / approval /
- * live-update notices, per-conversation id sequences, conversation deep link). The service
- * reaches it through `by lazy` construction.
+ * live-update notices, per-conversation id sequences, conversation deep link). It sees the
+ * engine only through [NotificationHost] (B9), and keeps its own state (the id sequences and
+ * the live-update clock).
  */
 /**
  * Fixed id for the per-conversation live-update notification; the stable
  * identity rides a per-conversation tag (see [liveUpdateTag]).
  */
 private const val LIVE_UPDATE_NOTIFICATION_ID = 10_000
+
+/** The shortest gap between two live updates of one chat (see liveUpdateDue). */
+internal const val LIVE_UPDATE_MIN_INTERVAL_MS = 750L
 
 /**
  * Skill tests and skill drafts run in throwaway chats that are deleted when the run ends. A reply,
@@ -53,7 +56,7 @@ internal fun shadeOffersToolDecision(toolName: String, input: String): Boolean =
     toolName !in me.rerere.rikkahub.data.ai.tools.ToolApprovalDefaults.NO_ALWAYS_ALLOW &&
         me.rerere.rikkahub.data.ai.tools.ShellApprovalText.approvableOutsideApp(toolName, input)
 
-internal class ChatNotificationController(private val service: ChatService) {
+internal class ChatNotificationController(private val host: NotificationHost) {
 
     /**
      * Per-conversation notification id / PendingIntent request-code allocator.
@@ -74,13 +77,29 @@ internal class ChatNotificationController(private val service: ChatService) {
             nextConversationNotificationSequence.incrementAndGet()
         }
 
+    /** Perf: when each chat's live update was last posted (per-chunk posting was 20-100/s). */
+    private val lastLiveUpdateAtMs = ConcurrentHashMap<Uuid, Long>()
+
     /**
-     * Drop the per-conversation sequence when its session is torn down.
-     * Ids are allocated monotonically and never reused, so eviction only bounds the map
+     * Whether a live update for [conversationId] may be posted at [nowMs]: at most one per
+     * [LIVE_UPDATE_MIN_INTERVAL_MS] (~1.3/s keeps it live and cheap; Android dropped most of the
+     * rest). A true answer books the post.
+     */
+    internal fun liveUpdateDue(conversationId: Uuid, nowMs: Long = System.currentTimeMillis()): Boolean {
+        val lastPosted = lastLiveUpdateAtMs[conversationId] ?: 0L
+        if (nowMs - lastPosted < LIVE_UPDATE_MIN_INTERVAL_MS) return false
+        lastLiveUpdateAtMs[conversationId] = nowMs
+        return true
+    }
+
+    /**
+     * Drop the per-conversation sequence (and the live-update clock) when its session is torn
+     * down. Ids are allocated monotonically and never reused, so eviction only bounds the map
      * (a later re-notify of the same conversation gets a fresh id, never a recycled one).
      */
     internal fun dropConversationSequence(conversationId: Uuid) {
         conversationNotificationSequence.remove(conversationId)
+        lastLiveUpdateAtMs.remove(conversationId)
     }
 
     // ---- 通知 ----
@@ -89,21 +108,21 @@ internal class ChatNotificationController(private val service: ChatService) {
         // 先取消 Live Update 通知
         cancelLiveUpdateNotification(conversationId)
         // The widget's status line follows the turn's end.
-        runCatching { me.rerere.rikkahub.widget.QuickAskWidgetProvider.notifyStateChanged(service.context) }
+        runCatching { me.rerere.rikkahub.widget.QuickAskWidgetProvider.notifyStateChanged(host.context) }
 
-        val conversation = service.getConversationFlow(conversationId).value
+        val conversation = host.conversation(conversationId)
         if (!postsChatNotifications(conversation)) return
         // Rooms: the round's end reads "Room replied", with who spoke under it.
         val room = conversation.roomMode.isRoom
-        service.context.sendNotification(
+        host.context.sendNotification(
             channelId = CHAT_COMPLETED_NOTIFICATION_CHANNEL_ID,
             notificationId = getGenerationDoneNotificationId(conversationId)
         ) {
-            title = if (room) service.context.getString(R.string.notification_room_replied) else senderName
+            title = if (room) host.context.getString(R.string.notification_room_replied) else senderName
             if (room && senderName.isNotBlank()) subText = senderName
             // Incognito conversations never leak a snippet into the shade.
             content = if (conversation.isEphemeral || me.rerere.rikkahub.data.lock.LockedChats.isLocked(conversation.id.toString())) {
-                service.context.getString(R.string.notification_ephemeral_ready)
+                host.context.getString(R.string.notification_ephemeral_ready)
             } else {
                 conversation.currentMessages.lastOrNull()?.toText()
                     ?.let { me.rerere.rikkahub.ui.components.message.cleanSpokenText(it) }
@@ -112,13 +131,13 @@ internal class ChatNotificationController(private val service: ChatService) {
             autoCancel = true
             useDefaults = true
             category = NotificationCompat.CATEGORY_MESSAGE
-            contentIntent = getPendingIntent(service.context, conversationId)
+            contentIntent = getPendingIntent(host.context, conversationId)
             // Answer without opening the app.
             actions = listOf(chatReplyAction(conversationId))
             // No snippet on the lock screen when the pref says so.
-            if (service.settingsStore.settingsFlow.value.displaySetting.hideNotificationContentOnLockScreen) {
-                publicTitle = service.context.getString(R.string.app_name)
-                publicContent = service.context.getString(R.string.notification_locked_hidden)
+            if (host.hidesContentOnLockScreen()) {
+                publicTitle = host.context.getString(R.string.app_name)
+                publicContent = host.context.getString(R.string.notification_locked_hidden)
             }
         }
     }
@@ -126,9 +145,9 @@ internal class ChatNotificationController(private val service: ChatService) {
     /** Inline reply straight from the completion notice. */
     private fun chatReplyAction(conversationId: Uuid): NotificationCompat.Action {
         val remoteInput = RemoteInput.Builder(ChatNotificationActionReceiver.KEY_REPLY_TEXT)
-            .setLabel(service.context.getString(R.string.chat_notification_reply))
+            .setLabel(host.context.getString(R.string.chat_notification_reply))
             .build()
-        val intent = Intent(service.context, ChatNotificationActionReceiver::class.java).apply {
+        val intent = Intent(host.context, ChatNotificationActionReceiver::class.java).apply {
             action = ChatNotificationActionReceiver.ACTION_CHAT_REPLY
             putExtra(ChatNotificationActionReceiver.EXTRA_CONVERSATION_ID, conversationId.toString())
             // The receiver's cancel branch existed but no chat sender ever
@@ -140,7 +159,7 @@ internal class ChatNotificationController(private val service: ChatService) {
             )
         }
         val pending = PendingIntent.getBroadcast(
-            service.context,
+            host.context,
             // +2_000_000 keeps the action's request-code space clear of the deep-link
             // space (+1_000_000) and every other id family.
             notificationSequenceFor(conversationId) + 2_000_000,
@@ -150,7 +169,7 @@ internal class ChatNotificationController(private val service: ChatService) {
         )
         return NotificationCompat.Action.Builder(
             0,
-            service.context.getString(R.string.chat_notification_reply),
+            host.context.getString(R.string.chat_notification_reply),
             pending,
         )
             .addRemoteInput(remoteInput)
@@ -159,19 +178,19 @@ internal class ChatNotificationController(private val service: ChatService) {
 
     /** Stop the running generation from the live-update notice. */
     private fun chatStopAction(conversationId: Uuid): NotificationCompat.Action {
-        val intent = Intent(service.context, ChatNotificationActionReceiver::class.java).apply {
+        val intent = Intent(host.context, ChatNotificationActionReceiver::class.java).apply {
             action = ChatNotificationActionReceiver.ACTION_CHAT_STOP
             putExtra(ChatNotificationActionReceiver.EXTRA_CONVERSATION_ID, conversationId.toString())
         }
         val pending = PendingIntent.getBroadcast(
-            service.context,
+            host.context,
             notificationSequenceFor(conversationId) + 3_000_000,
             intent,
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
         return NotificationCompat.Action.Builder(
             0,
-            service.context.getString(R.string.stop),
+            host.context.getString(R.string.stop),
             pending,
         ).build()
     }
@@ -181,23 +200,23 @@ internal class ChatNotificationController(private val service: ChatService) {
         senderName: String,
         pendingTool: UIMessagePart.Tool,
     ) {
-        if (!postsChatNotifications(service.getConversationFlow(conversationId).value)) return
+        if (!postsChatNotifications(host.conversation(conversationId))) return
         val toolName = pendingTool.toolName
             .removePrefix("mcp__")
             .substringAfter("__", missingDelimiterValue = pendingTool.toolName.removePrefix("mcp__"))
         // A Termux call shows what it will run. Only a single short plain line may be approved
         // from the shade; anything longer, multi-line or with hidden characters opens the app.
         val shade = me.rerere.rikkahub.data.ai.tools.ShellApprovalText.shade(pendingTool.toolName, pendingTool.input)
-        val needsApproval = service.context.getString(R.string.setting_mcp_page_needs_approval)
+        val needsApproval = host.context.getString(R.string.setting_mcp_page_needs_approval)
         // U2 - the notice asks in the card's own words, with the picture of the spot when there is one.
-        val sentence = me.rerere.rikkahub.service.approvalSentenceFor(service.context, pendingTool)
-        val picture = me.rerere.rikkahub.service.ApprovalCrops.fileFor(service.context, pendingTool.toolCallId)
+        val sentence = me.rerere.rikkahub.service.approvalSentenceFor(host.context, pendingTool)
+        val picture = me.rerere.rikkahub.service.ApprovalCrops.fileFor(host.context, pendingTool.toolCallId)
             ?.let { file ->
                 runCatching { android.graphics.BitmapFactory.decodeFile(file.path) }
                     .onFailure { android.util.Log.w("ChatNotifications", "approval picture unreadable", it) }
                     .getOrNull()
             }
-        service.context.sendNotification(
+        host.context.sendNotification(
             channelId = CHAT_COMPLETED_NOTIFICATION_CHANNEL_ID,
             notificationId = getToolApprovalNotificationId(conversationId),
         ) {
@@ -206,7 +225,7 @@ internal class ChatNotificationController(private val service: ChatService) {
             content = when {
                 shade == null -> "$needsApproval: ${sentence.text}"
                 shade.approveInShade -> "$needsApproval: ${shade.text}"
-                else -> service.context.resources.getQuantityString(
+                else -> host.context.resources.getQuantityString(
                     R.plurals.termux_approval_open_app,
                     shade.lineCount.coerceAtLeast(1),
                     shade.lineCount.coerceAtLeast(1),
@@ -216,7 +235,7 @@ internal class ChatNotificationController(private val service: ChatService) {
             autoCancel = true
             useDefaults = true
             category = NotificationCompat.CATEGORY_MESSAGE
-            contentIntent = getPendingIntent(service.context, conversationId)
+            contentIntent = getPendingIntent(host.context, conversationId)
             // approve/deny straight from the shade, once-only. Tools that
             // may never be always-allowed keep their weight: they need the in-app surface.
             if (shadeOffersToolDecision(pendingTool.toolName, pendingTool.input)) {
@@ -235,7 +254,7 @@ internal class ChatNotificationController(private val service: ChatService) {
         toolName: String,
         approved: Boolean,
     ): NotificationCompat.Action {
-        val intent = Intent(service.context, ChatNotificationActionReceiver::class.java).apply {
+        val intent = Intent(host.context, ChatNotificationActionReceiver::class.java).apply {
             action = if (approved) {
                 ChatNotificationActionReceiver.ACTION_TOOL_APPROVE
             } else {
@@ -246,7 +265,7 @@ internal class ChatNotificationController(private val service: ChatService) {
             putExtra(ChatNotificationActionReceiver.EXTRA_TOOL_NAME, toolName)
         }
         val pending = PendingIntent.getBroadcast(
-            service.context,
+            host.context,
             // +4M / +5M keep the decision actions clear of every other request-code space.
             notificationSequenceFor(conversationId) + if (approved) 4_000_000 else 5_000_000,
             intent,
@@ -255,7 +274,7 @@ internal class ChatNotificationController(private val service: ChatService) {
         // Android 12+ asks for the unlock before it delivers a lock-screen Approve; Deny needs none.
         return NotificationCompat.Action.Builder(
             0,
-            service.context.getString(
+            host.context.getString(
                 if (approved) R.string.notif_action_approve else R.string.notif_action_deny,
             ),
             pending,
@@ -290,7 +309,7 @@ internal class ChatNotificationController(private val service: ChatService) {
     ) {
         val lastMessage = messages.lastOrNull() ?: return
         val parts = lastMessage.parts
-        val conversation = service.getConversationFlow(conversationId).value
+        val conversation = host.conversation(conversationId)
         if (!postsChatNotifications(conversation)) return
 
         // The live-update notice carries up to 200 chars of reply/reasoning
@@ -301,8 +320,8 @@ internal class ChatNotificationController(private val service: ChatService) {
         val isEphemeral = conversation.isEphemeral || me.rerere.rikkahub.data.lock.LockedChats.isLocked(conversation.id.toString())
         val (chipText, statusText, contentText) = if (isEphemeral) {
             Triple(
-                service.context.getString(R.string.notification_live_update_chip_writing),
-                service.context.getString(R.string.notification_ephemeral_ready),
+                host.context.getString(R.string.notification_live_update_chip_writing),
+                host.context.getString(R.string.notification_ephemeral_ready),
                 "",
             )
         } else {
@@ -314,7 +333,7 @@ internal class ChatNotificationController(private val service: ChatService) {
         // writing); the chip text above already tracks the same stage for the status bar.
         val stage = liveUpdateStageIndex(parts)
 
-        service.context.sendNotification(
+        host.context.sendNotification(
             channelId = CHAT_LIVE_UPDATE_NOTIFICATION_CHANNEL_ID,
             notificationId = LIVE_UPDATE_NOTIFICATION_ID,
             tag = liveUpdateTag(conversationId)
@@ -326,7 +345,7 @@ internal class ChatNotificationController(private val service: ChatService) {
             onlyAlertOnce = true
             category = NotificationCompat.CATEGORY_PROGRESS
             useBigTextStyle = true
-            contentIntent = getPendingIntent(service.context, conversationId)
+            contentIntent = getPendingIntent(host.context, conversationId)
             requestPromotedOngoing = true
             shortCriticalText = chipText
             progress = NotificationProgressSpec(percent = null, segmentColors = liveUpdateSegmentColors(stage))
@@ -334,11 +353,11 @@ internal class ChatNotificationController(private val service: ChatService) {
             actions = listOf(chatStopAction(conversationId))
             // Lock-screen redaction: incognito always; the pref otherwise.
             if (isEphemeral) {
-                publicTitle = service.context.getString(R.string.app_name)
-                publicContent = service.context.getString(R.string.notification_ephemeral_ready)
-            } else if (service.settingsStore.settingsFlow.value.displaySetting.hideNotificationContentOnLockScreen) {
-                publicTitle = service.context.getString(R.string.app_name)
-                publicContent = service.context.getString(R.string.notification_locked_hidden)
+                publicTitle = host.context.getString(R.string.app_name)
+                publicContent = host.context.getString(R.string.notification_ephemeral_ready)
+            } else if (host.hidesContentOnLockScreen()) {
+                publicTitle = host.context.getString(R.string.app_name)
+                publicContent = host.context.getString(R.string.notification_locked_hidden)
             }
         }
     }
@@ -363,32 +382,32 @@ internal class ChatNotificationController(private val service: ChatService) {
                 // message text, file paths or args): the label above names the tool; the body
                 // stays empty.
                 Triple(
-                    service.context.getString(R.string.notification_live_update_chip_tool),
-                    service.context.getString(R.string.notification_live_update_tool, toolName),
+                    host.context.getString(R.string.notification_live_update_chip_tool),
+                    host.context.getString(R.string.notification_live_update_tool, toolName),
                     ""
                 )
             }
             // 正在思考（Reasoning 未结束）
             lastReasoning != null && lastReasoning.finishedAt == null -> {
                 Triple(
-                    service.context.getString(R.string.notification_live_update_chip_thinking),
-                    service.context.getString(R.string.notification_live_update_thinking),
+                    host.context.getString(R.string.notification_live_update_chip_thinking),
+                    host.context.getString(R.string.notification_live_update_thinking),
                     lastReasoning.reasoning.takeLast(200)
                 )
             }
             // 正在写回复
             lastText != null -> {
                 Triple(
-                    service.context.getString(R.string.notification_live_update_chip_writing),
-                    service.context.getString(R.string.notification_live_update_writing),
+                    host.context.getString(R.string.notification_live_update_chip_writing),
+                    host.context.getString(R.string.notification_live_update_writing),
                     lastText.text.takeLast(200)
                 )
             }
             // 默认状态
             else -> {
                 Triple(
-                    service.context.getString(R.string.notification_live_update_chip_writing),
-                    service.context.getString(R.string.notification_live_update_title),
+                    host.context.getString(R.string.notification_live_update_chip_writing),
+                    host.context.getString(R.string.notification_live_update_title),
                     ""
                 )
             }
@@ -407,17 +426,17 @@ internal class ChatNotificationController(private val service: ChatService) {
         names: Map<Uuid, String>,
         current: Uuid?,
     ) {
-        val conversation = service.getConversationFlow(conversationId).value
+        val conversation = host.conversation(conversationId)
         if (!postsChatNotifications(conversation)) return
         val isEphemeral = conversation.isEphemeral || me.rerere.rikkahub.data.lock.LockedChats.isLocked(conversation.id.toString())
         val answering = RoomNowBar.answering(presence, roster, current)
         val who = RoomNowBar.names(answering, names)
-            .ifBlank { conversation.title.ifBlank { service.context.getString(R.string.app_name) } }
+            .ifBlank { conversation.title.ifBlank { host.context.getString(R.string.app_name) } }
         val stage = RoomNowBar.stage(presence, answering)
         val (chipText, statusText) = when (stage) {
             RoomNowBar.Stage.THINKING -> Pair(
-                service.context.getString(R.string.notification_live_update_chip_thinking),
-                service.context.getString(R.string.notification_live_update_thinking),
+                host.context.getString(R.string.notification_live_update_chip_thinking),
+                host.context.getString(R.string.notification_live_update_thinking),
             )
             RoomNowBar.Stage.TOOL -> {
                 // The tool's bare name, never its input (see determineNotificationContent).
@@ -425,38 +444,38 @@ internal class ChatNotificationController(private val service: ChatService) {
                 val toolName = raw.removePrefix("mcp__")
                     .substringAfter("__", missingDelimiterValue = raw.removePrefix("mcp__"))
                 Pair(
-                    service.context.getString(R.string.notification_live_update_chip_tool),
-                    service.context.getString(R.string.notification_live_update_tool, toolName),
+                    host.context.getString(R.string.notification_live_update_chip_tool),
+                    host.context.getString(R.string.notification_live_update_tool, toolName),
                 )
             }
             RoomNowBar.Stage.WRITING -> Pair(
-                service.context.getString(R.string.notification_live_update_chip_writing),
-                service.context.getString(R.string.notification_live_update_writing),
+                host.context.getString(R.string.notification_live_update_chip_writing),
+                host.context.getString(R.string.notification_live_update_writing),
             )
         }
-        service.context.sendNotification(
+        host.context.sendNotification(
             channelId = CHAT_LIVE_UPDATE_NOTIFICATION_CHANNEL_ID,
             notificationId = LIVE_UPDATE_NOTIFICATION_ID,
             tag = liveUpdateTag(conversationId)
         ) {
-            title = service.context.getString(R.string.notification_room_answering, who)
+            title = host.context.getString(R.string.notification_room_answering, who)
             content = statusText
             if (!isEphemeral && conversation.title.isNotBlank()) subText = conversation.title
             ongoing = true
             onlyAlertOnce = true
             category = NotificationCompat.CATEGORY_PROGRESS
-            contentIntent = getPendingIntent(service.context, conversationId)
+            contentIntent = getPendingIntent(host.context, conversationId)
             requestPromotedOngoing = true
             shortCriticalText = chipText
             progress = NotificationProgressSpec(percent = null, segmentColors = liveUpdateSegmentColors(stage.ordinal))
             // One-tap stop for the whole round.
             actions = listOf(chatStopAction(conversationId))
             if (isEphemeral) {
-                publicTitle = service.context.getString(R.string.app_name)
-                publicContent = service.context.getString(R.string.notification_ephemeral_ready)
-            } else if (service.settingsStore.settingsFlow.value.displaySetting.hideNotificationContentOnLockScreen) {
-                publicTitle = service.context.getString(R.string.app_name)
-                publicContent = service.context.getString(R.string.notification_locked_hidden)
+                publicTitle = host.context.getString(R.string.app_name)
+                publicContent = host.context.getString(R.string.notification_ephemeral_ready)
+            } else if (host.hidesContentOnLockScreen()) {
+                publicTitle = host.context.getString(R.string.app_name)
+                publicContent = host.context.getString(R.string.notification_locked_hidden)
             }
         }
     }
@@ -466,11 +485,11 @@ internal class ChatNotificationController(private val service: ChatService) {
      * and was never cancelled, so approving in-app left a stale prompt in the shade.
      */
     internal fun cancelToolApprovalNotification(conversationId: Uuid) {
-        service.context.cancelNotification(getToolApprovalNotificationId(conversationId))
+        host.context.cancelNotification(getToolApprovalNotificationId(conversationId))
     }
 
     internal fun cancelLiveUpdateNotification(conversationId: Uuid) {
-        service.context.cancelNotification(
+        host.context.cancelNotification(
             LIVE_UPDATE_NOTIFICATION_ID,
             tag = liveUpdateTag(conversationId),
         )
@@ -481,7 +500,7 @@ internal class ChatNotificationController(private val service: ChatService) {
      * result chips, live updates): tapping opens [conversationId] in the app.
      */
     internal fun conversationPendingIntent(conversationId: Uuid): PendingIntent =
-        getPendingIntent(service.context, conversationId)
+        getPendingIntent(host.context, conversationId)
 
     private fun getPendingIntent(ctx: Context, conversationId: Uuid): PendingIntent {
         val intent = Intent(ctx, RouteActivity::class.java).apply {
@@ -489,7 +508,7 @@ internal class ChatNotificationController(private val service: ChatService) {
             putExtra("conversationId", conversationId.toString())
         }
         return PendingIntent.getActivity(
-            service.context,
+            host.context,
             // +1_000_000 keeps this request-code space clear of NotificationTool.kt's own
             // per-conversation sequence (also small ints starting at 1): both target the same
             // RouteActivity with no action/data/categories set, so those intents are
@@ -512,7 +531,7 @@ internal class ChatNotificationController(private val service: ChatService) {
         hard: Boolean,
     ) {
         val cap = (if (hard) snapshot.hardCap else snapshot.softCap) ?: return
-        service.context.sendNotification(
+        host.context.sendNotification(
             channelId = CHAT_COMPLETED_NOTIFICATION_CHANNEL_ID,
             // Widened from a 1 024-slot space (two colliding
             // conversation hashes overwrote each other's alert) and moved to a high base
@@ -521,18 +540,18 @@ internal class ChatNotificationController(private val service: ChatService) {
             notificationId = me.rerere.rikkahub.utils.NotificationIds.BUDGET_ALERT_BASE +
                 (conversationId.hashCode() and me.rerere.rikkahub.utils.NotificationIds.BUDGET_ALERT_MASK),
         ) {
-            title = service.context.getString(
+            title = host.context.getString(
                 if (hard) R.string.budget_alert_hard_title else R.string.budget_alert_soft_title
             )
             val mediaCalls = me.rerere.rikkahub.data.ai.media.MediaSpendLedger
                 .totalCalls(conversationId.toString())
-            content = service.context.getString(
+            content = host.context.getString(
                 if (hard) R.string.budget_alert_hard_content else R.string.budget_alert_soft_content,
                 snapshot.totals.totalTokens.toString(),
                 cap.toString(),
             ) + if (mediaCalls > 0) {
                 // The alert names the paid-media side too.
-                "\n" + service.context.getString(R.string.budget_alert_media_calls, mediaCalls)
+                "\n" + host.context.getString(R.string.budget_alert_media_calls, mediaCalls)
             } else {
                 ""
             }

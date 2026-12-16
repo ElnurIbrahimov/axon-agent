@@ -58,8 +58,7 @@ class PrivacyPackTest {
         assertTrue(util.contains("setPublicVersion("))
         assertTrue(util.contains("publicContent"))
 
-        val controller = repoFile("app/src/main/java/me/rerere/rikkahub/service/chat/ChatNotificationController.kt").readText().replace("\r\n", "\n")
-        assertTrue(controller.contains("hideNotificationContentOnLockScreen"))
+        // The chat's own notices: behaviour-tested in service/chat/ChatNotificationSeamTest.
         val nudge = repoFile("app/src/main/java/me/rerere/rikkahub/service/CommitmentNudgeWorker.kt").readText().replace("\r\n", "\n")
         assertTrue(nudge.contains("hideNotificationContentOnLockScreen"))
         val cron = repoFile("app/src/main/java/me/rerere/rikkahub/service/CronJobWorker.kt").readText().replace("\r\n", "\n")

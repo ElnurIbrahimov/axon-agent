@@ -164,6 +164,9 @@ val dataSourceModule = module {
         me.rerere.rikkahub.data.ai.research.ResearchCheckpointStore(get())
     }
 
+    // E12: what the chat's research cards use (they no longer inject the DAO).
+    single { me.rerere.rikkahub.service.ResearchRuns(get(), get()) }
+
     single {
         me.rerere.rikkahub.data.companion.CompanionPreferences(get())
     }

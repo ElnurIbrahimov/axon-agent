@@ -99,7 +99,6 @@ import me.rerere.rikkahub.data.ai.mcp.McpManager
 import me.rerere.rikkahub.data.ai.tools.ChatToolFactory
 import me.rerere.rikkahub.data.ai.tools.InvalidMcpServerNamesException
 import me.rerere.rikkahub.data.ai.tools.LocalTools
-import me.rerere.rikkahub.data.ai.tools.createWorkspaceTools
 import me.rerere.rikkahub.data.ai.tools.shouldUseExternalWebSearch
 import me.rerere.rikkahub.data.preferences.isWorkspaceToolName
 import me.rerere.rikkahub.data.files.SkillManager
@@ -151,7 +150,6 @@ import me.rerere.rikkahub.data.repository.FolderRepository
 import me.rerere.rikkahub.data.repository.MemoryRepository
 import me.rerere.rikkahub.data.repository.isTrivialRecallQuery
 import me.rerere.rikkahub.data.repository.WorkspaceRepository
-import me.rerere.workspace.WorkspaceShellStatus
 import java.time.Instant
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
@@ -177,7 +175,6 @@ internal const val PANEL_TIMEOUT_MS = 60_000L
 /** SOTA plan 11 - panel thread caps: at most 6 prior turns / 12k chars per model. */
 internal const val PANEL_THREAD_MAX_TURNS = 6
 internal const val PANEL_THREAD_MAX_CHARS = 12_000
-private const val LIVE_UPDATE_MIN_INTERVAL_MS = 750L
 
 
 private val outputTransformers by lazy {
@@ -391,8 +388,6 @@ class ChatService(
     /** Serialises full conversation rewrites, including periodic streaming snapshots. */
     private val persistenceMutexes = ConcurrentHashMap<Uuid, Mutex>()
 
-    /** Perf: coalesces live-update notification rebuilds (per-chunk posting was 20-100/s). */
-    private val lastLiveUpdateAtMs = java.util.concurrent.ConcurrentHashMap<Uuid, Long>()
     internal fun persistenceMutexFor(conversationId: Uuid): Mutex =
         persistenceMutexes.getOrPut(conversationId) { Mutex() }
 
@@ -693,10 +688,7 @@ class ChatService(
             // sessions where many conversations cycle in and out of memory.
             sessionMutexes.remove(conversationId)
             compactionMutexes.remove(conversationId)
-            // This map was the one sibling without eviction (slow per-entry
-            // leak across conversations that streamed while backgrounded).
-            lastLiveUpdateAtMs.remove(conversationId)
-            // Evict the notification id sequence with the session.
+            // Evict the notification id sequence and live-update clock with the session.
             notifications.dropConversationSequence(conversationId)
             rooms.forgetRoomPresence(conversationId)
             if (streamingPersistence.forgetIfIdle(conversationId)) {
@@ -720,8 +712,7 @@ class ChatService(
         compactionMutexes.remove(conversationId)
         streamingPersistence.forget(conversationId)
         persistenceMutexes.remove(conversationId)
-        lastLiveUpdateAtMs.remove(conversationId)
-        // Evict the notification id sequence with the session.
+        // Evict the notification id sequence and live-update clock with the session.
         notifications.dropConversationSequence(conversationId)
         rooms.forgetRoomPresence(conversationId)
         _sessionsVersion.value++
@@ -2402,11 +2393,11 @@ class ChatService(
 
     // ---- 工具审批 / 重跑 / 修复 (I8.4: moved to ChatApprovalController; public entry points delegate) ----
 
-    internal val approval: ChatApprovalController by lazy { ChatApprovalController(this) }
+    internal val approval: ChatApprovalController by lazy { ChatApprovalController(approvalHost()) }
 
     /** The tools a turn gets (ChatToolAssembly, Phase S.5). */
     internal val toolAssembly: me.rerere.rikkahub.service.chat.ChatToolAssembly by lazy {
-        me.rerere.rikkahub.service.chat.ChatToolAssembly(this)
+        me.rerere.rikkahub.service.chat.ChatToolAssembly(toolAssemblyHost())
     }
 
     /** The room half of the engine (Phase S.2, ChatRoomOrchestrator); these names pass through to it. */
@@ -2926,6 +2917,13 @@ class ChatService(
         } else {
             initialConversation.chatModelId
         }
+        // Smart routing weighs the whole chat: counted off Main (B9), and outside its runCatching so a
+        // Stop during the count is not taken for a routing failure.
+        val routingChars = if (modelOverrideId == null && settings.smartRoutingEnabled && !isRoomMember) {
+            withContext(Dispatchers.Default) { initialConversation.currentMessages.sumOf { message -> message.toText().length } }
+        } else {
+            0
+        }
         val routedOverrideId: Uuid? = modelOverrideId ?: runCatching {
             if (!settings.smartRoutingEnabled || isRoomMember) return@runCatching null
             if (me.rerere.rikkahub.data.ai.tools.HeadlessConversations.isHeadless(conversationId)) return@runCatching null
@@ -2939,7 +2937,7 @@ class ChatService(
                 text = lastUserText,
                 currentModelId = currentId,
                 fastModelId = settings.fastModelId,
-                contextChars = initialConversation.currentMessages.sumOf { message -> message.toText().length },
+                contextChars = routingChars,
             )
         }.onFailure { Log.w(TAG, "smart routing failed; keeping the configured model", it) }
             .getOrNull()
@@ -3062,15 +3060,18 @@ class ChatService(
                 compactionController.loadCompactedMessageView(conversation)
             } else if (messageRange == null) {
                 try {
-                    compactionController.prepareMessagesForGeneration(
-                        conversation = conversation,
-                        settings = settings,
-                        assistant = assistant,
-                        model = model,
-                        processingStatus = session.processingStatus,
-                        // A Continue picks up the reply it would fold; its own steps compact as usual.
-                        atTurnStart = continueReplyId == null,
-                    ).also { view ->
+                    // Its whole-chat estimate (and a summary request when one is due) runs off Main (B9).
+                    withContext(Dispatchers.IO) {
+                        compactionController.prepareMessagesForGeneration(
+                            conversation = conversation,
+                            settings = settings,
+                            assistant = assistant,
+                            model = model,
+                            processingStatus = session.processingStatus,
+                            // A Continue picks up the reply it would fold; its own steps compact as usual.
+                            atTurnStart = continueReplyId == null,
+                        )
+                    }.also { view ->
                         // The same card and memory pass as a compaction made after a tool step.
                         view.newlyCreatedAutoCompaction?.let { compaction ->
                             conversation.currentMessages.lastOrNull { it.role == MessageRole.ASSISTANT }?.let { source ->
@@ -3288,9 +3289,10 @@ class ChatService(
             var roomPrivateMemories: List<me.rerere.rikkahub.data.model.AssistantMemory> = emptyList()
             // Memory recall (an embedding call) and tool building (disk reads) do not depend on
             // each other, so they run together instead of one after the other before the reply.
+            // The recall (ranking, embedding, the relevance call) is assembled off Main (B9).
             val (turnMemories, turnTools) = inParallel(
                 {
-run {
+withContext(Dispatchers.IO) {
                     val recalled = if (!assistant.enableMemory) {
                         emptyList()
                     } else run {
@@ -3424,6 +3426,26 @@ withContext(Dispatchers.IO) {
                     ),
                 )
                 if (cap == assistant.maxTokens) assistant else assistant.copy(maxTokens = cap)
+            }
+            // The cost cap's baseline aggregates the whole chat: computed off Main (B9).
+            val tokenBudgetBaseline = if (assistant.tokenBudgetHardCap != null) {
+                withContext(Dispatchers.Default) {
+                    // Only the history the turn builds on: a regenerate leaves the replaced
+                    // answer and everything after it in the conversation until it finishes.
+                    (me.rerere.rikkahub.costguards.TokenBudgetTracker.aggregate(
+                        if (messageRange != null) {
+                            conversation.currentMessages.subList(0, messageRange.endInclusive + 1)
+                        } else {
+                            conversation.currentMessages
+                        },
+                    ).totalTokens -
+                        me.rerere.rikkahub.costguards.TokenBudgetTracker.aggregate(messagesForGeneration).totalTokens)
+                        .coerceAtLeast(0L) +
+                        // A re-entered reply's earlier cost is set aside off it while this run writes.
+                        (attempt.reenteredUsage?.let { (it.totalTokens.takeIf { t -> t > 0 } ?: (it.promptTokens + it.completionTokens)).toLong() } ?: 0L)
+                }
+            } else {
+                0L
             }
             generationLoop.generateText(
                 // E1 - the owner's mid-task notes (1:1 chats; a room has its own nudges).
@@ -3591,23 +3613,7 @@ withContext(Dispatchers.IO) {
                     } ?: Log.w(TAG, "the started mark of $toolCallId was not saved in time; running it anyway")
                 },
                 messages = messagesForGeneration,
-                tokenBudgetBaseline = if (assistant.tokenBudgetHardCap != null) {
-                    // Only the history the turn builds on: a regenerate leaves the replaced
-                    // answer and everything after it in the conversation until it finishes.
-                    (me.rerere.rikkahub.costguards.TokenBudgetTracker.aggregate(
-                        if (messageRange != null) {
-                            conversation.currentMessages.subList(0, messageRange.endInclusive + 1)
-                        } else {
-                            conversation.currentMessages
-                        },
-                    ).totalTokens -
-                        me.rerere.rikkahub.costguards.TokenBudgetTracker.aggregate(messagesForGeneration).totalTokens)
-                        .coerceAtLeast(0L) +
-                        // A re-entered reply's earlier cost is set aside off it while this run writes.
-                        (attempt.reenteredUsage?.let { (it.totalTokens.takeIf { t -> t > 0 } ?: (it.promptTokens + it.completionTokens)).toLong() } ?: 0L)
-                } else {
-                    0L
-                },
+                tokenBudgetBaseline = tokenBudgetBaseline,
                 assistant = turnAssistant,
                 conversationId = conversationId,
                 ephemeral = conversation.isEphemeral,
@@ -3841,10 +3847,7 @@ withContext(Dispatchers.IO) {
                         // Coalesced: rebuilding + posting per streamed chunk fired ~20-100/s
                         // and Android dropped most of them; ~1.3/s keeps it live and cheap.
                         if (!isForeground.value && settings.displaySetting.enableNotificationOnMessageGeneration && settings.displaySetting.enableLiveUpdateNotification) {
-                            val nowLiveMs = System.currentTimeMillis()
-                            val lastPosted = lastLiveUpdateAtMs[conversationId] ?: 0L
-                            if (nowLiveMs - lastPosted >= LIVE_UPDATE_MIN_INTERVAL_MS) {
-                                lastLiveUpdateAtMs[conversationId] = nowLiveMs
+                            if (notifications.liveUpdateDue(conversationId)) {
                                 // This runs inside the generation
                                 // collector. A notification failure (POST_NOTIFICATIONS revoked
                                 // mid-turn, a RemoteServiceException on a malformed update, a
@@ -4298,26 +4301,9 @@ withContext(Dispatchers.IO) {
         true
     }
 
-    internal suspend fun createWorkspaceToolsIfReady(
-        workspaceId: String?,
-        cwd: String? = null,
-        uploads: () -> List<java.io.File> = { emptyList() },
-    ): List<Tool> {
-        if (workspaceId.isNullOrBlank()) return emptyList()
-        val workspace = workspaceRepository.getById(workspaceId) ?: return emptyList()
-        if (workspace.shellStatus != WorkspaceShellStatus.READY.name) {
-            Log.d(
-                TAG,
-                "createWorkspaceToolsIfReady: skip workspace tools, workspace=$workspaceId, status=${workspace.shellStatus}"
-            )
-            return emptyList()
-        }
-        return createWorkspaceTools(workspaceId, workspaceRepository, cwd, uploads)
-    }
-
     // ---- 生成标题 / 建议 (I8.2: moved to ChatAuxJobController; public entry points delegate) ----
 
-    internal val aux: ChatAuxJobController by lazy { ChatAuxJobController(this) }
+    internal val aux: ChatAuxJobController by lazy { ChatAuxJobController(auxHost()) }
 
     /**
      * Daily memory upkeep: profile refresh per assistant, a duplicate and a conflict scan per
@@ -4461,7 +4447,7 @@ withContext(Dispatchers.IO) {
 
     // ---- 压缩对话历史 (I8.5: moved to ChatCompactionController; entry points delegate) ----
 
-    internal val compactionController: ChatCompactionController by lazy { ChatCompactionController(this) }
+    internal val compactionController: ChatCompactionController by lazy { ChatCompactionController(compactionHost()) }
 
 
     internal suspend fun clearCompactionIfPrefixChanged(
@@ -4635,7 +4621,7 @@ withContext(Dispatchers.IO) {
 
     // ---- 通知 (I8.1: moved to ChatNotificationController; entry points delegate) ----
 
-    internal val notifications: ChatNotificationController by lazy { ChatNotificationController(this) }
+    internal val notifications: ChatNotificationController by lazy { ChatNotificationController(notificationHost()) }
 
     /** Public alias of the conversation deep link for notification producers. */
     fun conversationPendingIntent(conversationId: Uuid): PendingIntent =
@@ -4643,7 +4629,7 @@ withContext(Dispatchers.IO) {
 
     // ---- 对话状态 / 消息操作 (I8.3: moved to ChatConversationMutationController; public entry points delegate) ----
 
-    private val mutations: ChatConversationMutationController by lazy { ChatConversationMutationController(this) }
+    private val mutations: ChatConversationMutationController by lazy { ChatConversationMutationController(mutationHost()) }
 
     /** Panel answer types - stay nested here so the public askPanel surface keeps its shape (I8.3). */
     data class PanelAnswer(val model: String, val text: String?, val error: String?)
