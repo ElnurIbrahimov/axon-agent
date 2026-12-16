@@ -22,7 +22,14 @@ class ScreenSafetyTest {
         assertEquals(Reason.PASSWORDS, ScreenTargetGuard.reasonFor(ScreenTarget("com.x8bit.bitwarden")))
         assertEquals(Reason.TERMUX, ScreenTargetGuard.reasonFor(ScreenTarget("com.termux")))
         assertNull(ScreenTargetGuard.reasonFor(ScreenTarget("com.whatsapp")))
-        assertNull(ScreenTargetGuard.reasonFor(ScreenTarget(null)))
+    }
+
+    /** T6: during a screen change the window under an action can be unreadable; the action then waits, it does not guess. */
+    @Test
+    fun `T6, an action whose app can't be read is refused`() {
+        assertEquals(Reason.UNREADABLE, ScreenTargetGuard.reasonFor(ScreenTarget(null)))
+        assertEquals(Reason.UNREADABLE, ScreenTargetGuard.reasonFor(ScreenTarget(" ")))
+        assertEquals("screen_not_readable", ScreenTargetGuard.refusal(Reason.UNREADABLE)["error"]?.toString()?.trim('"'))
     }
 
     @Test
@@ -30,6 +37,51 @@ class ScreenSafetyTest {
         assertEquals(Reason.SECURITY, ScreenTargetGuard.reasonFor(ScreenTarget("com.android.settings", "Accessibility")))
         assertEquals(Reason.SECURITY, ScreenTargetGuard.reasonFor(ScreenTarget("com.android.settings", "Install unknown apps")))
         assertNull(ScreenTargetGuard.reasonFor(ScreenTarget("com.android.settings", "Wi-Fi")))
+    }
+
+    /** T5: the pages that hand out network, shell or default-app powers, by window title in three languages. */
+    @Test
+    fun `T5, developer options, wireless debugging, VPN, private DNS and default apps are guarded`() {
+        listOf(
+            "Developer options", "Wireless debugging", "VPN", "Private DNS", "Default apps", "Device & app notifications",
+            "Tərtibatçı seçimləri", "Simsiz sazlama", "Şəxsi DNS", "Defolt tətbiqlər",
+            "Для разработчиков", "Отладка по Wi-Fi", "Персональный DNS-сервер", "Приложения по умолчанию",
+        ).forEach { title ->
+            assertEquals(title, Reason.SECURITY, ScreenTargetGuard.reasonFor(ScreenTarget("com.android.settings", title)))
+            assertEquals(title, Reason.SECURITY, ScreenTargetGuard.reasonFor(ScreenTarget("com.samsung.android.settings", title)))
+        }
+        assertNull("the same words in another app", ScreenTargetGuard.reasonFor(ScreenTarget("com.example.vpnapp", "VPN")))
+    }
+
+    /** T5: launch_activity may not deep-link into those pages by activity class. */
+    @Test
+    fun `T5, the guarded Settings pages are refused by activity class`() {
+        listOf(
+            "com.android.settings.Settings\$DevelopmentSettingsDashboardActivity",
+            "com.android.settings.Settings\$WirelessDebuggingActivity",
+            "com.android.settings.Settings\$VpnSettingsActivity",
+            "com.android.settings.Settings\$ManageDefaultAppsActivity",
+            "com.android.settings.Settings\$AccessibilitySettingsActivity",
+        ).forEach { activity -> assertEquals(activity, Reason.SECURITY, ScreenTargetGuard.launchRefusal("com.android.settings", activity)) }
+        assertEquals(Reason.SECURITY, ScreenTargetGuard.launchRefusal("com.google.android.permissioncontroller", "x.ManagePermissionsActivity"))
+        assertNull(ScreenTargetGuard.launchRefusal("com.android.settings", "com.android.settings.wifi.WifiSettings"))
+        assertNull(ScreenTargetGuard.launchRefusal("com.example.app", "com.example.app.VpnActivity"))
+    }
+
+    /** T5: Save in Settings commits a resolver (Private DNS) or a VPN profile, so it is held. */
+    @Test
+    fun `T5, Save in Settings is held`() {
+        assertEquals(Kind.GRANT, SensitiveTargets.classify("Save", cautious = false, packageName = "com.android.settings"))
+        assertEquals(Kind.GRANT, SensitiveTargets.classify("Yadda saxla", cautious = false, packageName = "com.samsung.android.settings"))
+        assertEquals(Kind.GRANT, SensitiveTargets.classify("Сохранить", cautious = false, packageName = "com.android.settings"))
+        assertNull("Save in a notes app is ordinary", SensitiveTargets.classify("Save", cautious = false, packageName = "com.example.notes"))
+    }
+
+    /** T5: "Set as default" hands an app a role (default SMS app, assistant), so it is held. */
+    @Test
+    fun `T5, Set as default is held`() {
+        assertEquals(Kind.GRANT, SensitiveTargets.classify("Set as default"))
+        assertEquals(Kind.GRANT, SensitiveTargets.classify("Сделать по умолчанию"))
     }
 
     @Test

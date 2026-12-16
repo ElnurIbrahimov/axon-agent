@@ -16,6 +16,7 @@ import me.rerere.rikkahub.data.ai.tools.TelegramOwnerChat
 import me.rerere.rikkahub.data.repository.TelegramChatRepository
 import me.rerere.rikkahub.data.telegram.TelegramBotClient
 import me.rerere.rikkahub.data.telegram.TelegramBotConfig
+import me.rerere.rikkahub.data.telegram.TelegramLostTurns
 import me.rerere.rikkahub.service.TelegramBotService.Companion.RejectedSenderLog
 import me.rerere.rikkahub.testsupport.chat.ChatEngineRig
 import me.rerere.rikkahub.testsupport.chat.ChatEngineRig.Companion.MODEL_ID
@@ -334,6 +335,9 @@ class TelegramInboundBatchTest {
             telegram.sentTexts(owner).firstOrNull { it == TelegramBotService.QUEUED_NOT_PROCESSED }
         }
         assertEquals("the 👀 is taken off", listOf(TelegramBotService.QUEUED_REACTION, null), telegram.reactionsOn(2))
+        rig.awaitValue(30_000, { "the given-back follow-up stayed on the lost record: ${pending(rig)}" }) {
+            true.takeIf { pending(rig).none { it.second == 2L } }
+        }
         rig.provider.gate(MODEL_ID, 1).release()
         val id = rig.conversationOf(owner)
         val done = rig.awaitState(id, timeoutMs = 30_000) { c -> c.currentMessages.any { it.toText() == "First answer." } }
@@ -391,6 +395,117 @@ class TelegramInboundBatchTest {
         rig.drive(timeoutMs = 30_000) { kotlinx.coroutines.delay(INBOUND_MAX_WAIT_MS + 500) }
         assertTrue("no turn ran: ${rig.provider.requests.size}", rig.provider.requests.isEmpty())
         assertNull("the removed group is not linked again", rig.drive { rig.koin.get<TelegramChatRepository>().getByChatId(group) })
+    }
+
+    private fun heldNotices(telegram: FakeTelegram, chatId: Long) =
+        telegram.sentTexts(chatId).filter { it.contains("still being collected") }
+
+    @Test
+    fun `new in a backlog drops only what was held before it, says which once, and the album after it runs`() {
+        sharedInboxRootOverride = kotlin.io.path.createTempDirectory("tg-inbox").toFile()
+        val rig = rig()
+        val telegram = FakeTelegram()
+        val bot = rig.bot(telegram)
+        rig.provider.script(MODEL_ID, reply("Two receipts."))
+        val longText = "word ".repeat(800).trim()
+
+        // After a network gap, one getUpdates batch: a long text (held for its rest), /new, then an album.
+        bot.dispatchUpdates(
+            cfg,
+            listOf(
+                text(1, owner, owner, longText),
+                text(2, owner, owner, "/new"),
+                photo(3, owner, owner, "p1", album = "a1"),
+                photo(4, owner, owner, "p2", album = "a1", caption = "add these up"),
+            ),
+        )
+
+        val id = rig.conversationOf(owner)
+        val done = rig.awaitState(id, timeoutMs = 30_000) { c -> c.currentMessages.any { it.toText() == "Two receipts." } }
+        val asked = done.currentMessages.users().single()
+        assertEquals(2, asked.parts.filterIsInstance<UIMessagePart.Image>().size)
+        assertTrue(asked.toText(), asked.toText().contains("add these up"))
+        assertFalse("the text held before /new never runs", asked.toText().contains("word word"))
+        assertEquals("one turn", 1, rig.provider.requests.count { it.streamed })
+        val notices = heldNotices(telegram, owner)
+        assertEquals("one notice: $notices", 1, notices.size)
+        assertTrue(notices.single(), notices.single().startsWith("⚠️ /new came while this message was"))
+        assertTrue(notices.single(), notices.single().contains("\n• “word word"))
+        assertFalse("the album after /new is not named", notices.single().contains("photo"))
+    }
+
+    @Test
+    fun `stop in a backlog drops the album held before it, says which once, and the album after it runs`() {
+        sharedInboxRootOverride = kotlin.io.path.createTempDirectory("tg-inbox").toFile()
+        val rig = rig()
+        val telegram = FakeTelegram()
+        val bot = rig.bot(telegram)
+        rig.provider.script(MODEL_ID, reply("The second album."))
+
+        bot.dispatchUpdates(
+            cfg,
+            listOf(
+                photo(1, owner, owner, "a", album = "first", caption = "first album"),
+                photo(2, owner, owner, "b", album = "first"),
+                text(3, owner, owner, "/stop"),
+                photo(4, owner, owner, "c", album = "second", caption = "second album"),
+                photo(5, owner, owner, "d", album = "second"),
+            ),
+        )
+
+        val id = rig.conversationOf(owner)
+        val done = rig.awaitState(id, timeoutMs = 30_000) { c -> c.currentMessages.any { it.toText() == "The second album." } }
+        val asked = done.currentMessages.users().single()
+        assertEquals(2, asked.parts.filterIsInstance<UIMessagePart.Image>().size)
+        assertTrue(asked.toText(), asked.toText().contains("second album"))
+        assertFalse(asked.toText(), asked.toText().contains("first album"))
+        assertEquals("one turn", 1, rig.provider.requests.count { it.streamed })
+        val notices = heldNotices(telegram, owner)
+        assertEquals("one notice for the whole album: $notices", 1, notices.size)
+        assertTrue(notices.single(), notices.single().startsWith("⚠️ /stop came while this message was"))
+        assertTrue(notices.single(), notices.single().contains("\n• 2 photos with “first album”"))
+        // Dropped with a notice, or answered: nothing is left for a lost-message notice.
+        rig.awaitValue(30_000, { "still on record: ${pending(rig)}" }) { true.takeIf { pending(rig).isEmpty() } }
+    }
+
+    /** The accepted-message record (I12) as a fresh process would read it: chat and message ids. */
+    private fun pending(rig: ChatEngineRig) = TelegramLostTurns(rig.app).pending().map { it.chatId to it.messageId }.sortedBy { it.second }
+
+    @Test
+    fun `a piece held for its album and a follow-up waiting its turn are owned up to after a kill`() {
+        sharedInboxRootOverride = kotlin.io.path.createTempDirectory("tg-inbox").toFile()
+        val rig = rig()
+        val telegram = FakeTelegram()
+        val bot = rig.bot(telegram)
+        rig.provider.script(MODEL_ID, reply("First answer.", pauseAfterChunk = 1), reply("Another answer."), reply("A third answer."))
+
+        bot.dispatchUpdates(cfg, listOf(text(1, owner, owner, "plan the trip")))
+        rig.awaitGate(rig.provider.gate(MODEL_ID, 1), timeoutMs = 30_000)
+        // A follow-up waits behind the running turn...
+        bot.dispatchUpdates(cfg, listOf(text(2, owner, owner, "book the hotel")))
+        rig.awaitReaction(telegram, 2)
+        // The next start's service, made now: the album piece below is only held for a moment.
+        val restarted = rig.bot(telegram)
+        // ...and in the group, the first photo of an album waits for the rest.
+        bot.dispatchUpdates(cfg, listOf(photo(3, group, other, "g1", album = "ga")))
+        assertTrue(bot.inboundBatcher.holds(group, other))
+
+        // The process is killed here. All three were accepted (the offset is past them) and none
+        // was dealt with: all three are on record.
+        assertEquals(listOf(owner to 1L, owner to 2L, group to 3L), pending(rig))
+
+        // The next start reads the record and owns up, once in each chat.
+        rig.drive(timeoutMs = 30_000) { restarted.reportLostMessages(startedAtMs = System.currentTimeMillis() + 1) }
+        val lostNotices = { chatId: Long -> telegram.sentTexts(chatId).filter { it.startsWith("I lost") } }
+        assertEquals(
+            listOf("I lost 2 of your messages, starting with this one: the app was closed before I was done with them. Please send them again."),
+            lostNotices(owner),
+        )
+        assertEquals(
+            listOf("I lost this message: the app was closed before I was done with it. Please send it again."),
+            lostNotices(group),
+        )
+        assertTrue("told, so not told again", pending(rig).isEmpty())
     }
 
     @Test

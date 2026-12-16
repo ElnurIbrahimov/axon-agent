@@ -13,15 +13,18 @@ import kotlin.uuid.Uuid
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
@@ -130,6 +133,11 @@ class TelegramBotService : Service() {
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    /** Messages accepted for a turn not yet finished (see TelegramLostTurns). */
+    private val lostTurns by lazy { me.rerere.rikkahub.data.telegram.TelegramLostTurns(applicationContext) }
+    private val serviceCreatedAtMs = System.currentTimeMillis()
+    private val lostTurnsReported = java.util.concurrent.atomic.AtomicBoolean(false)
     private var pollJob: Job? = null
     private var externalGenPumpJob: Job? = null
     // Phase 24 — the periodic poll-stall checker coroutine. Launched alongside the poll
@@ -149,8 +157,55 @@ class TelegramBotService : Service() {
     /** Update ids already handed out, so a re-delivered batch is not answered twice. */
     private val recentUpdateIds = RecentUpdateIds(256)
 
-    /** Album pieces and split texts, held a moment so each reaches the agent as one message. */
-    internal val inboundBatcher = TelegramInboundBatcher(scope) { cfg, m -> runIncoming(cfg, m) }
+    /**
+     * Album pieces and split texts, held a moment so each reaches the agent as one message. Each
+     * piece is on record as accepted from the moment it is held ([recordAccepted]); the merged
+     * message carries its first piece's record, so the others are cleared as it goes out, and
+     * [handleIncoming] clears that one when it deals with the message (a kill before that leaves
+     * it to be reported).
+     */
+    internal val inboundBatcher = TelegramInboundBatcher(scope) { cfg, merged, pieces ->
+        clearAccepted(merged.chatId, pieces.map { it.messageId }.filter { it != merged.messageId })
+        runIncoming(cfg, merged)
+    }
+
+    /**
+     * What an earlier run of the bot (before [startedAtMs]) accepted and never dealt with was lost
+     * to a kill: one notice in each chat, saying how many, in reply to the first of them.
+     */
+    internal suspend fun reportLostMessages(startedAtMs: Long) {
+        me.rerere.rikkahub.data.telegram.reportLostTurns(lostTurns, startedAtMs = startedAtMs) { chatId, lost ->
+            val text = resources.getQuantityString(R.plurals.telegram_lost_messages, lost.size, lost.size)
+            runCatching { client.sendMessage(chatId = chatId, text = text, replyToMessageId = lost.first().messageId) }
+                .onFailure { android.util.Log.w(TAG, "lost-message notice as a reply failed in chat $chatId", it) }
+                // The message itself may be gone: the notice still goes, without the reply.
+                .recoverCatching { client.sendMessage(chatId = chatId, text = text) }
+                .onFailure { android.util.Log.w(TAG, "lost-message notice failed in chat $chatId", it) }
+                .isSuccess
+        }
+    }
+
+    /** [m] is accepted from now on: a kill before it is dealt with is owned up to at the next start. */
+    private fun recordAccepted(m: TelegramIncomingMessage) {
+        val record = me.rerere.rikkahub.data.telegram.TelegramLostTurns.Pending(m.chatId, m.messageId, m.updateId, System.currentTimeMillis())
+        try {
+            lostTurns.begin(record)
+        } catch (e: Exception) {
+            android.util.Log.w(TAG, "accepted message ${m.messageId} not recorded", e)
+        }
+    }
+
+    /** Those messages of [chatId] were dealt with; done even as the caller is cancelled. */
+    private suspend fun clearAccepted(chatId: Long, messageIds: List<Long>) {
+        if (messageIds.isEmpty()) return
+        withContext(NonCancellable + Dispatchers.IO) {
+            try {
+                lostTurns.endAll(chatId, messageIds)
+            } catch (e: Exception) {
+                android.util.Log.w(TAG, "dealt-with messages $messageIds not cleared", e)
+            }
+        }
+    }
 
     /** Follow-ups waiting for their chat's running turn to finish ([handleIncoming]), per chat. */
     private val queuedTurns = java.util.concurrent.ConcurrentHashMap<Long, MutableSet<Job>>()
@@ -287,6 +342,19 @@ class TelegramBotService : Service() {
         if (externalGenPumpJob?.isActive != true) {
             externalGenPumpJob = scope.launch { listenForExternalGenerationCompletions() }
         }
+        // Messages an earlier run accepted (held, waiting their turn or being answered) and never
+        // dealt with were lost to a kill: say so once in each chat, with how many, once per start.
+        if (lostTurnsReported.compareAndSet(false, true)) {
+            scope.launch {
+                try {
+                    reportLostMessages(startedAtMs = serviceCreatedAtMs)
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    android.util.Log.w(TAG, "lost-message notices failed", e)
+                }
+            }
+        }
         isRunning = true
         // START_NOT_STICKY: don't auto-revive; revival without a fresh foreground ticket would
         // crash with the same exception. The boot receiver, AxonApp.onCreate, and the user
@@ -330,9 +398,10 @@ class TelegramBotService : Service() {
      * to bootstrap an empty whitelist without spelunking through logcat.
      */
     private fun buildForegroundNotification(): android.app.Notification {
-        val rejected = RejectedSenderLog.latest()
-        val body = if (rejected != null) {
-            "Rejected sender ${rejected.senderId} (chat ${rejected.chatId}). Add to whitelist if that was you."
+        val rejected = RejectedSenderLog.recent()
+        val body = if (rejected.isNotEmpty()) {
+            // Names, not just ids: a stranger messaging the bot during setup must not pass for him.
+            getString(R.string.telegram_rejected_senders_notice, rejected.joinToString("; ") { it.label() })
         } else {
             "Routing inbound messages to Axon Agent"
         }
@@ -542,6 +611,8 @@ class TelegramBotService : Service() {
                     batchWaiting = inboundBatcher.holds(incoming.chatId, incoming.senderId),
                 )
                 if (waits) {
+                    // Held from here on, with the offset already past it: on record until dealt with.
+                    recordAccepted(incoming)
                     inboundBatcher.offer(liveCfg, incoming)
                 } else {
                     scope.launch { runIncoming(liveCfg, incoming) }
@@ -580,11 +651,41 @@ class TelegramBotService : Service() {
 
     /**
      * /stop, /new and a removed bot drop what is waiting in [chatId]: follow-ups behind the running
-     * turn (each is told it was not processed) and pieces still held for the rest of an album.
+     * turn (each is told it was not processed) and pieces still held for the rest of an album that
+     * came before the command's update [heldBefore] (anything sent after it stays). [command] names
+     * it in the one reply listing the held messages that were dropped; null (the bot removed from
+     * the chat, where it can no longer post) sends none. Dropped pieces come off the accepted record
+     * once he is told (a notice that fails leaves them for the next start's lost-message notice);
+     * a removed bot's, which no notice can reach, come off at once.
      */
-    internal fun dropQueuedTurns(chatId: Long) {
-        inboundBatcher.drop(chatId)
+    internal suspend fun dropQueuedTurns(chatId: Long, heldBefore: Long, command: String?) {
+        val held = inboundBatcher.drop(chatId, heldBefore)
         queuedTurns.remove(chatId)?.forEach { it.cancel() }
+        if (held.isEmpty()) return
+        if (command == null) {
+            clearAccepted(chatId, held.map { it.messageId })
+            return
+        }
+        val text = heldNotProcessedText(held, command)
+        val told = try {
+            client.sendMessage(chatId = chatId, text = text, replyToMessageId = held.first().messageId)
+            true
+        } catch (c: kotlinx.coroutines.CancellationException) {
+            throw c
+        } catch (e: Exception) {
+            android.util.Log.w(TAG, "held-messages notice as a reply failed in chat $chatId", e)
+            // The first of them may be gone: the notice still goes, without the reply.
+            try {
+                client.sendMessage(chatId = chatId, text = text)
+                true
+            } catch (c: kotlinx.coroutines.CancellationException) {
+                throw c
+            } catch (e2: Exception) {
+                android.util.Log.w(TAG, "held-messages notice failed in chat $chatId", e2)
+                false
+            }
+        }
+        if (told) clearAccepted(chatId, held.map { it.messageId })
     }
 
     /** How long a follow-up waits behind the running turn before it is given up ([handleIncoming]). */
@@ -601,7 +702,11 @@ class TelegramBotService : Service() {
         }
     }
 
-    /** A follow-up that never got its turn: the 👀 comes off and he is asked to send it again. */
+    /**
+     * A follow-up that never got its turn: the 👀 comes off and he is asked to send it again. Once
+     * he is told it comes off the accepted record; a notice that fails leaves it there, for the next
+     * start's lost-message notice.
+     */
     private suspend fun tellQueuedNotProcessed(m: TelegramIncomingMessage, reaction: Job) {
         reaction.cancelAndJoin()
         try {
@@ -617,7 +722,9 @@ class TelegramBotService : Service() {
             throw c
         } catch (e: Exception) {
             android.util.Log.w(TAG, "handleIncoming: not-processed notice failed", e)
+            return
         }
+        clearAccepted(m.chatId, listOf(m.messageId))
     }
 
     /**
@@ -684,7 +791,8 @@ class TelegramBotService : Service() {
      * logged but do not break the loop — a single bad emit shouldn't kill our pump.
      */
     private suspend fun listenForExternalGenerationCompletions() {
-        chatService.generationDoneFlow.collect { convId ->
+        chatService.turnDoneFlow.collect { done ->
+            val convId = done.conversationId
             // The flow is emitted as the generation job's last
             // statement. DB reads and the Telegram network send used to run inline
             // here, so a slow (or hung) send was part of the turn: the job stayed
@@ -701,22 +809,24 @@ class TelegramBotService : Service() {
             // whisper's answer, would be wrong to relay).
             if (chatService.getConversationFlow(convId).value.roomMode.isRoom) return@launch
 
-            // Harvest the most-recent assistant text. Mirrors SubAgentEngine.harvestFinalText
-            // but pulls from the live in-memory state when available so we get whatever the
-            // last gen actually produced (DB write may lag a few hundred ms behind).
+            // Only the reply THIS turn wrote, and not a failed one: a helper's wake-up that failed
+            // on a 429 before writing anything used to re-send the previous turn's reply. A turn he
+            // started in the app on a group's (or someone else's) chat stays in the app unless he
+            // chose otherwise. Read from the live state (the DB write may lag a little behind).
+            val cfg = runCatching { prefs.current() }
+                .onFailure { android.util.Log.w(TAG, "external-gen-pump: settings unreadable, not relaying", it) }
+                .getOrNull() ?: return@launch
             val text = runCatching {
-                val conv = chatService.getConversationFlow(convId).value
-                val selected = conv.messageNodes.mapNotNull { it.messages.getOrNull(it.selectIndex) }
-                val lastAssistant = selected.lastOrNull { it.role.name.equals("assistant", ignoreCase = true) }
-                lastAssistant?.parts
-                    ?.filterIsInstance<me.rerere.ai.ui.UIMessagePart.Text>()
-                    ?.joinToString("\n") { it.text }
-                    ?.trim()
-                    .orEmpty()
-            }.getOrDefault("")
+                externalReplyToRelay(
+                    conversation = chatService.getConversationFlow(convId).value,
+                    done = done,
+                    toOwnerChat = mapping.chatId == cfg.ownerChatId(),
+                    relayAppTurnsToOthers = cfg.relayAppTurnsToOthers,
+                )
+            }.getOrNull()
 
-            if (text.isBlank()) {
-                android.util.Log.i(TAG, "external-gen-pump: convId=$convId → empty assistant text, skipping")
+            if (text.isNullOrBlank()) {
+                android.util.Log.i(TAG, "external-gen-pump: convId=$convId → nothing new to relay, skipping")
                 return@launch
             }
             runCatching {
@@ -741,7 +851,7 @@ class TelegramBotService : Service() {
         val terminal = update.newStatus == "kicked" || update.newStatus == "left"
         if (!terminal) return
         // Cancel any parked turn for this chat so the per-chat mutex releases.
-        dropQueuedTurns(update.chatId)
+        dropQueuedTurns(update.chatId, heldBefore = update.updateId, command = null)
         turnJobs.remove(update.chatId)?.let { runCatching { it.cancelAndJoin() } }
         // Drop the chat -> conversation mapping. Conversation rows stay in the DB so the
         // user can still browse history in-app; only the Telegram routing breaks.
@@ -837,8 +947,10 @@ class TelegramBotService : Service() {
             // First-time setup needs SOME way to discover the user's own chat_id, since
             // BotFather doesn't give it to you and the strict-whitelist policy means you
             // can't "just send a message and check the logs" anymore.
-            RejectedSenderLog.record(sender, m.chatId)
+            RejectedSenderLog.record(sender, m.chatId, name = m.senderName, username = m.senderUsername)
             updateForegroundNotification()
+            // Held while still allowed, refused now: dealt with, not lost.
+            clearAccepted(m.chatId, listOf(m.messageId))
             return
         }
         // Phase 7.4 - per-chat inbound rate limit. A whitelisted chat (or a compromised
@@ -854,9 +966,13 @@ class TelegramBotService : Service() {
                         "⏳ Slow down a little — too many messages this minute. I'll keep accepting messages shortly.",
                     )
                 }
+                clearAccepted(m.chatId, listOf(m.messageId))
                 return
             }
-            InboundRateLimiter.Decision.DENY_SILENT -> return
+            InboundRateLimiter.Decision.DENY_SILENT -> {
+                clearAccepted(m.chatId, listOf(m.messageId))
+                return
+            }
         }
         // Built-in slash commands. These are handled entirely on-device — they never reach
         // the LLM, never spend tokens, and resolve in single-digit milliseconds. Critically,
@@ -871,7 +987,10 @@ class TelegramBotService : Service() {
         // message as its answer (feeding it back to the parked generation) instead of starting
         // a new turn.
         val clarifyRefusal = if (notOwnerChat(m.chatId, cfg.ownerChatId())) ownerOnlyText(ONLY_OWNER_MAY_USE, cfg.ownerChatId()) else null
-        if (tryResolveClarifyText(m.chatId, m.text, refusal = clarifyRefusal)) return
+        if (tryResolveClarifyText(m.chatId, m.text, refusal = clarifyRefusal)) {
+            clearAccepted(m.chatId, listOf(m.messageId))
+            return
+        }
         // Otherwise the message starts something new, so any earlier unanswered clarify for this
         // chat is abandoned — drop it so a stale entry doesn't linger.
         clearClarifyForChat(m.chatId)
@@ -907,6 +1026,8 @@ class TelegramBotService : Service() {
                 // turned away. It takes its place in the line at once (the mutex serves waiters in
                 // order); the reaction that says it was received goes out on its own, so a slow
                 // network call can't let a later message in ahead of it.
+                // Accepted from now on: a kill while it waits is owned up to at the next start.
+                recordAccepted(m)
                 val waiting = currentCoroutineContext()[Job]
                 waiting?.let { queuedTurns.computeIfAbsent(m.chatId) { java.util.concurrent.ConcurrentHashMap.newKeySet<Job>() }.add(it) }
                 val reaction = scope.launch { reactQueued(m) }
@@ -938,12 +1059,20 @@ class TelegramBotService : Service() {
         // throw, or cancellation) the finally clears the registry and releases the mutex.
         val turnJob = currentCoroutineContext()[Job]
         if (turnJob != null) turnJobs[m.chatId] = turnJob
+        // Accepted (if it was not already, held or waiting): remembered until the turn ends, so a
+        // kill mid-turn is owned up to at the next start (reportLostTurns). The record never
+        // blocks, so the message is not held up by it.
+        recordAccepted(m)
         try {
             handleLlmTurn(cfg, m)
         } finally {
             // remove ONLY the entry that's still us, in case /new replaced it concurrently
             turnJob?.let { turnJobs.remove(m.chatId, it) }
             mutex.unlock()
+            // However the turn ended (answered, failed, /stop, the service going away), it was not
+            // lost: cleared before this returns, and a cancellation cannot drop it, or the next
+            // start would tell him a message he got an answer to was lost.
+            clearAccepted(m.chatId, listOf(m.messageId))
         }
     }
 
@@ -2410,14 +2539,39 @@ class TelegramBotService : Service() {
          * their chat_id into the whitelist UI. Without this you'd have to dig through
          * logcat to discover your own Telegram chat_id.
          */
-        data class RejectedSender(val senderId: Long, val chatId: Long, val atMs: Long)
+        data class RejectedSender(
+            val senderId: Long,
+            val chatId: Long,
+            val atMs: Long,
+            /** The name Telegram gives them (first and last name), when it gives one. */
+            val name: String? = null,
+            /** Their @username without the @, when they have one. */
+            val username: String? = null,
+        ) {
+            /** "Name (@user) · 123", as he reads it before adding anyone. */
+            fun label(): String = listOfNotNull(name, username?.let { "@$it" }?.let { if (name != null) "($it)" else it })
+                .joinToString(" ")
+                .ifEmpty { "?" } + " · $senderId"
+        }
+
+        /**
+         * The last [KEEP] senders the whitelist turned away, newest first, with the names Telegram
+         * gives them. Showing only the newest id, nameless, let a stranger who kept messaging the
+         * bot during setup pass for him: whitelisted, a lone entry becomes the owner's chat.
+         */
         object RejectedSenderLog {
-            @Volatile private var last: RejectedSender? = null
-            fun record(senderId: Long, chatId: Long) {
-                last = RejectedSender(senderId, chatId, System.currentTimeMillis())
+            const val KEEP = 3
+            private val recent = kotlinx.coroutines.flow.MutableStateFlow<List<RejectedSender>>(emptyList())
+            val flow: kotlinx.coroutines.flow.StateFlow<List<RejectedSender>> = recent
+
+            fun record(senderId: Long, chatId: Long, name: String? = null, username: String? = null) {
+                val entry = RejectedSender(senderId, chatId, System.currentTimeMillis(), name, username)
+                recent.update { list -> (listOf(entry) + list.filterNot { it.senderId == senderId }).take(KEEP) }
             }
-            fun latest(): RejectedSender? = last
-            fun clear() { last = null }
+            fun latest(): RejectedSender? = recent.value.firstOrNull()
+            fun recent(): List<RejectedSender> = recent.value
+            fun forget(senderId: Long) { recent.update { list -> list.filterNot { it.senderId == senderId } } }
+            fun clear() { recent.value = emptyList() }
         }
 
         /**

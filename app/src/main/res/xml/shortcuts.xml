@@ -1,4 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- Every shortcut goes through the non-exported QuickActionGatewayActivity: the launcher starts
+     a shortcut as this app, the gateway arms the in-process nonce, and the router or the camera
+     screen accepts it. Straight to the exported RouteActivity, Android 8-13 names no caller and
+     the quick-action gate refused it. targetPackage is the variant's application id (a resValue
+     from build.gradle.kts); without it the intent was implicit and nothing resolved it. -->
 <shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
     <shortcut
         android:shortcutId="camera"
@@ -7,9 +12,9 @@
         android:shortcutShortLabel="@string/shortcut_take_picture"
         android:shortcutLongLabel="@string/shortcut_take_picture">
         <intent
-            android:action="android.intent.action.VIEW"
-            android:targetClass="me.rerere.rikkahub.ui.activity.ShortcutHandlerActivity"
-            android:data="rikkahub://shortcut" />
+            android:action="me.rerere.rikkahub.action.CAMERA_SHORTCUT"
+            android:targetPackage="@string/shortcut_target_package"
+            android:targetClass="me.rerere.rikkahub.QuickActionGatewayActivity" />
         <categories android:name="android.shortcut.conversation" />
     </shortcut>
     <shortcut
@@ -20,7 +25,8 @@
         android:shortcutLongLabel="@string/shortcut_new_chat">
         <intent
             android:action="me.rerere.rikkahub.action.NEW_CHAT"
-            android:targetClass="me.rerere.rikkahub.RouteActivity" />
+            android:targetPackage="@string/shortcut_target_package"
+            android:targetClass="me.rerere.rikkahub.QuickActionGatewayActivity" />
     </shortcut>
     <shortcut
         android:shortcutId="ask_clipboard"
@@ -30,7 +36,8 @@
         android:shortcutLongLabel="@string/shortcut_ask_clipboard">
         <intent
             android:action="me.rerere.rikkahub.action.ASK_CLIPBOARD"
-            android:targetClass="me.rerere.rikkahub.RouteActivity" />
+            android:targetPackage="@string/shortcut_target_package"
+            android:targetClass="me.rerere.rikkahub.QuickActionGatewayActivity" />
     </shortcut>
     <shortcut
         android:shortcutId="voice"
@@ -40,7 +47,8 @@
         android:shortcutLongLabel="@string/shortcut_voice">
         <intent
             android:action="me.rerere.rikkahub.action.VOICE"
-            android:targetClass="me.rerere.rikkahub.RouteActivity" />
+            android:targetPackage="@string/shortcut_target_package"
+            android:targetClass="me.rerere.rikkahub.QuickActionGatewayActivity" />
     </shortcut>
     <shortcut
         android:shortcutId="screen_context"
@@ -50,6 +58,7 @@
         android:shortcutLongLabel="@string/shortcut_screen_context">
         <intent
             android:action="me.rerere.rikkahub.action.SCREEN_CONTEXT"
-            android:targetClass="me.rerere.rikkahub.RouteActivity" />
+            android:targetPackage="@string/shortcut_target_package"
+            android:targetClass="me.rerere.rikkahub.QuickActionGatewayActivity" />
     </shortcut>
 </shortcuts>

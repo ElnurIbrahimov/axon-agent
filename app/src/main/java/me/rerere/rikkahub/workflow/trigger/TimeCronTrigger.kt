@@ -12,6 +12,9 @@ import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import androidx.work.workDataOf
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import me.rerere.rikkahub.workflow.model.TriggerSpec
 import me.rerere.rikkahub.workflow.model.WorkflowDefinition
 import java.time.DayOfWeek
@@ -234,20 +237,34 @@ internal class TimeCronTriggerFamily(
         /**
          * The workflow's exact alarm went off: run its pending fire now instead of waiting for
          * the inexact request, which this replaces. A fire already running is left alone.
+         *
+         * The check and the replace happen under the cron fire gate, as the scheduled jobs' alarm
+         * does: a fire WorkManager started between them was replaced (stopped) partway through
+         * its steps. Now such a fire waits at the gate at the top of the worker and the replace
+         * stops it before it has done anything.
          */
-        fun fireNow(context: Context, workflowId: String) {
-            val workManager = WorkManager.getInstance(context)
-            val running = runCatching { workManager.getWorkInfosForUniqueWork(workName(workflowId)).get() }
-                .onFailure { Log.w(TAG, "time_cron: could not read the armed work for $workflowId", it) }
-                .getOrDefault(emptyList())
-                .any { it.state == WorkInfo.State.RUNNING }
-            if (running) return
-            val now = OneTimeWorkRequestBuilder<WorkflowTimeCronWorker>()
-                .setInputData(workDataOf(KEY_WORKFLOW_ID to workflowId))
-                // The alarm already woke the app: run now (ordinary work when out of quota).
-                .setExpedited(androidx.work.OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
-                .build()
-            workManager.enqueueUniqueWork(workName(workflowId), ExistingWorkPolicy.REPLACE, now)
+        suspend fun fireNow(context: Context, workflowId: String) {
+            me.rerere.rikkahub.service.cronFireGate.withLock {
+                val workManager = WorkManager.getInstance(context)
+                val running = withContext(Dispatchers.IO) {
+                    runCatching { workManager.getWorkInfosForUniqueWork(workName(workflowId)).get() }
+                        .onFailure { Log.w(TAG, "time_cron: could not read the armed work for $workflowId", it) }
+                        .getOrDefault(emptyList())
+                        .any { it.state == WorkInfo.State.RUNNING }
+                }
+                if (running) return
+                val now = OneTimeWorkRequestBuilder<WorkflowTimeCronWorker>()
+                    .setInputData(workDataOf(KEY_WORKFLOW_ID to workflowId))
+                    // The alarm already woke the app: run now (ordinary work when out of quota).
+                    .setExpedited(androidx.work.OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
+                    .build()
+                val operation = workManager.enqueueUniqueWork(workName(workflowId), ExistingWorkPolicy.REPLACE, now)
+                // The fire it replaced has been told to stop before the gate opens.
+                withContext(Dispatchers.IO) {
+                    runCatching { operation.result.get() }
+                        .onFailure { Log.w(TAG, "time_cron: alarm enqueue failed for $workflowId", it) }
+                }
+            }
         }
 
         /**

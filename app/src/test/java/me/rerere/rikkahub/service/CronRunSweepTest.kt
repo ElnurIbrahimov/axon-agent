@@ -65,6 +65,8 @@ class CronRunSweepTest {
         override suspend fun deleteAllForJob(jobId: String) { rows.removeAll { it.jobId == jobId } }
         override suspend fun getMostRecent(jobId: String) =
             rows.filter { it.jobId == jobId }.maxByOrNull { it.startedAtMs }
+        override suspend fun getForSlot(jobId: String, slotMs: Long) =
+            rows.filter { it.jobId == jobId && it.scheduledAtMs == slotMs }.sortedByDescending { it.startedAtMs }
         override suspend fun latestSkippedSlotMs(jobId: String): Long? = null // not exercised
         override suspend fun countSuccessful(jobId: String) =
             rows.count { it.jobId == jobId && it.outcome == "success" && it.finishedAtMs != null }

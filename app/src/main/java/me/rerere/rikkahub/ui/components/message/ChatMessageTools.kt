@@ -471,13 +471,15 @@ fun ChainOfThoughtScope.ChatMessageToolStep(
                                     }
                                 }
                                 // For screen-read tools "Always allow" is really
-                                // "this app for 8 hours", so the card must name the app that is on screen
-                                // right now (or say the scope is unknown when accessibility is off).
+                                // "this app for 8 hours", so the card names the app the grant would
+                                // cover: the one in front when the call asked (T9), or this chat only.
                                 if (me.rerere.rikkahub.data.ai.tools.ToolApprovalDefaults
                                         .isScopedScreenTool(tool.toolName)
                                 ) {
-                                    val foregroundPackage = me.rerere.rikkahub.data.ai.tools.local
-                                        .AccessibilityServiceHandle.currentForegroundPackage()
+                                    val foregroundPackage = me.rerere.rikkahub.service.chat.screenGrantPackage(
+                                        tool,
+                                        androidx.compose.ui.platform.LocalContext.current.packageName,
+                                    )
                                     Text(
                                         text = if (foregroundPackage != null) {
                                             stringResource(R.string.chat_message_tool_screen_scope, foregroundPackage)

@@ -23,7 +23,8 @@ class BrandNameGuardTest {
 
     private val context get() = RuntimeEnvironment.getApplication()
     private val locales = listOf("en", "zh", "zh-TW", "ja", "ko-KR", "ru", "ar")
-    private val allowed = setOf("about_page_licence_body")
+    // shortcut_target_package is the generated app id the static shortcuts target (an identifier).
+    private val allowed = setOf("about_page_licence_body", "shortcut_target_package")
 
     private fun strings(rString: Class<*>, tag: String): List<Pair<String, String>> {
         val config = Configuration(context.resources.configuration).apply { setLocale(Locale.forLanguageTag(tag)) }

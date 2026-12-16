@@ -17,8 +17,8 @@ import me.rerere.search.extract.ExtractMode
 import me.rerere.search.extract.ScrapeSchema
 import me.rerere.search.extract.WebExtractor
 import me.rerere.search.net.SearchCircuitBreaker
-import me.rerere.search.net.hostIsBlockedLiteral
-import me.rerere.search.net.withEgressGuard
+import me.rerere.common.net.hostIsBlockedLiteral
+import me.rerere.common.net.withEgressGuard
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Request
 import org.jsoup.Jsoup

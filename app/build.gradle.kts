@@ -211,6 +211,9 @@ android {
         // agent-keyboard IPC (IKeyboardApi.aidl + EditorInfoBundle.aidl) and the Shizuku
         // user service (IShizukuUserService.aidl) both live in src/main/aidl.
         aidl = true
+        // The static shortcuts' per-variant target package is a generated resValue (see the
+        // androidComponents block below); AGP 9 generates none unless this is on.
+        resValues = true
     }
     sourceSets {
         getByName("androidTest").assets.directories.add("$projectDir/schemas")
@@ -298,6 +301,18 @@ composeCompiler {
     stabilityConfigurationFiles.add(
         project.layout.projectDirectory.file("compose_compiler_config.conf")
     )
+}
+
+// The launcher's static shortcuts (res/xml/shortcuts.xml) must name their target package, and it
+// differs per variant (.debug, .foss, .benchmark). Without it a shortcut is an implicit intent no
+// filter matches, and the launcher answers "App isn't installed".
+androidComponents {
+    onVariants { variant ->
+        variant.resValues.put(
+            variant.makeResValueKey("string", "shortcut_target_package"),
+            variant.applicationId.map { com.android.build.api.variant.ResValue(it, "static shortcut target package") },
+        )
+    }
 }
 
 tasks.register("buildAll") {

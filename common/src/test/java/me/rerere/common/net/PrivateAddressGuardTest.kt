@@ -1,4 +1,4 @@
-package me.rerere.search.net
+package me.rerere.common.net
 
 import okhttp3.Dns
 import org.junit.Assert.assertEquals
@@ -9,7 +9,7 @@ import org.junit.Test
 import java.net.InetAddress
 import java.net.UnknownHostException
 
-class SearchEgressGuardTest {
+class PrivateAddressGuardTest {
 
     private fun fixedDns(vararg ips: String) = Dns { _ ->
         ips.map { InetAddress.getByName(it) }
@@ -94,5 +94,36 @@ class SearchEgressGuardTest {
         val short = okhttp3.OkHttpClient.Builder().callTimeout(8, java.util.concurrent.TimeUnit.SECONDS).build()
         assertEquals(8_000, short.withEgressGuard().callTimeoutMillis)
         assertEquals(30_000, okhttp3.OkHttpClient().withEgressGuard().callTimeoutMillis)
+    }
+
+    /**
+     * E8: `:ai`, `:search` and `:app` share this one guard, and each layers its own policy on top
+     * (the app's My servers and MCP rules, `:ai`'s provider host): a policy lets through only the
+     * private answers it names, and an allow-all policy skips the proxied-host check.
+     */
+    @Test
+    fun `E8, a policy layered on the shared guard allows only what it names`() {
+        val nas = object : PrivateAddressPolicy {
+            override fun allowsPrivate(host: String, address: InetAddress?) = host == "nas.lan"
+        }
+        assertEquals(1, GuardedDns(fixedDns("192.168.1.30"), nas).lookup("nas.lan").size)
+        try {
+            GuardedDns(fixedDns("192.168.1.30"), nas).lookup("other.lan")
+            fail("expected other.lan to be refused")
+        } catch (e: UnknownHostException) {
+            assertTrue(e.message!!.contains("blocked_private_address"))
+        }
+        checkProxiedHost("nas.lan", policy = nas)
+        checkEgressHop("printer.lan", java.net.Proxy.Type.HTTP, null, PrivateAddressPolicy.ALLOW_PRIVATE)
+        try {
+            checkEgressHop("printer.lan", java.net.Proxy.Type.HTTP, null, PrivateAddressPolicy.PUBLIC_ONLY)
+            fail("expected a proxied LAN name to be refused")
+        } catch (e: UnknownHostException) {
+            assertTrue(e.message!!.contains("blocked_private_address"))
+        }
+        assertTrue(hostIsBlockedLiteral("10.0.0.1"))
+        assertFalse(hostIsBlockedLiteral("10.0.0.1", PrivateAddressPolicy.ALLOW_PRIVATE))
+        assertTrue("CGNAT is not site-local but is private", InetAddress.getByName("100.64.0.1").isBlockedTarget())
+        assertFalse(InetAddress.getByName("93.184.216.34").isBlockedTarget())
     }
 }

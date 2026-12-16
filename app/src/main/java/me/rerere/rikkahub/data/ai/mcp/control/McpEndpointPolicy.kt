@@ -3,9 +3,9 @@ package me.rerere.rikkahub.data.ai.mcp.control
 import me.rerere.rikkahub.data.ai.mcp.McpServerConfig
 import me.rerere.rikkahub.data.ai.mcp.serverUrl
 import me.rerere.rikkahub.data.ai.net.EgressPolicy
-import me.rerere.rikkahub.data.ai.net.GuardedDns
+import me.rerere.common.net.GuardedDns
 import me.rerere.rikkahub.data.ai.net.MyServers
-import me.rerere.rikkahub.data.ai.net.hostIsBlockedLiteral
+import me.rerere.common.net.hostIsBlockedLiteral
 import okhttp3.Dns
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.net.InetAddress
@@ -76,7 +76,7 @@ object McpEndpointPolicy {
     /**
      * Hosts refused unless they equal the configured server origin. Literals + `localhost`
      * are caught statically; a private *hostname* (e.g. one resolving to RFC1918) is still
-     * enforced at dial time by [GuardedDns][me.rerere.rikkahub.data.ai.net.GuardedDns].
+     * enforced at dial time by [GuardedDns][me.rerere.common.net.GuardedDns].
      */
     private fun isPrivateHost(host: String): Boolean =
         McpUrlGuard.isLoopback(host) || hostIsBlockedLiteral(host)

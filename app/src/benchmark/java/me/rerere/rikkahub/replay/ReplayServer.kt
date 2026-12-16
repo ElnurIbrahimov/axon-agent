@@ -19,7 +19,7 @@ private const val TAG = "ReplayServer"
  *
  * Why a loopback server and not a provider class: the chat path builds its OkHttp request from
  * the provider's base URL, so `http://127.0.0.1:<PORT>/v1` needs no change in app code. The
- * private-address checks (ai/util/PrivateAddressGuard.kt, GuardedDns) guard URLs a provider's
+ * private-address checks (common/.../net/PrivateAddressGuard.kt) guard URLs a provider's
  * response names and MCP/web tools, not the chat base URL (local servers like Ollama are
  * supported), and the network security config permits cleartext for user endpoints.
  *

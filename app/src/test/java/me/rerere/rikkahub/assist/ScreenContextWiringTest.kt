@@ -39,9 +39,7 @@ class ScreenContextWiringTest {
         assertTrue(route.contains("ScreenContextCapture.capture()"))
         assertTrue(route.contains("createChatFilesByByteArrays("))
         assertTrue(route.contains("Screen.ShareHandler("))
-        val shortcuts = read("app/src/main/res/xml/shortcuts.xml")
-        assertTrue(shortcuts.contains("me.rerere.rikkahub.action.SCREEN_CONTEXT"))
-        assertTrue(shortcuts.contains("@drawable/ic_lucide_scan"))
+        // The shortcut itself (action, icon, target) is behaviour-tested in StaticShortcutsTest.
         for (locale in listOf("values", "values-zh")) {
             val strings = read("app/src/main/res/$locale/strings.xml")
             for (key in listOf("screen_context_unavailable", "shortcut_screen_context")) {

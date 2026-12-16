@@ -20,6 +20,9 @@ import java.util.UUID
 object QuickActionHandoff {
     const val EXTRA_NONCE = "me.rerere.rikkahub.extra.QUICK_ACTION_NONCE"
 
+    /** The OAuth redirect activities' handoff: they open a provider's settings page. */
+    const val PROVIDER_SETTINGS = "me.rerere.rikkahub.handoff.PROVIDER_SETTINGS"
+
     @Volatile
     private var armedAction: String? = null
 

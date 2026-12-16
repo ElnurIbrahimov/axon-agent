@@ -97,6 +97,9 @@ class McpManager(
         // MagicDNS name) may answer privately too; every other name stays public-only. A
         // localhost name is loopback without asking DNS, for a configured server only (mcpDns).
         .dns(mcpDns(Dns.SYSTEM, { settingsStore.settingsFlow.value.mcpServers }) { settingsStore.settingsFlow.value.networkSetting.myServers })
+        // P4: a body is bounded while it is read; the result caps below apply only after the SDK
+        // decoded the whole JSON-RPC message, so a 300 MB result used to fill memory first.
+        .addInterceptor(mcpResponseCap())
         // Same consent class as provider traffic: OAuth token exchanges and Streamable HTTP
         // requests appear in the request-log ring only while the user has request logging
         // enabled (Log page toggle). Header redaction runs inside the interceptor.
@@ -316,6 +319,17 @@ internal fun isValidDispatchableToolName(name: String): Boolean =
     name.length in 1..64 && name.all {
         it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' || it == '_' || it == '-'
     }
+
+/** P4: the most one MCP response body (or one event of an SSE stream) may carry, enforced while it is read. */
+internal const val MAX_MCP_RESPONSE_BYTES = 16L * 1024 * 1024
+
+/**
+ * P4: the MCP client's limit on what a server sends: a JSON body in total and an event stream
+ * (the SSE transport's long-lived stream, a Streamable HTTP reply) per event, both
+ * [MAX_MCP_RESPONSE_BYTES]. A body past it fails the call while it is read.
+ */
+internal fun mcpResponseCap(): okhttp3.Interceptor =
+    me.rerere.common.http.responseSizeCap(MAX_MCP_RESPONSE_BYTES, MAX_MCP_RESPONSE_BYTES)
 
 /** Hard cap on one MCP text part (a server could push MBs otherwise). */
 internal const val MAX_MCP_TEXT_CHARS = 200_000

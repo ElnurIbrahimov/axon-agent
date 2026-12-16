@@ -10,7 +10,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExtendedFloatingActionButton
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -94,6 +96,7 @@ fun SettingTelegramPage() {
         }
     }
     val serviceRunning = TelegramBotService.isRunning
+    val rejectedSenders by TelegramBotService.Companion.RejectedSenderLog.flow.collectAsStateWithLifecycle()
 
     fun startService() {
         scope.launch {
@@ -245,6 +248,33 @@ fun SettingTelegramPage() {
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
+                        },
+                    )
+                }
+            }
+
+            // Who the whitelist turned away lately, with the names Telegram gives: adding one asks
+            // first whether it is him.
+            if (rejectedSenders.isNotEmpty()) {
+                item {
+                    RejectedSendersCard(
+                        rejected = rejectedSenders,
+                        onConfirmAdd = { sender ->
+                            scope.launch { prefs.update { it.copy(whitelist = it.whitelist + sender.senderId) } }
+                            TelegramBotService.Companion.RejectedSenderLog.forget(sender.senderId)
+                        },
+                    )
+                }
+            }
+
+            item {
+                AppCardGroup(modifier = Modifier.fillMaxWidth()) {
+                    row(
+                        title = R.string.setting_page_telegram_relay_app_turns_title,
+                        subtitle = R.string.setting_page_telegram_relay_app_turns_desc,
+                        checked = cfg.relayAppTurnsToOthers,
+                        onCheckedChange = { checked ->
+                            scope.launch { prefs.update { it.copy(relayAppTurnsToOthers = checked) } }
                         },
                     )
                 }
@@ -453,6 +483,51 @@ private fun BatteryOptimizationCard() {
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+            },
+        )
+    }
+}
+
+/**
+ * The senders the whitelist turned away lately, each with an Add that asks first whether it is
+ * him. Only the newest id used to be shown, with no name, so a stranger who kept messaging the bot
+ * during setup could be whitelisted by mistake; with one entry that id becomes the owner's chat.
+ */
+@Composable
+internal fun RejectedSendersCard(
+    rejected: List<TelegramBotService.Companion.RejectedSender>,
+    onConfirmAdd: (TelegramBotService.Companion.RejectedSender) -> Unit,
+) {
+    var asking by remember { mutableStateOf<TelegramBotService.Companion.RejectedSender?>(null) }
+    AppCardGroup(modifier = Modifier.fillMaxWidth()) {
+        item(
+            headlineContent = { Text(stringResource(R.string.setting_page_telegram_rejected_title)) },
+            supportingContent = { Text(stringResource(R.string.setting_page_telegram_rejected_desc)) },
+        )
+        for (sender in rejected) {
+            item(
+                headlineContent = { Text(sender.label()) },
+                trailingContent = {
+                    TextButton(onClick = { asking = sender }) {
+                        Text(stringResource(R.string.setting_page_telegram_rejected_add))
+                    }
+                },
+            )
+        }
+    }
+    asking?.let { sender ->
+        AlertDialog(
+            onDismissRequest = { asking = null },
+            title = { Text(stringResource(R.string.setting_page_telegram_rejected_confirm_title)) },
+            text = { Text(stringResource(R.string.setting_page_telegram_rejected_confirm_body, sender.label())) },
+            confirmButton = {
+                TextButton(onClick = {
+                    asking = null
+                    onConfirmAdd(sender)
+                }) { Text(stringResource(R.string.setting_page_telegram_rejected_confirm_yes)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { asking = null }) { Text(stringResource(R.string.cancel)) }
             },
         )
     }

@@ -65,6 +65,45 @@ internal fun mergeIncoming(items: List<TelegramIncomingMessage>): TelegramIncomi
 }
 
 /**
+ * The one reply in a chat whose [held] pieces [command] dropped ([TelegramInboundBatcher.drop]): which
+ * messages were not processed, so they can be sent again. An album is one line.
+ */
+internal fun heldNotProcessedText(held: List<TelegramIncomingMessage>, command: String): String {
+    val messages = held.sortedBy { it.updateId }
+        .groupBy { piece -> piece.mediaGroupId?.let { "album:$it" } ?: "message:${piece.updateId}" }
+        .values
+    return buildString {
+        append("⚠️ ").append(command).append(" came while ")
+        append(if (messages.size == 1) "this message was" else "these messages were")
+        append(" still being collected, so ")
+        append(if (messages.size == 1) "it was" else "they were")
+        append(" not processed. Please send ")
+        append(if (messages.size == 1) "it" else "them")
+        append(" again:")
+        messages.forEach { append("\n• ").append(describeHeld(it)) }
+    }
+}
+
+/** "2 photos with “caption”", "“the start of a text…”", "1 file": what the pieces of one message held. */
+private fun describeHeld(pieces: List<TelegramIncomingMessage>): String {
+    fun count(n: Int, one: String, many: String) = if (n == 1) "1 $one" else "$n $many"
+    val photos = pieces.sumOf { it.photoFileIds.size }
+    val files = pieces.sumOf { it.attachments.size }
+    val media = listOfNotNull(
+        photos.takeIf { it > 0 }?.let { count(it, "photo", "photos") },
+        files.takeIf { it > 0 }?.let { count(it, "file", "files") },
+    ).joinToString(" and ")
+    val text = pieces.map { it.text }.firstOrNull { it.isNotBlank() }?.let { raw ->
+        val line = raw.map { if (it.isISOControl()) ' ' else it }.joinToString("").trim()
+        "“" + (if (line.length > HELD_PREVIEW_CHARS) line.take(HELD_PREVIEW_CHARS).trimEnd() + "…" else line) + "”"
+    }
+    return listOfNotNull(media.ifEmpty { null }, text).joinToString(" with ").ifEmpty { "a message" }
+}
+
+/** How much of a dropped text its notice quotes. */
+private const val HELD_PREVIEW_CHARS = 40
+
+/**
  * Holds a sender's messages in one chat for a moment, so the pieces of one thing reach the agent as
  * one message: an album (Telegram sends one update per photo, the caption on one of them), a long
  * text the Telegram app split into several messages, a few forwards sent together. Telegram's own
@@ -80,8 +119,11 @@ internal class TelegramInboundBatcher(
     private val maxWaitMs: Long = INBOUND_MAX_WAIT_MS,
     private val albumMaxWaitMs: Long = INBOUND_ALBUM_MAX_WAIT_MS,
     private val maxItems: Int = INBOUND_MAX_ITEMS,
-    /** Runs the merged message; [TelegramBotConfig] is the one the newest piece was judged against. */
-    private val dispatch: suspend (TelegramBotConfig, TelegramIncomingMessage) -> Unit,
+    /**
+     * Runs the merged message; [TelegramBotConfig] is the one the newest piece was judged against,
+     * and the list is the pieces it was merged from.
+     */
+    private val dispatch: suspend (TelegramBotConfig, TelegramIncomingMessage, List<TelegramIncomingMessage>) -> Unit,
 ) {
     private class Batch(val startedAtMs: Long) {
         val items = mutableListOf<TelegramIncomingMessage>()
@@ -95,12 +137,26 @@ internal class TelegramInboundBatcher(
     /** Whether [senderId]'s pieces in [chatId] are waiting now. */
     fun holds(chatId: Long, senderId: Long?): Boolean = synchronized(batches) { (chatId to senderId) in batches }
 
-    /** Drops every batch waiting in [chatId] (/stop, /new, the bot removed): none of it runs. */
-    fun drop(chatId: Long) {
-        synchronized(batches) {
-            val dropped = batches.keys.filter { it.first == chatId }
-            dropped.forEach { key -> batches.remove(key)?.timer?.cancel() }
+    /**
+     * Drops the pieces waiting in [chatId] that came before update [beforeUpdateId] (/stop, /new, the
+     * bot removed) and returns them, oldest first; none of them runs. A piece that came after it stays:
+     * a backlog after a network gap can hold "/new" and then an album meant for the fresh chat.
+     */
+    fun drop(chatId: Long, beforeUpdateId: Long): List<TelegramIncomingMessage> = synchronized(batches) {
+        val dropped = mutableListOf<TelegramIncomingMessage>()
+        for (key in batches.keys.filter { it.first == chatId }) {
+            val batch = batches.getValue(key)
+            val (old, kept) = batch.items.partition { it.updateId < beforeUpdateId }
+            dropped += old
+            if (kept.isEmpty()) {
+                batches.remove(key)
+                batch.timer?.cancel()
+            } else if (old.isNotEmpty()) {
+                // The batch's own timer still sends what is left.
+                batch.items.retainAll(kept)
+            }
         }
+        dropped.sortedBy { it.updateId }
     }
 
     /** Adds [m], judged against [cfg], to its sender's batch in its chat. */
@@ -123,7 +179,7 @@ internal class TelegramInboundBatcher(
                     batches.remove(key)
                     batch.items.toList() to batch.cfg
                 }
-                dispatch(latestCfg, mergeIncoming(items))
+                dispatch(latestCfg, mergeIncoming(items), items)
             }
         }
     }

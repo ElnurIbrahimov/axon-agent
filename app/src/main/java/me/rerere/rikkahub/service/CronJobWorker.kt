@@ -461,18 +461,20 @@ internal fun computeRunSlot(isManual: Boolean, jobNextRunAtMs: Long?, nowMs: Lon
 
 /**
  * A WorkManager replay re-fires the SAME enqueued work request, so a true replay's
- * [slotMs] matches the prior row's exactly. For a
- * NATURAL fire, a matching slot with a terminal non-skip row suppresses regardless of age -
- * a slot that already has a result must never execute twice, and a Doze-deferred re-run can
- * land hours later. Catchup fires keep the bounded window (their slot handling is newer);
- * manual fires never reach this function - the call site skips the guard so the user can
- * always force a fresh fire.
+ * [slotMs] matches the prior row's exactly. For a natural fire and a boot catch-up, a matching
+ * slot with a terminal non-skip row suppresses regardless of age - a slot that already has a
+ * result must never execute twice, a Doze-deferred re-run can land hours later, and a catch-up
+ * that waited out the natural fire of the same slot (a brief or research run takes 10-20
+ * minutes) ran it a second time under the old 10-minute window. Only [isRetry] - the one
+ * delayed retry of a failed fire, which repeats a finished slot on purpose - keeps the bounded
+ * window. Manual fires never reach this function - the call site skips the guard so the user
+ * can always force a fresh fire.
  */
 internal fun shouldSuppressAsReplay(
     priorRow: ScheduledJobRunEntity?,
     slotMs: Long,
     nowMs: Long,
-    isCatchup: Boolean = false,
+    isRetry: Boolean = false,
     windowMs: Long = REPLAY_WINDOW_MS,
     processStartMs: Long = Long.MIN_VALUE,
 ): Boolean {
@@ -481,7 +483,7 @@ internal fun shouldSuppressAsReplay(
     // Skips are re-evaluable: a replay re-runs the guards and re-skips inside the window.
     // A cancelled fire never finished its work, so the slot may fire again too.
     if (priorRow.outcome in REPLAY_EXEMPT_OUTCOMES) return false
-    if (!isCatchup && priorRow.finishedAtMs != null) return true
+    if (!isRetry && priorRow.finishedAtMs != null) return true
     // An UNFINISHED row that started before this process cannot
     // be an in-flight run: it is the orphan of a fire killed mid-generation. Suppressing it
     // wrote 'process_killed_replay', consumed the slot and (for a once job) disabled it, so
@@ -498,7 +500,37 @@ internal fun shouldSuppressAsReplay(
  * clock and keeps the historical behaviour (no re-fire decision).
  */
 internal fun processStartMsOf(context: android.content.Context): Long =
-    (context.applicationContext as? me.rerere.rikkahub.AxonApp)?.processStartMs ?: Long.MIN_VALUE
+    processStartMsForTest ?: (context.applicationContext as? me.rerere.rikkahub.AxonApp)?.processStartMs ?: Long.MIN_VALUE
+
+/** Tests run the worker under a plain Application, which has no process clock: they set one here. */
+@androidx.annotation.VisibleForTesting
+@Volatile
+internal var processStartMsForTest: Long? = null
+
+/**
+ * The row the replay guard compares against: the newest one of [slotRows] (one job, one slot)
+ * that used its slot. Skips and cancelled fires never do. The job's most recent row used to be
+ * read instead, so a skip row written in between (a boot catch-up's) hid the slot's real run.
+ */
+internal fun replayCandidate(slotRows: List<ScheduledJobRunEntity>): ScheduledJobRunEntity? =
+    slotRows.filter { it.outcome !in REPLAY_EXEMPT_OUTCOMES }.maxByOrNull { it.startedAtMs }
+
+/** The wall-clock moment the phone booted. */
+internal fun bootWallClockMs(nowMs: Long = System.currentTimeMillis()): Long =
+    nowMs - android.os.SystemClock.elapsedRealtime()
+
+/** Slack for alarm delivery and for slots that pass while the phone is still booting. */
+internal const val MISSED_WHILE_OFF_GRACE_MS = 5L * 60_000L
+
+/**
+ * A natural fire for a slot the phone was off for: the slot passed more than the grace before
+ * this process started, and before (or just after) the phone booted. WorkManager re-dispatches
+ * such an overdue request right after boot, in a race with the boot catch-up, which owns the
+ * window. A slot that merely ran late while the phone was on (Doze, standby) is not one, and an
+ * unknown process clock never is.
+ */
+internal fun missedWhileOff(slotMs: Long, processStartMs: Long, bootWallMs: Long, graceMs: Long = MISSED_WHILE_OFF_GRACE_MS): Boolean =
+    processStartMs != Long.MIN_VALUE && slotMs < processStartMs - graceMs && slotMs < bootWallMs + graceMs
 
 /**
  * The cancellation heal must only touch a row that is
@@ -823,6 +855,24 @@ class CronJobWorker(
             nowMs = nowMs,
         )
 
+        // A recurring job's natural fire for a slot the phone was off for is the boot catch-up's
+        // to decide. Unless the job catches up by firing, it is recorded as skipped (once: the
+        // boot catch-up may have written the row already) and the job re-armed. It used to run
+        // anyway when WorkManager started it before the boot receiver could replace it, so the
+        // Daily brief ("skip") arrived late and its history also showed the slot skipped.
+        if (!isManual && !isCatchup && !isRetry && job.scheduleType == "cron" && !job.catchup.startsWith("fire_") &&
+            missedWhileOff(scheduledAtMs, processStartMsOf(applicationContext), bootWallClockMs(nowMs))
+        ) {
+            val recorded = runCatching { runRepo.latestSkippedSlotMs(jobId) }
+                .onFailure { Log.w(TAG, "skipped-slot read failed for $jobId", it) }
+                .getOrNull()?.let { it >= scheduledAtMs } == true
+            if (!recorded) {
+                recordRun(jobId, scheduledAtMs = scheduledAtMs, outcome = "skipped_catchup", mode = job.mode, convId = null, errorMessage = null)
+            }
+            reArmPastSlot(job = job, scheduledAtMs = scheduledAtMs, context = "missed-while-off")
+            return null
+        }
+
         // The global pause and quiet hours were only applied when a fire was ARMED, and from a
         // settings snapshot that is still the placeholder right after a cold start. A fire
         // armed before the pause, the exact alarm and a boot catch-up all ran straight
@@ -878,14 +928,15 @@ class CronJobWorker(
         // Replay guard runs BEFORE the optimistic insert, else the insert self-matches.
         // Manual fires skip the guard so the user can always force a fresh fire.
         if (!isManual) {
-            val priorRow = runRepo.getMostRecent(jobId)
-            // A retry repeats a finished slot on purpose; like a catch-up, only a fresh
-            // duplicate of it inside the replay window is suppressed.
+            // Slot-exact: this slot's own rows, not whichever row the job wrote last.
+            val priorRow = replayCandidate(runRepo.getForSlot(jobId, scheduledAtMs))
+            // A retry repeats a finished slot on purpose; only a fresh duplicate of it inside the
+            // replay window is suppressed.
             if (shouldSuppressAsReplay(
                     priorRow,
                     scheduledAtMs,
                     nowMs,
-                    isCatchup = isCatchup || isRetry,
+                    isRetry = isRetry,
                     processStartMs = processStartMsOf(applicationContext),
                 )
             ) {

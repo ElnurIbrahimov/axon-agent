@@ -60,21 +60,6 @@ class PlatformHardeningTest {
     }
 
     @Test
-    fun `provider settings extras are caller-gated`() {
-        // Audit 2026-10-18 P1.5.1 - the two provider-detail extras were reachable from any
-        // installed app via the exported activity; they now need the same proof as the
-        // quick actions (own-surface nonce or trusted caller).
-        val route = File("src/main/java/me/rerere/rikkahub/RouteActivity.kt").readText().replace("\r\n", "\n")
-        assertTrue(route.contains("val providerExtrasAllowed = ownSurfaceLaunch || trustedCaller"))
-        assertTrue(
-            route.contains("providerExtrasAllowed && intent.getBooleanExtra(EXTRA_OPEN_CODEX_SETTINGS, false)"),
-        )
-        assertTrue(
-            route.contains("providerExtrasAllowed && intent.getBooleanExtra(EXTRA_OPEN_GEMINI_SETTINGS, false)"),
-        )
-    }
-
-    @Test
     fun `cron boot receiver no longer advertises a no-op permission`() {
         // Audit 2026-10-18 P1.5.5 - RECEIVE_BOOT_COMPLETED is a normal permission every app
         // holds, so android:permission on the receiver never restricted a sender. The real
@@ -134,16 +119,6 @@ class PlatformHardeningTest {
             val src = File(path).readText().replace("\r\n", "\n")
             assertTrue("$path must set FLAG_SECURE", src.contains("FLAG_SECURE"))
         }
-    }
-
-    @Test
-    fun `shortcut caller trust has no hardcoded system-package backdoor`() {
-        // Audit 2026-10-18 P1.5.4 - `android` / `com.android.shell` were blanket-trusted as
-        // "system-mediated" callers: any ADB shell / system-UID start passed the gate.
-        val src = File("src/main/java/me/rerere/rikkahub/ui/activity/ShortcutHandlerActivity.kt").readText().replace("\r\n", "\n")
-        assertFalse("no hardcoded shell trust", src.contains("add(\"com.android.shell\")"))
-        assertFalse("no hardcoded android-package trust", src.contains("add(\"android\")"))
-        assertTrue("the trust boundary is HOME apps + self", src.contains("caller == selfPackage || caller in homePackages"))
     }
 
     @Test

@@ -146,6 +146,8 @@ object SecretRedactor {
         // Vendor auth families (X-Auth, PRIVATE-TOKEN, X-Hub-Signature, X-Goog-Api-Key,
         // X-Subscription-Token, X-Amz-Security-Token) were missing from the list.
         Regex("""(?i)(authorization|proxy-authorization|x-api-key|x-api-token|x-auth-token|x-access-token|x-auth|x-hub-signature|x-goog-api-key|x-subscription-token|x-amz-security-token|private-token|cookie|set-cookie)\s*[:=]\s*(?:Bearer\s+|Token\s+)?[^\r\n,;]+""") to "$1: [redacted]",
+        // P6: a key in a URL's query (Google's `?key=AIza…` has `-` and `_`, which the base64 rule stops at).
+        Regex("""(?i)([?&](?:key|api_key|apikey|access_token|token))=[^&\s#"']+""") to "$1=[redacted]",
         // 30+ char hex strings (likely keys / hashes)
         Regex("""\b[a-fA-F0-9]{32,}\b""") to "[redacted-hex]",
         // 30+ char base64-shaped tokens (alnum + + / =) — broad catch for raw tokens

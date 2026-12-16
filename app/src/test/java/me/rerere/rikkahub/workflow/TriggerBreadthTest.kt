@@ -67,8 +67,7 @@ class TriggerBreadthTest {
         assertTrue(spec.contains("screen_unlocked"))
         assertTrue(spec.contains("calendar_event_soon"))
 
-        val broadcasts = repoFile("app/src/main/java/me/rerere/rikkahub/workflow/trigger/BroadcastTriggers.kt").readText().replace("\r\n", "\n")
-        assertTrue(broadcasts.contains("ACTION_USER_PRESENT"))
+        // The screen family's unlock filter: behaviour-tested in BluetoothTriggerDeliveryTest.
 
         val registry = repoFile("app/src/main/java/me/rerere/rikkahub/workflow/trigger/TriggerRegistry.kt").readText().replace("\r\n", "\n")
         assertTrue(registry.contains("CalendarSoonTriggerFamily"))

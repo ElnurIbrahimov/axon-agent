@@ -27,7 +27,7 @@ import me.rerere.ai.provider.TextGenerationParams
 import me.rerere.ai.provider.TextGenerationResult
 import me.rerere.ai.provider.providers.openai.ResponseAPI
 import me.rerere.ai.ui.ImageAspectRatio
-import me.rerere.rikkahub.data.ai.net.withEgressGuard
+import me.rerere.common.net.withEgressGuard
 import me.rerere.ai.ui.ImageGenerationItem
 import me.rerere.ai.ui.StreamChunk
 import me.rerere.ai.ui.UIMessage
@@ -44,7 +44,7 @@ import kotlin.io.encoding.ExperimentalEncodingApi
 /**
  * A generated-image URL is third-party input, so it must be https before
  * it is dereferenced. The address policy itself lives in `withEgressGuard()`
- * (data/ai/net/GuardedDns.kt), which owns the loopback/link-local/RFC1918 rejection and the
+ * (common/.../net/PrivateAddressGuard.kt), which owns the loopback/link-local/RFC1918 rejection and the
  * per-redirect-hop check; this only pins the transport.
  */
 internal fun requireHttpsImageUrl(url: String) {

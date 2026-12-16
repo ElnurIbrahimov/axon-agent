@@ -10,6 +10,9 @@ import kotlinx.serialization.json.put
 import me.rerere.ai.core.InputSchema
 import me.rerere.ai.core.Tool
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.common.http.await
+import me.rerere.common.net.withEgressGuard
+import me.rerere.rikkahub.data.ai.net.EgressPolicy
 import me.rerere.rikkahub.data.ai.tools.ToolInvocationContext
 import me.rerere.rikkahub.service.MediaPlaybackService
 import java.io.IOException
@@ -25,10 +28,82 @@ private const val PAUSE_SETTLE_MS = 200L
  * between the settle and the read, and a seek past the end clamps to the track length. */
 private const val SEEK_TOLERANCE_MS = 1_500L
 
+/** What play_media plays: its sources with each web link replaced by where it really leads, or why it refuses (a JSON envelope). */
+internal class MediaSources(val resolved: List<String?>, val refusal: String?)
+
+private fun isWebSource(source: String) = source.startsWith("http://", ignoreCase = true) || source.startsWith("https://", ignoreCase = true)
+
+private fun mediaRefusal(error: String, detail: String? = null) = MediaSources(
+    emptyList(),
+    buildJsonObject {
+        put("error", error)
+        detail?.let { put("detail", it) }
+    }.toString(),
+)
+
+/**
+ * T3: what play_media hands the player. Only an absolute path or a file, content or http(s) uri
+ * (any case) plays: rtsp and the rest reach the network past every check. A web link is refused in
+ * a headless run, gets download_file's check ([downloadTargetRefusal], his listed servers allowed
+ * while he is present, [egress]), and is then followed through the guarded client ([egressGuard]:
+ * every hop and name checked), because the player follows redirects and resolves names with no
+ * guard: it gets the URL the chain ends at. (The player still resolves that last name itself.)
+ */
+internal suspend fun prepareMediaSources(
+    sources: List<String?>,
+    headless: Boolean,
+    egress: EgressPolicy,
+    client: okhttp3.OkHttpClient,
+    egressGuard: (okhttp3.OkHttpClient, EgressPolicy) -> okhttp3.OkHttpClient = { base, policy ->
+        base.withEgressGuard(policy, callTimeoutMs = MEDIA_RESOLVE_TIMEOUT_MS)
+    },
+    resolve: (String) -> List<java.net.InetAddress> = { java.net.InetAddress.getAllByName(it).toList() },
+): MediaSources = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+    val out = ArrayList<String?>()
+    for (raw in sources) {
+        val source = raw?.trim()
+        if (source == null) {
+            out += null
+            continue
+        }
+        val scheme = source.substringBefore(':', "").lowercase()
+        if (!source.startsWith("/") && scheme !in setOf("http", "https", "file", "content")) {
+            return@withContext mediaRefusal("unsupported_source", "Only a file path or a file://, content://, http:// or https:// source plays.")
+        }
+        if (!isWebSource(source)) {
+            out += source
+            continue
+        }
+        // Defense in depth behind the UNATTENDED_FORBIDDEN tier entry: a headless run must never make
+        // the DEVICE fetch a model-chosen URL (source or artwork both egress with attacker-chosen queries).
+        if (headless) return@withContext mediaRefusal("remote sources are not allowed in unattended runs")
+        downloadTargetRefusal(source, egress, resolve)?.let { return@withContext MediaSources(emptyList(), it) }
+        val target = with(okhttp3.HttpUrl.Companion) { source.toHttpUrlOrNull() } ?: return@withContext mediaRefusal("bad_url")
+        val request = okhttp3.Request.Builder().url(target).header("Range", "bytes=0-0").build()
+        out += try {
+            egressGuard(client, egress.startingAt(target.host)).newCall(request).await().use { it.request.url.toString() }
+        } catch (e: IOException) {
+            val reason = e.message.orEmpty()
+            return@withContext if (reason.startsWith("blocked_private_address")) {
+                MediaSources(emptyList(), blockedAddress(target.host).toString())
+            } else {
+                mediaRefusal("source_unreachable", reason.ifBlank { e::class.java.simpleName })
+            }
+        }
+    }
+    MediaSources(out, null)
+}
+
+private const val MEDIA_RESOLVE_TIMEOUT_MS = 15_000L
+
 fun playMediaTool(
     context: Context,
     invocationContext: ToolInvocationContext = ToolInvocationContext.EMPTY,
     streamer: InteractiveToolStreamer = InteractiveToolStreamer.NoOp,
+    /** The private addresses this run may reach: his listed servers in a run he is present for (egressPolicyFor). */
+    egress: EgressPolicy = EgressPolicy.PUBLIC_ONLY,
+    /** Follows a web source's redirects through the egress guard before the player gets it. */
+    client: okhttp3.OkHttpClient,
 ): Tool = Tool(
     name = "play_media",
     description = "Start a new playback session from position 0 with system media controls (lock-screen notification, Bluetooth buttons). DESTRUCTIVE — replaces any active session; loses prior playback position. Use only for a brand-new track or 'play X from the start'. To fix an inaudible session use resume_media / seek_media / set_volume — NOT this. Sources: file://, content://, https://. Optional title/artist/album/artwork_uri for the notification.",
@@ -69,25 +144,15 @@ fun playMediaTool(
         val album = params["album"]?.jsonPrimitive?.contentOrNull
         val artworkUri = params["artwork_uri"]?.jsonPrimitive?.contentOrNull
 
-
-        // Defense in depth behind the UNATTENDED_FORBIDDEN tier entry: a
-        // headless run must never make the DEVICE fetch a model-chosen URL (source or
-        // artwork both egress with attacker-chosen query strings).
-        val remoteRefused = invocationContext.isHeadless && listOf(source, artworkUri)
-            .any { it != null && (it.startsWith("http://") || it.startsWith("https://")) }
-        if (remoteRefused) {
-            return@Tool listOf(
-                UIMessagePart.Text(
-                    buildJsonObject {
-                        put("error", "remote sources are not allowed in unattended runs")
-                    }.toString()
-                )
-            )
-        }
+        // T3: the schemes it plays, the headless refusal, the address check, and each web link
+        // followed through the guarded client to where it really leads (prepareMediaSources).
+        val prepared = prepareMediaSources(listOf(source, artworkUri), invocationContext.isHeadless, egress, client)
+        prepared.refusal?.let { refusal -> return@Tool listOf(UIMessagePart.Text(refusal)) }
+        val (playSource, playArtwork) = prepared.resolved
 
         val payload = try {
             val intent = MediaPlaybackService.buildPlayIntent(
-                context, source, title, artist, album, artworkUri
+                context, playSource!!, title, artist, album, playArtwork
             )
             ContextCompat.startForegroundService(context, intent)
             // Same settle-and-read as pause/resume/stop. Starting playback is

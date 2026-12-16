@@ -1,8 +1,8 @@
 package me.rerere.rikkahub.skills
 
 import java.net.URI
-import me.rerere.rikkahub.data.ai.net.isBlockedTarget
-import me.rerere.rikkahub.data.ai.net.withEgressGuard
+import me.rerere.common.net.isBlockedTarget
+import me.rerere.common.net.withEgressGuard
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient

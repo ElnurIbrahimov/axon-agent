@@ -98,7 +98,7 @@ class CronBootReceiver : BroadcastReceiver(), KoinComponent {
                 // consumer reads them.
                 runCatching { agentRunBootRecovery.runRecovery() }
                     .onFailure { android.util.Log.w("CronBootReceiver", "agent-run boot recovery failed", it) }
-                runCatching { applyCatchupAndSchedule(context) }
+                runCatching { BootCatchup(repo, runRepo, scheduler).applyCatchupAndSchedule(context) }
                     .onFailure { android.util.Log.w("CronBootReceiver", "catchup+schedule failed; cron may be stale this boot", it) }
                 // A reboot (or an update) cleared the to-dos' own rings: arm the next day's again.
                 runCatching { rearmCommitmentDueAlarms(context, commitmentDao) }
@@ -144,8 +144,19 @@ class CronBootReceiver : BroadcastReceiver(), KoinComponent {
             }
         }
     }
+}
 
-    private suspend fun applyCatchupAndSchedule(context: Context) {
+/**
+ * The boot path's catch-up: plans each enabled job's missed windows, enqueues the catch-up fires,
+ * records the skipped ones and arms the next regular fire. Its own class so a scenario test can run
+ * it against a real WorkManager and database (the receiver itself needs the whole app graph).
+ */
+internal class BootCatchup(
+    private val repo: ScheduledJobRepository,
+    private val runRepo: ScheduledJobRunRepository,
+    private val scheduler: CronJobScheduler,
+) {
+    suspend fun applyCatchupAndSchedule(context: Context) {
         val nowMs = System.currentTimeMillis()
         val wm = WorkManager.getInstance(context)
         // Catch-ups are spread 30 s apart: a phone off overnight woke every missed job at once.

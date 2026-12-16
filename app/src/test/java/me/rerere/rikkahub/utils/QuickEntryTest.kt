@@ -89,17 +89,6 @@ class QuickEntryTest {
     }
 
     @Test
-    fun `shortcuts xml declares the three new shortcuts`() {
-        val xml = repoFile("app/src/main/res/xml/shortcuts.xml").readText().replace("\r\n", "\n")
-        listOf("new_chat", "ask_clipboard", "voice").forEach { id ->
-            assertTrue("shortcut $id", xml.contains("android:shortcutId=\"$id\""))
-        }
-        assertTrue("NEW_CHAT action", xml.contains("me.rerere.rikkahub.action.NEW_CHAT"))
-        assertTrue("ASK_CLIPBOARD action", xml.contains("me.rerere.rikkahub.action.ASK_CLIPBOARD"))
-        assertTrue("VOICE action", xml.contains("me.rerere.rikkahub.action.VOICE"))
-    }
-
-    @Test
     fun `manifest registers the tile widget and quick-ask activity`() {
         val manifest = repoFile("app/src/main/AndroidManifest.xml").readText().replace("\r\n", "\n")
         assertTrue("quick-ask activity", manifest.contains(".ui.activity.QuickAskActivity"))

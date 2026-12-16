@@ -376,7 +376,7 @@ class ChatVM(
     fun resumeMessageQueue() = chatService.resumeMessageQueue(_conversationId)
 
     // 生成完成
-    val generationDoneFlow: SharedFlow<Uuid> = chatService.generationDoneFlow
+    val generationDoneFlow: kotlinx.coroutines.flow.Flow<Uuid> = chatService.generationDoneFlow
 
     // MCP管理器
     val mcpManager = chatService.mcpManager
