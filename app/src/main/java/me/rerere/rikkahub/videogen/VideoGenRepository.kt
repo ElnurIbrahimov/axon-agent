@@ -10,7 +10,7 @@ import me.rerere.ai.util.vendorPhotoJpeg
 import me.rerere.rikkahub.data.db.dao.VideoGenTaskDao
 import me.rerere.rikkahub.data.db.entity.GenMediaEntity
 import me.rerere.rikkahub.data.db.entity.VideoGenTaskEntity
-import me.rerere.rikkahub.data.ai.net.withEgressGuard
+import me.rerere.common.net.withEgressGuard
 import me.rerere.rikkahub.data.files.FilesManager
 import me.rerere.rikkahub.data.repository.GenMediaRepository
 import me.rerere.videogen.model.VideoGenerationRequest

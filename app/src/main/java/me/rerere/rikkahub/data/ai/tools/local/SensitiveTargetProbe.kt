@@ -167,7 +167,7 @@ private fun clickTarget(svc: RikkaAccessibilityService, obj: JsonObject, cautiou
         "view_id_resource_name" -> idWords(value)
         else -> null
     } ?: return null
-    return SensitiveTargets.classify(label, cautious)?.let { SensitiveTargets.Target(it, label, pkg) }
+    return SensitiveTargets.classify(label, cautious, pkg)?.let { SensitiveTargets.Target(it, label, pkg) }
 }
 
 /**
@@ -185,7 +185,7 @@ internal fun pressTarget(
 ): SensitiveTargets.Target? {
     val labels = pressLabels(control) + (matched?.takeIf { it !== control }?.let(::pressLabels) ?: emptyList())
     labels.firstNotNullOfOrNull { label ->
-        SensitiveTargets.classify(label)?.let { SensitiveTargets.Target(it, label, packageName) }
+        SensitiveTargets.classify(label, cautious = false, packageName = packageName)?.let { SensitiveTargets.Target(it, label, packageName) }
     }?.let { return it }
     if (!cautious) return null
     labels.firstNotNullOfOrNull { label ->
@@ -313,6 +313,12 @@ fun probeApprovalPoint(toolName: String, input: JsonElement): ApprovalPoint? {
                 ApprovalPoint(null, controlAt(svc, x, y)?.packageName, x, y, ApprovalPoint.DEFAULT_RADIUS)
             }
             "click_node", "set_text" -> nodePoint(svc, obj, toolName)
+            // T9: a screen read is about the app in front as it asks; its "Always" covers that app.
+            in me.rerere.rikkahub.data.ai.tools.ToolApprovalDefaults.SCOPED_SCREEN_TOOLS -> {
+                val (w, h) = realScreenSize(svc)
+                svc.rootInActiveWindow?.packageName?.toString()
+                    ?.let { ApprovalPoint(null, it, w / 2, h / 2, ApprovalPoint.DEFAULT_RADIUS) }
+            }
             else -> null
         }
     } catch (t: Throwable) {

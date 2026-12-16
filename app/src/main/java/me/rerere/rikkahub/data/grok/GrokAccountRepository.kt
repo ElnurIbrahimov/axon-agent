@@ -88,7 +88,8 @@ class GrokAccountRepository internal constructor(
                     startIndex = state.nextAccountIndex,
                 ) ?: error("No available Grok account")
                 val picked = state.accounts[index]
-                updateState(state.copy(nextAccountIndex = (index + 1) % state.accounts.size))
+                // P12: the rotation index lives in memory; the next write of the accounts carries it.
+                state = state.copy(nextAccountIndex = (index + 1) % state.accounts.size)
                 picked
             }
             // The NETWORK refresh runs
@@ -195,9 +196,17 @@ class GrokAccountRepository internal constructor(
                     }
                     return@withContext renewed ?: throw auth
                 }
+                // P12: only the token fields; an enable/disable made during the refresh stays.
                 mutex.withLock {
-                    replaceAccount(account.id) { refreshed }
-                    refreshed
+                    replaceAccount(account.id) {
+                        it.copy(
+                            accessToken = refreshed.accessToken,
+                            refreshToken = refreshed.refreshToken,
+                            expiresAt = refreshed.expiresAt,
+                            tokenStatus = refreshed.tokenStatus,
+                        )
+                    }
+                    state.accounts.firstOrNull { it.id == account.id } ?: refreshed
                 }
             }
         }

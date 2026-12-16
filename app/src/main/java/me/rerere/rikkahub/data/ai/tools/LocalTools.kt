@@ -956,7 +956,16 @@ class LocalTools(
             tools.add(setDndTool(context, invocationContext, interactiveToolStreamer))
         }
         if (options.contains(LocalToolOption.MediaPlayer)) {
-            tools.add(playMediaTool(context, invocationContext, interactiveToolStreamer))
+            tools.add(
+                playMediaTool(
+                    context, invocationContext, interactiveToolStreamer,
+                    egress = me.rerere.rikkahub.data.ai.net.egressPolicyFor(
+                        settingsStore.settingsFlow.value.networkSetting.myServers,
+                        invocationContext,
+                    ),
+                    client = okHttpClient,
+                ),
+            )
             tools.add(stopMediaTool(context))
             tools.add(pauseMediaTool(context))
             tools.add(resumeMediaTool(context))

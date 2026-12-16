@@ -72,10 +72,11 @@ private fun okEnv(builder: kotlinx.serialization.json.JsonObjectBuilder.() -> Un
 /**
  * Render the canonical server-view envelope used by mcp_add / mcp_update / mcp_test results
  * and as elements of mcp_list. Always redacts headers — the LLM doesn't need plain bytes
- * back since it just typed them. If the server isn't registered with the manager, status
- * defaults to DISABLED (the user can have a config in settings with enable=false).
+ * back since it just typed them — and (T4) the URL, which can carry a token too. If the server
+ * isn't registered with the manager, status defaults to DISABLED (the user can have a config in
+ * settings with enable=false).
  */
-private fun serverViewEnvelope(
+internal fun serverViewEnvelope(
     config: McpServerConfig,
     status: McpStatus?,
     builder: kotlinx.serialization.json.JsonObjectBuilder.() -> Unit = {},
@@ -83,7 +84,7 @@ private fun serverViewEnvelope(
     put("id", config.id.toString())
     put("name", config.commonOptions.name)
     put("transport", transportLabel(config))
-    put("url", urlOf(config))
+    put("url", McpHeaderRedactor.redactUrl(urlOf(config)))
     put("enabled", config.commonOptions.enable)
     val (statusLabel, errorMessage) = renderStatus(config.commonOptions.enable, status)
     put("status", statusLabel)
@@ -112,6 +113,14 @@ private fun urlOf(config: McpServerConfig): String = when (config) {
     is McpServerConfig.SseTransportServer -> config.url
     is McpServerConfig.StreamableHTTPServer -> config.url
 }
+
+/**
+ * T4: the URL mcp_update stores. The model only ever saw the stored URL redacted
+ * ([McpHeaderRedactor.redactUrl]); handing that back unchanged keeps the real one rather than
+ * saving the mask over his token.
+ */
+internal fun effectiveUpdateUrl(requested: String, stored: String): String =
+    if (requested.trim() != stored.trim() && requested.trim() == McpHeaderRedactor.redactUrl(stored)) stored else requested
 
 /**
  * Credential scope across a server URL change.
@@ -697,7 +706,7 @@ fun mcpUpdateTool(
             return@Tool errEnv("unsupported_transport", "unsupported transport: $transport")
         }
         val rawName = params["name"]?.jsonPrimitive?.contentOrNull ?: ""
-        val rawUrl = params["url"]?.jsonPrimitive?.contentOrNull ?: ""
+        val requestedUrl = params["url"]?.jsonPrimitive?.contentOrNull ?: ""
         val enabled = params["enabled"]?.jsonPrimitive?.booleanOrNull ?: true
         val timeoutSec = (params["connect_timeout_seconds"]?.jsonPrimitive?.intOrNull ?: DEFAULT_CONNECT_TIMEOUT_SECONDS)
             .coerceIn(1, MAX_CONNECT_TIMEOUT_SECONDS)
@@ -705,6 +714,7 @@ fun mcpUpdateTool(
         val all = settingsStore.settingsFlow.value.mcpServers
         val old = all.firstOrNull { it.id == serverId }
             ?: return@Tool errEnv("unknown_mcp_server_id", "no MCP server registered with id $serverId")
+        val rawUrl = effectiveUpdateUrl(requestedUrl, urlOf(old))
         // An omitted headers arg keeps the stored list; only an explicit arg
         // replaces it (previously any update stripped credential-bearing headers).
         val headers = effectiveUpdateHeaders(params["headers"], old.commonOptions.headers)

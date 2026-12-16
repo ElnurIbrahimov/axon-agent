@@ -1,5 +1,7 @@
 package me.rerere.rikkahub.utils
 
+import androidx.core.net.toUri
+
 /**
  * Whether a stream another app shared to Axon may be opened and copied into a chat.
  *
@@ -9,16 +11,19 @@ package me.rerere.rikkahub.utils
  * SSH secrets) was copied there too: a confused deputy reading Axon's private files for whoever
  * sent the intent. Only another app's `content://` provider is accepted. Android blocks
  * `file://` between apps since 7.0, so a real share never needs it.
+ *
+ * The address is read the way ContentResolver reads it ([android.net.Uri], decoded authority).
+ * An authority with a user id in front (`content://0@<this app>.fileprovider/…`) is refused
+ * outright: Android opens it as that user's provider of the same name, so it reached Axon's
+ * own FileProvider while a plain string compare saw "another app".
  */
 internal fun isSafeIncomingShareUri(raw: String, ownApplicationId: String): Boolean {
-    // An unparseable share is simply refused (the caller logs every refusal).
-    val uri = try {
-        java.net.URI(raw)
-    } catch (_: java.net.URISyntaxException) {
-        return false
-    }
+    // Uri.parse never throws; an address it cannot read has no content scheme or no authority and
+    // is refused below (the caller logs every refusal).
+    val uri = raw.toUri()
     if (!uri.scheme.equals("content", ignoreCase = true)) return false
-    val authority = uri.rawAuthority?.lowercase() ?: return false
+    val authority = uri.authority?.lowercase()?.takeIf { it.isNotBlank() } ?: return false
+    if ('@' in authority) return false
     val own = ownApplicationId.lowercase()
     return authority != own && !authority.startsWith("$own.")
 }

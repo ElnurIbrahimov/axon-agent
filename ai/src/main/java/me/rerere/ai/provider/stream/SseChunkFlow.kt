@@ -66,6 +66,8 @@ internal class SseStream(
 internal fun sseChunkFlow(
     client: OkHttpClient,
     tag: String,
+    /** P10: the most one event may carry, enforced while it is read ([sseEventCap]). */
+    maxEventBytes: Long = MAX_SSE_EVENT_CHARS.toLong(),
     prepare: suspend () -> SseStream,
 ): Flow<StreamChunk> = callbackFlow {
     val stream = prepare()
@@ -177,7 +179,8 @@ internal fun sseChunkFlow(
             // The collector already stopped (or the reply completed and the source was let
             // go): the flow is closed and nothing said here can reach it.
             if (canceledByCollector.get()) return
-            Log.w(tag, "onFailure: ${t?.javaClass?.name} ${t?.message} / $response", t)
+            // P6: the status only. Response.toString() carries the full URL, and Vertex's used to hold its key.
+            Log.w(tag, sseFailureLogLine(t, response), t)
             close(stream.failure?.invoke(t, response) ?: sseFailureCause(t, response, tag))
         }
 
@@ -205,7 +208,7 @@ internal fun sseChunkFlow(
     // Keep-alive comments never reach the listener; their bytes still prove the host is alive.
     val liveness = StreamLiveness()
     val beats = launchByteHeartbeats(liveness)
-    val eventSource = EventSources.createFactory(client.withByteLiveness(liveness))
+    val eventSource = EventSources.createFactory(client.withByteLiveness(liveness).withSseEventCap(maxEventBytes))
         .newEventSource(stream.request, listener)
 
     awaitClose {

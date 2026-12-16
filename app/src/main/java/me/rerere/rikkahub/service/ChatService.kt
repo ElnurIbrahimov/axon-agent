@@ -566,8 +566,14 @@ class ChatService(
     // Buffered: emit() is the generation job's LAST statement, so an
     // unbuffered flow made a slow subscriber part of the turn's critical path (a hung
     // Telegram send kept the turn "running" and the queue blocked).
-    internal val _generationDoneFlow = MutableSharedFlow<Uuid>(extraBufferCapacity = 64)
-    val generationDoneFlow: SharedFlow<Uuid> = _generationDoneFlow.asSharedFlow()
+    internal val _generationDoneFlow = MutableSharedFlow<TurnDone>(extraBufferCapacity = 64)
+    val generationDoneFlow: Flow<Uuid> = _generationDoneFlow.map { it.conversationId }
+
+    /** The same events with what the turn started from: the Telegram relay reads these. */
+    val turnDoneFlow: SharedFlow<TurnDone> = _generationDoneFlow.asSharedFlow()
+
+    /** The chat's last reply right now, taken when a turn starts (see [TurnDone]). */
+    internal fun replyMark(conversationId: Uuid): ReplyMark? = getConversationFlow(conversationId).value.lastReplyMark()
 
     // 前台状态管理
     private val _isForeground = MutableStateFlow(false)
@@ -1558,7 +1564,7 @@ class ChatService(
                     session.state.value
                 }
                 roomRound.runIfRoom(conversationId, conversation)
-                _generationDoneFlow.emit(conversationId)
+                _generationDoneFlow.emit(TurnDone(conversationId, conversation.lastReplyMark(), startedInApp = true))
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
                 session.messageQueue.pause()
@@ -1692,6 +1698,14 @@ class ChatService(
                 // the new user message from being appended to an empty in-memory session.
                 prepareHeadlessConversation(conversationId)
                 val currentConversation = session.state.value
+                // What this turn starts from, for whoever relays its reply (TurnDone).
+                val replyBefore = currentConversation.lastReplyMark()
+                // A report coming back (a helper's result, an app-driven turn) belongs to the turn
+                // that set it off; a person's message starts a turn of its own: his in the app, or
+                // someone's in the chat's Telegram group (notPresent).
+                val report = queued.appOrigin != null || content.any { it is UIMessagePart.SubAgentResult }
+                val startedInApp = if (report) session.turnStartedInApp else !queued.notPresent
+                if (!report) session.turnStartedInApp = startedInApp
                 // Resolve the assistant from the conversation's own assistantId, not the
                 // global current-assistant pointer — otherwise switching assistants mid-
                 // generation makes one conversation preprocess input with another's config.
@@ -1754,7 +1768,7 @@ class ChatService(
                 })
                 // Voice owns playback, including when its observer has already left the page.
                 // The ordinary autoplay collector must not read a late voice reply again.
-                if (queued.reply == null) _generationDoneFlow.emit(conversationId)
+                if (queued.reply == null) _generationDoneFlow.emit(TurnDone(conversationId, replyBefore, startedInApp = startedInApp))
             } catch (e: Exception) {
                 queued.reply?.completeExceptionally(e)
                 e.printStackTrace()
@@ -1955,6 +1969,9 @@ class ChatService(
                 awaitForegroundWorkReady()
                 previousJob?.join()
                 val conversation = session.state.value
+                val replyBefore = conversation.lastReplyMark()
+                // His Regenerate: what it sets off (an approval, a helper) is his too.
+                session.turnStartedInApp = true
 
                 // Locate the message's node up front. indexOf returns -1 when the node is no
                 // longer in the conversation (e.g. it was edited or removed between the tap and
@@ -2058,7 +2075,7 @@ class ChatService(
                     }
                 }
 
-                _generationDoneFlow.emit(conversationId)
+                _generationDoneFlow.emit(TurnDone(conversationId, replyBefore, startedInApp = true))
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
                 session.messageQueue.pause()
@@ -2316,6 +2333,9 @@ class ChatService(
                 val mode = continueModeFor(message.stopReason, message) ?: return@launch
                 val prepared = prepareContinuation(session.state.value, message.id) ?: return@launch
                 saveConversation(conversationId, prepared.conversation)
+                val replyBefore = prepared.conversation.lastReplyMark()
+                // His Continue: what it sets off (an approval, a helper) is his too.
+                session.turnStartedInApp = true
                 var finished = false
                 try {
                     handleMessageComplete(
@@ -2334,7 +2354,7 @@ class ChatService(
                     restoreContinuedUsage(conversationId, message.id, prepared, finished)
                 }
                 continueLongTask(conversationId)
-                _generationDoneFlow.emit(conversationId)
+                _generationDoneFlow.emit(TurnDone(conversationId, replyBefore, startedInApp = true))
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
                 endLongTaskOnFailure(conversationId)

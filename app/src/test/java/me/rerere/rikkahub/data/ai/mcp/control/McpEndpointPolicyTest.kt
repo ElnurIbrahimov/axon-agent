@@ -1,7 +1,7 @@
 package me.rerere.rikkahub.data.ai.mcp.control
 
 import me.rerere.rikkahub.data.ai.mcp.McpServerConfig
-import me.rerere.rikkahub.data.ai.net.GuardedDns
+import me.rerere.common.net.GuardedDns
 import okhttp3.Dns
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse

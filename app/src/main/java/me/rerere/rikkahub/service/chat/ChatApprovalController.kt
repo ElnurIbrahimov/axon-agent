@@ -66,6 +66,19 @@ private const val TAG = "ChatService"
 internal fun screenGrantTarget(foreground: String?, selfPackage: String): String? =
     foreground?.takeIf { it.isNotBlank() && it != selfPackage }
 
+/**
+ * T9: the app a screen-read "Always" on [pending] covers: the one stamped on the call when it
+ * asked (its [me.rerere.rikkahub.data.ai.tools.ApprovalPoint]), the screen the card was about. The
+ * owner taps inside Axon, so the screen at tap time is Axon itself; a call with no stamp gets a
+ * chat-scoped grant.
+ */
+internal fun screenGrantPackage(pending: UIMessagePart.Tool, selfPackage: String): String? =
+    if (pending.toolName !in me.rerere.rikkahub.data.ai.tools.ScreenReadGrants.APP_GRANTED) {
+        null // a screenshot's "Always" is a chat grant (ScreenReadGrants.APP_GRANTED)
+    } else {
+        screenGrantTarget(me.rerere.rikkahub.data.ai.tools.ApprovalPoint.of(pending)?.packageName, selfPackage)
+    }
+
 internal fun pendingToolForGrant(
     tools: List<UIMessagePart.Tool>,
     toolCallId: String,
@@ -330,6 +343,8 @@ internal class ChatApprovalController(private val service: ChatService) {
                 // (handleMessageComplete is a long-running flow collect; holding the mutex
                 // through generation would block every subsequent state mutation for the turn.)
                 val live = session.state.value
+                // The parked reply as it stands before the resume writes into it (TurnDone).
+                val replyBefore = service.replyMark(conversationId)
                 val roomMember = live.roomMode.isRoom && parkedSpeaker != null && parkedMessageId != null
                 // In a room, where members park on their own, only this member's message counts:
                 // another member waiting on its own approval must not hold this one back.
@@ -366,7 +381,11 @@ internal class ChatApprovalController(private val service: ChatService) {
                 if (resumed) {
                     // One event per real resume: consumers (Telegram pump, TTS autoplay) relay the
                     // reply, so a duplicate tap or a tap that leaves other calls waiting sends none.
-                    service._generationDoneFlow.emit(conversationId)
+                    // An approval goes on with a turn already under way, wherever he gave it: the
+                    // reply belongs where that turn came from (his app turn stays in the app).
+                    service._generationDoneFlow.emit(
+                        me.rerere.rikkahub.service.TurnDone(conversationId, replyBefore, startedInApp = session.turnStartedInApp),
+                    )
                 }
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
@@ -428,7 +447,7 @@ internal class ChatApprovalController(private val service: ChatService) {
     ) {
         when (scope) {
             ChatService.ApprovalScope.ChatScope -> recordChatScopeGrant(conversationId, pendingPart)
-            ChatService.ApprovalScope.Always -> grantAlwaysScope(conversationId, pendingPart.toolName)
+            ChatService.ApprovalScope.Always -> grantAlwaysScope(conversationId, pendingPart)
             ChatService.ApprovalScope.Once -> Unit
         }
     }
@@ -440,17 +459,15 @@ internal class ChatApprovalController(private val service: ChatService) {
      *  instead, resolving the workspace the same way createWorkspaceToolsIfReady does
      *  (via the conversation's assistant). Fall back to a ChatScope-style grant (this
      *  conversation only) when no workspace is resolvable, never the global set. */
-    private suspend fun grantAlwaysScope(conversationId: Uuid, toolName: String) {
+    private suspend fun grantAlwaysScope(conversationId: Uuid, pendingPart: UIMessagePart.Tool) {
+        val toolName = pendingPart.toolName
         // "Always Allow" for a screen-READ tool must never become
         // an app-wide grant (a hostile turn could read every app on the phone forever). It
-        // becomes an 8-hour grant for the package on screen at approval time; if no
-        // foreground package is resolvable (accessibility off) fall back to a chat-scoped
+        // becomes an 8-hour grant for the package stamped on the call when it asked (T9); with
+        // none (accessibility off, or Axon itself in front) it falls back to a chat-scoped
         // grant instead of silently granting nothing.
         if (me.rerere.rikkahub.data.ai.tools.ToolApprovalDefaults.isScopedScreenTool(toolName)) {
-            val foregroundPackage = screenGrantTarget(
-                me.rerere.rikkahub.data.ai.tools.local.AccessibilityServiceHandle.currentForegroundPackage(),
-                service.context.packageName,
-            )
+            val foregroundPackage = screenGrantPackage(pendingPart, service.context.packageName)
             if (foregroundPackage != null) {
                 service.toolApprovalPreferences.grantScreenPackage(foregroundPackage)
                 Log.i(TAG, "scoped screen grant for '$toolName' -> $foregroundPackage (8h)")

@@ -54,6 +54,7 @@ import okhttp3.Response
 import okhttp3.sse.EventSource
 import okhttp3.sse.EventSourceListener
 import okhttp3.sse.EventSources
+import me.rerere.ai.provider.stream.withSseEventCap
 
 /**
  * Talks to Google Cloud Code Assist with a signed-in Google account instead of an API key.
@@ -358,7 +359,7 @@ class GeminiProvider(
                 }
             }
         }
-        val eventSource = EventSources.createFactory(client.withRefreshOnUnauthorized(account)).newEventSource(request, listener)
+        val eventSource = EventSources.createFactory(client.withRefreshOnUnauthorized(account).withSseEventCap()).newEventSource(request, listener)
         cont.invokeOnCancellation { eventSource.cancel() }
     }
 

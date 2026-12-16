@@ -8,6 +8,7 @@ import android.content.IntentFilter
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.util.Log
+import androidx.core.content.edit
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -29,6 +30,7 @@ import me.rerere.rikkahub.workflow.model.WorkflowDefinition
 internal abstract class BaseBroadcastTriggerFamily(
     protected val context: Context,
     private val scope: CoroutineScope,
+    private val clock: () -> Long = System::currentTimeMillis,
 ) : WorkflowTriggerFamily {
 
     @Volatile private var receiver: BroadcastReceiver? = null
@@ -36,6 +38,70 @@ internal abstract class BaseBroadcastTriggerFamily(
 
     abstract val intentFilter: IntentFilter
     abstract fun matchEvent(intent: Intent, workflows: List<WorkflowDefinition>): List<Pair<String, TriggerSpec>>
+
+    /**
+     * Registered exported (API 33+): the family's broadcasts come from a system process other than
+     * system_server, which a not-exported runtime receiver refuses. Only protected system
+     * broadcasts may use it, so no app can fake one.
+     */
+    open val exportedReceiver: Boolean = false
+
+    /** Say once when a workflow has waited this long and its trigger never fired; null = never. */
+    open val neverFiredHintAfterMs: Long? = null
+
+    private val armedPrefs by lazy { context.getSharedPreferences(ARMED_PREFS, Context.MODE_PRIVATE) }
+
+    /**
+     * Notes when each workflow was first armed and, the first time one has waited
+     * [neverFiredHintAfterMs] without a single fire, tells him once. A trigger the phone never
+     * delivers used to fail with no trace at all.
+     */
+    private fun checkNeverFired(matching: List<WorkflowDefinition>) {
+        val after = neverFiredHintAfterMs ?: return
+        try {
+            val now = clock()
+            val ids = matching.map { it.id }.toSet()
+            armedPrefs.edit {
+                // Forget workflows this family no longer serves (deleted, disabled, re-triggered).
+                armedPrefs.all.keys.filter { key -> key.startsWith("$name:") && key.substringAfter("$name:").substringBefore('|') !in ids }
+                    .forEach { remove(it) }
+                for (wf in matching) {
+                    val armedKey = "$name:${wf.id}|armed"
+                    if (armedPrefs.getBoolean("$name:${wf.id}|fired", false) || armedPrefs.getBoolean("$name:${wf.id}|hinted", false)) continue
+                    val armedAt = armedPrefs.getLong(armedKey, 0L)
+                    if (armedAt == 0L) {
+                        putLong(armedKey, now)
+                    } else if (now - armedAt >= after) {
+                        postNeverFiredHint(wf)
+                        putBoolean("$name:${wf.id}|hinted", true)
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "$name never-fired check failed", e)
+        }
+    }
+
+    private fun markFired(workflowIds: List<String>) {
+        if (neverFiredHintAfterMs == null) return
+        runCatching {
+            armedPrefs.edit { workflowIds.forEach { putBoolean("$name:$it|fired", true) } }
+        }.onFailure { Log.w(TAG, "$name fire mark failed", it) }
+    }
+
+    private fun postNeverFiredHint(wf: WorkflowDefinition) {
+        val nm = context.getSystemService(android.app.NotificationManager::class.java) ?: return
+        if (nm.getNotificationChannel(WORKFLOW_RUNS_CHANNEL) == null) {
+            nm.createNotificationChannel(
+                android.app.NotificationChannel(WORKFLOW_RUNS_CHANNEL, "Workflow runs", android.app.NotificationManager.IMPORTANCE_DEFAULT),
+            )
+        }
+        me.rerere.rikkahub.utils.NotificationUtil.notify(context, WORKFLOW_RUNS_CHANNEL, NEVER_FIRED_NOTIFICATION_ID, tag = wf.id) {
+            title = context.getString(me.rerere.rikkahub.R.string.workflow_trigger_never_fired_title)
+            content = context.getString(me.rerere.rikkahub.R.string.workflow_trigger_never_fired_body, wf.name)
+            autoCancel = true
+        }
+    }
 
     /**
      * A sticky broadcast replays the current state when the receiver registers. That is the
@@ -49,6 +115,7 @@ internal abstract class BaseBroadcastTriggerFamily(
 
     override suspend fun sync(matching: List<WorkflowDefinition>, callback: TriggerFireCallback) {
         matchingSnapshot = matching
+        checkNeverFired(matching)
         if (matching.isEmpty()) {
             unregisterReceiver()
             return
@@ -69,6 +136,7 @@ internal abstract class BaseBroadcastTriggerFamily(
                     Log.w(TAG, "$name match failed", it); emptyList()
                 }
                 if (matches.isEmpty()) return
+                markFired(matches.map { it.first })
                 val fires = matches.map { (wfId, spec) ->
                     Triple(wfId, spec, runCatching { payloadFor(event, spec) }.getOrElse {
                         Log.w(TAG, "$name payload failed", it); JsonObject(emptyMap())
@@ -84,9 +152,13 @@ internal abstract class BaseBroadcastTriggerFamily(
             }
         }
         try {
-            // RECEIVER_NOT_EXPORTED for Android 14+ — these are app-internal signals.
-            val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU)
-                Context.RECEIVER_NOT_EXPORTED else 0
+            // API 33+ needs an explicit choice. Not exported accepts only system_server and this
+            // app, which fits the Wi-Fi, power, headset and screen broadcasts; see [exportedReceiver].
+            val flags = when {
+                Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU -> 0
+                exportedReceiver -> Context.RECEIVER_EXPORTED
+                else -> Context.RECEIVER_NOT_EXPORTED
+            }
             context.registerReceiver(r, intentFilter, flags)
             receiver = r
             Log.d(TAG, "$name: receiver registered (${matchingSnapshot.size} workflow(s))")
@@ -107,6 +179,9 @@ internal abstract class BaseBroadcastTriggerFamily(
 
     companion object {
         private const val TAG = "WorkflowTrigger"
+        private const val ARMED_PREFS = "workflow_trigger_armed"
+        private const val WORKFLOW_RUNS_CHANNEL = "workflow_runs"
+        private const val NEVER_FIRED_NOTIFICATION_ID = 7712
     }
 }
 
@@ -199,10 +274,21 @@ internal class WifiTriggerFamily(context: Context, scope: CoroutineScope)
 
 // -- Bluetooth connect / disconnect ----------------------------------------------------
 
-internal class BluetoothTriggerFamily(context: Context, scope: CoroutineScope)
-    : BaseBroadcastTriggerFamily(context, scope) {
+internal class BluetoothTriggerFamily(
+    context: Context,
+    scope: CoroutineScope,
+    clock: () -> Long = System::currentTimeMillis,
+) : BaseBroadcastTriggerFamily(context, scope, clock) {
 
     override val name = "bluetooth"
+
+    // ACL connect/disconnect come from the Bluetooth stack's own process (uid bluetooth), not
+    // system_server: a not-exported receiver refused them, so the trigger never fired. Both are
+    // protected broadcasts, so being exported lets no other app fake one.
+    override val exportedReceiver = true
+
+    // The phone's Bluetooth delivery is the part a test cannot see: say so if it stays silent.
+    override val neverFiredHintAfterMs: Long = 7L * 24 * 60 * 60 * 1000
     override val intentFilter = IntentFilter().apply {
         addAction(BluetoothDevice.ACTION_ACL_CONNECTED)
         addAction(BluetoothDevice.ACTION_ACL_DISCONNECTED)

@@ -10,8 +10,8 @@ import me.rerere.ai.core.InputSchema
 import me.rerere.ai.core.Tool
 import me.rerere.rikkahub.data.ai.net.ReaderAgent
 import me.rerere.rikkahub.data.ai.net.PageReader
-import me.rerere.rikkahub.data.ai.net.hostIsBlockedLiteral
-import me.rerere.rikkahub.data.ai.net.withEgressGuard
+import me.rerere.common.net.hostIsBlockedLiteral
+import me.rerere.common.net.withEgressGuard
 import me.rerere.document.PdfParser
 import me.rerere.search.net.decodeBody
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull

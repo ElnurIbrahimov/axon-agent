@@ -15,7 +15,7 @@ import kotlinx.serialization.json.put
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.ai.mcp.control.isInteractiveCaller
 import me.rerere.rikkahub.data.ai.net.FilledSecrets
-import me.rerere.rikkahub.data.ai.net.isBlockedTarget
+import me.rerere.common.net.isBlockedTarget
 import me.rerere.rikkahub.data.ai.tools.ToolInvocationContext
 import me.rerere.rikkahub.data.datastore.secure.HttpKey
 import me.rerere.rikkahub.data.datastore.secure.HttpKeyInfo

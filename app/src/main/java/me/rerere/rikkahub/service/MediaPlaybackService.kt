@@ -23,6 +23,12 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.media.app.NotificationCompat.MediaStyle
 import androidx.media.session.MediaButtonReceiver
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import me.rerere.rikkahub.R
 
 private const val TAG = "MediaPlaybackSvc"
@@ -111,6 +117,42 @@ class MediaPlaybackService : Service() {
     @Volatile var positionMs: Long = 0L
     @Volatile var durationMs: Long = 0L
 
+    /** Bumped by every play_media: a late metadata read for an older source is dropped. */
+    private var playbackGeneration = 0L
+
+    /** Reads a source's tags off the main thread; cancelled with the service. */
+    private val metadataScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    private data class SourceTags(val title: String?, val artist: String?, val album: String?)
+
+    /** Best effort: no tags when the source cannot be read. Blocking, so never on the main thread. */
+    private fun readSourceTags(source: String): SourceTags = try {
+        // API 26-28 note: MediaMetadataRetriever only implements AutoCloseable from
+        // API 29, so `.use` would hit a cast error on the min-SDK range.
+        val retriever = MediaMetadataRetriever()
+        try {
+            retriever.setDataSource(source)
+            SourceTags(
+                title = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE),
+                artist = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST),
+                album = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM),
+            )
+        } finally {
+            retriever.release()
+        }
+    } catch (t: Throwable) {
+        Log.d(TAG, "metadata extraction failed (best-effort)", t)
+        SourceTags(null, null, null)
+    }
+
+    /** The session's metadata from the current fields, with the duration once it is known. */
+    private fun currentMetadata(): MediaMetadataCompat = MediaMetadataCompat.Builder().apply {
+        currentTitle?.let { putString(MediaMetadataCompat.METADATA_KEY_TITLE, it) }
+        currentArtist?.let { putString(MediaMetadataCompat.METADATA_KEY_ARTIST, it) }
+        currentAlbum?.let { putString(MediaMetadataCompat.METADATA_KEY_ALBUM, it) }
+        if (durationMs > 0L) putLong(MediaMetadataCompat.METADATA_KEY_DURATION, durationMs)
+    }.build()
+
     // ------------------------------------------------------------------
     // Lifecycle
     // ------------------------------------------------------------------
@@ -124,6 +166,10 @@ class MediaPlaybackService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // Every start may have come through startForegroundService (play_media, a headset button
+        // after the service was gone): be in the foreground before anything else, or Android 12+
+        // ends the app. A start that leaves nothing to play takes the card down again below.
+        postForegroundNotification()
         // Hand media-button intents to the compat helper first
         MediaButtonReceiver.handleIntent(mediaSession, intent)
 
@@ -152,6 +198,12 @@ class MediaPlaybackService : Service() {
                 if (pos >= 0) seekTo(pos)
             }
         }
+        // Nothing to play (a resume or a button press after the player was gone, a failed
+        // source): no card, no service.
+        if (mediaPlayer == null) {
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
+        }
         // NOT_STICKY: ad-hoc playback has no queue to auto-revive (v1). A sticky restart
         // redelivers a null intent, which falls through the when above without calling
         // startForeground() — and a foreground service that misses that call crashes.
@@ -164,6 +216,7 @@ class MediaPlaybackService : Service() {
 
     override fun onDestroy() {
         instance = null
+        metadataScope.cancel()
         abandonAudioFocus()
         releaseMediaPlayer()
         mediaSession.release()
@@ -219,49 +272,39 @@ class MediaPlaybackService : Service() {
         }
 
         currentSource = source
+        val generation = ++playbackGeneration
 
-        // Resolve metadata — explicit args win; fall back to MediaMetadataRetriever
-        var resolvedTitle = title
-        var resolvedArtist = artist
-        var resolvedAlbum = album
-        if (resolvedTitle == null || resolvedArtist == null || resolvedAlbum == null) {
-            try {
-                // API 26-28 note: MediaMetadataRetriever only implements AutoCloseable from
-                // API 29, so `.use` would hit a cast error on the min-SDK range.
-                val retriever = MediaMetadataRetriever()
-                try {
-                    retriever.setDataSource(source)
-                    if (resolvedTitle == null)
-                        resolvedTitle = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE)
-                    if (resolvedArtist == null)
-                        resolvedArtist = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST)
-                    if (resolvedAlbum == null)
-                        resolvedAlbum = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM)
-                } finally {
-                    retriever.release()
-                }
-            } catch (t: Throwable) { Log.d(TAG, "metadata extraction failed (best-effort)", t) }
-        }
-
-        currentTitle = resolvedTitle
-        currentArtist = resolvedArtist
-        currentAlbum = resolvedAlbum
+        currentTitle = title
+        currentArtist = artist
+        currentAlbum = album
         currentArtworkUri = artworkUri
         // Starting fresh playback invalidates any old "stopped at" snapshot — the user
         // is moving on to something else. Snapshot is only useful as a fallback for
         // resume_media after stop_media wiped the live session.
         lastStoppedSnapshot = null
 
-        // Build MediaMetadata
-        val meta = MediaMetadataCompat.Builder().apply {
-            resolvedTitle?.let { putString(MediaMetadataCompat.METADATA_KEY_TITLE, it) }
-            resolvedArtist?.let { putString(MediaMetadataCompat.METADATA_KEY_ARTIST, it) }
-            resolvedAlbum?.let { putString(MediaMetadataCompat.METADATA_KEY_ALBUM, it) }
-        }.build()
-        mediaSession.setMetadata(meta)
-
+        mediaSession.setMetadata(currentMetadata())
         setPlaybackState(PlaybackStateCompat.STATE_BUFFERING, 0L)
+        // Foreground first, before anything that can take time: the metadata read below opens
+        // the source, which for a stream is a network fetch. Run on the main thread before this,
+        // a slow URL blocked it past Android's start-foreground deadline and crashed the app.
         postForegroundNotification()
+
+        // Missing tags are read from the source off the main thread; explicit args win.
+        if (title == null || artist == null || album == null) {
+            metadataScope.launch {
+                val read = readSourceTags(source)
+                withContext(Dispatchers.Main) {
+                    // A newer play_media started meanwhile: these tags are not its tags.
+                    if (generation != playbackGeneration) return@withContext
+                    currentTitle = title ?: read.title
+                    currentArtist = artist ?: read.artist
+                    currentAlbum = album ?: read.album
+                    mediaSession.setMetadata(currentMetadata())
+                    if (mediaPlayer != null) postForegroundNotification()
+                }
+            }
+        }
 
         try {
             val mp = MediaPlayer().apply {
@@ -283,10 +326,9 @@ class MediaPlaybackService : Service() {
                     this@MediaPlaybackService.durationMs = player.duration.toLong()
 
                     // Update metadata with duration
-                    val metaWithDuration = MediaMetadataCompat.Builder(meta)
-                        .putLong(MediaMetadataCompat.METADATA_KEY_DURATION, this@MediaPlaybackService.durationMs)
-                        .build()
-                    this@MediaPlaybackService.mediaSession.setMetadata(metaWithDuration)
+                    this@MediaPlaybackService.mediaSession.setMetadata(
+                        this@MediaPlaybackService.currentMetadata(),
+                    )
 
                     this@MediaPlaybackService.isPlaying = true
                     this@MediaPlaybackService.setPlaybackState(
@@ -449,6 +491,8 @@ class MediaPlaybackService : Service() {
         }
         mediaPlayer = null
         isPlaying = false
+        // A metadata read still in flight belongs to the player released here.
+        playbackGeneration++
         currentSource = null
         currentTitle = null
         currentArtist = null

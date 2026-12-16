@@ -2,7 +2,7 @@ package me.rerere.rikkahub.videogen
 
 import java.io.File
 import java.util.concurrent.TimeUnit
-import me.rerere.rikkahub.data.ai.net.withEgressGuard
+import me.rerere.common.net.withEgressGuard
 import okhttp3.OkHttpClient
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse

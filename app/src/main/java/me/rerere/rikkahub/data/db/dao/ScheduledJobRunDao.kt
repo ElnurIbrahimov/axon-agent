@@ -128,6 +128,10 @@ interface ScheduledJobRunDao {
     )
     suspend fun latestSkippedSlotMs(jobId: String): Long?
 
+    /** Every row a job has for one slot, newest first: the replay guard's slot-exact read. */
+    @Query("SELECT * FROM scheduled_job_runs WHERE jobId = :jobId AND scheduledAtMs = :slotMs ORDER BY startedAtMs DESC")
+    suspend fun getForSlot(jobId: String, slotMs: Long): List<ScheduledJobRunEntity>
+
     /** Most-recent run row for a job, or null if none exists. Used for replay-idempotency check. */
     @Query("SELECT * FROM scheduled_job_runs WHERE jobId = :jobId ORDER BY startedAtMs DESC LIMIT 1")
     suspend fun getMostRecent(jobId: String): ScheduledJobRunEntity?

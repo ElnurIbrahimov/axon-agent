@@ -1,8 +1,8 @@
 package me.rerere.rikkahub.data.sync
 
-import me.rerere.rikkahub.data.ai.net.hostIsBlockedLiteral
-import me.rerere.rikkahub.data.ai.net.isIpLiteral
-import me.rerere.rikkahub.data.ai.net.isLanName
+import me.rerere.common.net.hostIsBlockedLiteral
+import me.rerere.common.net.isIpLiteral
+import me.rerere.common.net.isLanName
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 /** Maximum remote backup archives kept by the retention sweep on WebDAV and S3. */

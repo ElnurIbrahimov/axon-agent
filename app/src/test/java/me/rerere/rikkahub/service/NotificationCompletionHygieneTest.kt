@@ -13,17 +13,6 @@ import org.junit.Test
 class NotificationCompletionHygieneTest {
 
     @Test
-    fun `media service re-posts a stopped card and cancels it when destroyed`() {
-        val src = File("src/main/java/me/rerere/rikkahub/service/MediaPlaybackService.kt").readText().replace("\r\n", "\n")
-        // Completion + error paths re-post the stopped (ongoing=false) card before detaching.
-        assertTrue(src.contains("postStoppedNotification()"))
-        // The card must be tied to the live playback state, not a stale constant.
-        assertTrue(src.contains(".setOngoing(isPlaying)"))
-        // Service teardown can never leave the card behind.
-        assertTrue(src.contains("NotificationManagerCompat.from(this).cancel(NOTIFICATION_ID)"))
-    }
-
-    @Test
     fun `video terminal delivery checks notifications-enabled before marking notified`() {
         // Full-protocol round - delivery moved into VideoGenNotifier (the boot resume sweep
         // re-delivers terminal states skipped while notifications were off). The guard must

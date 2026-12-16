@@ -159,6 +159,27 @@ private fun clickedTarget(svc: RikkaAccessibilityService, node: AccessibilityNod
     return JsonObject(locator.toJson() + ("package" to kotlinx.serialization.json.JsonPrimitive(pkg)))
 }
 
+/**
+ * T9: why find_node may not read the window in front, of [currentApp], in [conversationId]; null
+ * when it may. A call the 8-hour app grant alone approved (ScreenReadGrants) reads that app's
+ * window only, as read_window_tree's filter does: another app in front (split screen, a switch
+ * since the approval) is refused, and the next call asks him. Otherwise the package_name it asked
+ * for ([requested]) is the check.
+ */
+internal fun findNodeWindowRefusal(conversationId: String?, requested: String?, currentApp: String): JsonObject? {
+    val granted = me.rerere.rikkahub.data.ai.tools.ScreenReadGrants.of(conversationId, "find_node")
+    val allowed = granted ?: requested ?: return null
+    if (allowed == currentApp) return null
+    return buildJsonObject {
+        put("error", "wrong_foreground_app")
+        put("current", currentApp)
+        if (granted != null) {
+            put("detail", "The 8-hour grant that approved this read covers $granted only. Call again and the user will be asked.")
+        }
+        put("matches", buildJsonArray {})
+    }
+}
+
 private fun parseSelector(input: kotlinx.serialization.json.JsonElement): Triple<String?, String?, String?> {
     val by = input.jsonObject["by"]?.jsonPrimitive?.contentOrNull
     val value = input.jsonObject["value"]?.jsonPrimitive?.contentOrNull
@@ -229,13 +250,7 @@ fun findNodeTool(
                 }
             }
             val pkg = root.packageName?.toString().orEmpty()
-            if (pkgFilter != null && pkgFilter != pkg) {
-                return@withService buildJsonObject {
-                    put("error", "wrong_foreground_app")
-                    put("current", pkg)
-                    put("matches", buildJsonArray {})
-                }
-            }
+            findNodeWindowRefusal(invocationContext.callerConversationId, pkgFilter, pkg)?.let { return@withService it }
             val mode = input.jsonObject["match"]?.jsonPrimitive?.contentOrNull
             var found = findMatchesUnified(svc, root, by, value, mode)
             // P4 - waiting here costs one call instead of a screenshot-and-retry loop.
@@ -244,6 +259,8 @@ fun findNodeTool(
             while (found.first.isEmpty() && android.os.SystemClock.uptimeMillis() < deadline) {
                 kotlinx.coroutines.delay(WAIT_POLL_MS)
                 val fresh = svc.rootInActiveWindow ?: continue
+                // The window in front may have changed while it waited: another app's is not read.
+                if (findNodeWindowRefusal(invocationContext.callerConversationId, pkgFilter, fresh.packageName?.toString().orEmpty()) != null) continue
                 found = findMatchesUnified(svc, fresh, by, value, mode)
             }
             val (matches, truncated) = found

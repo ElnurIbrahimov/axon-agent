@@ -180,13 +180,31 @@ internal fun screenTargetAt(
         Log.w("ScreenState", "getWindows failed: ${t.message}")
         emptyList()
     }
-    val hit = point?.let { (x, y) -> topWindowAt(windows, x, y, svc.packageName) }
+    return screenTargetIn(windows, point, windowId, svc.packageName, AccessibilityServiceHandle::currentForegroundPackage) { pkg ->
+        pkg == "com.android.systemui" && axonApprovalInShade(svc)
+    }
+}
+
+/**
+ * [screenTargetAt] on [windows]. T6: when a window is found its own root names the app, and a root
+ * that can't be read names none (the guard refuses), never the [cachedForeground] package, which may
+ * be the app before the change under way. The cache is asked only when no window is found at all.
+ */
+internal fun screenTargetIn(
+    windows: List<AccessibilityWindowInfo>,
+    point: Pair<Int, Int>?,
+    windowId: Int?,
+    ownPackage: String,
+    cachedForeground: () -> String?,
+    approvalInShade: (String?) -> Boolean,
+): me.rerere.rikkahub.data.ai.tools.ScreenTargetGuard.ScreenTarget {
+    val hit = point?.let { (x, y) -> topWindowAt(windows, x, y, ownPackage) }
     val window = windowId?.let { id -> windows.firstOrNull { it.id == id } } ?: hit ?: windows.firstOrNull { it.isActive }
-    val pkg = window?.root?.packageName?.toString() ?: AccessibilityServiceHandle.currentForegroundPackage()
+    val pkg = if (window != null) window.root?.packageName?.toString() else cachedForeground()
     return me.rerere.rikkahub.data.ai.tools.ScreenTargetGuard.ScreenTarget(
         packageName = pkg,
         windowTitle = window?.title?.toString(),
-        approvalInShade = pkg == "com.android.systemui" && axonApprovalInShade(svc),
+        approvalInShade = approvalInShade(pkg),
     )
 }
 

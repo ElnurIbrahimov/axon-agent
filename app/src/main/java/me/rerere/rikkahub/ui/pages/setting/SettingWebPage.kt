@@ -293,11 +293,20 @@ fun SettingWebPage() {
                                     supportingText = {
                                         // The note states the consequences of
                                         // changing the password (open web sessions sign out).
-                                        Text(
-                                            stringResource(R.string.setting_page_web_server_password_desc) +
-                                                "\n\n" +
-                                                stringResource(R.string.setting_page_web_server_password_note)
-                                        )
+                                        Column {
+                                            Text(
+                                                stringResource(R.string.setting_page_web_server_password_desc) +
+                                                    "\n\n" +
+                                                    stringResource(R.string.setting_page_web_server_password_note)
+                                            )
+                                            // Wi-Fi mode refuses a short password (WebServerManager); say so here first.
+                                            if (me.rerere.rikkahub.web.wifiModePasswordTooShort(settings.webServerLocalhostOnly, accessPasswordText)) {
+                                                Text(
+                                                    stringResource(R.string.web_password_too_short_hint),
+                                                    color = MaterialTheme.colorScheme.error,
+                                                )
+                                            }
+                                        }
                                     },
                                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                                     visualTransformation = if (passwordVisible) {

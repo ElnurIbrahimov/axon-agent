@@ -30,7 +30,9 @@ import me.rerere.rikkahub.data.ai.tools.local.TermuxFiles
  * or run a file the agent itself just wrote. A flagged call needs a deliberate hold to approve
  * and is never covered by an "Allow for this task" grant.
  *
- * Frozen: fix what it reads wrong, but add no new heuristics here.
+ * Frozen: fix what it reads wrong, but add no new heuristics here. A raw-text check reads the
+ * quote-removed words and redirect targets too ([segments]), as bash does. A new rule goes in an
+ * allow-list grammar ([HostGrantGrammar]), not here; ShellRiskLineBudgetTest holds the file's length.
  */
 object ShellRisk {
     enum class Flag(val wire: String) {
@@ -162,7 +164,7 @@ object ShellRisk {
     private val CLIENT_CONFIG_VARIABLE = Regex("""(?:^|[^A-Za-z0-9_])(?:CURL_HOME|WGETRC|XDG_CONFIG_HOME)=""")
 
     private fun commandWritesClientConfig(command: String, inFolder: Boolean, depth: Int = 0): Boolean {
-        if (CLIENT_CONFIG_VARIABLE.containsMatchIn(command)) return true
+        if (anyWord(command, CLIENT_CONFIG_VARIABLE::containsMatchIn)) return true
         val parts = segments(command)
         val writes = parts.any { !pureRead(it) }
         val names = parts.any { segment -> segment.words.any(::wordNamesClientConfig) }
@@ -183,8 +185,17 @@ object ShellRisk {
         "readlink", "nproc", "free", "uptime", "ps", "git",
     )
 
-    /** git's read-only subcommands, given right after `git` (no `-c` or other option before them). */
+    /** git's read-only subcommands, given right after [GIT_SAFE] (no other option before them). */
     private val GIT_READS = setOf("status", "log", "diff", "show", "rev-parse", "ls-files", "blame")
+
+    /**
+     * T7: what a git read must start with, and the options its subcommand must carry where it takes
+     * them: a repository's own config names programs a plain `status` or `diff` runs. Even so git is
+     * never a pure read after outside text ([isPureRead]): its filters come from that config too.
+     */
+    private val GIT_SAFE = listOf("-c", "core.fsmonitor=", "-c", "core.pager=cat", "-c", "diff.external=")
+    private val NO_DRIVERS = listOf("--no-ext-diff", "--no-textconv")
+    private val GIT_SAFE_OPTIONS = mapOf("diff" to NO_DRIVERS, "log" to NO_DRIVERS, "show" to NO_DRIVERS, "blame" to listOf("--no-textconv"))
 
     /** git options that write a file or run a configured program; git also takes any unique short form of them. */
     private val GIT_RUNS = listOf("--output", "--ext-diff", "--textconv")
@@ -199,11 +210,14 @@ object ShellRisk {
      * backtick in any word, and (wave 7, I-A) its first plain word, past a `(` or `{` opener, is
      * itself on [PURE_READS], as typed: no assignment (`GIT_CONFIG_COUNT=1 git …`), wrapper
      * (`env`, `command`, `nice`, `timeout`, `xargs`, …) or path (`./ls`, `/x/cat`) in front of it.
-     * git only with a read subcommand and none of [GIT_RUNS]; no `printf -v` or `test -v`.
+     * git only after [GIT_SAFE] with a read subcommand and none of [GIT_RUNS], and only with [git];
+     * no `printf -v` or `test -v`. T2: no word names a socket (`< /dev/tcp/…` opens one, quoted or
+     * not) and no redirect target holds a variable.
      */
-    private fun pureRead(segment: Segment): Boolean {
+    private fun pureRead(segment: Segment, git: Boolean = true): Boolean {
         if (!segment.outputTargets.all { it == "/dev/null" }) return false
-        if (segment.words.any { "\$(" in it || '`' in it }) return false
+        if (segment.words.any { "\$(" in it || '`' in it || namesSocket(it) }) return false
+        if (segment.redirects.any { i -> segment.words.getOrNull(i + 1)?.contains('$') == true }) return false
         val words = segment.plainWords.dropWhile { it == "{" || it.isNotEmpty() && it.all { c -> c == '(' } }
         if (words == listOf("}")) return true
         val name = words.firstOrNull()?.trimStart('(')?.trimEnd(')') ?: return false
@@ -212,7 +226,8 @@ object ShellRisk {
         // W7-1: `cat () { …; }` defines a function named like the read, and a later `cat` runs its body.
         if (args.firstOrNull()?.startsWith("(") == true) return false
         return when (name) {
-            "git" -> args.firstOrNull() in GIT_READS && args.none(::gitRuns)
+            "git" -> git && args.take(GIT_SAFE.size) == GIT_SAFE && args.getOrNull(GIT_SAFE.size) in GIT_READS &&
+                args.drop(GIT_SAFE.size).none(::gitRuns) && GIT_SAFE_OPTIONS[args[GIT_SAFE.size]].orEmpty().all { it in args }
             // `printf -v NAME` sets a variable, and `${NAME@P}` or PATH can run what it holds.
             "printf" -> args.firstOrNull()?.startsWith("-v") != true
             // `test -v 'a[x]'` evaluates the subscript, and a variable named in it runs as code.
@@ -229,7 +244,8 @@ object ShellRisk {
      * ([pureRead]), with no command, process substitution or backtick anywhere, and (wave 7, I-C)
      * no expansion but a plain `$NAME` or `${NAME}`: no other `${…}`, no `$[…]`, no `((…))`. A blank
      * or unreadable call is not one, nor (I-D) any termux_session_send: what it types goes to
-     * whatever runs in the session. After outside text, any shell call that is not asks, even under YOLO.
+     * whatever runs in the session, nor (T7) any git. After outside text, any shell call that is
+     * not asks, even under YOLO.
      */
     internal fun isPureRead(toolName: String, inputJson: String): Boolean {
         if (toolName == "termux_session_send") return false
@@ -243,7 +259,7 @@ object ShellRisk {
         if ("\$(" in command || '`' in command || "<(" in command || ">(" in command) return false
         if (NOT_PLAIN_EXPANSION.containsMatchIn(command) || "\$[" in command || "((" in command) return false
         val parts = segments(command)
-        return parts.isNotEmpty() && parts.all(::pureRead)
+        return parts.isNotEmpty() && parts.all { pureRead(it, git = false) }
     }
 
     /** Wave 5, rule 1: the shells whose every call but a pure read asks after outside text, even under YOLO. */
@@ -761,10 +777,11 @@ object ShellRisk {
         val flags = LinkedHashSet<Flag>()
         // What runs inside `$(…)`, `<(…)` and backticks is a command too.
         if (depth < 3) nested(command).forEach { flags += commandFlags(it, writtenPaths, depth + 1, inStartupFolder, atHome, strict) }
-        val lower = command.lowercase()
-        if ("/dev/tcp/" in lower || "/dev/udp/" in lower) flags += Flag.NETWORK
-        // `bash <(curl …)` runs what it downloads without a pipe.
-        if (Regex("""<\(\s*(curl|wget)\b""").containsMatchIn(lower)) flags += Flag.PIPE_TO_INTERPRETER
+        if (anyWord(command, ::namesSocket)) flags += Flag.NETWORK
+        // `bash <(curl …)` runs what it downloads without a pipe; the fetcher is named with quotes removed (T2).
+        if (nested(command, openers = "<").any { commandOf(segments(it).firstOrNull()?.plainWords.orEmpty()).first.lowercase() in FETCHERS }) {
+            flags += Flag.PIPE_TO_INTERPRETER
+        }
         val written = writtenPaths.map { normalise(it) }.toSet()
         var here = inStartupFolder
         var home = atHome
@@ -918,8 +935,7 @@ object ShellRisk {
 
     internal fun commandSendsOut(command: String, depth: Int = 0, seen: OutwardActions.Seen? = null): Boolean {
         if (command.isBlank()) return false
-        val lower = command.lowercase()
-        if ("/dev/tcp/" in lower || "/dev/udp/" in lower) return true
+        if (anyWord(command, ::namesSocket)) return true
         if (depth < 3 && nested(command).any { commandSendsOut(it, depth + 1, seen) }) return true
         for (segment in segments(command)) {
             // Where the shell writes the output (`> a.pdf`, `2> err.log`) is neither a link nor sent anywhere.
@@ -932,9 +948,9 @@ object ShellRisk {
             // A GET whose URL or header is built from `$(cat notes)`, a backtick or `$KEY` carries it out;
             // where the file lands (`-o $HOME/x`) is sent nowhere.
             if ((name == "curl" || name == "wget") && sentWords(name, args).any(::carriesSubstitution)) return true
-            // The same rule as web_fetch: a link nobody showed that carries data (or any, after a personal read).
+            // The same rule as web_fetch (T1): a link whose exact URL this turn did not show.
             if ((name == "curl" || name == "wget") && seen != null &&
-                linkArgs(name, args).any { OutwardActions.carriesUnseen(it, seen) }
+                linkArgs(name, args).any { OutwardActions.readsUnseen(it, seen) }
             ) return true
             // `sh -c "curl -d … "`: the quoted script is one word; read it as a command.
             if (depth < 3 && INTERPRETERS.matches(name) && interpreterScript(args)?.let { commandSendsOut(it, depth + 1, seen) } == true) {
@@ -1325,13 +1341,13 @@ object ShellRisk {
 
     private fun normalise(path: String): String = TermuxFiles.normalise(TermuxFiles.resolve(path))
 
-    /** The bodies of `$(…)`, `<(…)`, `>(…)` (not `$((…))` arithmetic) and backticks in [command]. */
-    private fun nested(command: String): List<String> {
+    /** The bodies of `$(…)`, `<(…)`, `>(…)` (not `$((…))` arithmetic) and backticks in [command]; [openers] picks which (backticks go with `$`). */
+    private fun nested(command: String, openers: String = "$<>"): List<String> {
         val out = ArrayList<String>()
         var i = 0
         while (i < command.length - 1) {
             val c = command[i]
-            if ((c == '$' || c == '<' || c == '>') && command[i + 1] == '(' && command.getOrNull(i + 2) != '(') {
+            if (c in openers && command[i + 1] == '(' && command.getOrNull(i + 2) != '(') {
                 var depth = 0
                 var j = i + 1
                 while (j < command.length) {
@@ -1343,9 +1359,19 @@ object ShellRisk {
             }
             i++
         }
-        Regex("`([^`]*)`").findAll(command).forEach { out += it.groupValues[1] }
+        if ('$' in openers) Regex("`([^`]*)`").findAll(command).forEach { out += it.groupValues[1] }
         return out
     }
+
+    /** The fetchers whose output `bash <(…)` runs. */
+    private val FETCHERS = setOf("curl", "wget")
+
+    /** T2: a word naming bash's socket paths, which open a connection when a redirect targets them. */
+    private fun namesSocket(word: String): Boolean = word.lowercase().let { "/dev/tcp/" in it || "/dev/udp/" in it }
+
+    /** T2: [test] holds for [command] as typed or for a word or redirect target with quotes removed ([segments]), as bash reads it. */
+    private fun anyWord(command: String, test: (String) -> Boolean): Boolean =
+        test(command) || segments(command).any { segment -> segment.words.any(test) }
 
     /** Files the agent wrote or edited in Termux in [messages], so running one of them is flagged. */
     fun writtenPaths(messages: List<UIMessage>): Set<String> = messages.asSequence()
@@ -2186,8 +2212,7 @@ object ShellRisk {
     internal fun outsideCommand(command: String, depth: Int = 0): Boolean {
         if (command.isBlank()) return false
         if (Flag.NETWORK in commandFlags(command)) return true
-        val lower = command.lowercase()
-        if ("/download" in lower || "/upload" in lower) return true
+        if (anyWord(command) { it.lowercase().let { w -> "/download" in w || "/upload" in w } }) return true
         if (depth < 3 && nested(command).any { outsideCommand(it, depth + 1) }) return true
         return segments(command).any { segment ->
             val (cmd, args) = commandOf(segment.plainWords)

@@ -1,6 +1,7 @@
 package me.rerere.rikkahub.skills.js
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -73,11 +74,33 @@ class SkillEgressGuardTest {
     }
 
     @Test
-    fun `runner wires csp, prelude, navigation block and interceptor together`() {
+    fun `runner wires csp, prelude and interceptor together`() {
         val runner = java.io.File("src/main/java/me/rerere/rikkahub/skills/js/JsSkillRunner.kt").readText().replace("\r\n", "\n")
         assertTrue(runner.contains("headers[\"Content-Security-Policy\"] = it"))
         assertTrue(runner.contains("injectAllowedHostsGuard(html, allowedHosts)"))
-        assertTrue(runner.contains("override fun shouldOverrideUrlLoading("))
-        assertTrue(runner.contains("host !in allowedHosts"))
+    }
+
+    /**
+     * T8: a skill page that navigates away leaves its entry document's CSP and prelude behind.
+     * Only https navigation goes, and with an allowlist only to the skill's origin or a listed
+     * host; the data and the secret are handed over once, to the entry document.
+     */
+    @Test
+    fun `T8, a skill page navigates only over https to its origin or a listed host, and is triggered once`() {
+        val origin = "skill-abc.appassets.androidplatform.net"
+        val listed = setOf("api.example.com")
+        assertTrue(skillNavigationAllowed("https", origin, origin, listed))
+        assertTrue(skillNavigationAllowed("https", "API.example.com", origin, listed))
+        assertFalse(skillNavigationAllowed("https", "other.example.com", origin, listed))
+        assertFalse("a data: page carries no CSP", skillNavigationAllowed("data", null, origin, listed))
+        assertFalse(skillNavigationAllowed("http", "api.example.com", origin, listed))
+        assertFalse("off https even without a list", skillNavigationAllowed("data", null, origin, null))
+        assertTrue("without a list any https page, as before", skillNavigationAllowed("https", "other.example.com", origin, null))
+
+        val entry = "https://$origin/skill/index.html"
+        assertTrue(skillTriggerDue(entry, entry, alreadyTriggered = false))
+        assertFalse("once", skillTriggerDue(entry, entry, alreadyTriggered = true))
+        assertFalse("never a page it navigated to", skillTriggerDue("data:text/html,x", entry, alreadyTriggered = false))
+        assertFalse(skillTriggerDue("https://api.example.com/", entry, alreadyTriggered = false))
     }
 }

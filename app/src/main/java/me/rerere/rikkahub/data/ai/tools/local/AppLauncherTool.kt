@@ -610,6 +610,10 @@ fun launchActivityTool(
             )
         }
         val activity = if (rawActivity.startsWith(".")) pkg + rawActivity else rawActivity
+        // T5: no deep link straight into a Settings page that hands out powers over the phone.
+        me.rerere.rikkahub.data.ai.tools.ScreenTargetGuard.launchRefusal(pkg, activity)?.let { reason ->
+            return@Tool listOf(UIMessagePart.Text(me.rerere.rikkahub.data.ai.tools.ScreenTargetGuard.refusal(reason).toString()))
+        }
 
         // Same keyguard handling as launch_app: without waking, the activity starts behind the
         // lock screen and every follow-up screen-automation call sees no_active_window.
