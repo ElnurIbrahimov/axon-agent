@@ -787,6 +787,7 @@ fun ChatDrawerContent(
 
     // 移动到助手 Bottom Sheet
     if (showMoveToAssistantSheet) {
+        val moveRefused = stringResource(R.string.chat_page_move_to_assistant_generating)
         AppBottomSheet(
             onDismissRequest = {
                 showMoveToAssistantSheet = false
@@ -816,7 +817,9 @@ fun ChatDrawerContent(
                             isCurrentAssistant = assistant.id == conversationToMove?.assistantId,
                             onClick = {
                                 conversationToMove?.let { conversation ->
-                                    vm.moveConversationToAssistant(conversation, assistant.id)
+                                    if (!vm.moveConversationToAssistant(conversation, assistant.id)) {
+                                        toaster.show(moveRefused, type = ToastType.Warning)
+                                    }
                                     scope.launch {
                                         bottomSheetState.hide()
                                         showMoveToAssistantSheet = false

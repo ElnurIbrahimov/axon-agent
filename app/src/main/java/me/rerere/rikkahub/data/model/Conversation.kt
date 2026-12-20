@@ -148,6 +148,24 @@ fun UIMessage.toMessageNode(): MessageNode {
     )
 }
 
+/**
+ * [this] moved to the assistant [assistantId], with no message keeping the context block it was sent
+ * with ([UIMessage.sentContext]), in any version. Those blocks hold the old assistant's memories,
+ * notes and continuity text, and a cloud chat sends each of them again on every request, possibly
+ * to another provider now; the next turn sends the new assistant's block as the chat's base instead.
+ */
+fun Conversation.movedToAssistant(assistantId: Uuid): Conversation =
+    copy(assistantId = assistantId, messageNodes = messageNodes.map { it.withoutSentContexts() })
+
+private fun MessageNode.withoutSentContexts(): MessageNode = copy(
+    messages = messages.withoutSentContexts(),
+    branches = branches.mapValues { (_, nodes) -> nodes.map { it.withoutSentContexts() } },
+)
+
+/** [this] with no message keeping the context block it was sent with ([UIMessage.sentContext]). */
+internal fun List<UIMessage>.withoutSentContexts(): List<UIMessage> =
+    if (none { it.sentContext != null }) this else map { if (it.sentContext == null) it else it.copy(sentContext = null) }
+
 /** 本地附件引用，包含工具结果中的嵌套附件。 */
 internal fun List<UIMessagePart>.localFileUrls(): Set<String> = buildSet {
     this@localFileUrls.forEach { part ->

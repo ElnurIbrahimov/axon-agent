@@ -76,6 +76,7 @@ import me.rerere.rikkahub.data.ai.transformers.InputMessageTransformer
 import me.rerere.rikkahub.data.ai.transformers.MessageTransformer
 import me.rerere.rikkahub.data.ai.transformers.OutputMessageTransformer
 import me.rerere.rikkahub.data.files.FileFolders
+import me.rerere.rikkahub.data.model.withoutSentContexts
 import me.rerere.rikkahub.data.ai.transformers.onGenerationFinish
 import me.rerere.rikkahub.data.ai.transformers.transforms
 import me.rerere.rikkahub.data.ai.transformers.visualTransforms
@@ -1370,6 +1371,25 @@ internal fun withSentContextsStored(messages: List<UIMessage>, stamps: Map<Uuid,
     }
     return if (changed) out else messages
 }
+
+/**
+ * The memories the stored blocks of [window] carry that a request sends again: every block before
+ * its newest real user message (that one gets the turn's own block, see [withSentContexts]).
+ */
+internal fun resentMemoryIds(window: List<UIMessage>): Set<Int> {
+    val newest = window.indexOfLast { it.isRealUser() }
+    if (newest <= 0) return emptySet()
+    return (0 until newest).flatMapTo(HashSet()) { window[it].sentContext?.memoryIds.orEmpty() }
+}
+
+/**
+ * True when one of the [resent] memories has no stamp in [served] (their AgentMemory.servedStamps):
+ * it was deleted, left the pools the recall reads or is one he asked not to bring up, since its
+ * block went out. An empty [served] is a read that failed, or a binding that stamps nothing, and
+ * decides nothing.
+ */
+internal fun resentMemoryGone(resent: Set<Int>, served: Map<Int, Int>): Boolean =
+    resent.isNotEmpty() && served.isNotEmpty() && resent.any { it !in served }
 
 /**
  * The block a cloud turn sends again instead of building a new one: the newest user message's
@@ -4113,7 +4133,14 @@ class GenerationLoop(
         // earlier block of his (memories, his continuity note) is his.
         val carriesSentContext = room == null && !provider.isOnDevice() && !othersTurn
         // The stored messages this request sends (from the daily brief's start, within the limit).
-        val requestWindow = messages.fromLastDailyBrief().limitContextKeepingSummary(assistant.contextMessageLimit)
+        val keptWindow = messages.fromLastDailyBrief().limitContextKeepingSummary(assistant.contextMessageLimit)
+        // A memory an earlier block carries was deleted since (or left the prompt): every kept block
+        // goes, once, so its text is not sent again, and the newest message carries a new base.
+        val resentIds = if (carriesSentContext && !volatileFrozen) resentMemoryIds(keptWindow) else emptySet()
+        val dropSentContexts = resentIds.isNotEmpty() &&
+            resentMemoryGone(resentIds, agentMemory.servedStamps(assistant.id, assistant.useGlobalMemory, resentIds))
+        if (dropSentContexts) Log.i(TAG, "a memory the chat's context blocks carried is gone: they are sent no more")
+        val requestWindow = if (dropSentContexts) keptWindow.withoutSentContexts() else keptWindow
         val sentPlan = if (carriesSentContext && !volatileFrozen) planSentContext(requestWindow) else null
         val carried = sentPlan?.carried
         // Only a base carries the full memory section; a delta carries the memories new to the chat.
@@ -4418,7 +4445,7 @@ class GenerationLoop(
             .let { request -> request.mergedForRoles(room = room?.projection != null, local = provider.runsLocally()) }
         // The turn's first request stores its blocks on the user messages they ride, through the
         // emitted list the chat writes back by id; later turns send them again from there.
-        val sentMessages = withSentContextsStored(messages, sentStamps)
+        val sentMessages = withSentContextsStored(if (dropSentContexts) messages.withoutSentContexts() else messages, sentStamps)
         // Each step's usage starts empty: the provider's usage merges into the reply's, and a
         // field the step did not report (thinking, cache) used to carry the previous step's
         // figure into this one, so the turn total counted it twice.

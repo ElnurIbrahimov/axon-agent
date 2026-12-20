@@ -1061,6 +1061,13 @@ class ChatService(
         return session.generationJob
     }
 
+    /**
+     * True while a turn runs in the chat. A move to another assistant waits for it, on the phone and
+     * from the web alike: the running turn writes its own copies of the messages back by id, and with
+     * them the old assistant's context blocks the move dropped (see Conversation.movedToAssistant).
+     */
+    fun isGenerating(conversationId: Uuid): Boolean = sessions[conversationId]?.isGenerating == true
+
     fun getProcessingStatusFlow(conversationId: Uuid): StateFlow<String?> {
         return getOrCreateSession(conversationId).processingStatus
     }

@@ -298,6 +298,15 @@ class ClaudeProvider(private val client: OkHttpClient, context: Context? = null)
         synchronized(refusedThinking) { keys.forEach { refusedThinking[it] = Unit } }
     }
 
+    /**
+     * The provider + model pairs Anthropic refused `thinking.block_binding` or its beta for (see
+     * [isClaudeBlockBindingRejection]): their requests leave both out, as they went before the field
+     * existed. Kept for the process; after a restart one refusal finds them again.
+     */
+    private val bindingRefused: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+
+    private fun bindingKey(providerSetting: ProviderSetting.Claude, modelId: String) = "${providerSetting.id}|$modelId"
+
     override suspend fun listModels(providerSetting: ProviderSetting.Claude): List<Model> =
         withContext(Dispatchers.IO) {
             val request = Request.Builder()
@@ -438,6 +447,15 @@ class ClaudeProvider(private val client: OkHttpClient, context: Context? = null)
                 null
             }
         var errorBody: String? = errorBodyOf(response)
+        // Anthropic refused the binding field or its beta (an account, model or endpoint without
+        // them): the same request once more without them, and none for this model from then on.
+        if (errorBody != null && requestBody.carriesClaudeBlockBinding() && isClaudeBlockBindingRejection(response.code, errorBody)) {
+            Log.w(TAG, "generateText: thinking.block_binding refused for ${params.model.modelId}; retrying without it")
+            bindingRefused += bindingKey(providerSetting, params.model.modelId)
+            val unboundBody = buildMessageRequest(providerSetting, sentMessages, params, stream = false, keepThinkingLevel = keepThinkingLevel)
+            response = client.newCall(messagesRequest(providerSetting, params, key, unboundBody)).await()
+            errorBody = errorBodyOf(response)
+        }
         // Some Anthropic-compatible backends reject the 64k default with a
         // 400 naming max_tokens; retry once with a conservative ceiling so the provider
         // stays usable without the user hand-tuning the limit.
@@ -505,6 +523,9 @@ class ClaudeProvider(private val client: OkHttpClient, context: Context? = null)
         var emittedAny = false
         var retriedMaxTokens = false
         var strippedThinking = false
+        var retriedBinding = false
+        // Whether the request that failed carried thinking.block_binding (set as each is built).
+        val sentBinding = java.util.concurrent.atomic.AtomicBoolean(false)
         // Thinking refused earlier stays out (see refusedThinking).
         var sentMessages = withoutRefusedThinking(messages)
         var keepThinkingLevel = sentMessages !== messages
@@ -512,7 +533,7 @@ class ClaudeProvider(private val client: OkHttpClient, context: Context? = null)
         while (true) {
             try {
                 streamClaudeWithPauseTurn(sentMessages, sentParams.model) { requestMessages ->
-                    streamTextOnce(providerSetting, requestMessages, sentParams, keepThinkingLevel)
+                    streamTextOnce(providerSetting, requestMessages, sentParams, keepThinkingLevel, sentBinding)
                 }.collect { chunk ->
                     emittedAny = true
                     emit(chunk)
@@ -525,6 +546,13 @@ class ClaudeProvider(private val client: OkHttpClient, context: Context? = null)
                 val code = (e as? HttpException)?.statusCode
                 if (emittedAny || code == null) throw e
                 when {
+                    // Anthropic refused the binding field or its beta (see isClaudeBlockBindingRejection):
+                    // once more without them, and none for this model from then on.
+                    !retriedBinding && sentBinding.get() && isClaudeBlockBindingRejection(code, detail) -> {
+                        retriedBinding = true
+                        Log.w(TAG, "streamText: thinking.block_binding refused for ${sentParams.model.modelId}; retrying without it")
+                        bindingRefused += bindingKey(providerSetting, sentParams.model.modelId)
+                    }
                     // The non-stream path had this first; streaming is the default chat route,
                     // so the same one-shot max_tokens retry applies here.
                     !retriedMaxTokens && shouldRetryClaudeMaxTokens(code, detail) -> {
@@ -551,8 +579,10 @@ class ClaudeProvider(private val client: OkHttpClient, context: Context? = null)
         messages: List<UIMessage>,
         params: TextGenerationParams,
         keepThinkingLevel: Boolean,
+        sentBinding: java.util.concurrent.atomic.AtomicBoolean,
     ): Flow<StreamChunk> = sseChunkFlow(client, TAG) {
         val requestBody = buildMessageRequest(providerSetting, messages, params, stream = true, keepThinkingLevel = keepThinkingLevel)
+        sentBinding.set(requestBody.carriesClaudeBlockBinding())
         // Same key capture as generateTextOnce, for the stream's failure path.
         // Affinity: one conversation stays on one account.
         val key = keyRoulette.next(providerSetting.apiKey, providerSetting.id.toString(), params.sessionId)
@@ -801,8 +831,15 @@ class ClaudeProvider(private val client: OkHttpClient, context: Context? = null)
                 }
             }
         }.mergeCustomBody(params.customBody)
-            // After the custom body: the binding goes only where the final thinking is adaptive.
-            .withClaudeBlockBinding(providerSetting.baseUrl, claudeCapsFor(params.model.modelId))
+            // After the custom body: the binding goes only where the final thinking is adaptive, and
+            // not to a model Anthropic refused it for (see bindingRefused).
+            .let { body ->
+                if (bindingKey(providerSetting, params.model.modelId) in bindingRefused) {
+                    body
+                } else {
+                    body.withClaudeBlockBinding(providerSetting.baseUrl, claudeCapsFor(params.model.modelId))
+                }
+            }
     }
 
     private fun cacheControlEphemeral(ttl: String?) = buildJsonObject {
@@ -1328,7 +1365,7 @@ internal fun JsonObject.withClaudeBlockBinding(baseUrl: String, caps: ClaudeCaps
  * beta of its own (the custom headers then go out as they are).
  */
 internal fun claudeBetaHeader(customHeaders: List<CustomHeader>, body: JsonObject): String? {
-    if ((body["thinking"] as? JsonObject)?.get("block_binding") == null) return null
+    if (!body.carriesClaudeBlockBinding()) return null
     val named = customHeaders
         .filter { it.name.trim().equals("anthropic-beta", ignoreCase = true) }
         .flatMap { it.value.split(',') }
@@ -1345,6 +1382,25 @@ internal fun claudeBetaHeader(customHeaders: List<CustomHeader>, body: JsonObjec
  */
 internal fun isClaudeThinkingBindingError(code: Int, body: String): Boolean =
     code == 400 && body.contains("bound to a different conversation", ignoreCase = true)
+
+/** The request [this] sets `thinking.block_binding` (and so goes with its beta, see [claudeBetaHeader]). */
+internal fun JsonObject.carriesClaudeBlockBinding(): Boolean = (this["thinking"] as? JsonObject)?.get("block_binding") != null
+
+/**
+ * Anthropic's 400 refusing `thinking.block_binding` or its beta, as an account, model or endpoint
+ * without them answers: the error names the field (sent without the beta it is "...block_binding:
+ * Extra inputs are not permitted") or the beta, or says the `anthropic-beta` header carries a value
+ * that is unknown, unexpected, unsupported or not allowed. Never the binding check itself (see
+ * [isClaudeThinkingBindingError], whose message names the field too). A 400 about anything else is
+ * not this.
+ */
+internal fun isClaudeBlockBindingRejection(code: Int, body: String): Boolean {
+    if (code != 400 || isClaudeThinkingBindingError(code, body)) return false
+    if (body.contains("block_binding", ignoreCase = true) || body.contains("thinking-binding-controls", ignoreCase = true)) return true
+    return body.contains("anthropic-beta", ignoreCase = true) && BETA_REFUSAL_WORDS.any { body.contains(it, ignoreCase = true) }
+}
+
+private val BETA_REFUSAL_WORDS = listOf("unexpected", "unknown", "unsupported", "not supported", "not allowed", "not permitted", "invalid")
 
 /** How many refused thinking blocks a provider remembers (see ClaudeProvider.refusedThinking). */
 private const val MAX_REFUSED_THINKING = 2_000

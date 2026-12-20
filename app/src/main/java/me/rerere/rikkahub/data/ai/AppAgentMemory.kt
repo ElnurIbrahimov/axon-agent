@@ -233,7 +233,7 @@ class AppAgentMemory(
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.w("GenerationLoop", "memory stamps unreadable for $scope; the prompt is built again", e)
+            Log.w("GenerationLoop", "memory stamps unreadable for $scope: a chat on the phone builds its prompt again; a cloud chat keeps its blocks", e)
             emptyMap()
         }
     }

@@ -56,6 +56,7 @@ import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.Avatar
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.MessageNode
+import me.rerere.rikkahub.data.model.movedToAssistant
 import me.rerere.rikkahub.data.repository.ConversationRepository
 import me.rerere.rikkahub.data.repository.FavoriteRepository
 import me.rerere.rikkahub.data.repository.MemoryRepository
@@ -773,15 +774,15 @@ class ChatVM(
         }
     }
 
-    fun moveConversationToAssistant(conversation: Conversation, targetAssistantId: Uuid) {
+    /** False, and nothing moves, while a turn runs in the chat (see ChatService.isGenerating). */
+    fun moveConversationToAssistant(conversation: Conversation, targetAssistantId: Uuid): Boolean {
+        if (chatService.isGenerating(conversation.id)) return false
         viewModelScope.launch {
             val conversationFull = conversationRepo.getConversationById(conversation.id) ?: return@launch
             // Folders are per-assistant groupings; after switching assistant the old folder is
             // not visible under the new one, so clear the assignment to avoid losing the chat.
-            val updatedConversation = conversationFull.copy(
-                assistantId = targetAssistantId,
-                folderId = null,
-            )
+            // The old assistant's context blocks go too (see movedToAssistant).
+            val updatedConversation = conversationFull.movedToAssistant(targetAssistantId).copy(folderId = null)
             // Drop any "Allow for this chat" grants the user gave the previous assistant.
             // The grants apply to a tool surface the new assistant may use very differently
             // (different prompt, different tool list), and the user authorised them under
@@ -799,6 +800,7 @@ class ChatVM(
                 conversationRepo.updateConversation(updatedConversation)
             }
         }
+        return true
     }
 
     fun translateMessage(message: UIMessage, targetLanguage: Locale) {

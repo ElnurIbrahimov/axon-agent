@@ -29,6 +29,7 @@ import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
 import okio.Buffer
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
@@ -43,7 +44,7 @@ import org.junit.Test
  */
 class ClaudeThinkingBindingTest {
 
-    private class Sent(val body: JsonObject, val beta: String?)
+    private class Sent(val body: JsonObject, val beta: String?, val raw: String)
 
     /** A client whose server gives [answers] in turn (status to body) and records what it was sent. */
     private fun client(sent: MutableList<Sent>, vararg answers: Pair<Int, String>): OkHttpClient {
@@ -52,7 +53,8 @@ class ClaudeThinkingBindingTest {
             val request = chain.request()
             val buffer = Buffer()
             request.body?.writeTo(buffer)
-            sent += Sent(json.parseToJsonElement(buffer.readUtf8()).jsonObject, request.header("anthropic-beta"))
+            val raw = buffer.readUtf8()
+            sent += Sent(json.parseToJsonElement(raw).jsonObject, request.header("anthropic-beta"), raw)
             val (code, body) = answers[minOf(next++, answers.lastIndex)]
             val type = if (body.startsWith("event:")) "text/event-stream" else "application/json"
             Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(code)
@@ -275,5 +277,128 @@ class ClaudeThinkingBindingTest {
         )
         assertNull(claudeInputTransformationsSummary(JsonArray(emptyList())))
         assertNull(claudeInputTransformationsSummary(null))
+    }
+
+    /** Anthropic's 400 for the field from an account, model or endpoint without its beta. */
+    private val bindingRefusal = """{"type":"error","error":{"type":"invalid_request_error","message":""" +
+        """"thinking.adaptive.block_binding: Extra inputs are not permitted"}}"""
+
+    /** The same kind of 400, naming another field. */
+    private val otherFieldRefusal = """{"type":"error","error":{"type":"invalid_request_error","message":""" +
+        """"tools.0.custom.eager_input_streaming: Extra inputs are not permitted"}}"""
+
+    /** [this] without `thinking.block_binding`, its keys in the same order. */
+    private fun JsonObject.unbound(): JsonObject {
+        val thinking = thinking() ?: return this
+        return JsonObject(this + ("thinking" to JsonObject(thinking - "block_binding")))
+    }
+
+    private fun JsonObject.encoded(): String = json.encodeToString(JsonObject.serializer(), this)
+
+    @Test
+    fun `a stream refused for the binding field goes once more without it and later requests leave it out`() {
+        val sent = mutableListOf<Sent>()
+        val provider = ClaudeProvider(client(sent, 400 to bindingRefusal, 200 to okStream))
+        val chunks = runBlocking { provider.streamText(firstParty, history, params()).toList() }
+        assertEquals("ok", chunks.filterIsInstance<StreamChunk.TextDelta>().joinToString("") { it.text })
+        // The chat's next request; then the same provider with another model, and another provider.
+        runBlocking { provider.streamText(firstParty, history, params()).toList() }
+        runBlocking { provider.streamText(firstParty, history, params("claude-opus-5")).toList() }
+        val another = ProviderSetting.Claude(apiKey = "sk-test", baseUrl = "https://api.anthropic.com/v1")
+        runBlocking { provider.streamText(another, history, params()).toList() }
+
+        assertEquals("one refusal, one retry, then three requests", 5, sent.size)
+        assertEquals("drop_block", sent[0].body.binding())
+        assertEquals("the retry is the same request without the field", sent[0].body.unbound().encoded(), sent[1].raw)
+        assertNull("and without its beta", sent[1].beta)
+        assertNull("this model's next request leaves it out", sent[2].body.binding())
+        assertNull(sent[2].beta)
+        assertEquals("another model still asks for it", "drop_block", sent[3].body.binding())
+        assertEquals("another provider still asks for it", "drop_block", sent[4].body.binding())
+    }
+
+    @Test
+    fun `a reply refused for the binding field goes once more without it and later requests leave it out`() {
+        val sent = mutableListOf<Sent>()
+        val provider = ClaudeProvider(client(sent, 400 to bindingRefusal, 200 to okJson))
+        val result = runBlocking { provider.generateText(firstParty, history, params()) }
+        assertEquals("ok", result.message.toText())
+        runBlocking { provider.generateText(firstParty, history, params()) }
+
+        assertEquals("one refusal, one retry, then the next request", 3, sent.size)
+        assertEquals("drop_block", sent[0].body.binding())
+        assertEquals("the retry is the same request without the field", sent[0].body.unbound().encoded(), sent[1].raw)
+        assertNull(sent[1].beta)
+        assertNull("the next request leaves it out", sent[2].body.binding())
+        assertNull(sent[2].beta)
+    }
+
+    @Test
+    fun `a 400 naming another field is not retried and the field stays`() {
+        val sent = mutableListOf<Sent>()
+        val provider = ClaudeProvider(client(sent, 400 to otherFieldRefusal, 400 to otherFieldRefusal, 200 to okJson))
+        val streamed = assertThrows(HttpException::class.java) {
+            runBlocking { provider.streamText(firstParty, history, params()).toList() }
+        }
+        assertEquals(400, streamed.statusCode)
+        assertThrows(HttpException::class.java) {
+            runBlocking { provider.generateText(firstParty, history, params()) }
+        }
+        runBlocking { provider.generateText(firstParty, history, params()) }
+
+        assertEquals("one request each: no retry", 3, sent.size)
+        assertTrue("every request asked for the binding", sent.all { it.body.binding() == "drop_block" })
+    }
+
+    @Test
+    fun `an accepted request goes out byte for byte as before`() {
+        val plain = ProviderSetting.Claude(apiKey = "sk-test", baseUrl = "https://api.anthropic.com/v1", promptCaching = false)
+        val sent = mutableListOf<Sent>()
+        val provider = ClaudeProvider(client(sent, 200 to okStream, 200 to okJson))
+        runBlocking { provider.streamText(plain, listOf(UIMessage.user("Hi")), params()).toList() }
+        runBlocking { provider.generateText(plain, listOf(UIMessage.user("Hi")), params()) }
+
+        fun expected(stream: Boolean) =
+            """{"model":"claude-opus-5-5","messages":[{"role":"user","content":[{"type":"text","text":"Hi"}]}],""" +
+                """"max_tokens":16000,"stream":$stream,""" +
+                """"thinking":{"type":"adaptive","display":"summarized","block_binding":{"prefix_mismatch_behavior":"drop_block"}},""" +
+                """"output_config":{"effort":"high"}}"""
+        assertEquals(expected(stream = true), sent[0].raw)
+        assertEquals(expected(stream = false), sent[1].raw)
+        assertEquals(listOf(CLAUDE_THINKING_BINDING_BETA, CLAUDE_THINKING_BINDING_BETA), sent.map { it.beta })
+    }
+
+    @Test
+    fun `only a 400 about the binding field or its beta counts as refusing them`() {
+        assertTrue(isClaudeBlockBindingRejection(400, bindingRefusal))
+        assertTrue(
+            isClaudeBlockBindingRejection(
+                400,
+                """{"type":"error","error":{"type":"invalid_request_error","message":""" +
+                    """"Unexpected value(s) `thinking-binding-controls-2026-08-01` for the `anthropic-beta` header."}}""",
+            ),
+        )
+        assertTrue(isClaudeBlockBindingRejection(400, """{"error":{"message":"anthropic-beta: a value in this header is not supported"}}"""))
+        assertFalse("the binding check itself keeps its own retry", isClaudeBlockBindingRejection(400, boundError))
+        assertFalse(isClaudeBlockBindingRejection(400, otherFieldRefusal))
+        assertFalse(isClaudeBlockBindingRejection(400, otherError))
+        assertFalse(isClaudeBlockBindingRejection(500, bindingRefusal))
+    }
+
+    @Test
+    fun `thinking bound to an earlier conversation still gets its retry after the field is refused`() {
+        // The first turn of an existing chat after the update: its history changed under its
+        // thinking, and the account refuses the field that would have dropped that thinking.
+        val sent = mutableListOf<Sent>()
+        val chunks = runBlocking {
+            ClaudeProvider(client(sent, 400 to bindingRefusal, 400 to boundError, 200 to okStream))
+                .streamText(firstParty, history, params()).toList()
+        }
+        assertEquals("ok", chunks.filterIsInstance<StreamChunk.TextDelta>().joinToString("") { it.text })
+        assertEquals(3, sent.size)
+        assertNull(sent[1].body.binding())
+        assertTrue("the retry without the field still replays the thinking", "thinking" in sent[1].body.blockTypes())
+        assertTrue("the last request replays none", sent[2].body.blockTypes().none { it == "thinking" })
+        assertNull(sent[2].body.binding())
     }
 }

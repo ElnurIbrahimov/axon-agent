@@ -29,6 +29,7 @@ import me.rerere.rikkahub.data.repository.ConversationRepository
 import me.rerere.rikkahub.data.repository.FolderRepository
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.isCrewMember
+import me.rerere.rikkahub.data.model.movedToAssistant
 import me.rerere.rikkahub.service.ChatService
 import me.rerere.rikkahub.web.BadRequestException
 import me.rerere.rikkahub.web.NotFoundException
@@ -397,10 +398,22 @@ fun Route.conversationRoutes(
             val conversation = conversationRepo.getConversationById(uuid)
                 ?: throw NotFoundException("Conversation not found")
 
+            // Refused while a turn runs in the chat, as on the phone (see ChatService.isGenerating):
+            // the turn would write the old assistant's context blocks back. 409 so the client can
+            // retry after Stop.
+            if (chatService.isGenerating(uuid)) {
+                call.respond(
+                    HttpStatusCode.Conflict,
+                    mapOf("error" to "generation_in_progress"),
+                )
+                return@post
+            }
+
             // Same rationale as ChatVM.moveConversationToAssistant — drop ChatScope grants
             // because they were authorised under the previous assistant's behaviour.
             me.rerere.rikkahub.data.ai.tools.ToolApprovalAllowList.clearChat(uuid)
-            chatService.saveConversation(uuid, conversation.copy(assistantId = targetAssistantId))
+            // The old assistant's context blocks go too (see movedToAssistant).
+            chatService.saveConversation(uuid, conversation.movedToAssistant(targetAssistantId))
             call.respond(HttpStatusCode.OK, mapOf("status" to "updated"))
         }
 

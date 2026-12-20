@@ -421,6 +421,7 @@
   <string name="chat_page_export_success">Exported to %1$s</string>
   <string name="chat_page_message_count">%d messages</string>
   <string name="chat_page_move_to_assistant">Move to assistant</string>
+  <string name="chat_page_move_to_assistant_generating">This conversation is still generating. Please stop it before moving it to another assistant.</string>
   <string name="chat_page_new_chat">New chat</string>
   <string name="chat_page_new_message">New message</string>
   <string name="chat_page_nickname_placeholder">Please enter nickname</string>

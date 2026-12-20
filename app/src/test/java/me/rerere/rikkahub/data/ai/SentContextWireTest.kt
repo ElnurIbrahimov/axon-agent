@@ -241,4 +241,24 @@ class SentContextWireTest {
         assertFalse(json, json.contains("SECRET-CONTEXT"))
         assertFalse(json, json.contains("sentContext"))
     }
+
+    @Test
+    fun `the kept blocks go only when a memory they carry has no stamp now`() {
+        val window = listOf(
+            user("first question", sent = base("base", memoryIds = listOf(1, 2))),
+            assistant("an answer"),
+            user("second question", sent = delta("delta", memoryIds = listOf(3))),
+            assistant("another answer"),
+            // A regenerate: the newest message's own block is replaced, never sent again.
+            user("third question", sent = delta("its own", memoryIds = listOf(9))),
+        )
+        assertEquals(setOf(1, 2, 3), resentMemoryIds(window))
+        assertEquals(emptySet<Int>(), resentMemoryIds(listOf(user("only question", sent = base("base", memoryIds = listOf(1))))))
+
+        // The stamps of the memories as served now, the profile's (-1) among them.
+        assertTrue("memory 2 was deleted", resentMemoryGone(setOf(1, 2, 3), mapOf(1 to 10, 3 to 30, -1 to 0)))
+        assertFalse("all there: the blocks stay", resentMemoryGone(setOf(1, 2, 3), mapOf(1 to 10, 2 to 20, 3 to 30, -1 to 0)))
+        assertFalse("a read that failed decides nothing", resentMemoryGone(setOf(1, 2, 3), emptyMap()))
+        assertFalse(resentMemoryGone(emptySet(), mapOf(-1 to 0)))
+    }
 }

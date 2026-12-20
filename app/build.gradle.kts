@@ -31,8 +31,13 @@ android {
         // updatable without touching the upstream version line.
         versionCode = 284
         // The name moves with every phone install, in the release commit itself (docs/releases.md
-        // "How a release is cut"); versionCode stays 284 so reinstalling the previous APK remains a
-        // rollback that keeps data.
+        // "How a release is cut"); versionCode stays 284. That is not a rollback that keeps data:
+        // since Room schema 66 a build from before it cannot open the database, so reinstalling the
+        // previous APK crashes the old app into Safe Mode. Going back means uninstalling, installing
+        // the old APK and importing a backup made on the OLD build before the upgrade, with
+        // Credentials on: the old build refuses a backup the new one made ("This backup was created
+        // by a newer version"). The uninstall also deletes the pre-upgrade copy, the auto snapshots
+        // and the Keystore-sealed secrets.
         versionName = "2.8.93-myagent"
         // The commit a build came from: tools/release.sh passes -Prikkahub.gitSha (a Gradle
         // property rather than a git call here, so a new commit does not invalidate the
