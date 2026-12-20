@@ -41,18 +41,13 @@ class AutomationControlTest {
         assertTrue(engine.contains("workflowFailureNotify"))
         assertTrue(engine.contains("workflow_failure_notif_title"))
         assertTrue(engine.contains("ACTION_OPEN_RUNS"))
-        val prefs = repoFile("app/src/main/java/me/rerere/rikkahub/data/datastore/PreferencesStore.kt").readText().replace("\r\n", "\n")
-        assertTrue(prefs.contains("val workflowFailureNotify: Boolean = true"))
+        // The default (on) is SettingsRoundTripTest's.
     }
 
     @Test
-    fun `the automation pause and quiet hours survive a restart (deep-20 C15)`() {
-        val prefs = repoFile("app/src/main/java/me/rerere/rikkahub/data/datastore/PreferencesStore.kt").readText().replace("\r\n", "\n")
-        assertTrue(prefs.contains("val AUTOMATIONS_PAUSED_UNTIL_MS = longPreferencesKey(\"automations_paused_until_ms\")"))
-        assertTrue(prefs.contains("preferences[AUTOMATIONS_PAUSED_UNTIL_MS] = settings.automationsPausedUntilMs"))
-        assertTrue(prefs.contains("automationsPausedUntilMs = preferences[AUTOMATIONS_PAUSED_UNTIL_MS] ?: 0L"))
-        assertTrue(prefs.contains("preferences[WORKFLOW_FAILURE_NOTIFY] = settings.workflowFailureNotify"))
-        assertTrue(prefs.contains("automationQuietStartHour = preferences[AUTOMATION_QUIET_START_HOUR],"))
+    fun `the snapshot toggle arms the worker`() {
+        // The automation pause and quiet hours surviving a restart (deep-20 C15) is
+        // SettingsRoundTripTest's, through the store itself.
         val tab = repoFile("app/src/main/java/me/rerere/rikkahub/ui/pages/backup/tabs/ImportExportTab.kt").readText().replace("\r\n", "\n")
         assertTrue("snapshot toggle must arm the worker", tab.contains("AutoSnapshotRunner.scheduleNext("))
     }

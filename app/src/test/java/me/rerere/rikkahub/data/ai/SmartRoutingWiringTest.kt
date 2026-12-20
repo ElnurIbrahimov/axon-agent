@@ -4,7 +4,10 @@ import java.io.File
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** Wiring pins for opt-in smart routing: pref round-trip, the completion-path intercept, the toggle. */
+/**
+ * Wiring pins for opt-in smart routing: the completion-path intercept, the toggle. The preference
+ * round-trip is a behaviour test now (SettingsRoundTripTest).
+ */
 class SmartRoutingWiringTest {
 
     private fun repoFile(relative: String): File {
@@ -16,14 +19,6 @@ class SmartRoutingWiringTest {
             dir = dir.parentFile
         }
         error("repo root not found")
-    }
-
-    @Test
-    fun `preference round-trips`() {
-        val prefs = repoFile("app/src/main/java/me/rerere/rikkahub/data/datastore/PreferencesStore.kt").readText().replace("\r\n", "\n")
-        assertTrue(prefs.contains("val SMART_ROUTING_ENABLED = booleanPreferencesKey(\"smart_routing_enabled\")"))
-        assertTrue(prefs.contains("preferences[SMART_ROUTING_ENABLED] = settings.smartRoutingEnabled"))
-        assertTrue(prefs.contains("smartRoutingEnabled = preferences[SMART_ROUTING_ENABLED] == true,"))
     }
 
     @Test

@@ -47,14 +47,8 @@ class MemoryRepositoryWritePathTest {
         override suspend fun firstEmbeddedUnder(legacyKey: String): MemoryEntity? =
             rows.filter { it.embeddingModel == legacyKey && it.embedding != null }.minByOrNull { it.id }
 
-        override suspend fun rankingRows(assistantId: String, model: String, cap: Int): List<MemoryEntity> {
-            val pool = rows.filter { it.assistantId == assistantId }
-            val kept = pool.filter { it.embeddingModel == model && it.embedding != null }
-                .sortedWith(compareByDescending<MemoryEntity> { it.pinned }.thenByDescending { it.updatedAt ?: it.createdAt ?: 0L }.thenByDescending { it.id })
-                .take(cap)
-                .mapTo(HashSet()) { it.id }
-            return pool.map { if (it.id in kept) it else it.copy(embedding = null) }
-        }
+        override suspend fun rankingRows(assistantId: String, model: String, cap: Int): List<MemoryEntity> =
+            me.rerere.rikkahub.testsupport.memory.MemoryDaoQueries.rankingRows(rows, assistantId, model, cap)
 
         override suspend fun trashPools(): List<me.rerere.rikkahub.data.db.dao.MemoryTrashPool> =
             trash.groupBy { it.assistantId }.map { (pool, rows) -> me.rerere.rikkahub.data.db.dao.MemoryTrashPool(pool, rows.size, rows.maxOf { it.deletedAt }) }
@@ -63,13 +57,8 @@ class MemoryRepositoryWritePathTest {
             rows.filter { it.assistantId == assistantId }
 
         // audit-2026-10-27 5.1 - the bounded scan, same order the SQL uses.
-        override suspend fun recallScan(assistantId: String, limit: Int): List<MemoryEntity> =
-            rows.filter { it.assistantId == assistantId }
-                .sortedWith(
-                    compareByDescending<MemoryEntity> { it.pinned }
-                        .thenByDescending { it.updatedAt ?: it.createdAt ?: 0L },
-                )
-                .take(limit)
+        override suspend fun recallScan(assistantId: String, model: String?, limit: Int): List<MemoryEntity> =
+            me.rerere.rikkahub.testsupport.memory.MemoryDaoQueries.recallScan(rows, assistantId, model, limit)
 
         override suspend fun countOfAssistant(assistantId: String): Int =
             rows.count { it.assistantId == assistantId }

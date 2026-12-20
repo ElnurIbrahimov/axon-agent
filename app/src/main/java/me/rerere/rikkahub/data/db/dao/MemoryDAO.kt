@@ -57,13 +57,18 @@ interface MemoryDAO {
      * `getMemoriesOfAssistant` is `SELECT *` with no LIMIT and `embedding` is a float32 BLOB in
      * the same row, so a recall deserialised every vector in the scope (6-12 MB at 2 000 rows)
      * before `RECALL_SCAN_CAP` threw most of them away. Pinned rows first, then newest, so the
-     * bounded set is the same one the old post-hoc cap kept.
+     * bounded set is the same one the old post-hoc cap kept; rows of one age by id, so it is the same
+     * set every time (as [rankingRows]). A vector is read only when [model] made it: one of another
+     * model is never ranked (null: no model, no vector read).
      */
     @Query(
-        "SELECT * FROM memoryentity WHERE assistant_id = :assistantId " +
-            "ORDER BY pinned DESC, COALESCE(updated_at, created_at, 0) DESC LIMIT :limit",
+        "SELECT id, assistant_id, content, created_at, updated_at, last_used_at, source_conversation_id, " +
+            "CASE WHEN embedding_model = :model THEN embedding ELSE NULL END AS embedding, " +
+            "embedding_model, pinned, used_count, reviewed_at, tags " +
+            "FROM memoryentity WHERE assistant_id = :assistantId " +
+            "ORDER BY pinned DESC, COALESCE(updated_at, created_at, 0) DESC, id DESC LIMIT :limit",
     )
-    suspend fun recallScan(assistantId: String, limit: Int): List<MemoryEntity>
+    suspend fun recallScan(assistantId: String, model: String?, limit: Int): List<MemoryEntity>
 
     @Query("SELECT COUNT(*) FROM memoryentity WHERE assistant_id = :assistantId")
     suspend fun countOfAssistant(assistantId: String): Int

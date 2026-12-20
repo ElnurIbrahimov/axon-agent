@@ -57,7 +57,7 @@ class TelegramCommandConfirmTest {
         val src = repoFile("app/src/main/java/me/rerere/rikkahub/service/TelegramCommandHandlers.kt").readText().replace("\r\n", "\n")
         val fnStart = src.indexOf("fun TelegramBotService.handleModelCommand")
         val gate = src.indexOf("val (modelConfirmed, modelArg) = splitTelegramConfirm(arg)")
-        val update = src.indexOf("it.copy(chatModelId = model.id)")
+        val update = src.indexOf("settings.withAssistantModel(assistant.id, model.id)")
         assertTrue("gate present", fnStart >= 0 && gate > fnStart)
         assertTrue("mutation present", update > gate)
         assertTrue("refusal copy present", src.contains("/model confirm "))

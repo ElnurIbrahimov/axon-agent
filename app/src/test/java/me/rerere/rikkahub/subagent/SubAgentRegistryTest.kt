@@ -92,6 +92,32 @@ class SubAgentRegistryTest {
         assertEquals(3, r.cancelAllForParent("chat-X"))
     }
 
+    @Test fun `cancelAllForParent can stop only the runs started before a time`() {
+        // A Telegram /stop in a backlog: the helpers of what came before it go, those of the message
+        // after it, which already runs, stay.
+        val r = SubAgentRegistry()
+        val earlier = Job()
+        val later = Job()
+        r.addPending(makeRun("earlier", parentChat = "chat-X", status = SubAgentStatus.RUNNING).copy(startedAtMs = 1_000L), job = earlier)
+        r.addPending(makeRun("later", parentChat = "chat-X", status = SubAgentStatus.RUNNING).copy(startedAtMs = 2_000L), job = later)
+
+        assertEquals(1, r.cancelAllForParent("chat-X", startedBeforeMs = 2_000L))
+        assertTrue(earlier.isCancelled)
+        assertFalse(later.isCancelled)
+    }
+
+    @Test fun `cancelAllForParent can stop only the runs started within a turn`() {
+        // B9b fix round 4: a /stop after the turn a /new left behind has ended stops that turn's own
+        // helpers, never one started before it or one he started there since.
+        val r = SubAgentRegistry()
+        val jobs = listOf(1_000L, 2_000L, 3_000L).associateWith { at ->
+            Job().also { r.addPending(makeRun("run-$at", parentChat = "chat-X", status = SubAgentStatus.RUNNING).copy(startedAtMs = at), job = it) }
+        }
+
+        assertEquals(1, r.cancelAllForParent("chat-X", startedBeforeMs = 3_000L, startedFromMs = 2_000L))
+        assertEquals(listOf(false, true, false), jobs.values.map { it.isCancelled })
+    }
+
     @Test fun `cancelAllForParent cancels the actual jobs of matching runs only`() {
         val r = SubAgentRegistry()
         val cancelledJob = Job()

@@ -7,6 +7,7 @@ import me.rerere.rikkahub.data.db.AppDatabase
 import me.rerere.rikkahub.data.db.entity.MemoryEntity
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -174,5 +175,103 @@ class MemoryVectorSpaceTest {
         // Every row comes back (a row past the cap still ranks by its words), two with vectors.
         assertEquals(setOf(oldest, pinnedOld, middle, newest), rows.keys)
         assertEquals(setOf(pinnedOld, newest), rows.values.filter { it.embedding != null }.map { it.id }.toSet())
+    }
+
+    @Test
+    fun `a row never edited ranks by when it was written`() = runBlocking {
+        // updated_at is NULL on a row nobody edited: the cap reads its created_at, as recall does.
+        suspend fun add(content: String, createdAt: Long, updatedAt: Long?): Int =
+            db.memoryDao().insertMemory(
+                MemoryEntity(
+                    assistantId = "a1", content = content, createdAt = createdAt, updatedAt = updatedAt,
+                    embedding = encodeFloats(floatArrayOf(1f, 0f)), embeddingModel = "k",
+                ),
+            ).toInt()
+        val editedLongAgo = add("User likes green tea", createdAt = 1, updatedAt = 3)
+        val writtenLater = add("User lives in Baku", createdAt = 5, updatedAt = null)
+
+        val rows = db.memoryDao().rankingRows("a1", "k", cap = 1).associateBy { it.id }
+
+        assertEquals(setOf(writtenLater), rows.values.filter { it.embedding != null }.map { it.id }.toSet())
+        assertNull(rows.getValue(editedLongAgo).embedding)
+    }
+
+    @Test
+    fun `recall reads the current model's vectors only, and the same rows at its cap every time`() = runBlocking {
+        // Three rows of one age: the cap keeps the newest ids, whatever order the table holds them in.
+        row("User likes green tea", model = "k", size = 2)
+        val older = row("User lives in Baku", model = "old", size = 2)
+        val newest = row("User has a cat", model = "k", size = 2)
+
+        val scan = db.memoryDao().recallScan("a1", model = "k", limit = 2)
+
+        assertEquals(listOf(newest, older), scan.map { it.id })
+        assertNull("another model's vector is not read", scan.first { it.id == older }.embedding)
+        assertEquals(8, scan.first { it.id == newest }.embedding!!.size)
+        assertTrue("no model, no vector", db.memoryDao().recallScan("a1", model = null, limit = 5).all { it.embedding == null })
+    }
+
+    @Test
+    fun `a failing check of older vectors shows on the memory page and makes no batch calls, this pass or the next`() = runBlocking {
+        val key = embeddingSpaceKey("embed-model", "provider-1", null)
+        row("User likes green tea", model = "embed-model", vector = floatArrayOf(1f, 0f))
+        row("User has a cat", model = null)
+        EmbeddingHealth.succeeded()
+        var embedCalls = 0
+        val sent = mutableListOf<List<String>>()
+        val service = MemoryEmbeddingService(db.memoryDao()) {
+            EmbeddingTarget(key = key, legacyKey = "embed-model", embed = { inputs ->
+                embedCalls++
+                sent.add(inputs)
+                throw me.rerere.ai.util.HttpException("provider answered 401", 401)
+            })
+        }
+        try {
+            val outcome = service.backfillDetailed(10)
+
+            assertTrue(outcome is EmbeddingGateway.BackfillOutcome.CallFailed)
+            assertEquals("the check only: the batch would fail the same way", 1, embedCalls)
+            assertTrue(EmbeddingHealth.lastFailure.value.orEmpty(), EmbeddingHealth.lastFailure.value.orEmpty().contains("401"))
+            // A rejected key is the provider's, not the row's: the next pass checks again, no batch.
+            assertTrue(service.backfillDetailed(10) is EmbeddingGateway.BackfillOutcome.CallFailed)
+            assertEquals("the check again, not the batch", listOf(listOf("User likes green tea"), listOf("User likes green tea")), sent)
+        } finally {
+            EmbeddingHealth.succeeded()
+        }
+    }
+
+    @Test
+    fun `a check row the provider refuses does not keep new memories from their vectors`() = runBlocking {
+        val key = embeddingSpaceKey("embed-model", "provider-1", null)
+        val refusedText = "A text the provider will not embed"
+        val refusedRow = row(refusedText, model = "embed-model", vector = floatArrayOf(1f, 0f))
+        val newRow = row("User has a cat", model = null)
+        val service = MemoryEmbeddingService(db.memoryDao()) {
+            EmbeddingTarget(key = key, legacyKey = "embed-model", embed = { inputs ->
+                if (refusedText in inputs) throw me.rerere.ai.util.HttpException("400: input rejected", 400)
+                inputs.map { floatArrayOf(1f, 0f) }
+            })
+        }
+        try {
+            // The check fails on that row: the pass ends there (the batch would likely fail the same way)...
+            assertTrue(service.backfillDetailed(10) is EmbeddingGateway.BackfillOutcome.CallFailed)
+            // ...and the next pass runs the batch, which refuses that one row on its own.
+            service.backfillDetailed(10)
+
+            assertEquals(key, db.memoryDao().getMemoryById(newRow)!!.embeddingModel)
+            assertEquals(embedRefusedMarker(key), db.memoryDao().getMemoryById(refusedRow)!!.embeddingModel)
+        } finally {
+            EmbeddingHealth.succeeded()
+        }
+    }
+
+    @Test
+    fun `only a refusal of the text itself counts as the row's`() {
+        fun http(code: Int) = me.rerere.ai.util.HttpException("Failed to generate embedding: $code", code)
+        assertTrue(refusesThisInput(http(400)))
+        assertTrue(refusesThisInput(http(413)))
+        listOf(401, 403, 404, 408, 429, 500, 503).forEach { assertFalse("$it is the provider's", refusesThisInput(http(it))) }
+        assertFalse(refusesThisInput(java.net.SocketTimeoutException("timeout")))
+        assertFalse("Google's answer to a bad key", refusesThisInput(me.rerere.ai.util.HttpException("Failed to generate embedding: 400 API key not valid", 400)))
     }
 }

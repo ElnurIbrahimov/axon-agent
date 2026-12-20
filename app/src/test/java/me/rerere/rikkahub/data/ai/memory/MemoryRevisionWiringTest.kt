@@ -124,8 +124,7 @@ class MemoryRevisionWiringTest {
         // I8.2 - extraction moved to ChatAuxJobController.
         val aux = File("src/main/java/me/rerere/rikkahub/service/chat/ChatAuxJobController.kt").readText().replace("\r\n", "\n")
         assertTrue(aux.contains("includeToolResults = settings.memoryExtractionFromToolsEnabled"))
-        val prefs = File("src/main/java/me/rerere/rikkahub/data/datastore/PreferencesStore.kt").readText().replace("\r\n", "\n")
-        assertTrue(prefs.contains("memory_extraction_from_tools"))
+        // That the switch persists: SettingsRoundTripTest.
         val page = File("src/main/java/me/rerere/rikkahub/ui/pages/assistant/detail/AssistantMemoryPage.kt").readText().replace("\r\n", "\n")
         assertTrue(page.contains("onSetMemoryExtractionFromToolsEnabled"))
     }

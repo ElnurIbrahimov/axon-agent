@@ -230,7 +230,6 @@ internal val TOOL_POLICY_CLASSES: Map<String, ToolPolicyClass> = mapOf(
         "file_info" to ToolPolicyClass.READ_ONLY,
         "find_files" to ToolPolicyClass.READ_ONLY,
         "find_node" to ToolPolicyClass.READ_ONLY,
-        "generate_bug_report" to ToolPolicyClass.WRITE_LOCAL,
         "generate_image" to ToolPolicyClass.SPEND,
         "generate_video" to ToolPolicyClass.SPEND,
         "generate_music" to ToolPolicyClass.SPEND,

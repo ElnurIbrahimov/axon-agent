@@ -225,3 +225,186 @@ something states it.
 - content:// writes open with mode "wt" ("w" only where "wt" is unsupported): plain "w" does not
   truncate on many providers, and a shorter write left the old tail behind.
 - The refusal reads: use a new name; only replace it if the owner asked.
+
+## Every other tool, one line each (2026-12-16)
+
+AGENTS.md rule 5 asks for a line here for every tool. The tools the sections above do not name are
+listed below with their `ToolPolicyClass` (`ToolPolicyMetadata` is the source of truth for the class
+and the approval rules). `ToolPolicyMetadataTest` fails when a classified tool has no line anywhere
+in this file, so a new tool adds its line here (or to a family row above) in the same change.
+
+| Tool | Class | What it does |
+|---|---|---|
+| `ask_user` | READ_ONLY | Ask the user one or more questions when you need clarification, additional information, or confirmation. |
+| `batch_delete` | WRITE_LOCAL | Delete many files or directories in one call. |
+| `browser_back` | REMOTE_READ | Navigate the browser one step back in history. |
+| `browser_click` | PRIVILEGED | Click an element matching a CSS selector. |
+| `browser_current_url` | REMOTE_READ | Return the browser's current URL and page title. |
+| `browser_done` | READ_ONLY | Signal that the AI has finished its current browser task. |
+| `browser_eval_js` | PRIVILEGED | Run arbitrary JavaScript in the page and return its last expression. |
+| `browser_forward` | REMOTE_READ | Navigate the browser one step forward in history. |
+| `browser_get_dom` | REMOTE_READ | Extract a simplified outerHTML of a CSS selector (default 'body'). |
+| `browser_get_links` | REMOTE_READ | List up to 100 anchor links inside a CSS selector (default 'body') as {links:[{href, text}], count}. |
+| `browser_get_text` | REMOTE_READ | Returns the main article content via Readability.js by default, falling back to selector-based extraction if Readability fails. |
+| `browser_open` | PRIVILEGED | Navigate the in-app browser to a URL. |
+| `browser_press_key` | PRIVILEGED | Synthesize keydown + keyup events on the active element. |
+| `browser_screenshot` | REMOTE_READ | Capture the visible viewport of the browser as a PNG vision attachment. |
+| `browser_scroll` | PRIVILEGED | Scroll the page in a direction (up/down/top/bottom). |
+| `browser_select` | PRIVILEGED | Pick the value of a dropdown (an HTML select element). |
+| `browser_snapshot` | REMOTE_READ | List the page's visible buttons, links, fields and other controls as numbered lines; click, type or select by number. |
+| `browser_submit` | PRIVILEGED | Submit a form. |
+| `browser_type` | PRIVILEGED | Type text into an input/textarea/contenteditable matching a CSS selector. |
+| `browser_wait_for` | REMOTE_READ | Pause until a CSS selector reaches a target state. |
+| `check_app_updates` | REMOTE_READ | Check GitHub Releases for a newer version; on this fork's own builds it reports `local_build` and makes no request. |
+| `check_token_usage` | READ_ONLY | Read the running input + output token totals for a conversation and compare them against the assistant's soft / hard token-budget caps. |
+| `clipboard_tool` | WRITE_LOCAL | Read or write plain text from the device clipboard. |
+| `conversation_search` | READ_ONLY | Full-text search across the user's past conversations to recall specific information they mentioned before. |
+| `create_contact` | WRITE_LOCAL | Open the system Contacts app pre-filled with a new contact the user can review and save. |
+| `create_directory` | WRITE_LOCAL | Create a directory (and any intermediate directories, like mkdir -p). |
+| `deep_research` | SPEND | Run deep multi-source research on ONE question and return a cited report. |
+| `delete_file` | WRITE_LOCAL | Delete a file or directory. |
+| `delete_job` | WRITE_LOCAL | Permanently delete a scheduled job and its run history. |
+| `delete_ssh_host` | WRITE_LOCAL | Delete a saved SSH host by name. |
+| `dismiss_notification` | WRITE_LOCAL | Dismiss an active notification by its key (obtained from list_active_notifications or list_recent_notifications). |
+| `download_file` | REMOTE_READ | Download a file into the public Downloads folder. |
+| `edit_image` | SPEND | Edit one or more existing images with a text instruction (restyle, combine, remove/add elements). |
+| `eval_javascript` | PRIVILEGED | Execute JavaScript code using QuickJS engine (ES2020). |
+| `exec_job_read` | READ_ONLY | Read the output of a job started on any execution surface, by line range. |
+| `exec_job_stop` | WRITE_LOCAL | Stop work this agent started: kills a Termux session, terminates a background command's process, or stops a workspace background process. |
+| `exec_jobs_list` | READ_ONLY | List work started from THIS conversation on any execution surface (Termux commands and sessions) with its status, exit code and log size. |
+| `external_automation_add_trusted_package` | WRITE_LOCAL | Add a caller package name to the trusted list. |
+| `external_automation_remove_trusted_package` | WRITE_LOCAL | Remove a caller package from the trusted list. |
+| `external_automation_set_enabled` | WRITE_LOCAL | Enable or disable the External Automation Intent API. |
+| `external_automation_status` | READ_ONLY | Status of the External Automation feature: the master toggle, the trusted caller packages, whether a caller token is set. |
+| `find_node` | READ_ONLY | Find accessibility nodes in the active window matching a selector. |
+| `generate_bug_report` | WRITE_LOCAL | Build a bug-report ZIP: the last ~5000 lines of secret-redacted logcat, app/device/Android versions and a README of what is left out. |
+| `generate_image` | SPEND | Generate one or more images from a text prompt using the user's configured image model. |
+| `generate_music` | SPEND | Compose a piece of music or a song from a text prompt with the user's music service. |
+| `generate_video` | SPEND | Generate a video from a text prompt using the user's configured video provider. |
+| `get_audio_info` | READ_ONLY | Get the device's current audio state, including ringer mode, whether music is currently playing, and whether wired/Bluetooth headphones are connected. |
+| `get_battery_status` | READ_ONLY | Get the current battery status of the device, including charge percentage, charging state, plug type, health, temperature, voltage, and battery technology. |
+| `get_brightness` | READ_ONLY | Get the device's current screen brightness (0-255) and whether automatic brightness mode is enabled. |
+| `get_location` | READ_ONLY | Get the device's current location (latitude, longitude, accuracy). |
+| `get_media_status` | READ_ONLY | Get the current media playback status: whether something is playing, the source, position, duration, and metadata. |
+| `get_storage_info` | READ_ONLY | Get total, free, and used storage space on the device's internal and external storage. |
+| `get_telephony_info` | READ_ONLY | Get telephony / SIM information including carrier, network operator, network type, phone type, and whether a SIM is present. |
+| `get_volume` | READ_ONLY | Get the current volume of an audio stream (media, ring, notification, alarm, voice_call, system). |
+| `get_wifi_info` | READ_ONLY | Get the device's current Wi-Fi connection info including SSID, BSSID, IP address, link speed, and signal strength (RSSI). |
+| `global_action` | PRIVILEGED | Perform an Android system action: back / home / recents / notifications / quick_settings / lock_screen / power_dialog. |
+| `grant_directory_access` | PRIVILEGED | Open the system directory picker so the user can grant persistent read+write access to a storage tree (USB / SD / Downloads / Pictures / Drive / Dropbox / OneDrive). |
+| `keystore_decrypt` | PRIVILEGED | Decrypt base64 ciphertext with an AES-256-GCM keystore key and its IV. |
+| `keystore_delete_key` | PRIVILEGED | Delete a key from the Android Keystore by alias. |
+| `keystore_encrypt` | PRIVILEGED | Encrypt base64 plaintext with an AES-256-GCM keystore key. |
+| `keystore_generate_key` | PRIVILEGED | Generate a hardware-backed key in the Android Keystore. |
+| `keystore_list_keys` | READ_ONLY | List all keys in the Android Keystore. |
+| `keystore_sign` | PRIVILEGED | Sign base64-encoded data with an RSA keystore key (SHA256withRSA). |
+| `keystore_verify` | READ_ONLY | Verify a base64 signature over base64 data against an RSA keystore key. |
+| `launch_activity` | WRITE_LOCAL | Open one specific screen (activity) of an installed app. |
+| `launch_app` | WRITE_LOCAL | Open an installed app by its package name. |
+| `list_active_notifications` | READ_ONLY | Notifications currently in the status bar / shade (vs list_recent_notifications = the 3-day history). |
+| `list_app_activities` | READ_ONLY | List the activities (screens) declared by one installed app, as {name, exported, label}. |
+| `list_call_log` | READ_ONLY | List recent phone calls from the device's call log. |
+| `list_contacts` | READ_ONLY | List the device's contacts. |
+| `list_granted_directories` | READ_ONLY | List directory trees the user has granted persistent access to via grant_directory_access (USB / SD / Downloads / cloud). |
+| `list_installed_apps` | READ_ONLY | List installed apps as {label, package, version, has_launcher}. |
+| `list_jobs` | READ_ONLY | List scheduled jobs. |
+| `list_recent_notifications` | READ_ONLY | Return notifications captured by the in-app listener over the last 3 days (kept on the phone, so they survive a restart), ordered oldest -> newest. |
+| `list_sensors` | READ_ONLY | List all available sensors on the device, including their type, vendor, and operating range. |
+| `list_sms_inbox` | READ_ONLY | List SMS messages from the device's inbox. |
+| `list_ssh_hosts` | READ_ONLY | List all saved SSH hosts (name, host, port, user, has_password, has_private_key). |
+| `list_storage_volumes` | READ_ONLY | List physical storage volumes (internal, SD card, USB) via StorageManager. |
+| `list_zip_contents` | READ_ONLY | List the entries of a .zip archive without extracting. |
+| `mcp_add` | WRITE_LOCAL | Add a new MCP server. |
+| `mcp_delete` | WRITE_LOCAL | Remove an MCP server. |
+| `mcp_get` | READ_ONLY | Return the full configuration of a single MCP server by id, including its redacted headers and the list of tools it currently exposes. |
+| `mcp_list` | READ_ONLY | List all configured MCP servers with their connection status and tool counts. |
+| `mcp_list_tools` | READ_ONLY | List the MCP tools exposed by one server (when id is provided), or aggregated across all enabled servers (when id is null/absent). |
+| `mcp_set_enabled` | WRITE_LOCAL | Toggle a server's enabled flag. |
+| `mcp_set_tool_approval` | WRITE_LOCAL | Set the needsApproval flag on a single MCP tool exposed by a given server. |
+| `mcp_test` | REMOTE_READ | Force a re-connect + tool re-sync for a server right now and report the result. |
+| `mcp_update` | WRITE_LOCAL | Replace an existing MCP server's configuration in one shot. |
+| `nfc_read_tag` | READ_ONLY | Read NDEF records from an NFC tag. |
+| `nfc_write_tag` | WRITE_LOCAL | Write NDEF records to an NFC tag. |
+| `notification_action_click` | WRITE_LOCAL | Fire one of a notification's action buttons. |
+| `notification_reply` | WRITE_LOCAL | Reply to a notification in one call. |
+| `notification_status` | READ_ONLY | Snapshot of the notification listener: whether the OS has bound it, buffer and whitelist sizes, whether forwarding is on. |
+| `open_file` | WRITE_LOCAL | Open a file in the user's OS viewer (Gallery / PDF reader / audio player / text editor). |
+| `open_url` | WRITE_LOCAL | Open a URL in the system's default handler app (browser for http/https, dialer for tel:, maps for geo:, mailto: for email, etc.). |
+| `open_wifi_settings` | WRITE_LOCAL | Open the system WiFi Settings page so the user can connect to a network, forget one, or toggle WiFi. |
+| `pause_job` | WRITE_LOCAL | Pause a job — keeps the row but stops future fires until resume_job. |
+| `pause_media` | WRITE_LOCAL | Pause audio currently playing via play_media. |
+| `play_media` | WRITE_LOCAL | Start a new playback session from position 0 with system media controls (lock-screen notification, Bluetooth buttons). |
+| `post_notification` | WRITE_LOCAL | Post an Android notification on behalf of the user. |
+| `read_sensor` | READ_ONLY | Read a single value (or short averaged sample) from a named device sensor, e.g., accelerometer, gyroscope, light, proximity. |
+| `recent_chats` | READ_ONLY | List the user's recent conversations with you to understand their preferences and ongoing topics. |
+| `record_audio` | PRIVILEGED | Record audio from the microphone for a bounded duration (up to 30 minutes). |
+| `research_digest` | SPEND | Run a SNIPPET-ONLY research digest on ONE topic: searches the web but never fetches pages, then synthesizes a short cited digest from the snippets. |
+| `research_history` | READ_ONLY | List recent saved deep-research runs (question, status, age, conversation id). |
+| `resume_job` | WRITE_LOCAL | Resume a paused job — re-enables future fires. |
+| `resume_media` | WRITE_LOCAL | Resume playback. |
+| `run_js` | PRIVILEGED | Run a JavaScript skill installed in the user's skills directory. |
+| `save_ssh_host` | WRITE_LOCAL | Save an SSH host's address (host, port, user) under a short name so ssh_exec_saved / ssh_upload / ssh_download can reach it by name. |
+| `scan_media` | WRITE_LOCAL | Notify Android's media scanner about file paths so they appear in gallery / music apps. |
+| `scroll` | PRIVILEGED | Scroll the active window (up/down/left/right). |
+| `search_contacts` | READ_ONLY | Search the device's contacts by name or phone substring. |
+| `search_sms` | READ_ONLY | Search SMS inbox messages by body substring (case-insensitive LIKE). |
+| `seek_media` | WRITE_LOCAL | Jump to a specific position (milliseconds from start) in the active media session. |
+| `send_sms` | WRITE_REMOTE | Send an SMS text message to a single recipient programmatically. |
+| `send_sms_intent` | WRITE_REMOTE | Open the system SMS composer pre-filled with recipient and message body. |
+| `set_brightness` | WRITE_LOCAL | Set the device's screen brightness (1-255). |
+| `set_dnd` | WRITE_LOCAL | Set Do Not Disturb: all (DND off), priority (priority interruptions only), alarms (alarms only) or none (total silence). |
+| `set_ringer_mode` | WRITE_LOCAL | Switch the phone's ringer between normal, vibrate and silent. |
+| `set_torch` | WRITE_LOCAL | Turn the camera flashlight (torch) on or off. |
+| `set_volume` | WRITE_LOCAL | Set the volume of an audio stream (0-100 percent). |
+| `set_wallpaper` | WRITE_LOCAL | Set the device wallpaper from a local image file (file:// URI). |
+| `show_image` | WRITE_LOCAL | Display an image file inline in the chat (Telegram: sends as a real photo). |
+| `show_location_on_map` | WRITE_LOCAL | Open the user's default maps app showing the given place / address / coordinates. |
+| `show_toast` | WRITE_LOCAL | Show a brief toast popup over whatever is currently on screen. |
+| `skill_get_content` | READ_ONLY | Show a skill's full markdown content, description, and current enabled state without running it. |
+| `skill_install_from_text` | PRIVILEGED | Install a skill from raw text (markdown or JSON) the model already has. |
+| `skill_install_from_url` | PRIVILEGED | Download and install a skill from a URL. |
+| `speech_to_text` | SPEND | Listen to the microphone and convert spoken words to text. |
+| `ssh_forget_host_key` | WRITE_LOCAL | Remove the stored host key for an SSH host from known_hosts. |
+| `ssh_upload` | WRITE_REMOTE | Upload a local file from the device to a remote path on a saved SSH host using SFTP. |
+| `stop_media` | WRITE_LOCAL | Stop the active media session and dismiss the notification. |
+| `take_photo` | PRIVILEGED | Open the system camera so the user can take a photo. |
+| `telegram_add_whitelist` | WRITE_REMOTE | Add a Telegram user id (or chat id) to the bot's whitelist of allowed senders. |
+| `telegram_delete_commands` | WRITE_REMOTE | Reset the bot's /commands menu to ONLY the built-in commands (/start, /help, /new, /stop, /status, /model, /ratelimit). |
+| `telegram_disable` | WRITE_REMOTE | Stop the Telegram bot service and clear the enabled flag. |
+| `telegram_enable` | WRITE_REMOTE | Enable the Telegram bot — starts a foreground service that long-polls for incoming messages. |
+| `telegram_get_commands` | READ_ONLY | Get the current /commands menu the bot exposes to Telegram users. |
+| `telegram_remove_whitelist` | WRITE_REMOTE | Remove a Telegram user id (or chat id) from the bot's whitelist. |
+| `telegram_send_document` | WRITE_REMOTE | Send a local file through the bot as a document (50 MB cap); chat_id defaults to the default chat. |
+| `telegram_send_photo` | WRITE_REMOTE | Send a local photo through the bot (10 MB cap; larger goes as a document); chat_id defaults to the default chat. |
+| `telegram_set_assistant` | WRITE_REMOTE | Bind a specific assistant (by UUID) to handle inbound Telegram messages. |
+| `telegram_set_commands` | WRITE_REMOTE | Add custom commands to the Telegram /commands autocomplete menu. |
+| `telegram_set_default_chat` | WRITE_REMOTE | Set the default chat id for outbound messages. |
+| `telegram_set_token` | WRITE_REMOTE | Save the Telegram bot token from BotFather. |
+| `telegram_status` | READ_ONLY | Get current Telegram bot configuration AND whether the long-poll service is actually running. |
+| `termux_session_kill` | PRIVILEGED | End a Termux session opened by termux_session_start. |
+| `termux_session_list` | READ_ONLY | List this chat's live Termux sessions (id, created, last activity). |
+| `termux_session_read` | READ_ONLY | Re-read a session without sending input. |
+| `termux_session_send` | PRIVILEGED | Type input into a session and read what comes back. |
+| `termux_session_start` | PRIVILEGED | Open a persistent, interactive Termux terminal session (tmux-backed, real pty). |
+| `text_to_speech` | SPEND | Speak text aloud to the user using the device's text-to-speech engine. |
+| `transcribe_audio_file` | SPEND | Transcribe speech in an audio file via whisper.cpp on Termux. |
+| `use_skill` | READ_ONLY | Load and apply a skill to get specialized instructions or capabilities. |
+| `verify_fingerprint` | PRIVILEGED | Show the system biometric prompt to verify the user's identity using fingerprint, face, or other registered biometric. |
+| `vibrate` | WRITE_LOCAL | Vibrate the device for a short duration, or follow a custom on/off pattern. |
+| `video_generation_status` | READ_ONLY | Check video generation tasks: status (pending, running, succeeded, failed) and the result when done. |
+| `wake_screen` | WRITE_LOCAL | Turn the screen on. |
+| `whisper_status` | READ_ONLY | Check whether whisper.cpp transcription is ready to use. |
+| `workflow_create` | WRITE_LOCAL | Create a workflow: a trigger plus a fixed graph of steps; the approval card shows the whole graph. |
+| `workflow_delete` | WRITE_LOCAL | Delete a workflow and all of its run history. |
+| `workflow_dry_run` | REMOTE_READ | Test a saved workflow without side effects: reads run for real, everything else is stubbed. |
+| `workflow_get` | READ_ONLY | Fetch the full definition of one workflow plus its last 10 runs. |
+| `workflow_list` | READ_ONLY | List all workflows. |
+| `workflow_run` | WRITE_LOCAL | Fire a workflow synchronously regardless of its trigger. |
+| `workflow_set_enabled` | WRITE_LOCAL | Enable or disable a workflow. |
+| `workflow_update` | WRITE_LOCAL | Replace an existing workflow's full definition. |
+| `workspace_background_kill` | WRITE_LOCAL | Stop a background process started with workspace_run_background. |
+| `workspace_background_status` | READ_ONLY | Check the status and captured output of background processes started with workspace_run_background. |
+| `workspace_create_folder` | WRITE_LOCAL | Create a directory (and any missing parent directories) using the assistant's bound workspace Rootfs. |
+| `workspace_edit_file` | WRITE_LOCAL | Edit a UTF-8 text file using the assistant's bound workspace Rootfs. |
+| `workspace_read_folder` | READ_ONLY | Recursively list a directory using the assistant's bound workspace Rootfs, as an indented tree. |
+| `workspace_write_file` | WRITE_LOCAL | Write a UTF-8 text file using the assistant's bound workspace Rootfs. |

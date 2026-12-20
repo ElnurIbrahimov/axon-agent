@@ -25,13 +25,6 @@ class SearchSettingsResidualsTest {
         val listPage = f("src/main/java/me/rerere/rikkahub/ui/pages/setting/SettingSearchPage.kt")
         assertTrue(listPage.contains("SearchCommonOptions.RESULT_SIZE_MIN"))
         assertTrue(listPage.contains("SearchCommonOptions.RESULT_SIZE_MAX"))
-        val prefs = f("src/main/java/me/rerere/rikkahub/data/datastore/PreferencesStore.kt")
-        assertTrue(prefs.contains("SearchCommonOptions.RESULT_SIZE_MIN"))
-    }
-
-    @Test
-    fun `empty persisted search services fall back to the default`() {
-        val prefs = f("src/main/java/me/rerere/rikkahub/data/datastore/PreferencesStore.kt")
-        assertTrue(prefs.contains("takeIf { it.isNotEmpty() }"))
+        // Healed on read, and an empty engine list reading as the default: SettingsRoundTripTest.
     }
 }

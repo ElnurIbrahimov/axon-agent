@@ -164,7 +164,8 @@ private fun clickedTarget(svc: RikkaAccessibilityService, node: AccessibilityNod
  * when it may. A call the 8-hour app grant alone approved (ScreenReadGrants) reads that app's
  * window only, as read_window_tree's filter does: another app in front (split screen, a switch
  * since the approval) is refused, and the next call asks him. Otherwise the package_name it asked
- * for ([requested]) is the check.
+ * for ([requested]) is the check. The refusal names the app in front ("current"), so the model can
+ * tell what happened; that window's title and nodes are never read ([findNodeScreenState]).
  */
 internal fun findNodeWindowRefusal(conversationId: String?, requested: String?, currentApp: String): JsonObject? {
     val granted = me.rerere.rikkahub.data.ai.tools.ScreenReadGrants.of(conversationId, "find_node")
@@ -178,6 +179,46 @@ internal fun findNodeWindowRefusal(conversationId: String?, requested: String?, 
         }
         put("matches", buildJsonArray {})
     }
+}
+
+/**
+ * The screen_state find_node hands back. It is read after the matches, and the window in front may
+ * have changed since (a wait_ms poll, a switch): when that app is not one this call may read
+ * ([findNodeWindowRefusal]), its package and window title are left out, as its nodes were.
+ */
+internal fun findNodeScreenState(conversationId: String?, requested: String?, state: JsonObject): JsonObject {
+    val front = (state["package"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull.orEmpty()
+    if (findNodeWindowRefusal(conversationId, requested, front) == null) return state
+    return JsonObject(state - "package" - "window")
+}
+
+/**
+ * Polls until [find] matches something in a window this call may read, or [deadlineMs] (an uptime)
+ * passes. Returns the window the matches came from with them: node ids and the ledger are keyed by
+ * that window's id, which is no longer the first window's when a match turned up in a later one.
+ */
+internal suspend fun <W : Any, F> pollForMatches(
+    first: W,
+    firstFound: F,
+    isEmpty: (F) -> Boolean,
+    deadlineMs: Long,
+    pollMs: Long,
+    now: () -> Long,
+    next: () -> W?,
+    readable: (W) -> Boolean,
+    find: (W) -> F,
+): Pair<W, F> {
+    var window = first
+    var found = firstFound
+    while (isEmpty(found) && now() < deadlineMs) {
+        kotlinx.coroutines.delay(pollMs)
+        val fresh = next() ?: continue
+        // The window in front may have changed while it waited: another app's is not read.
+        if (!readable(fresh)) continue
+        window = fresh
+        found = find(fresh)
+    }
+    return window to found
 }
 
 private fun parseSelector(input: kotlinx.serialization.json.JsonElement): Triple<String?, String?, String?> {
@@ -252,17 +293,21 @@ fun findNodeTool(
             val pkg = root.packageName?.toString().orEmpty()
             findNodeWindowRefusal(invocationContext.callerConversationId, pkgFilter, pkg)?.let { return@withService it }
             val mode = input.jsonObject["match"]?.jsonPrimitive?.contentOrNull
-            var found = findMatchesUnified(svc, root, by, value, mode)
             // P4 - waiting here costs one call instead of a screenshot-and-retry loop.
             val waitMs = (input.jsonObject["wait_ms"]?.jsonPrimitive?.intOrNull ?: 0).coerceIn(0, MAX_WAIT_MS)
-            val deadline = android.os.SystemClock.uptimeMillis() + waitMs
-            while (found.first.isEmpty() && android.os.SystemClock.uptimeMillis() < deadline) {
-                kotlinx.coroutines.delay(WAIT_POLL_MS)
-                val fresh = svc.rootInActiveWindow ?: continue
-                // The window in front may have changed while it waited: another app's is not read.
-                if (findNodeWindowRefusal(invocationContext.callerConversationId, pkgFilter, fresh.packageName?.toString().orEmpty()) != null) continue
-                found = findMatchesUnified(svc, fresh, by, value, mode)
-            }
+            val (readRoot, found) = pollForMatches(
+                first = root,
+                firstFound = findMatchesUnified(svc, root, by, value, mode),
+                isEmpty = { it.first.isEmpty() },
+                deadlineMs = android.os.SystemClock.uptimeMillis() + waitMs,
+                pollMs = WAIT_POLL_MS,
+                now = { android.os.SystemClock.uptimeMillis() },
+                next = { svc.rootInActiveWindow },
+                readable = { fresh ->
+                    findNodeWindowRefusal(invocationContext.callerConversationId, pkgFilter, fresh.packageName?.toString().orEmpty()) == null
+                },
+                find = { fresh -> findMatchesUnified(svc, fresh, by, value, mode) },
+            )
             val (matches, truncated) = found
             svc.appendLog(
                 ActionLogEntry(
@@ -274,13 +319,14 @@ fun findNodeTool(
             )
             buildJsonObject {
                 put("matches", buildJsonArray {
+                    // Keyed by the window the matches came from (a later one after a wait).
                     matches.forEach { m ->
-                        NodeIdLedger.remember("${root.windowId}:${m.traversalIndex}", nodeFingerprint(m.node))
-                        add(nodeToJson(m.node, root.windowId, m.traversalIndex))
+                        NodeIdLedger.remember("${readRoot.windowId}:${m.traversalIndex}", nodeFingerprint(m.node))
+                        add(nodeToJson(m.node, readRoot.windowId, m.traversalIndex))
                     }
                 })
                 if (truncated) put("truncated", true)
-                put("screen_state", screenStateJson(svc, screenChanged = null))
+                put("screen_state", findNodeScreenState(invocationContext.callerConversationId, pkgFilter, screenStateJson(svc, screenChanged = null)))
             }
         }
         streamer.streamIfHeadless(invocationContext, "FindNode $by=\"${value.take(30)}\"")

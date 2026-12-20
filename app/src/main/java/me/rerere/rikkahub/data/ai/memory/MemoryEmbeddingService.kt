@@ -275,7 +275,12 @@ class MemoryEmbeddingService internal constructor(
     override suspend fun backfillDetailed(batchSize: Int): me.rerere.rikkahub.data.ai.memory.EmbeddingGateway.BackfillOutcome = backfillMutex.withLock {
         val target = resolveTarget()
             ?: return@withLock me.rerere.rikkahub.data.ai.memory.EmbeddingGateway.BackfillOutcome.NothingNeeded
-        if (target.legacyKey != target.key) adoptLegacyVectors(target)
+        // A failed check of the older vectors ends the pass: the batch calls would fail the same way.
+        if (target.legacyKey != target.key) {
+            adoptLegacyVectors(target)?.let { failure ->
+                return@withLock me.rerere.rikkahub.data.ai.memory.EmbeddingGateway.BackfillOutcome.CallFailed(failure.cause)
+            }
+        }
         val rows = memoryDAO.getMemoriesNeedingEmbedding(target.key, batchSize)
         if (rows.isEmpty()) return@withLock me.rerere.rikkahub.data.ai.memory.EmbeddingGateway.BackfillOutcome.NothingNeeded
         var stored = 0
@@ -314,20 +319,42 @@ class MemoryEmbeddingService internal constructor(
      * provider's model of the same name. One of them is embedded again and compared: nearly the
      * same vector means the same space, and every one of that size is relabelled without a call.
      * Otherwise they stay as they are and the passes embed them again; the probe row keeps its new
-     * vector, so the call is never wasted. A failed call leaves everything for the next pass.
+     * vector, so the call is never wasted. A failed call leaves everything for the next pass, shows
+     * on the memory page ([EmbeddingHealth]) like any failed call, and is returned: the pass stops
+     * there instead of making its batch calls to a provider that just failed.
      */
-    private suspend fun adoptLegacyVectors(target: EmbeddingTarget) {
-        val probe = memoryDAO.firstEmbeddedUnder(target.legacyKey) ?: return
-        val stored = probe.embedding?.let(::decodeFloats) ?: return
+    private suspend fun adoptLegacyVectors(target: EmbeddingTarget): LegacyCheckFailed? {
+        val probe = memoryDAO.firstEmbeddedUnder(target.legacyKey) ?: return null
+        // The same row failed the check last pass: this pass runs the batch instead, which can refuse
+        // one row on its own (a text the provider will not embed). Refused, the row leaves the older
+        // vectors and the next check takes another; the check failing again ends that pass as before.
+        if (failedCheckRowId == probe.id) {
+            failedCheckRowId = null
+            return null
+        }
+        val stored = probe.embedding?.let(::decodeFloats) ?: return null
         val fresh: FloatArray? = try {
             withTimeoutOrNull(EMBED_TIMEOUT_MS) { target.embed(listOf(probe.content)).firstOrNull() }
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
             Log.w(TAG, "the check of older memory vectors failed; they are left for the next pass", e)
-            null
+            EmbeddingHealth.failed(e)
+            // Only the provider refusing this one text sends the next pass to the batch (which skips
+            // the row on its own); a rejected key, a timeout or a dead provider is checked again, so a
+            // provider that just failed is not sent a batch of calls.
+            failedCheckRowId = probe.id.takeIf { refusesThisInput(e) }
+            return LegacyCheckFailed(e)
         }
-        if (fresh == null) return
+        if (fresh == null) {
+            // No answer in time (or no vector): the same failure for the memory page, and the
+            // provider's, not this text's.
+            EmbeddingHealth.failed(null)
+            failedCheckRowId = null
+            return LegacyCheckFailed(null)
+        }
+        failedCheckRowId = null
+        EmbeddingHealth.succeeded()
         if (fresh.size == stored.size && cosineSimilarity(fresh, stored) >= ADOPT_MIN_COSINE) {
             val adopted = memoryDAO.adoptLegacyEmbeddings(target.legacyKey, target.key, fresh.size * 4)
             Log.i(TAG, "$adopted memory vectors kept under ${target.key}")
@@ -335,7 +362,15 @@ class MemoryEmbeddingService internal constructor(
             memoryDAO.updateEmbedding(probe.id, encodeFloats(fresh), target.key)
             Log.i(TAG, "memory vectors under ${target.legacyKey} are from another space; they are embedded again")
         }
+        return null
     }
+
+    /** The check of older vectors could not run; [cause] is null when the call gave no answer in time. */
+    private class LegacyCheckFailed(val cause: Throwable?)
+
+    /** The row whose check of older vectors failed last ([adoptLegacyVectors]); null when none did. */
+    @Volatile
+    private var failedCheckRowId: Int? = null
 }
 
 /**
@@ -374,6 +409,17 @@ internal fun shouldStoreEmbedding(current: String?, captured: String): Boolean =
  * backfill query skips it. An edit clears the column, and another model tries it again.
  */
 internal fun embedRefusedMarker(modelId: String): String = "embed_failed:$modelId"
+
+/**
+ * Whether an embedding call failed on its input (a 4xx for this text), not on the provider: a
+ * rejected key (401, 403, or Google's 400 naming the API key), a missing model (404), a timeout
+ * (408) or a rate limit (429) is the provider's, and so is any failure that is not an HTTP answer.
+ */
+internal fun refusesThisInput(e: Throwable): Boolean {
+    val code = (e as? me.rerere.ai.util.HttpException)?.statusCode ?: return false
+    if (e.message.orEmpty().contains("api key", ignoreCase = true)) return false
+    return code in 400..499 && code !in setOf(401, 403, 404, 408, 429)
+}
 
 internal class BisectOutcome<R>(val succeeded: Int, val refused: List<R>, val lastError: Throwable?)
 

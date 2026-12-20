@@ -4,6 +4,8 @@ import android.app.Application
 import me.rerere.ai.provider.CustomHeader
 import me.rerere.rikkahub.data.datastore.CrewIdentityMigration
 import me.rerere.rikkahub.data.datastore.Settings
+import me.rerere.rikkahub.data.datastore.findModelById
+import me.rerere.rikkahub.data.datastore.findProvider
 import me.rerere.rikkahub.data.datastore.secure.PrefsFileCipher
 import me.rerere.rikkahub.data.datastore.secure.SecretKeyProvider
 import me.rerere.rikkahub.data.model.Assistant
@@ -11,6 +13,7 @@ import me.rerere.rikkahub.data.model.Avatar
 import me.rerere.rikkahub.data.model.CREW_MEMBERS_TAG_ID
 import me.rerere.rikkahub.data.model.CrewIds
 import me.rerere.rikkahub.data.model.isCrewMember
+import me.rerere.rikkahub.data.model.requestHeadersOf
 import me.rerere.rikkahub.utils.JsonInstant
 import me.rerere.rikkahub.utils.SecretRedaction
 import org.junit.Assert.assertEquals
@@ -114,7 +117,7 @@ class CrewRestoreTest {
     }
 
     @Test
-    fun `a redacted archive gives each member its lead's live header value`() {
+    fun `a redacted archive's members hold no copy of a header, and their requests carry the lead's live value`() {
         val redacted = redactSettingsJsonForBackup(JsonInstant, fixture())
         assertTrue("the archive is masked", SecretRedaction.MASK in redacted)
 
@@ -123,7 +126,11 @@ class CrewRestoreTest {
         val expected = listOf(CustomHeader("X-Api-Key", "live-header-value"))
         assertEquals(expected, restored.byId(axon).customHeaders)
         restored.byId(axon).subAgents.forEach { seat ->
-            assertEquals("${seat.name}'s member", expected, restored.byId(seat.linkedAssistantId).customHeaders)
+            val member = restored.byId(seat.linkedAssistantId)
+            assertEquals("${seat.name}'s member holds none", emptyList<CustomHeader>(), member.customHeaders)
+            // B9b fix round 4: the lead's headers reach its members by reference, at request time.
+            val provider = restored.findModelById(member.chatModelId ?: restored.chatModelId)!!.findProvider(restored.providers)!!.id
+            assertEquals("${seat.name}'s requests", expected, restored.requestHeadersOf(member, provider, delegated = true))
         }
     }
 

@@ -108,6 +108,22 @@ class RestoreUnpackRoomTest {
         assertEquals("no staging left in the cache", emptyList<String>(), rig.app.cacheDir.list().orEmpty().filter { it.startsWith("backup-browse-") })
     }
 
+    @Test
+    fun `a large video the restore does not unpack does not count against the room`() {
+        // 1000 MB free leaves 488 MB past the reserve; the video says 600 MB, the database 64 KB, and
+        // files are not restored. Counting the video refused the restore up front.
+        val manager = BackupManager(rig.app, rig.db, rig.settings, JsonInstant, rig.koin.get(), rig.koin.get(), freeSpace = { 1000 * mib })
+        val archive = declaredArchive("upload/trip.mp4" to 600 * mib, DatabaseBackup.ARCHIVE_DATABASE to 64 * 1024L)
+
+        val failure = rig.drive {
+            runCatching { manager.stageRestore(archive, includeDatabase = true, includeFiles = false) }.exceptionOrNull()
+        }
+
+        val message = failure?.message.orEmpty()
+        assertFalse(message, message.startsWith("Not enough free space"))
+        assertFalse(message, message == NOT_ENOUGH_SPACE)
+    }
+
     /** Each entry holds 64 KB of random bytes, and its central directory says it holds the size given. */
     private fun declaredArchive(vararg entries: Pair<String, Long>): File {
         val file = File.createTempFile("room-", ".zip", rig.app.cacheDir)

@@ -387,6 +387,8 @@ stage_compile() {
 stage_guards() {
     # audit/2026-10-29 1.3 - prove the mechanism before trusting its verdict.
     bash tools/verify.sh --self-test
+    # S12 - the release signer pin: a wrongly signed APK must not pass tools/release.sh.
+    bash tools/check-apk-signer.sh --self-test
     if ! command -v node >/dev/null 2>&1; then
         if [ -n "${CI:-}" ]; then
             echo "guards: node not found - refusing to skip the ratchets on CI"

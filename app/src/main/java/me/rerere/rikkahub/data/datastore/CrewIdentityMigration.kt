@@ -26,8 +26,10 @@ import kotlin.uuid.Uuid
  *
  * Pure, no I/O, and idempotent: member ids are derived ([CrewIds.member]), a member that exists
  * is never overwritten (he may have edited it), linked seats are left alone and the library is
- * empty after one pass. It runs on every decode and on every restore, after the live credentials
- * were merged in, so a member copies its lead's real header values.
+ * empty after one pass. It runs on every decode and on every restore. A member copies none of its
+ * lead's request headers: those reach its requests by reference, and only on the lead's provider
+ * ([me.rerere.rikkahub.data.model.requestHeadersOf]): a member never holds his proxy's key, so no
+ * model it is moved to can carry that key to another company's servers.
  */
 object CrewIdentityMigration {
 
@@ -95,8 +97,9 @@ object CrewIdentityMigration {
 
     /**
      * A member as its seat ran before: the lead's runtime settings (tools, prompts it injects,
-     * request parameters) with the seat's persona, model and face. Lessons stay on the seat: the
-     * dispatch adds them to the prompt, and copying them here too would say them twice.
+     * request parameters) with the seat's persona, model and face, and none of the lead's request
+     * headers. Lessons stay on the seat: the dispatch adds them to the prompt, and copying them here
+     * too would say them twice.
      */
     internal fun clone(lead: Assistant, profile: SubAgentProfile, id: Uuid): Assistant = lead.copy(
         id = id,
@@ -104,6 +107,9 @@ object CrewIdentityMigration {
         systemPrompt = profile.systemPrompt,
         // A seat with no model of its own ran on the lead's.
         chatModelId = profile.modelId ?: lead.chatModelId,
+        // Only its own headers: the lead's reach its requests at request time, on the lead's provider
+        // only (requestHeadersOf), a key rotated on the lead with them.
+        customHeaders = emptyList(),
         // No managed file is shared: deleting a member, or changing its face or background, deletes
         // its files, and those were the seat's picture and the lead's background. The picture stays
         // the seat's own face; the member shows the seat's emoji, else its look.

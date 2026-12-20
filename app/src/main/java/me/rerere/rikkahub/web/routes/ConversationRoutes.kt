@@ -108,6 +108,17 @@ fun Route.conversationRoutes(
         if (conversation.roomConfig.teamTask?.active == true) roomTaskStore.board(conversation.id.toString()).first() else emptyList(),
     )
 
+    // A helper's own chat is its log, read-only in the app (isSubAgentLogChat): a message sent there
+    // would run as an ordinary turn of the assistant the helper ran as, on the helper's model, with
+    // that assistant's request headers (a seat sharing its lead's memory ran as the lead).
+    suspend fun requireNotSubAgentLog(id: Uuid) {
+        val title = chatService.peekConversationState(id)?.title ?: conversationRepo.getConversationShell(id)?.title.orEmpty()
+        val running = if (me.rerere.rikkahub.subagent.SubAgentChildren.isChild(id)) listOf(id.toString()) else emptyList()
+        if (me.rerere.rikkahub.ui.components.subagent.isSubAgentLogChat(id.toString(), title, running)) {
+            throw me.rerere.rikkahub.web.ConflictException("A helper's chat is read-only")
+        }
+    }
+
     route("/conversations") {
         // GET /api/conversations?assistantId= - List conversations of the browser's assistant
         get {
@@ -417,6 +428,7 @@ fun Route.conversationRoutes(
         // POST /api/conversations/{id}/messages - Send a message
         post("/{id}/messages") {
             val uuid = call.parameters["id"].toUuid("conversation id").also { requireNotLocked(it) }
+            requireNotSubAgentLog(uuid)
             val request = call.receiveBoundedJson<SendMessageRequest>(WEB_API_BODY_LIMIT_BYTES)
             val parts = sanitizeWebMessageParts(request.parts, editedFrom = null, filesDir = context.filesDir)
                 ?: throw BadRequestException("message parts must be text or this app's uploads")

@@ -48,6 +48,8 @@ internal class GenerationLoopHarness(
     memoryUsedIds: List<Int> = emptyList(),
     /** The assistant's hard token cap for the conversation; null for none. */
     tokenBudgetHardCap: Int? = null,
+    /** The provider's address: a private one makes it a model on his own network ([runsLocally]). */
+    baseUrl: String = "https://api.openai.com/v1",
 ) {
 
     /** Every id the loop stamped as used, in order. */
@@ -58,7 +60,7 @@ internal class GenerationLoopHarness(
 
     val provider = ScriptedProvider(replies)
     val model = Model(modelId = "scripted-model", abilities = listOf(ModelAbility.TOOL))
-    private val providerSetting = ProviderSetting.OpenAI(models = listOf(model))
+    private val providerSetting = ProviderSetting.OpenAI(models = listOf(model), baseUrl = baseUrl)
     val settings = Settings().copy(providers = listOf(providerSetting))
     val assistant = Assistant(
         streamOutput = stream,

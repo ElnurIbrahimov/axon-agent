@@ -96,6 +96,7 @@ import me.rerere.rikkahub.data.ai.local.declarationChars
 import me.rerere.rikkahub.data.ai.local.rankLocalTools
 import me.rerere.rikkahub.data.datastore.findProvider
 import me.rerere.rikkahub.data.model.Assistant
+import me.rerere.rikkahub.data.model.requestHeadersOf
 import me.rerere.ai.agent.ports.MemorySnapshot
 import me.rerere.ai.agent.ports.AgentMemory
 import me.rerere.rikkahub.utils.toLocalString
@@ -1664,9 +1665,13 @@ internal fun buildWireMessages(
  * (CrewNotes.isCrewNote), next to his message in a 1:1. Chat templates that need roles to alternate
  * (llama.cpp, some OpenAI-compatible servers) refuse two user turns in a row. Wire only: storage
  * keeps them apart, origins intact, for the outside-text checks.
+ *
+ * [local] (a model on the phone or his own network, [runsLocally]): every run of user turns is merged,
+ * the opt-in time reminder's own turn before his message included. A cloud request keeps its turns
+ * as they are, byte for byte, so its cached prefix holds.
  */
-internal fun List<UIMessage>.mergedForRoles(room: Boolean): List<UIMessage> =
-    if (room || any(me.rerere.rikkahub.data.ai.tools.CrewNotes::isCrewNote)) mergeUserRuns() else this
+internal fun List<UIMessage>.mergedForRoles(room: Boolean, local: Boolean = false): List<UIMessage> =
+    if (room || local || any(me.rerere.rikkahub.data.ai.tools.CrewNotes::isCrewNote)) mergeUserRuns() else this
 
 /**
  * Rooms: consecutive user turns (the owner, then peers' `<msg>` turns, then the cue) become one
@@ -4410,7 +4415,7 @@ class GenerationLoop(
             .let { request -> dayNote?.let { withTrailingNote(request, it) } ?: request }
             // Rooms: a continue or wrap-up request after the cue must not make two user turns; nor
             // a crew task's cue or helper record in a 1:1 (mergedForRoles).
-            .let { request -> request.mergedForRoles(room = room?.projection != null) }
+            .let { request -> request.mergedForRoles(room = room?.projection != null, local = provider.runsLocally()) }
         // The turn's first request stores its blocks on the user messages they ride, through the
         // emitted list the chat writes back by id; later turns send them again from there.
         val sentMessages = withSentContextsStored(messages, sentStamps)
@@ -4436,7 +4441,17 @@ class GenerationLoop(
             tools = tools,
             reasoningLevel = reasoningLevel,
             customHeaders = buildList {
-                addAll(assistant.customHeaders)
+                // Whose request headers go to this provider is decided here, per request
+                // (requestHeadersOf): a crew member's lead's by reference, and in a crew, sub-agent or
+                // room run the assistant's own only on its own model's provider. An ordinary chat
+                // sends its own, as always.
+                addAll(
+                    settings.requestHeadersOf(
+                        assistant,
+                        provider.id,
+                        delegated = room != null || conversationId?.let { me.rerere.rikkahub.subagent.SubAgentChildren.isChild(it) } == true,
+                    ),
+                )
                 addAll(model.customHeaders)
             },
             customBody = buildList {

@@ -112,12 +112,18 @@ class SubAgentRegistry {
     /**
      * Cancel every currently-active run dispatched from [parentChatId]. Hooked into the
      * Telegram /stop handler and the in-app stop button so a single tick takes down the
-     * parent generation AND all of its sub-agents. Returns the count cancelled.
+     * parent generation AND all of its sub-agents. Only those started before
+     * [startedBeforeMs] when given: a Telegram /stop in a backlog stops the helpers of what
+     * came before it, not those of the message after it that already runs. And only those started
+     * at or after [startedFromMs] when given: a turn's own helpers, not those started before it or
+     * after it ended. Returns the count cancelled.
      */
-    fun cancelAllForParent(parentChatId: String): Int {
+    fun cancelAllForParent(parentChatId: String, startedBeforeMs: Long = Long.MAX_VALUE, startedFromMs: Long = Long.MIN_VALUE): Int {
         var count = 0
         val toCancel = _runs.value.values
             .filter { it.parentChatId == parentChatId && (it.status == SubAgentStatus.RUNNING || it.status == SubAgentStatus.PENDING) }
+            .filter { it.startedAtMs < startedBeforeMs }
+            .filter { it.startedAtMs >= startedFromMs }
             .map { it.id }
         for (runId in toCancel) {
             if (requestCancel(runId)) count++

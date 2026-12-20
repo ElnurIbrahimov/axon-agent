@@ -16,8 +16,9 @@ upstream** (`ExTV/rikkahub-agent`); the tags exist only in the local clone.
 
 ## How a release is cut
 
-1. Bump `versionCode` / `versionName` in `app/build.gradle.kts`
-   (current: `284` / `"2.8.93-myagent"`). `DocDriftTest` asserts this line matches the build
+1. Bump `versionName` in `app/build.gradle.kts` (and `versionCode` only when a release must refuse
+   a downgrade: it stays put so the previous APK installs over the new one as a rollback that keeps
+   the data) (current: `284` / `"2.8.93-myagent"`). `DocDriftTest` asserts this line matches the build
    file, so update both in the same commit.
 2. Commit as `chore: release <versionName> (<versionCode>)`. That commit **is** the release
    identity: the tag, the history table and `check_app_updates` all point at it.
@@ -28,16 +29,18 @@ upstream** (`ExTV/rikkahub-agent`); the tags exist only in the local clone.
    build cache, so every task it grades executes in this run). Per-fix commits may use
    `--fast`; the full lane is what gates a tag. `--from-scratch` exists because a gate graded on
    an earlier run's outputs proves nothing about the tree.
-5. Build the signed APK: `./gradlew :app:assembleFullRelease`. The signing config reads
+5. Build the signed APK: `./gradlew :app:assembleFullRelease -Prikkahub.requireReleaseSigning=true`
+   (missing signing config is then a build failure, not an unsigned APK), and check it with
+   `tools/check-apk-signer.sh <apk>`: one signer, the release key (pinned certificate SHA-256). The signing config reads
    `local.properties` and the keystore at `~/.android/rikkahub-release.jks`
-   (both outside the repo). A missing keystore degrades to an **unsigned** release build
-   with a warning - it never leaks into git. Verify `output-metadata.json` before shipping.
+   (both outside the repo). Without the flag, a missing keystore degrades to an **unsigned**
+   release build with a warning - it never leaks into git. Verify `output-metadata.json` before shipping.
 6. Tag the **release commit** (not HEAD, which is the docs-row commit):
    `git tag -a v<versionName> <release-commit> -m "local fork release <versionName> (versionCode N)"`.
    Annotated or lightweight both work; the target must be the release commit.
 7. Confirm the history row records that same commit (the script asserts both ends).
 
-`tools/release.sh [patch|minor]` automates 1-7. `--skip-gate` requires
+`tools/release.sh [patch|minor] [--bump-code]` automates 1-7. `--skip-gate` requires
 `ALLOW_UNVERIFIED_RELEASE=1` and prints a warning: a release whose only check is a
 two-file string compare is not a release.
 

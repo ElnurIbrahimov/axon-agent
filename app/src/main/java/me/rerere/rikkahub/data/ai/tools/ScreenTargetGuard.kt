@@ -5,6 +5,13 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
 /**
+ * The package of this app in every build (the debug, foss and benchmark builds add a suffix to it).
+ * One value for every check that must know Axon's own windows and clicks; `PackagePrefixTest`
+ * keeps it the build's application id.
+ */
+internal const val AXON_PACKAGE_PREFIX = "excp.rikkahub"
+
+/**
  * F8 - screens the agent never taps or types into. Before this only Termux was refused, so a
  * screen tool could press Axon's own approve buttons and settings, Android's permission and
  * install dialogs, the accessibility pages that grant this very service, a password manager, or
@@ -46,7 +53,7 @@ object ScreenTargetGuard {
     /** Where an action lands: the window's package and its title, and whether Axon has an approval notice up. */
     data class ScreenTarget(val packageName: String?, val windowTitle: String? = null, val approvalInShade: Boolean = false)
 
-    private const val SELF_PREFIX = "excp.rikkahub"
+    private const val SELF_PREFIX = AXON_PACKAGE_PREFIX
     private const val SYSTEM_UI = "com.android.systemui"
 
     /** Permission, install and privileged-shell surfaces (stock, Google and Samsung builds). */

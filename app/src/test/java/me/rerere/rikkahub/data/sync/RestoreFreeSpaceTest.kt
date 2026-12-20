@@ -40,4 +40,19 @@ class RestoreFreeSpaceTest {
             }
         }
     }
+
+    @Test
+    fun `the refusal counts the room the app keeps free`() {
+        // 300 MB to unpack with 600 MB free reads as if it fit, unless the 512 MB kept free is named.
+        val message = restoreSpaceShortfall(neededBytes = 300 * mib, usableBytes = 600 * mib)!!
+        assertTrue(message, message.contains("300 MB to unpack plus 512 MB kept free for the app; 600 MB free"))
+    }
+
+    @Test
+    fun `a credential snapshot past the free room says there is no room, not that the archive is too big`() {
+        val failure = runCatching {
+            sealPortableEntry(java.io.ByteArrayInputStream(ByteArray(100)), maxBytes = 10, limitMessage = NOT_ENOUGH_SPACE) { it }
+        }.exceptionOrNull()
+        assertEquals(NOT_ENOUGH_SPACE, failure?.message)
+    }
 }

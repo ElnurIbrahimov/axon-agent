@@ -11,7 +11,7 @@ index (or a link points at a file that no longer exists), so add the line with t
 - [context-auto-compaction-guide.md](context-auto-compaction-guide.md) — automatic context compaction.
 - [tool-search.md](tool-search.md) — deferred tool loading / tool search.
 - [crew.md](crew.md) — a lead, its crew members (each an assistant in the hidden "Crew members" group) and crew chats: the seat and member records and their migration, helpers (one approval for a parallel crew with a single join, caps, `@mention` consent, the live card, read-only transcripts, retention, safety), who answers in a crew chat (hard rules, router, the in-turn round, `room_pass`, the kept extras, talk-only and work mode), and crew tasks.
-- [tool-surface.md](tool-surface.md) — tool naming scheme, per-family disambiguation and the 220-tool budget.
+- [tool-surface.md](tool-surface.md) — tool naming scheme, per-family disambiguation, the tool budget, and one line for every tool.
 - [termux.md](termux.md) — running commands in Termux: approvals, grants, process groups and Stop, output, files, sessions and setup.
 - [termux-bridge.md](termux-bridge.md) — the optional fast bridge: the axon-bridge helper in Termux, its start, mutual-HMAC wire, runs and fallback.
 - [skills-catalog.md](skills-catalog.md) — built-in skill catalog.
@@ -66,6 +66,7 @@ index (or a link points at a file that no longer exists), so add the line with t
 ## Testing, gates, performance
 
 - [gates.md](gates.md) — the single gate/CI mapping.
+- [dependency-verification.md](dependency-verification.md) — `gradle/verification-metadata.xml`: how to regenerate it, the AAPT2 platform jars, what it does not cover.
 - [coverage-baseline.md](coverage-baseline.md) — `:ai` JaCoCo numbers and the AGP 9 recipe.
 - [test-distribution-baseline.md](test-distribution-baseline.md) — per-layer test-count proxy.
 - [source-pin-ledger.md](source-pin-ledger.md) — source-pin classification, budget and retirement policy.

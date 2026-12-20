@@ -230,10 +230,12 @@ data class RoomConfig(
      * allowance of [DAILY_TOKEN_CAP] per [DEFAULT_DAILY_CAP_USD] of the limit, so raising the limit
      * raises both and "No limit" lifts both.
      */
-    fun overBudget(day: String): Boolean {
+    fun overBudget(day: String, inFlight: RoomSpend = RoomSpend()): Boolean {
         val cap = capUsd ?: return false
         val spent = spentToday(day)
-        return spent.usd >= cap || spent.unpricedTokens >= unpricedTokenAllowance(cap)
+        // [inFlight]: what is spent and not booked yet (its helpers still working).
+        return spent.usd + inFlight.usd >= cap ||
+            spent.unpricedTokens + inFlight.unpricedTokens >= unpricedTokenAllowance(cap)
     }
 
     /** Today's spend, or nothing when the stored day is another day. */

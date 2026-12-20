@@ -64,13 +64,13 @@ fix program. Tool parameters are also listed under "Parameter changes (Crew, B7)
 
 ### The migration (`CrewIdentityMigration`)
 
-Pure and idempotent, run on every settings decode and on every restore (after the live
-credentials are merged in, so a member copies its lead's real header values):
+Pure and idempotent, run on every settings decode and on every restore:
 
 1. Each unlinked seat on an assistant's roster gets a crew member cloned from its lead (the child
    used to run **as** the lead, so its tools, prompts it injects and request parameters stay the
    same), with the seat's persona (without its lessons), model (else the lead's), face and routing
-   line; no memory, no crew of its own, not the lead's tags, no shared files.
+   line; no memory, no crew of its own, not the lead's tags, no shared files, and none of the lead's
+   request headers (see "Request headers" below).
 2. The shared library (`Settings.subAgents`) became seats on every assistant with crew helpers on,
    unless that roster had the entry by id or by name. An entry that landed on no roster became a
    member of its own (on no crew), so its persona is kept. The library is then empty; the field
@@ -81,7 +81,29 @@ Member ids are derived, never random (`CrewIds.member(leadId, seatId)`): decode 
 start until the first write, and an old backup restored over a migrated phone must find the same
 members, their chats and memories. A member that exists is never overwritten (he may have edited
 it). Importing an assistant from a backup brings its linked crew members along. Crew members do
-not follow later edits to their lead.
+not follow later edits to their lead, with one exception (`withCrewFollowingLead`, 2026-12-16): a
+member whose seat has no model of its own, still on the lead's model, follows a model switched on
+the lead (its Basic page, the app's model picker, Telegram's /model). A model he set on the member
+or its seat stays.
+
+### Request headers (`requestHeadersOf`, 2026-12-16)
+
+A lead's request headers (a proxy key, a token) are never copied into its members: a member stores
+only its own. Who gets which header is decided where each request is built (`GenerationLoop`):
+
+- A crew member gets its own headers, plus its leads' **current** headers, each lead's only when the
+  request goes to that lead's provider (the lead's chat model, else the app's default model as it is
+  at that moment). A key rotated on the lead, or filled in again after a restore without
+  credentials, reaches the member's next request. A member header of the same name wins.
+- A crew, sub-agent or room run sends the assistant's own headers only when the request goes to the
+  provider of that assistant's own chat model. That covers a seat sharing its lead's memory (it runs
+  as the lead on the seat's model), a sub-agent's `model_id`, and a room's per-member or mixed
+  models.
+- An ordinary one-to-one chat (a per-chat model he picked, smart routing, failover) sends the
+  assistant's own headers as always.
+
+The cost: a member on another provider than its lead's gets none of the lead's headers; he adds the
+header that provider needs on the member itself.
 
 ## Where he sees it
 

@@ -25,11 +25,13 @@ class DoctorViewModel(
 
     init { runAll() }
 
-    fun runAll() {
+    /** [reuseSinceMs]: set when this run is the one again for a check still running before ([DoctorChecks.runAll]). */
+    fun runAll(reuseSinceMs: Long? = null) {
         if (_state.value.running) return
         viewModelScope.launch {
+            val startedAtMs = System.currentTimeMillis()
             _state.value = _state.value.copy(running = true)
-            val results = runCatching { checks.runAll() }
+            val results = runCatching { checks.runAll(reuseSinceMs) }
                 .getOrElse { t ->
                     listOf(
                         DoctorCheck(
@@ -46,6 +48,10 @@ class DoctorViewModel(
                 running = false,
                 lastRunAtMs = System.currentTimeMillis(),
             )
+            // A check still running past its deadline (a large database's integrity scan): its
+            // answer shows as soon as it lands, also when it landed while the rest of this run went
+            // on. The run again shows that answer, whatever it was, and starts no second scan.
+            if (awaitRowAnswers(results)) runAll(reuseSinceMs = startedAtMs)
         }
     }
 

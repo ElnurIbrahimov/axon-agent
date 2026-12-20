@@ -68,6 +68,7 @@ import me.rerere.rikkahub.data.sync.s3.S3Config
 import me.rerere.rikkahub.subagent.SubAgentProfile
 import me.rerere.rikkahub.data.model.CustomTheme
 import me.rerere.rikkahub.utils.JsonInstant
+import me.rerere.rikkahub.data.model.withAssistantModel
 import me.rerere.search.SearchCommonOptions
 import me.rerere.search.SearchServiceOptions
 import me.rerere.tts.provider.TTSProviderSetting
@@ -1157,17 +1158,8 @@ class SettingsStore(
     }
 
     suspend fun updateAssistantModel(assistantId: Uuid, modelId: Uuid) {
-        update { settings ->
-            settings.copy(
-                assistants = settings.assistants.map { assistant ->
-                    if (assistant.id == assistantId) {
-                        assistant.copy(chatModelId = modelId)
-                    } else {
-                        assistant
-                    }
-                }
-            )
-        }
+        // A lead's crew members that ran on its model (a seat with none of its own) follow it.
+        update { settings -> settings.withAssistantModel(assistantId, modelId) }
     }
 
     suspend fun updateAssistantReasoningLevel(assistantId: Uuid, reasoningLevel: ReasoningLevel) {

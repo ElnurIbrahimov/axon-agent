@@ -279,7 +279,7 @@ class WebCompanionTurnsTest {
         // the bot carries the not-present flag on the queued message itself (no My servers, writes or
         // keys during its own job), not on the handler, which may stop waiting before the turn runs.
         // Wave 2 (A1), wave 6: someone else's message also carries their Telegram name; his own lines do not.
-        assertTrue(SourcePin.contains(telegram, "chatService.sendMessageForTurn(\nconvId, parts, ownerTyped = true, notPresent = othersChat,\nsenderName = telegramSenderNameFor(m, cfg.ownerChatId()),\n)"))
+        assertTrue(SourcePin.contains(telegram, "chatService.sendMessageForTurn(\nconvId, parts, ownerTyped = true, notPresent = othersChat,\nsenderName = telegramSenderNameFor(m, cfg.ownerChatId()),\nticket = turn.ticket,\n)"))
         assertTrue(SourcePin.contains(telegram, "val othersChat = m.chatId != cfg.ownerChatId()"))
         assertFalse("the handler holds no mark", SourcePin.contains(telegram, "HeadlessConversations.beginAppTurn("))
         assertTrue(SourcePin.contains(telegram, "if (!isRoom && m.chatId == cfg.ownerChatId()) me.rerere.rikkahub.data.ai.memory.OwnerDirectChats.mark(convId)"))

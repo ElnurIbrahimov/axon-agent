@@ -30,6 +30,7 @@ import okio.Buffer
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -104,12 +105,21 @@ class TelegramInboundBatchTest {
         /** A reaction on one of these message ids hangs until its latch opens (a slow network). */
         val slowReactions = java.util.concurrent.ConcurrentHashMap<Long, java.util.concurrent.CountDownLatch>()
 
+        /** Chats the bot was removed from: every call into them is refused, as Telegram does (403). */
+        val refusedChats: MutableSet<Long> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+
         override fun intercept(chain: Interceptor.Chain): Response {
             val request = chain.request()
             val path = request.url.encodedPath
             val method = path.substringAfterLast('/')
             val body = request.body?.let { body -> Buffer().also { body.writeTo(it) }.readUtf8() }.orEmpty()
             calls += method to body
+            val chatId = runCatching { Json.parseToJsonElement(body).jsonObject["chat_id"]?.jsonPrimitive?.longOrNull }.getOrNull()
+            if (chatId != null && chatId in refusedChats) {
+                return Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(403).message("Forbidden")
+                    .body("""{"ok":false,"error_code":403,"description":"Forbidden: bot was kicked from the group chat"}""".toResponseBody(JSON.toMediaType()))
+                    .build()
+            }
             if (method == "setMessageReaction") {
                 val messageId = Json.parseToJsonElement(body).jsonObject["message_id"]?.jsonPrimitive?.longOrNull
                 messageId?.let { slowReactions[it] }?.await(20, java.util.concurrent.TimeUnit.SECONDS)
@@ -553,5 +563,358 @@ class TelegramInboundBatchTest {
         assertTrue("a text at the split length", expectsMorePieces(lone.copy(text = "x".repeat(SPLIT_HINT_CHARS)), piecesInBatch = 1, batchWaiting = false))
         assertTrue("more from them in this batch", expectsMorePieces(lone, piecesInBatch = 2, batchWaiting = false))
         assertTrue("a batch of theirs is waiting", expectsMorePieces(lone, piecesInBatch = 1, batchWaiting = true))
+    }
+
+    @Test
+    fun `stop in a backlog gives back the follow-up sent before it and answers the one sent after it`() {
+        val rig = rig()
+        val telegram = FakeTelegram()
+        val bot = rig.bot(telegram)
+        rig.provider.script(MODEL_ID, reply("First answer.", pauseAfterChunk = 1), reply("After the stop."))
+
+        bot.dispatchUpdates(cfg, listOf(text(1, owner, owner, "plan the trip")))
+        rig.awaitGate(rig.provider.gate(MODEL_ID, 1), timeoutMs = 30_000)
+        // Both wait behind the running turn before the /stop that came between them (update 3) is handled.
+        bot.dispatchUpdates(cfg, listOf(text(2, owner, owner, "book the hotel")))
+        rig.awaitReaction(telegram, 2)
+        bot.dispatchUpdates(cfg, listOf(text(4, owner, owner, "and a car")))
+        rig.awaitReaction(telegram, 4)
+
+        val stop = me.rerere.rikkahub.data.telegram.TelegramIncomingMessage(updateId = 3, messageId = 3, chatId = owner, senderId = owner, text = "/stop")
+        rig.drive(timeoutMs = 30_000) { bot.handleBuiltInCommand(cfg, stop) }
+
+        val id = rig.conversationOf(owner)
+        val done = rig.awaitState(id, timeoutMs = 30_000) { c -> c.currentMessages.any { it.toText() == "After the stop." } }
+        assertTrue("the one after the /stop ran", done.currentMessages.any { it.toText() == "and a car" })
+        assertFalse("the one before it did not", done.currentMessages.any { it.toText() == "book the hotel" })
+        assertEquals(
+            "only the one before it is given back",
+            1,
+            telegram.sentTexts(owner).count { it == TelegramBotService.QUEUED_NOT_PROCESSED },
+        )
+    }
+
+    @Test
+    fun `new in a backlog gives back the follow-up before it and starts the fresh chat with the one after it`() {
+        val rig = rig()
+        val telegram = FakeTelegram()
+        val bot = rig.bot(telegram)
+        rig.provider.script(MODEL_ID, reply("First answer.", pauseAfterChunk = 1), reply("Fresh answer."))
+
+        bot.dispatchUpdates(cfg, listOf(text(1, owner, owner, "plan the trip")))
+        rig.awaitGate(rig.provider.gate(MODEL_ID, 1), timeoutMs = 30_000)
+        val old = rig.conversationOf(owner)
+        bot.dispatchUpdates(cfg, listOf(text(2, owner, owner, "book the hotel")))
+        rig.awaitReaction(telegram, 2)
+        bot.dispatchUpdates(cfg, listOf(text(4, owner, owner, "a new topic")))
+        rig.awaitReaction(telegram, 4)
+
+        val newCommand = me.rerere.rikkahub.data.telegram.TelegramIncomingMessage(updateId = 3, messageId = 3, chatId = owner, senderId = owner, text = "/new")
+        rig.drive(timeoutMs = 30_000) { bot.handleBuiltInCommand(cfg, newCommand) }
+
+        val fresh = rig.conversationOf(owner)
+        assertTrue("the message after /new starts the fresh chat", fresh != old)
+        val done = rig.awaitState(fresh, timeoutMs = 30_000) { c -> c.currentMessages.any { it.toText() == "Fresh answer." } }
+        assertEquals(listOf("a new topic", "Fresh answer."), done.currentMessages.map { it.toText() })
+        assertEquals(
+            "only the one before it is given back",
+            1,
+            telegram.sentTexts(owner).count { it == TelegramBotService.QUEUED_NOT_PROCESSED },
+        )
+    }
+
+    @Test
+    fun `stop with only a held message to drop does not say there was nothing to stop`() {
+        val rig = rig()
+        val telegram = FakeTelegram()
+        val bot = rig.bot(telegram)
+        val longText = "word ".repeat(800).trim()
+
+        bot.dispatchUpdates(cfg, listOf(text(1, owner, owner, longText)))
+        rig.drive(timeoutMs = 30_000) { bot.handleBuiltInCommand(cfg, message(owner, "/stop")) }
+
+        val texts = telegram.sentTexts(owner)
+        assertTrue(texts.toString(), texts.any { it.contains("still being collected") })
+        assertFalse(texts.toString(), texts.any { it.contains("Nothing to stop") })
+    }
+
+    @Test
+    fun `a message that fails before its turn is told so at once, not by the next start`() {
+        val rig = rig()
+        val telegram = FakeTelegram()
+        val bot = rig.bot(telegram)
+        // Something before the turn throws (here the rate check's clock).
+        bot.inboundRateLimiter = InboundRateLimiter(now = { error("clock unreadable") })
+        val longText = "word ".repeat(800).trim()
+
+        // Held and merged, so on the accepted record before it is handled.
+        bot.dispatchUpdates(cfg, listOf(text(1, owner, owner, longText), text(2, owner, owner, "and the rest")))
+
+        rig.awaitValue(30_000, { "never told: ${telegram.sentTexts(owner)}" }) {
+            telegram.sentTexts(owner).firstOrNull { it == TelegramBotService.QUEUED_NOT_PROCESSED }
+        }
+        rig.awaitValue(30_000, { "still on record, for a false lost-message notice: ${pending(rig)}" }) {
+            true.takeIf { pending(rig).none { it.first == owner } }
+        }
+    }
+
+    @Test
+    fun `a follow-up's eyes come off when its turn starts`() {
+        val rig = rig()
+        val telegram = FakeTelegram()
+        val bot = rig.bot(telegram)
+        rig.provider.script(MODEL_ID, reply("First answer.", pauseAfterChunk = 1), reply("Second answer."))
+
+        bot.dispatchUpdates(cfg, listOf(text(1, owner, owner, "plan the trip")))
+        rig.awaitGate(rig.provider.gate(MODEL_ID, 1), timeoutMs = 30_000)
+        bot.dispatchUpdates(cfg, listOf(text(2, owner, owner, "book the hotel")))
+        rig.awaitReaction(telegram, 2)
+        rig.provider.gate(MODEL_ID, 1).release()
+
+        val id = rig.conversationOf(owner)
+        rig.awaitState(id, timeoutMs = 30_000) { c -> c.currentMessages.any { it.toText() == "Second answer." } }
+        rig.awaitValue(30_000, { "the 👀 stayed: ${telegram.reactionsOn(2)}" }) {
+            true.takeIf { telegram.reactionsOn(2) == listOf(TelegramBotService.QUEUED_REACTION, null) }
+        }
+    }
+
+    @Test
+    fun `the bot's removal leaves nothing of that chat on record, though no notice reaches it`() {
+        val rig = rig()
+        val telegram = FakeTelegram()
+        val bot = rig.bot(telegram)
+        rig.provider.script(MODEL_ID, reply("Group answer.", pauseAfterChunk = 1))
+
+        bot.dispatchUpdates(cfg, listOf(text(1, group, other, "plan the trip")))
+        rig.awaitGate(rig.provider.gate(MODEL_ID, 1), timeoutMs = 30_000)
+        bot.dispatchUpdates(cfg, listOf(text(2, group, other, "book the hotel")))
+        rig.awaitReaction(telegram, 2)
+        assertTrue(pending(rig).any { it == group to 2L })
+
+        // Removed from the group: from now on every call into it is refused.
+        telegram.refusedChats += group
+        bot.dispatchUpdates(
+            cfg,
+            listOf(
+                Json.parseToJsonElement(
+                    """{"update_id":3,"my_chat_member":{"chat":{"id":$group,"type":"group"},"date":0,""" +
+                        """"from":{"id":$other,"first_name":"Member"},"new_chat_member":{"status":"left","user":{"id":1,"first_name":"Bot"}}}}""",
+                ).jsonObject,
+            ),
+        )
+
+        rig.awaitValue(30_000, { "still on record, for a day of notices into a chat it left: ${pending(rig)}" }) {
+            true.takeIf { pending(rig).none { it.first == group } }
+        }
+        rig.provider.gate(MODEL_ID, 1).release()
+    }
+
+    /**
+     * The message sent after a command (update 4) already runs, held mid-answer, when the command
+     * (update 3) is handled: a backlog the later message won. The first turn has ended.
+     */
+    private fun ChatEngineRig.laterMessageRunning(bot: TelegramBotService): Uuid {
+        provider.script(MODEL_ID, reply("First answer."), reply("Later answer.", pauseAfterChunk = 1))
+        bot.dispatchUpdates(cfg, listOf(text(1, owner, owner, "plan the trip")))
+        val id = conversationOf(owner)
+        awaitState(id, timeoutMs = 30_000) { c -> c.currentMessages.any { it.toText() == "First answer." } }
+        awaitValue(30_000, { "the first turn never ended" }) { true.takeIf { bot.turnJobs[owner] == null } }
+        bot.dispatchUpdates(cfg, listOf(text(4, owner, owner, "and a car")))
+        awaitGate(provider.gate(MODEL_ID, 2), timeoutMs = 30_000)
+        return id
+    }
+
+    /** A background helper of [parent], running, started at [startedAtMs]. */
+    private fun ChatEngineRig.helperOf(parent: Uuid, startedAtMs: Long): kotlinx.coroutines.Job = kotlinx.coroutines.Job().also { job ->
+        koin.get<me.rerere.rikkahub.subagent.SubAgentRegistry>().addPending(
+            me.rerere.rikkahub.subagent.SubAgentRun(
+                id = "sub-${Uuid.random()}", parentChatId = parent.toString(), parentAssistantId = "his", label = "research",
+                task = "look it up", modelId = null, tools = null, runInBackground = true, timeoutSeconds = 60, maxTrips = 5,
+                status = me.rerere.rikkahub.subagent.SubAgentStatus.RUNNING, startedAtMs = startedAtMs,
+            ),
+            job,
+        )
+    }
+
+    @Test
+    fun `stop handled after the message sent after it already runs leaves that message alone`() {
+        val rig = rig()
+        val telegram = FakeTelegram()
+        val bot = rig.bot(telegram)
+        val id = rig.laterMessageRunning(bot)
+        assertNull("a turn is one before the command only by its update", bot.turnAfter(owner, from = 5))
+        assertTrue(bot.turnAfter(owner, from = 3) != null)
+
+        val stop = me.rerere.rikkahub.data.telegram.TelegramIncomingMessage(updateId = 3, messageId = 3, chatId = owner, senderId = owner, text = "/stop")
+        rig.drive(timeoutMs = 30_000) { bot.handleBuiltInCommand(cfg, stop) }
+        rig.provider.gate(MODEL_ID, 2).release()
+
+        rig.awaitState(id, timeoutMs = 30_000) { c -> c.currentMessages.any { it.toText() == "Later answer." } }
+        val texts = telegram.sentTexts(owner)
+        assertTrue(texts.toString(), texts.any { it == "🛑 Nothing to stop: the message after this /stop is being answered." })
+    }
+
+    @Test
+    fun `new handled after the message sent after it already runs leaves that message alone`() {
+        val rig = rig()
+        val telegram = FakeTelegram()
+        val bot = rig.bot(telegram)
+        val id = rig.laterMessageRunning(bot)
+
+        val newCommand = me.rerere.rikkahub.data.telegram.TelegramIncomingMessage(updateId = 3, messageId = 3, chatId = owner, senderId = owner, text = "/new")
+        rig.drive(timeoutMs = 30_000) { bot.handleBuiltInCommand(cfg, newCommand) }
+        rig.provider.gate(MODEL_ID, 2).release()
+
+        rig.awaitState(id, timeoutMs = 30_000) { c -> c.currentMessages.any { it.toText() == "Later answer." } }
+        assertNull("the chat is unbound: the next message starts fresh", rig.drive { rig.koin.get<TelegramChatRepository>().getByChatId(owner) })
+    }
+
+    @Test
+    fun `stop in that backlog still stops the helpers started before the message after it, not that message's own`() {
+        val rig = rig()
+        val telegram = FakeTelegram()
+        val bot = rig.bot(telegram)
+        val id = rig.laterMessageRunning(bot)
+        // One the first turn left running in the background, and one the message after the /stop started.
+        val earlier = rig.helperOf(id, startedAtMs = 0L)
+        val its = rig.helperOf(id, startedAtMs = System.currentTimeMillis() + 60_000L)
+
+        val stop = me.rerere.rikkahub.data.telegram.TelegramIncomingMessage(updateId = 3, messageId = 3, chatId = owner, senderId = owner, text = "/stop")
+        rig.drive(timeoutMs = 30_000) { bot.handleBuiltInCommand(cfg, stop) }
+        rig.provider.gate(MODEL_ID, 2).release()
+
+        assertTrue("the earlier helper stopped", earlier.isCancelled)
+        assertFalse("the later message's own helper runs on", its.isCancelled)
+        val texts = telegram.sentTexts(owner)
+        assertTrue(texts.toString(), texts.any { it == "🛑 Stopped what came before this /stop. The message after it is being answered." })
+        assertFalse("never \"Nothing to stop\" with a helper running", texts.any { it.startsWith("🛑 Nothing to stop") })
+        rig.awaitState(id, timeoutMs = 30_000) { c -> c.currentMessages.any { it.toText() == "Later answer." } }
+    }
+
+    @Test
+    fun `stop after a new that left the message after it in the old chat still stops what that message left running`() {
+        val rig = rig()
+        val telegram = FakeTelegram()
+        val bot = rig.bot(telegram)
+        val old = rig.laterMessageRunning(bot)
+        me.rerere.rikkahub.data.ai.tools.ToolApprovalAllowList.grantForChat(old, "web_fetch")
+
+        val newCommand = me.rerere.rikkahub.data.telegram.TelegramIncomingMessage(updateId = 3, messageId = 3, chatId = owner, senderId = owner, text = "/new")
+        rig.drive(timeoutMs = 30_000) { bot.handleBuiltInCommand(cfg, newCommand) }
+        assertTrue("a clean approval slate", me.rerere.rikkahub.data.ai.tools.ToolApprovalAllowList.listForChat(old).isEmpty())
+        // A helper the message after the /new starts in the old chat, then its turn ends.
+        val its = rig.helperOf(old, startedAtMs = System.currentTimeMillis())
+        rig.provider.gate(MODEL_ID, 2).release()
+        rig.awaitState(old, timeoutMs = 30_000) { c -> c.currentMessages.any { it.toText() == "Later answer." } }
+        rig.awaitValue(30_000, { "that message's turn never ended" }) { true.takeIf { bot.turnJobs[owner] == null } }
+
+        val stop = me.rerere.rikkahub.data.telegram.TelegramIncomingMessage(updateId = 5, messageId = 5, chatId = owner, senderId = owner, text = "/stop")
+        rig.drive(timeoutMs = 30_000) { bot.handleBuiltInCommand(cfg, stop) }
+
+        assertTrue("the helper it left running stopped", its.isCancelled)
+        val texts = telegram.sentTexts(owner)
+        assertFalse(texts.toString(), texts.any { it.startsWith("🛑 Nothing to stop") })
+    }
+
+    /** /new (update 3) handled while the message after it (update 4) runs in [old]; then that turn ends. Returns its helper. */
+    private fun ChatEngineRig.newThenLaterTurnEnds(bot: TelegramBotService, old: Uuid): kotlinx.coroutines.Job {
+        val newCommand = me.rerere.rikkahub.data.telegram.TelegramIncomingMessage(updateId = 3, messageId = 3, chatId = owner, senderId = owner, text = "/new")
+        drive(timeoutMs = 30_000) { bot.handleBuiltInCommand(cfg, newCommand) }
+        assertNull("its turn still runs", bot.strandedConversations[owner]!!.endedAtMs)
+        val its = helperOf(old, startedAtMs = System.currentTimeMillis())
+        provider.gate(MODEL_ID, 2).release()
+        awaitState(old, timeoutMs = 30_000) { c -> c.currentMessages.any { it.toText() == "Later answer." } }
+        awaitValue(30_000, { "that message's turn never ended" }) { true.takeIf { bot.turnJobs[owner] == null } }
+        assertNotNull("its end is on the record", bot.strandedConversations[owner]!!.endedAtMs)
+        return its
+    }
+
+    @Test
+    fun `once that message's turn has ended, a stop here stops what it left running, never his reply in the old chat`() {
+        val rig = rig()
+        val telegram = FakeTelegram()
+        val bot = rig.bot(telegram)
+        val old = rig.laterMessageRunning(bot)
+        val its = rig.newThenLaterTurnEnds(bot, old)
+        // He goes on in the old chat in the app: a reply still being written, and a helper of its own.
+        rig.provider.script(MODEL_ID, reply("Hotel answer.", pauseAfterChunk = 1))
+        rig.send(old, "and the hotel")
+        rig.awaitGate(rig.provider.gate(MODEL_ID, 3), timeoutMs = 30_000)
+        val his = rig.helperOf(old, startedAtMs = System.currentTimeMillis())
+
+        val stop = me.rerere.rikkahub.data.telegram.TelegramIncomingMessage(updateId = 5, messageId = 5, chatId = owner, senderId = owner, text = "/stop")
+        rig.drive(timeoutMs = 30_000) { bot.handleBuiltInCommand(cfg, stop) }
+
+        assertTrue("what that message left running stopped", its.isCancelled)
+        assertFalse("his own helper there runs on", his.isCancelled)
+        rig.provider.gate(MODEL_ID, 3).release()
+        rig.awaitState(old, timeoutMs = 30_000) { c -> c.currentMessages.any { it.toText() == "Hotel answer." } }
+        assertFalse("his reply there was never stopped", rig.provider.cancelled.contains("$MODEL_ID#3"))
+    }
+
+    @Test
+    fun `stop in a backlog after that message's turn ended still stops what it left running`() {
+        val rig = rig()
+        val telegram = FakeTelegram()
+        val bot = rig.bot(telegram)
+        val old = rig.laterMessageRunning(bot)
+        val its = rig.newThenLaterTurnEnds(bot, old)
+        // The message after the /stop (update 6) already runs, in the fresh chat, when the /stop (update 5) is handled.
+        rig.provider.script(MODEL_ID, reply("Fresh answer.", pauseAfterChunk = 1))
+        bot.dispatchUpdates(cfg, listOf(text(6, owner, owner, "and a hotel")))
+        rig.awaitGate(rig.provider.gate(MODEL_ID, 3), timeoutMs = 30_000)
+
+        val stop = me.rerere.rikkahub.data.telegram.TelegramIncomingMessage(updateId = 5, messageId = 5, chatId = owner, senderId = owner, text = "/stop")
+        rig.drive(timeoutMs = 30_000) { bot.handleBuiltInCommand(cfg, stop) }
+        rig.provider.gate(MODEL_ID, 3).release()
+
+        assertTrue("what the message after the /new left running stopped", its.isCancelled)
+        val texts = telegram.sentTexts(owner)
+        assertTrue(texts.toString(), texts.any { it == "🛑 Stopped what came before this /stop. The message after it is being answered." })
+        val fresh = rig.conversationOf(owner)
+        rig.awaitState(fresh, timeoutMs = 30_000) { c -> c.currentMessages.any { it.toText() == "Fresh answer." } }
+    }
+
+    @Test
+    fun `a new from a chat that shares the old conversation with one other chat stops nothing of the other's there`() {
+        val rig = rig()
+        val telegram = FakeTelegram()
+        val bot = rig.bot(telegram)
+        rig.provider.script(MODEL_ID, reply("First answer."), reply("Later answer.", pauseAfterChunk = 1))
+        bot.dispatchUpdates(cfg, listOf(text(1, other, other, "plan the trip")))
+        val shared = rig.conversationOf(other)
+        rig.awaitState(shared, timeoutMs = 30_000) { c -> c.currentMessages.any { it.toText() == "First answer." } }
+        rig.awaitValue(30_000, { "the first turn never ended" }) { true.takeIf { bot.turnJobs[other] == null } }
+        // His own chat is bound to the same conversation, and a turn of his started a helper there.
+        rig.drive {
+            rig.koin.get<TelegramChatRepository>().upsert(
+                me.rerere.rikkahub.data.db.entity.TelegramChatEntity(chatId = owner, conversationId = shared.toString(), createdAtMs = 1, lastMessageAtMs = 1),
+            )
+        }
+        val his = rig.helperOf(shared, startedAtMs = 0L)
+        // The other chat's message after its /new already runs there when the /new is handled.
+        bot.dispatchUpdates(cfg, listOf(text(4, other, other, "and a car")))
+        rig.awaitGate(rig.provider.gate(MODEL_ID, 2), timeoutMs = 30_000)
+
+        val newCommand = me.rerere.rikkahub.data.telegram.TelegramIncomingMessage(updateId = 3, messageId = 3, chatId = other, senderId = other, text = "/new")
+        rig.drive(timeoutMs = 30_000) { bot.handleBuiltInCommand(cfg, newCommand) }
+        rig.provider.gate(MODEL_ID, 2).release()
+
+        assertFalse("his helper in the conversation they share runs on", his.isCancelled)
+        assertNull("nothing there is this chat's to stop later", bot.strandedConversations[other])
+        rig.awaitState(shared, timeoutMs = 30_000) { c -> c.currentMessages.any { it.toText() == "Later answer." } }
+    }
+
+    @Test
+    fun `a turn that ended before the new recorded it is on the record as ended`() {
+        // M-1: the message after the /new may finish between the /new finding it and recording it; its
+        // own end then found no record to mark, and a later /stop stopped the whole old chat.
+        val rig = rig()
+        val bot = rig.bot(FakeTelegram())
+        val ended = TelegramBotService.RunningTurn(updateId = 4, startedAtMs = 0L)
+
+        bot.recordStranded(owner, Uuid.random(), ended)
+
+        assertNotNull("a later /stop reaches only what that turn started", bot.strandedConversations[owner]!!.endedAtMs)
     }
 }

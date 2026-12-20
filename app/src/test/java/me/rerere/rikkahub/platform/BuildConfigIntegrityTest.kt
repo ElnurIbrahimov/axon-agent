@@ -33,7 +33,13 @@ class BuildConfigIntegrityTest {
             "RIKKAHUB_KEY_PASSWORD",
         ).forEach { assertTrue("missing $it support", app.contains(it)) }
         assertTrue("incomplete env is a hard error", app.contains("set all of RIKKAHUB_KEYSTORE"))
-        assertTrue("fail-fast switch exists", app.contains("rikkahub.requireReleaseSigning"))
+        // S12: the switch the build reads is the one tools/release.sh turns on.
+        val signingSwitch = Regex("""gradleProperty\("(rikkahub\.requireReleaseSigning)"\)""").find(app)?.groupValues?.get(1)
+        assertTrue("the build reads a fail-fast switch", signingSwitch != null)
+        val release = repoFile("tools/release.sh").readText().replace("\r\n", "\n")
+        // On the build command itself: the comment above it names the switch too.
+        val buildsWithSwitch = release.lines().any { line -> line.trimStart().startsWith("./gradlew ") && "-P$signingSwitch=true" in line }
+        assertTrue("tools/release.sh builds with -P$signingSwitch=true", buildsWithSwitch)
         assertTrue("unsigned release is called out", app.contains("UNSIGNED"))
     }
 

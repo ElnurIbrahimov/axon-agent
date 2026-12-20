@@ -64,8 +64,7 @@ class PlaceholderCacheTest {
 
     @Test
     fun `toggle defaults on and is exposed in display settings`() {
-        val prefs = repoFile("app/src/main/java/me/rerere/rikkahub/data/datastore/PreferencesStore.kt").readText().replace("\r\n", "\n")
-        assertTrue("default on", prefs.contains("val cacheFriendlyPlaceholders: Boolean = true"))
+        // Default on: SettingsRoundTripTest reads it from a fresh store.
         val page = repoFile("app/src/main/java/me/rerere/rikkahub/ui/pages/setting/SettingPreferencesGeneralPage.kt").readText().replace("\r\n", "\n")
         assertTrue("toggle row", page.contains("displaySetting.copy(cacheFriendlyPlaceholders = it)"))
         val en = repoFile("app/src/main/res/values/strings.xml").readText().replace("\r\n", "\n")

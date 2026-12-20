@@ -14,6 +14,18 @@ import me.rerere.rikkahub.data.datastore.findProvider
 fun ProviderSetting.isOnDevice(): Boolean =
     this is ProviderSetting.LiteRtLocal || this is ProviderSetting.LlamaCppLocal
 
+/**
+ * A model served from this phone or his own network: the app's engines, or an OpenAI-compatible server
+ * (llama.cpp's server, LM Studio, Ollama) at a private, loopback or local-name address. Their chat
+ * templates are the strict ones: some refuse two user turns in a row (see [mergedForRoles]).
+ *
+ * The address decides, not what serves it: a gateway on his network that forwards to a cloud model
+ * (LiteLLM, one-api) counts as local too, so its requests get the merged turns. The merge is the same
+ * on every request, so its prompt cache still holds from one turn to the next.
+ */
+internal fun ProviderSetting.runsLocally(): Boolean =
+    isOnDevice() || (this as? ProviderSetting.OpenAI)?.baseUrl?.let { me.rerere.rikkahub.data.sync.isLanSyncHost(it) } == true
+
 /** Whether this model runs on one of the app's on-device engines. */
 internal fun Model.isOnDevice(settings: Settings): Boolean =
     findProvider(settings.providers)?.isOnDevice() == true

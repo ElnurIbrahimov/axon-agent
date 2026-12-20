@@ -34,6 +34,8 @@ import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.MessageNode
 import me.rerere.rikkahub.data.repository.FolderRepository
 import me.rerere.rikkahub.testsupport.chat.ChatEngineRig
+import me.rerere.rikkahub.testsupport.chat.ChatEngineRig.Companion.MODEL_ID
+import me.rerere.rikkahub.testsupport.chat.GatedScriptedProvider.Companion.reply
 import me.rerere.rikkahub.utils.JsonInstant
 import me.rerere.rikkahub.web.WebSessions
 import me.rerere.rikkahub.web.WebStreamGuard
@@ -191,5 +193,25 @@ class WebScopeRoutesTest {
             client.post("/api/conversations/${s.phoneChat}/nodes/$node/favorite") { contentType(json); setBody("""{"favorite":true}""") }
         }
         assertEquals(listOf(HttpStatusCode.NotFound, HttpStatusCode.NotFound, HttpStatusCode.NotFound), listOf(steer, model, star))
+    }
+
+    @Test
+    fun `a helper's log chat takes no message from the browser`() {
+        // B9b fix round 4, M-3: the app shows a helper's chat read-only; a send from the browser ran as
+        // an ordinary turn of the assistant it ran as, on the helper's model, with that one's headers.
+        val s = setUp()
+        s.rig.provider.script(MODEL_ID, reply("ok"))
+        val log = s.rig.newChat(history = listOf(UIMessage.user("look it up"), UIMessage.assistant("found it")))
+        s.rig.drive { s.rig.service.saveConversation(log, s.rig.service.getConversationFlow(log).value.copy(title = "[Sub-agent] Scout")) }
+
+        val (sent, _) = s.call {
+            client.post("/api/conversations/$log/messages") {
+                contentType(ContentType.Application.Json)
+                setBody("""{"parts":[{"type":"text","text":"and the hotel"}]}""")
+            }
+        }
+
+        assertEquals(HttpStatusCode.Conflict, sent)
+        assertEquals("nothing was sent", 2, s.rig.service.getConversationFlow(log).value.currentMessages.size)
     }
 }

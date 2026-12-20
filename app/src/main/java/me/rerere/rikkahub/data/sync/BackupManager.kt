@@ -249,9 +249,15 @@ internal fun InputStream.copyToWithLimit(
  * [seal], with the plaintext byte count for the archive total. The restore writes only the sealed
  * bytes, once: plaintext written first and overwritten later can outlive the overwrite on flash.
  */
-internal fun sealPortableEntry(input: InputStream, maxBytes: Long, seal: (ByteArray) -> ByteArray): Pair<ByteArray, Long> {
+internal fun sealPortableEntry(
+    input: InputStream,
+    maxBytes: Long,
+    /** What to say past [maxBytes]: the ceiling, or no room left ([BackupSizeLimits.nextEntryCap]). */
+    limitMessage: String = "Backup archive exceeds its size ceiling",
+    seal: (ByteArray) -> ByteArray,
+): Pair<ByteArray, Long> {
     val plain = ByteArrayOutputStream()
-    val read = input.copyToWithLimit(plain, maxBytes) { "Backup archive exceeds its size ceiling" }
+    val read = input.copyToWithLimit(plain, maxBytes) { limitMessage }
     return seal(plain.toByteArray()) to read
 }
 
@@ -709,30 +715,9 @@ class BackupManager(
                                 "staging the archive workspace: the manifest includes it, the selection excluded it",
                             )
                         }
-                        // The declared sizes are an upper bound for what is unpacked below.
-                        val unpackedSize = zip.entries().asSequence().sumOf { it.size.coerceAtLeast(0L) }
-                        val freeBytes = allocatableBytes(staging)
-                        restoreSpaceShortfall(unpackedSize, freeBytes)?.let { error(it) }
-                        val limits = BackupSizeLimits.forFreeSpace(freeBytes)
-                        for (entry in zip.entries()) {
-                            currentCoroutineContext().ensureActive()
-                            iteratedEntries++
-                            // entry.size is declared metadata and
-                            // can lie; this pre-check is only a cheap early abort. The
-                            // authoritative caps run on actually-decompressed bytes in
-                            // copyToWithLimit below.
-                            backupArchiveLimitViolation(
-                                iteratedEntries, entry.size, totalBytes, limits,
-                                writtenBytes = totalBytes + entry.size.coerceAtLeast(0),
-                            )?.let { message ->
-                                throw IllegalArgumentException(message)
-                            }
-                            if (entry.isDirectory) continue
-                            if (!trustCredentials && untrustedArchiveDrops(entry.name)) {
-                                android.util.Log.w("BackupManager", "stageRestore: skipped ${entry.name} from an untrusted archive")
-                                continue
-                            }
-                            val target = when (entry.name) {
+                        // Where each entry unpacks to; null = not restored (its category is off, SHM,
+                        // or a directory). One answer for the room checks and the unpack below.
+                        fun targetFor(entry: ZipEntry): File? = if (entry.isDirectory) null else when (entry.name) {
                                 "settings.json" -> File(staging, "settings.json")
                                 "secrets.json" -> File(staging, "secrets.json")
                                 DatabaseBackup.ARCHIVE_DATABASE -> if (extractDatabase) stagedDatabase else null
@@ -759,7 +744,37 @@ class BackupManager(
 
                                     else -> null
                                 }
-                            } ?: continue
+                            }
+                        fun restores(entry: ZipEntry): Boolean =
+                            (trustCredentials || !untrustedArchiveDrops(entry.name)) && targetFor(entry) != null
+                        // The declared sizes of what is unpacked are an upper bound for it. An entry
+                        // that is skipped (attachments with files off, an untrusted credential) costs
+                        // nothing, and used to refuse a restore the phone had room for.
+                        val unpackedSize = zip.entries().asSequence().filter(::restores).sumOf { it.size.coerceAtLeast(0L) }
+                        val freeBytes = allocatableBytes(staging)
+                        restoreSpaceShortfall(unpackedSize, freeBytes)?.let { error(it) }
+                        val limits = BackupSizeLimits.forFreeSpace(freeBytes)
+                        for (entry in zip.entries()) {
+                            currentCoroutineContext().ensureActive()
+                            iteratedEntries++
+                            val restored = restores(entry)
+                            // entry.size is declared metadata and
+                            // can lie; this pre-check is only a cheap early abort. The
+                            // authoritative caps run on actually-decompressed bytes in
+                            // copyToWithLimit below. An entry that is not unpacked is not counted.
+                            val declared = if (restored) entry.size.coerceAtLeast(0) else 0L
+                            backupArchiveLimitViolation(
+                                iteratedEntries, declared, totalBytes, limits,
+                                writtenBytes = totalBytes + declared,
+                            )?.let { message ->
+                                throw IllegalArgumentException(message)
+                            }
+                            if (entry.isDirectory) continue
+                            if (!trustCredentials && untrustedArchiveDrops(entry.name)) {
+                                android.util.Log.w("BackupManager", "stageRestore: skipped ${entry.name} from an untrusted archive")
+                                continue
+                            }
+                            val target = targetFor(entry) ?: continue
                             require(seen.add(entry.name)) { "Duplicate backup entry: ${entry.name}" }
                             check(target.parentFile!!.isDirectory || target.parentFile!!.mkdirs()) {
                                 "Cannot create backup staging directory"
@@ -776,7 +791,7 @@ class BackupManager(
                                     // or saved keys in plaintext, not even briefly. PortableCredentials
                                     // unwraps through the stores' write paths and deletes the
                                     // file; a legacy plaintext snapshot still applies.
-                                    val (sealed, read) = sealPortableEntry(input, entryCap) { plain ->
+                                    val (sealed, read) = sealPortableEntry(input, entryCap, limitMessage = overCap) { plain ->
                                         PrefsFileCipher.wrap(plain, AndroidKeystoreSecretKeyProvider)
                                     }
                                     totalBytes += read
@@ -1427,7 +1442,8 @@ internal fun restoreSpaceShortfall(neededBytes: Long, usableBytes: Long): String
     if (neededBytes + BackupSizeLimits.FREE_SPACE_RESERVE_BYTES <= usableBytes) return null
     val mib = 1024 * 1024
     return "Not enough free space to restore this backup " +
-        "(${neededBytes / mib} MB to unpack, ${usableBytes / mib} MB free)."
+        "(${neededBytes / mib} MB to unpack plus ${BackupSizeLimits.FREE_SPACE_RESERVE_BYTES / mib} MB kept free " +
+        "for the app; ${usableBytes / mib} MB free)."
 }
 
 /**

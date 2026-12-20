@@ -1,9 +1,13 @@
 #!/usr/bin/env bash
 # Automates the mechanical release cut documented in docs/releases.md (improve-10 M54).
 #
-# Usage: tools/release.sh [patch|minor] [--skip-gate]
-#   patch  - 2.8.84-myagent (275) -> 2.8.85-myagent (276)   [default]
-#   minor  - 2.8.84-myagent (275) -> 2.9.0-myagent (276)
+# Usage: tools/release.sh [patch|minor] [--bump-code] [--skip-gate]
+#   patch  - 2.8.93-myagent (284) -> 2.8.94-myagent (284)   [default]
+#   minor  - 2.8.93-myagent (284) -> 2.9.0-myagent (284)
+#   --bump-code: also raise versionCode by one. Off by default: the code stays put so the previous
+#                APK still installs over this one as a rollback that keeps his data (see the
+#                versionCode comment in app/build.gradle.kts). Raise it only for a release that
+#                must refuse a downgrade.
 #   --skip-gate: skip the full verify.sh run. Requires ALLOW_UNVERIFIED_RELEASE=1, because
 #                a release whose only check is a two-file string compare is not a release.
 #   The pre-release gate always runs with --from-scratch: a gate graded on an earlier run's
@@ -11,7 +15,8 @@
 #
 # Steps (deep-20 C35/L20-F2 - gate AFTER the row, not before): bump
 # app/build.gradle.kts -> `chore: release` commit -> docs table row commit -> FULL gate
-# -> :app:assembleFullRelease -> output-metadata assert -> annotated tag -> pin re-check.
+# -> :app:assembleFullRelease (signing required) -> output-metadata assert -> signer pin
+# (tools/check-apk-signer.sh) -> native-lib check -> annotated tag -> pin re-check.
 # The old order bumped and then gated while the last table row was still the previous
 # release, so ReleasesTablePinTest failed by construction and the default path could
 # never pass its own gate. Prints the APK path and sha256 at the end.
@@ -37,10 +42,12 @@ if [ -z "$PYTHON" ]; then
 fi
 
 BUMP="patch"
+BUMP_CODE=0
 SKIP_GATE=0
 for arg in "$@"; do
     case "$arg" in
         patch|minor) BUMP="$arg" ;;
+        --bump-code) BUMP_CODE=1 ;;
         --skip-gate)
             if [ "${ALLOW_UNVERIFIED_RELEASE:-0}" != "1" ]; then
                 echo "release.sh: --skip-gate requires ALLOW_UNVERIFIED_RELEASE=1" >&2
@@ -56,12 +63,14 @@ if [ -n "$(git status --porcelain)" ]; then
     echo "release.sh: working tree is dirty - commit or stash first" >&2
     exit 1
 fi
+# The signer check runs after the bump and the build; prove its comparison before anything is cut.
+bash tools/check-apk-signer.sh --self-test
 
 # Audit 2026-10-18 P0.7.4 - the release identity is asserted, not assumed:
 #  1. the table's last row must already describe the CURRENT build.gradle version
 #     (otherwise the docs row is stale and ReleasesTablePinTest cannot pass);
 #  2. with --skip-gate a recorded full-lane log MUST be supplied (GATE_LOG=...);
-#  3. the signed APK is verified with apksigner before tagging.
+#  3. the APK is verified before tagging: signed by the pinned release key and nobody else.
 GRADLE="app/build.gradle.kts"
 DOCS="docs/releases.md"
 # `|| true` on these lookups: under set -e + pipefail a grep that finds nothing ended the script
@@ -91,7 +100,10 @@ NAME="$CUR_NAME"
 BASE="${NAME%-myagent}"
 IFS='.' read -r MA MI PA <<<"$BASE"
 
-NEXT_CODE=$((CODE + 1))
+NEXT_CODE="$CODE"
+if [ "$BUMP_CODE" -eq 1 ]; then
+    NEXT_CODE=$((CODE + 1))
+fi
 if [ "$BUMP" = "minor" ]; then
     NEXT_NAME="$MA.$((MI + 1)).0-myagent"
 else
@@ -105,7 +117,9 @@ if [ -t 0 ]; then
 fi
 
 # --- bump ---
-sed -i "s/versionCode = $CODE/versionCode = $NEXT_CODE/" "$GRADLE"
+if [ "$NEXT_CODE" != "$CODE" ]; then
+    sed -i "s/versionCode = $CODE/versionCode = $NEXT_CODE/" "$GRADLE"
+fi
 sed -i "s/versionName = \"$NAME\"/versionName = \"$NEXT_NAME\"/" "$GRADLE"
 
 # --- release commit (bump alone; the bump must be committed before the gate so an
@@ -172,7 +186,10 @@ else
 fi
 
 # --- APK ---
-./gradlew :app:assembleFullRelease --console=plain -Prikkahub.gitSha="$(git rev-parse --short=9 HEAD)"
+# S12: -Prikkahub.requireReleaseSigning=true turns missing signing config into a build failure
+# (app/build.gradle.kts) instead of a warning and an unsigned artefact.
+./gradlew :app:assembleFullRelease --console=plain -Prikkahub.requireReleaseSigning=true \
+    -Prikkahub.gitSha="$(git rev-parse --short=9 HEAD)"
 META="app/build/outputs/apk/full/release/output-metadata.json"
 grep -q "\"versionCode\": $NEXT_CODE" "$META"
 grep -q "\"versionName\": \"$NEXT_NAME\"" "$META"
@@ -196,49 +213,10 @@ fi
 echo "release.sh: APK $APK"
 echo "release.sh: sha256 $SHA"
 
-# Audit 2026-10-18 P0.7.4 - a release that is not signed cannot be installed/upgraded
-# over the previous build, and the old script only grepped output-metadata.json.
-SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
-if [ -z "$SDK_DIR" ] && [ -f local.properties ]; then
-    # audit/2026-10-29 10.1 - `sdk.dir` on Windows is written with Java-style escapes
-    # (`sdk.dir=C\:/Users/...`), and the sed that decoded them produced `C/:/Users/...` or
-    # dropped every separator: apksigner was then never found, the script exited AFTER
-    # building a correctly signed APK but BEFORE tagging it, and the release was left half-cut
-    # with the bump and the table row already committed. Escaping is the bug, so escaping is
-    # not the tool: the only backslashes in this value are escapes, so they are deleted by
-    # their octal code (\134 = backslash, \015 = CR from the .properties line ending).
-    SDK_DIR=$(grep -E '^sdk\.dir=' local.properties | head -1 | cut -d= -f2- | tr -d '\134\015' || true)
-    SDK_DIR=$(printf '%s' "$SDK_DIR" | sed -e 's/^[[:space:]]*//')
-fi
-# A machine with ANDROID_HOME unset and no sdk.dir still has a default SDK location.
-if [ -z "$SDK_DIR" ] && [ -d "${LOCALAPPDATA:-$HOME}/Android/Sdk" ]; then
-    SDK_DIR="${LOCALAPPDATA:-$HOME}/Android/Sdk"
-fi
-# A machine with ANDROID_HOME unset and no sdk.dir still has a default SDK location.
-if [ -z "$SDK_DIR" ] && [ -d "${LOCALAPPDATA:-$HOME}/Android/Sdk" ]; then
-    SDK_DIR="${LOCALAPPDATA:-$HOME}/Android/Sdk"
-fi
-# A machine with ANDROID_HOME unset and no sdk.dir still has a default SDK location; look there
-# rather than declaring the APK unverifiable.
-if [ -z "$SDK_DIR" ] && [ -d "${LOCALAPPDATA:-$HOME}/Android/Sdk" ]; then
-    SDK_DIR="${LOCALAPPDATA:-$HOME}/Android/Sdk"
-fi
-APKSIGNER=""
-if [ -n "$SDK_DIR" ]; then
-    for candidate in "$SDK_DIR"/build-tools/*/apksigner.bat "$SDK_DIR"/build-tools/*/apksigner; do
-        if [ -f "$candidate" ]; then APKSIGNER="$candidate"; fi
-    done
-fi
-if [ -z "$APKSIGNER" ]; then
-    echo "release.sh: apksigner not found (set ANDROID_HOME or sdk.dir in local.properties)" >&2
-    [ "${ALLOW_UNSIGNED_APK:-0}" = "1" ] || exit 1
-elif "$APKSIGNER" verify --print-certs "$APK" >/dev/null 2>&1; then
-    echo "release.sh: APK signature verified ($APKSIGNER)"
-else
-    echo "release.sh: APK is NOT signed or its signature is invalid: $APK" >&2
-    [ "${ALLOW_UNSIGNED_APK:-0}" = "1" ] || exit 1
-    echo "release.sh: ALLOW_UNSIGNED_APK=1 - continuing unsigned (release notes must say so)"
-fi
+# Audit 2026-10-18 P0.7.4 / S12 - a release that is not signed by the release key cannot be installed
+# over the previous build, and `apksigner verify` alone accepted any valid signature (a debug or
+# throwaway key passed). The signer's certificate is compared with the pinned SHA-256; no override.
+bash tools/check-apk-signer.sh "$APK"
 # The merged manifest must still declare the vendor GPU libraries LiteRT opens; without them
 # every on-device model quietly runs on the CPU (see the script).
 bash tools/check-apk-native-libs.sh "$APK"

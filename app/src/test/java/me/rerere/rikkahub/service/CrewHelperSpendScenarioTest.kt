@@ -256,4 +256,36 @@ class CrewHelperSpendScenarioTest {
         /** What the task asks when today's limit stops it (ChatRoomTeamTask.BUDGET). */
         const val BUDGET_QUESTION = "Today's room budget is used up. Carry on anyway?"
     }
+
+    @Test
+    fun `the daily-limit check before a dispatch reads the crew chat's row, not its messages`() {
+        val rig = ChatEngineRig(recordQueries = true) { s -> s.copy(assistants = s.assistants + rex) }.also { rig = it }
+        val id = room(rig)
+        // Not open: the check reads it from the database, on every dispatch.
+        rig.drive { rig.service.dropSession(id) }
+        rig.queries.clear()
+
+        rig.drive { rig.service.rooms.crewBudgetRefusal(id) }
+
+        val nodeReads = rig.queries.filter { "FROM message_node WHERE conversation_id = ?" in it }
+        assertEquals("message reads for a check that reads none: $nodeReads", 0, nodeReads.size)
+    }
+
+    @Test
+    fun `booking a helper's spend into a crew chat does not rebuild its search index`() {
+        val rig = ChatEngineRig(recordQueries = true) { s -> s.copy(assistants = s.assistants + rex) }.also { rig = it }
+        val id = room(rig)
+        rig.queries.clear()
+
+        rig.drive {
+            rig.service.rooms.bookHelperRun(
+                id,
+                listOf(UIMessage(role = MessageRole.ASSISTANT, parts = listOf(UIMessagePart.Text("Found it.")), usage = usage)),
+            )
+        }
+
+        val indexWork = rig.queries.filter { "message_fts" in it }
+        assertEquals("search-index statements for a spend change: $indexWork", 0, indexWork.size)
+        assertEquals("the spend is saved", 150L, rig.persisted(id)!!.roomConfig.spentToday(LocalDate.now().toString()).tokens)
+    }
 }

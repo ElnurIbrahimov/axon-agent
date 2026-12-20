@@ -52,13 +52,8 @@ class SearchCurationWiringTest {
     }
 
     @Test
-    fun `settings persist the domain lists and the search page surfaces them`() {
-        val store = repoFile("app/src/main/java/me/rerere/rikkahub/data/datastore/PreferencesStore.kt").readText().replace("\r\n", "\n")
-        assertTrue(store.contains("SEARCH_BLOCKED_DOMAINS = stringPreferencesKey(\"search_blocked_domains\")"))
-        assertTrue(store.contains("SEARCH_BOOSTED_DOMAINS = stringPreferencesKey(\"search_boosted_domains\")"))
-        assertTrue(store.contains("val searchBlockedDomains: List<String> = emptyList()"))
-        assertTrue(store.contains("val searchBoostedDomains: List<String> = emptyList()"))
-
+    fun `the search page surfaces the domain lists`() {
+        // That the lists persist (and start empty) is SettingsRoundTripTest's, through the store.
         val page = repoFile("app/src/main/java/me/rerere/rikkahub/ui/pages/setting/SettingSearchPage.kt").readText().replace("\r\n", "\n")
         assertTrue(page.contains("DomainRulesSection("))
         assertTrue(page.contains("EngineHealthSection(services = settings.searchServices)"))

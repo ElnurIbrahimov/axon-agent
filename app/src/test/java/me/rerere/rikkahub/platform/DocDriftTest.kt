@@ -44,6 +44,9 @@ class DocDriftTest {
         assertFalse("GenerationHandler was renamed to GenerationLoop", doc.contains("GenerationHandler"))
         assertTrue(doc.contains("GenerationLoop"))
         assertTrue(repoFile("app/src/main/java/me/rerere/rikkahub/data/ai/GenerationLoop.kt").isFile)
+        // E14: its file:line references went stale (ChatService.kt:1252 came to point at queue-restore
+        // code); places are named by file and symbol instead.
+        assertEquals("a file:line reference", null, Regex("""\.(kt|kts|xml):\d""").find(doc)?.value)
     }
 
     @Test

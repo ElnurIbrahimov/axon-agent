@@ -950,7 +950,9 @@ class SubAgentEngine(
     private suspend fun crewRefusal(parentChatId: String?): String? {
         val parent = parentChatId ?: return null
         val sink = SubAgentSpend.sink ?: return null
-        return cancellableCatching { sink.refusal(parent) }
+        // The helpers it started that still work count too: they are booked only when they end.
+        val inFlight = SubAgentSpend.inFlightSpend(registry.activeRuns(), parent, SubAgentBudget.live::spendOf)
+        return cancellableCatching { sink.refusal(parent, inFlight) }
             .onFailure { Log.w(TAG, "crew budget read failed for $parent; the helper may start", it) }
             .getOrNull()
     }

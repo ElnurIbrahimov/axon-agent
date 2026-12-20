@@ -43,6 +43,7 @@ import me.rerere.rikkahub.data.datastore.findProvider
 import me.rerere.rikkahub.data.datastore.getCurrentAssistant
 import me.rerere.rikkahub.data.db.entity.TelegramChatEntity
 import me.rerere.rikkahub.data.model.Conversation
+import me.rerere.rikkahub.data.model.withAssistantModel
 import me.rerere.rikkahub.data.repository.ConversationRepository
 import me.rerere.rikkahub.data.repository.TelegramChatRepository
 import me.rerere.rikkahub.data.telegram.AttachmentKind
@@ -207,8 +208,16 @@ class TelegramBotService : Service() {
         }
     }
 
-    /** Follow-ups waiting for their chat's running turn to finish ([handleIncoming]), per chat. */
-    private val queuedTurns = java.util.concurrent.ConcurrentHashMap<Long, MutableSet<Job>>()
+    /**
+     * Follow-ups waiting for their chat's running turn to finish ([handleIncoming]), by coroutine,
+     * with the update each came in, so a /stop or /new drops only what came before it
+     * ([dropQueuedTurns]).
+     */
+    private val queuedTurns = PendingTurns()
+
+    private fun markQueued(chatId: Long, job: Job, updateId: Long) = queuedTurns.mark(chatId, job, updateId)
+
+    private fun unmarkQueued(chatId: Long, job: Job?) = queuedTurns.unmark(chatId, job)
 
     /**
      * Per-chat serialization for non-built-in messages. The poll loop launches each
@@ -221,7 +230,8 @@ class TelegramBotService : Service() {
     internal fun mutexFor(chatId: Long): Mutex = chatMutexes.getOrPut(chatId) { Mutex() }
 
     /** Phase 7.4 - per-chat inbound burst limiter (see [InboundRateLimiter]). */
-    private val inboundRateLimiter = InboundRateLimiter()
+    @Volatile
+    internal var inboundRateLimiter = InboundRateLimiter()
 
     /**
      * Per-toolCallId mutex used to serialise inline-keyboard tap callbacks for the SAME
@@ -243,6 +253,122 @@ class TelegramBotService : Service() {
      * Recovery used to require force-stopping the app.
      */
     internal val turnJobs = java.util.concurrent.ConcurrentHashMap<Long, Job>()
+
+    /**
+     * A running turn as a /stop or /new needs it: the update its message came in, when it took the
+     * chat, the conversation it answers in once it has looked it up, and the ticket its message goes
+     * into that conversation with (made when it takes the chat, so a command can always tell whether
+     * the message has started).
+     */
+    internal class RunningTurn(val updateId: Long, val startedAtMs: Long) {
+        val ticket = TurnTicket()
+
+        @Volatile
+        var conversationId: Uuid? = null
+    }
+
+    /** Each running turn's [RunningTurn] ([turnJobs]'s jobs). */
+    private val runningTurns = java.util.concurrent.ConcurrentHashMap<Job, RunningTurn>()
+
+    /**
+     * [chatId]'s running turn when its message came before update [before] (a /stop or /new), taken
+     * off [turnJobs] to be cancelled; null when none runs or the one running came after it. Taken
+     * BEFORE the command stops the generation: stopping it frees the chat, and the follow-up kept for
+     * after the command becomes the running turn, which the command must not cancel.
+     */
+    internal fun takeTurnBefore(chatId: Long, before: Long): Job? {
+        val job = turnJobs[chatId] ?: return null
+        if ((runningTurns[job]?.updateId ?: Long.MIN_VALUE) >= before) return null
+        return job.takeIf { turnJobs.remove(chatId, it) }
+    }
+
+    /**
+     * [chatId]'s running turn when its message came at or after update [from]: a backlog where the
+     * message sent after a /stop or /new already runs. Null when none runs, or the one running came
+     * before the command (it is the command's to stop).
+     */
+    internal fun turnAfter(chatId: Long, from: Long): RunningTurn? =
+        turnJobs[chatId]?.let { runningTurns[it] }?.takeIf { it.updateId >= from }
+
+    /** The conversation [turnJob]'s turn answers in, once it has looked it up. */
+    internal fun conversationOf(turnJob: Job): Uuid? = runningTurns[turnJob]?.conversationId
+
+    /**
+     * Per chat: a turn looking up its conversation and a /new unbinding the chat never interleave, so
+     * a turn either has the old conversation before the /new looks (and the /new knows it) or finds
+     * the chat unbound and starts a fresh one.
+     */
+    private val bindingLocks = java.util.concurrent.ConcurrentHashMap<Long, Mutex>()
+    internal fun bindingLockFor(chatId: Long): Mutex = bindingLocks.getOrPut(chatId) { Mutex() }
+
+    /**
+     * What a /new left behind in [conversationId], the conversation it unbound while [turn] (the
+     * message sent after it, a backlog that won the race) still ran there ([handleResetCommand]). That
+     * message and the helpers it starts go on there with no chat bound to it; the next /stop in the
+     * chat stops them ([stopStranded]), so it never says "Nothing to stop" over a helper still running.
+     * Once that turn has ended ([endedAtMs]) the conversation is his again (he may go on in it in the
+     * app): only the helpers the turn started are this chat's to stop, never his reply there.
+     */
+    internal class Stranded(val conversationId: Uuid, val turn: RunningTurn) {
+        @Volatile
+        var endedAtMs: Long? = null
+    }
+
+    /** Per chat: what a /new left behind ([Stranded]). */
+    internal val strandedConversations = java.util.concurrent.ConcurrentHashMap<Long, Stranded>()
+
+    /**
+     * Records that a /new left [turn] running in [conversationId] for [chatId] ([Stranded]). A turn
+     * that ended since the /new found it marked nothing (its record was not there yet): it is marked
+     * ended here. The turn's own end ([handleIncoming]) drops it from [runningTurns] before it looks
+     * for the record, so one of the two always sees the other.
+     */
+    internal fun recordStranded(chatId: Long, conversationId: Uuid, turn: RunningTurn) {
+        val stranded = Stranded(conversationId, turn)
+        strandedConversations[chatId] = stranded
+        if (runningTurns.values.none { it === turn }) stranded.endedAtMs = System.currentTimeMillis()
+    }
+
+    /**
+     * Stops what a /new left behind for [chatId] ([Stranded]) unless it is in [except] (the
+     * conversation the /stop stops anyway) or it is [later]'s (the message sent after this /stop: its
+     * turn and helpers go on, and the record stays for the next /stop). While that turn runs: its
+     * conversation, generation and helpers. Once it has ended: only the helpers it started, between
+     * its start and its end. True when anything was running.
+     */
+    internal suspend fun stopStranded(chatId: Long, except: Uuid?, later: RunningTurn? = null): Boolean {
+        val stranded = strandedConversations[chatId] ?: return false
+        if (later != null && stranded.turn === later) return false
+        strandedConversations.remove(chatId, stranded)
+        if (stranded.conversationId == except) return false
+        val endedAtMs = stranded.endedAtMs
+            ?: return runCatching { chatService.stopGeneration(stranded.conversationId, aheadOf = null) }
+                .onFailure { android.util.Log.w(TAG, "stopStranded: stopping ${stranded.conversationId} failed", it) }
+                .getOrDefault(false)
+        return runCatching {
+            org.koin.java.KoinJavaComponent.getKoin().get<me.rerere.rikkahub.subagent.SubAgentRegistry>()
+                .cancelAllForParent(stranded.conversationId.toString(), startedBeforeMs = endedAtMs, startedFromMs = stranded.turn.startedAtMs)
+        }.onFailure { android.util.Log.w(TAG, "stopStranded: the helpers of ${stranded.conversationId} were not stopped", it) }
+            .getOrDefault(0) > 0
+    }
+
+    /**
+     * What a /stop or /new stops in [convId] when the turn running answers a message sent after the
+     * command ([later], a backlog): what runs ahead of that message (a generation it waits behind) and
+     * every helper started before the turn took the chat. The turn itself, and what it started, go
+     * on. Someone else's chat on a shared conversation stops nothing of it here ([ownTurnOnly], when
+     * the caller counted it before unbinding the chat). Returns whether anything was stopped.
+     */
+    internal suspend fun stopAheadOf(chatId: Long, convId: Uuid, later: RunningTurn, ownTurnOnly: Boolean? = null): Boolean {
+        if (ownTurnOnly ?: stopsOwnTurnOnly(chatId, convId)) return false
+        val generation = chatService.stopGeneration(convId, aheadOf = later.ticket)
+        val helpers = runCatching {
+            org.koin.java.KoinJavaComponent.getKoin()
+                .get<me.rerere.rikkahub.subagent.SubAgentRegistry>()
+                .cancelAllForParent(convId.toString(), startedBeforeMs = later.startedAtMs)
+        }.onFailure { android.util.Log.w(TAG, "stopAheadOf: sub-agent cascade failed", it) }.getOrDefault(0)
+        return generation || helpers > 0
+    }
 
     /**
      * Conversations whose generation pump is currently being driven by an active
@@ -318,7 +444,7 @@ class TelegramBotService : Service() {
             // A notice left by an earlier run (killed before a poll answered) has no checker to clear it.
             clearUnreachableNotice()
             clearConflictNotice()
-            pollStallTracker.markUpdate()  // fresh baseline so the checker doesn't fire on stale state
+            pollStallTracker.startRun()  // fresh baseline so the checker doesn't fire on stale state
             val checker = TelegramPollStallChecker(
                 tracker = pollStallTracker,
                 restartPollLoop = ::restartPollLoop,
@@ -570,7 +696,7 @@ class TelegramBotService : Service() {
                     // stream back once the other one stops. Telegram did answer, so the stall
                     // checker must not read this as a dead loop; the fifth in a row puts up one notice.
                     android.util.Log.w(TAG, "pollLoop: getUpdates conflict (409); the bot keeps trying")
-                    pollStallTracker.markUpdate()
+                    pollStallTracker.markConflict()
                     if (postsConflictNotice(conflictsInARow.incrementAndGet())) postConflictNotification(e.description)
                 }
                 consecutiveErrors++
@@ -646,7 +772,35 @@ class TelegramBotService : Service() {
     private suspend fun runIncoming(cfg: me.rerere.rikkahub.data.telegram.TelegramBotConfig, incoming: TelegramIncomingMessage) {
         try { handleIncoming(cfg, incoming) }
         catch (c: kotlinx.coroutines.CancellationException) { throw c }
-        catch (e: Throwable) { android.util.Log.e(TAG, "handleIncoming threw for message ${incoming.messageId}", e) }
+        catch (e: Throwable) {
+            android.util.Log.e(TAG, "handleIncoming threw for message ${incoming.messageId}", e)
+            // Still on the accepted record (held for its album, or waiting its turn), so it threw
+            // before anything dealt with it: he hears now that it was not processed (and it comes
+            // off the record once he has), not from the next start's lost-message notice.
+            kotlinx.coroutines.withContext(NonCancellable) { if (stillAccepted(incoming)) tellNotProcessed(incoming) }
+        }
+    }
+
+    /** Whether [m] is still on the accepted record; a record that cannot be read counts as not. */
+    private fun stillAccepted(m: TelegramIncomingMessage): Boolean =
+        try {
+            lostTurns.pending().any { it.chatId == m.chatId && it.messageId == m.messageId }
+        } catch (e: Exception) {
+            android.util.Log.w(TAG, "accepted record unreadable for message ${m.messageId}", e)
+            false
+        }
+
+    /** [m] was not processed: a reply under it says so; once it went, [m] comes off the accepted record. */
+    private suspend fun tellNotProcessed(m: TelegramIncomingMessage) {
+        try {
+            client.sendMessage(chatId = m.chatId, text = QUEUED_NOT_PROCESSED, replyToMessageId = m.messageId)
+        } catch (c: kotlinx.coroutines.CancellationException) {
+            throw c
+        } catch (e: Exception) {
+            android.util.Log.w(TAG, "not-processed notice failed for message ${m.messageId}", e)
+            return
+        }
+        clearAccepted(m.chatId, listOf(m.messageId))
     }
 
     /**
@@ -656,16 +810,31 @@ class TelegramBotService : Service() {
      * it in the one reply listing the held messages that were dropped; null (the bot removed from
      * the chat, where it can no longer post) sends none. Dropped pieces come off the accepted record
      * once he is told (a notice that fails leaves them for the next start's lost-message notice);
-     * a removed bot's, which no notice can reach, come off at once.
+     * a removed bot's, which no notice can reach, come off at once, and so does everything else it
+     * had on record in that chat. A follow-up that came after the command's update stays: a backlog
+     * can hold "/stop" and then a follow-up meant for after it. Each dropped follow-up is told "not
+     * processed" under it by its own coroutine as it is cancelled. Returns how many messages were
+     * dropped (held pieces of one message count once).
      */
-    internal suspend fun dropQueuedTurns(chatId: Long, heldBefore: Long, command: String?) {
+    internal suspend fun dropQueuedTurns(chatId: Long, heldBefore: Long, command: String?): Int {
         val held = inboundBatcher.drop(chatId, heldBefore)
-        queuedTurns.remove(chatId)?.forEach { it.cancel() }
-        if (held.isEmpty()) return
+        val dropped = queuedTurns.takeBefore(chatId, heldBefore).onEach { it.cancel() }
+        val heldMessages = held.map { piece -> piece.mediaGroupId?.let { "album:$it" } ?: "message:${piece.updateId}" }.distinct().size
         if (command == null) {
-            clearAccepted(chatId, held.map { it.messageId })
-            return
+            // The bot is out of the chat: no notice reaches it, so nothing of it stays on record
+            // (each dropped follow-up's own notice fails there and used to leave it for 24 h of
+            // dead-chat notices at every start).
+            dropped.forEach { it.join() }
+            val recorded = try {
+                lostTurns.pending().filter { it.chatId == chatId }.map { it.messageId }
+            } catch (e: Exception) {
+                android.util.Log.w(TAG, "accepted record unreadable for the chat the bot left", e)
+                emptyList()
+            }
+            clearAccepted(chatId, recorded)
+            return dropped.size + heldMessages
         }
+        if (held.isEmpty()) return dropped.size
         val text = heldNotProcessedText(held, command)
         val told = try {
             client.sendMessage(chatId = chatId, text = text, replyToMessageId = held.first().messageId)
@@ -686,6 +855,7 @@ class TelegramBotService : Service() {
             }
         }
         if (told) clearAccepted(chatId, held.map { it.messageId })
+        return dropped.size + heldMessages
     }
 
     /** How long a follow-up waits behind the running turn before it is given up ([handleIncoming]). */
@@ -699,6 +869,18 @@ class TelegramBotService : Service() {
             throw c
         } catch (e: Exception) {
             android.util.Log.w(TAG, "handleIncoming: queued reaction refused", e)
+        }
+    }
+
+    /** A follow-up's turn started: its 👀 comes off. A failure only logs. */
+    private suspend fun clearQueuedReaction(m: TelegramIncomingMessage, reaction: Job) {
+        reaction.join()
+        try {
+            client.clearMessageReaction(m.chatId, m.messageId)
+        } catch (c: kotlinx.coroutines.CancellationException) {
+            throw c
+        } catch (e: Exception) {
+            android.util.Log.w(TAG, "handleIncoming: queued reaction not cleared at its turn", e)
         }
     }
 
@@ -999,6 +1181,30 @@ class TelegramBotService : Service() {
         // turns from the same chat don't interleave. Built-ins above ran without this lock
         // by design — that's the whole point of the fix.
         //
+        // Registers THIS coroutine as the chat's running turn so /stop and /new can cancel it, with
+        // its message's update (a command stops only a turn whose message came before it). On exit
+        // (normal, throw, or cancellation) the finally below clears it and releases the mutex.
+        // Made when it takes the chat: helpers started before then are not this turn's.
+        val turnJob = currentCoroutineContext()[Job]
+        var turn: RunningTurn? = null
+        fun registerTurn(): RunningTurn = turn ?: RunningTurn(m.updateId, System.currentTimeMillis()).also { taken ->
+            turn = taken
+            if (turnJob != null) {
+                runningTurns[turnJob] = taken
+                turnJobs[m.chatId] = turnJob
+            }
+        }
+        // Removes ONLY the entry that's still us, in case /new replaced it concurrently.
+        fun unregisterTurn() {
+            if (turnJob == null) return
+            runningTurns.remove(turnJob)
+            // A /new left this turn in the conversation it unbound: from now on that conversation is
+            // his again, and a /stop here reaches only the helpers this turn started ([Stranded]).
+            // Marked after the turn left [runningTurns] (a /new recording it now sees it ended:
+            // [recordStranded]) and before it leaves the chat (whoever sees it gone sees the mark).
+            strandedConversations[m.chatId]?.takeIf { it.turn === turn }?.endedAtMs = System.currentTimeMillis()
+            turnJobs.remove(m.chatId, turnJob)
+        }
         // tryLock first (vs a plain blocking withLock): a previous turn paused on tool approval
         // is abandoned for the new message below, instead of the new message waiting silently
         // behind an approval nobody may answer. Only a turn still generating is waited for.
@@ -1029,7 +1235,7 @@ class TelegramBotService : Service() {
                 // Accepted from now on: a kill while it waits is owned up to at the next start.
                 recordAccepted(m)
                 val waiting = currentCoroutineContext()[Job]
-                waiting?.let { queuedTurns.computeIfAbsent(m.chatId) { java.util.concurrent.ConcurrentHashMap.newKeySet<Job>() }.add(it) }
+                waiting?.let { markQueued(m.chatId, it, m.updateId) }
                 val reaction = scope.launch { reactQueued(m) }
                 var locked = false
                 try {
@@ -1041,33 +1247,42 @@ class TelegramBotService : Service() {
                     }
                 } catch (c: kotlinx.coroutines.CancellationException) {
                     // /stop, /new, the bot removed, or the service going away.
+                    unmarkQueued(m.chatId, waiting)
                     if (locked) mutex.unlock()
                     kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) { tellQueuedNotProcessed(m, reaction) }
                     throw c
-                } finally {
-                    waiting?.let { queuedTurns[m.chatId]?.remove(it) }
                 }
                 if (!locked) {
+                    unmarkQueued(m.chatId, waiting)
                     android.util.Log.w(TAG, "handleIncoming: message ${m.messageId} waited ${queuedTurnWaitMs} ms behind the running turn; not processed")
                     tellQueuedNotProcessed(m, reaction)
                     return
                 }
+                // It has the chat. It is the running turn BEFORE it leaves the line, so a /stop or
+                // /new in between finds it in one or the other (it used to be in neither for a moment:
+                // it escaped the stop, or was cancelled without a word). One that took it off the line
+                // first has cancelled it: it is told, like any message dropped from the line.
+                registerTurn()
+                if (waiting != null && !unmarkQueued(m.chatId, waiting)) {
+                    unregisterTurn()
+                    mutex.unlock()
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) { tellQueuedNotProcessed(m, reaction) }
+                    throw kotlinx.coroutines.CancellationException("dropped from the line by a /stop or /new")
+                }
+                // Its turn: the 👀 that said "received, waiting" comes off (it used to stay for good).
+                // Off the turn's path, so a slow network call never holds the turn up.
+                scope.launch { clearQueuedReaction(m, reaction) }
             }
         }
-        // Register THIS coroutine as the chat's active turn so /stop and /new can cancel
-        // it. Capture the parent Job from the running coroutine context. On exit (normal,
-        // throw, or cancellation) the finally clears the registry and releases the mutex.
-        val turnJob = currentCoroutineContext()[Job]
-        if (turnJob != null) turnJobs[m.chatId] = turnJob
+        val taken = registerTurn()
         // Accepted (if it was not already, held or waiting): remembered until the turn ends, so a
         // kill mid-turn is owned up to at the next start (reportLostTurns). The record never
         // blocks, so the message is not held up by it.
         recordAccepted(m)
         try {
-            handleLlmTurn(cfg, m)
+            handleLlmTurn(cfg, m, taken)
         } finally {
-            // remove ONLY the entry that's still us, in case /new replaced it concurrently
-            turnJob?.let { turnJobs.remove(m.chatId, it) }
+            unregisterTurn()
             mutex.unlock()
             // However the turn ended (answered, failed, /stop, the service going away), it was not
             // lost: cleared before this returns, and a cancellation cannot drop it, or the next
@@ -1085,8 +1300,13 @@ class TelegramBotService : Service() {
     private suspend fun handleLlmTurn(
         cfg: me.rerere.rikkahub.data.telegram.TelegramBotConfig,
         m: TelegramIncomingMessage,
+        turn: RunningTurn,
     ) {
-        val (convId, wasCreated) = lookupOrCreateConversation(cfg, m.chatId)
+        // Under the chat's binding lock: a /new unbinding the chat at the same moment either sees
+        // this turn on the old conversation or leaves it to find the chat unbound ([bindingLockFor]).
+        val (convId, wasCreated) = bindingLockFor(m.chatId).withLock {
+            lookupOrCreateConversation(cfg, m.chatId).also { turn.conversationId = it.first }
+        }
         // A chat the owner locked in the app is not served over Telegram: anyone holding the
         // bound Telegram account could read and continue it without the app's lock.
         if (isLockedChat(convId, settingsStore.settingsFlowRaw.first().lockedChatIds)) {
@@ -1210,9 +1430,12 @@ class TelegramBotService : Service() {
         // round's replies as its answer.
         // Their own Telegram name rides on it, so a room bridged to their chat never shows their
         // lines as his.
+        // With the ticket made when the turn took the chat, so a /stop or /new can tell whether this
+        // message has started (RunningTurn).
         val ticket = chatService.sendMessageForTurn(
             convId, parts, ownerTyped = true, notPresent = othersChat,
             senderName = telegramSenderNameFor(m, cfg.ownerChatId()),
+            ticket = turn.ticket,
         )
 
         /** Where this turn's messages start: at this turn's own user message once it is saved. */
@@ -2116,13 +2339,8 @@ class TelegramBotService : Service() {
             return
         }
         val (provider, model) = match
-        settingsStore.update { settings ->
-            settings.copy(
-                assistants = settings.assistants.map {
-                    if (it.id == assistant.id) it.copy(chatModelId = model.id) else it
-                }
-            )
-        }
+        // Its crew members that ran on the old model follow ([withAssistantModel]).
+        settingsStore.update { settings -> settings.withAssistantModel(assistant.id, model.id) }
         val name = model.displayName.ifBlank { model.modelId }
         client.answerCallbackQuery(cq.callbackQueryId, "✅ $name")
         try {

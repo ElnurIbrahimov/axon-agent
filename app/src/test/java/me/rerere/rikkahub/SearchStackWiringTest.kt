@@ -29,14 +29,7 @@ class SearchStackWiringTest {
         assertTrue(app.contains("searchStackIntroduced"))
     }
 
-    @Test
-    fun `the one-time flag round-trips through the preferences store`() {
-        val src = repoFile("app/src/main/java/me/rerere/rikkahub/data/datastore/PreferencesStore.kt").readText().replace("\r\n", "\n")
-        assertTrue(src.contains("val SEARCH_STACK_INTRODUCED = "))
-        assertTrue(src.contains("preferences[SEARCH_STACK_INTRODUCED] = settings.searchStackIntroduced"))
-        val uses = Regex(Regex.escape("preferences[SEARCH_STACK_INTRODUCED]")).findAll(src).count()
-        assertTrue("flag loaded (uses=$uses)", uses >= 2)
-    }
+    // The one-time flag's round trip through the store is SettingsRoundTripTest's.
 
     @Test
     fun `search settings reorder compensates for the caption offset`() {
