@@ -5,7 +5,8 @@ Gate lanes and CI mapping: [`docs/references/gates.md`](../docs/references/gates
 | Script | Kind | Run it when | CI |
 |---|---|---|---|
 | `verify.sh` | gate | before a tag (`--from-scratch`), per fix (`--fast`), lint loop (`--lint`), policy work (`--security`) | fast + nightly |
-| `release.sh` | release | cutting a version (bump → gate → APK → tag) | — |
+| `release.sh` | release | cutting a version (versionName bump, `--bump-code` for the code → gate → signed APK → signer pin → tag) | — |
+| `check-apk-signer.sh` | check | an APK is signed by the release key and nobody else (pinned certificate SHA-256); `--self-test` proves the comparison offline | `--self-test` in every `verify.sh` lane |
 | `verify-instrumented.sh` | device gate | reconciler/migration suite on an emulator (`--extended` for the full sweep) | nightly |
 | `fetch-test-fixtures.sh` | test data | before the model androidTests: downloads the pinned test models (one GGUF per KV-cache type, checked by size and SHA-256); `--push` copies them to an emulator and refuses any other serial | nightly (emulator job) |
 | `macrobench.sh` | device bench | macrobenchmark startup/scroll runs | — |

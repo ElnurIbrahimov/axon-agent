@@ -102,4 +102,46 @@ class FindNodeToolTest {
         val result = execTool(tool, """{"node_id":"1:0","text":"hi"}""")
         assertTrue("expected error envelope, got: $result", result.contains("\"error\""))
     }
+
+    @Test
+    fun `find_node's screen state never names a window it may not read`() {
+        val conversation = "b9-find-node-state"
+        val bank = kotlinx.serialization.json.buildJsonObject {
+            put("package", kotlinx.serialization.json.JsonPrimitive("com.example.bank"))
+            put("window", kotlinx.serialization.json.JsonPrimitive("Transfer to Card"))
+            put("screen_on", kotlinx.serialization.json.JsonPrimitive(true))
+        }
+        ScreenReadGrants.record(conversation, "find_node", "com.example.chat")
+        try {
+            // The grant covers the chat app; the bank came in front while the call waited.
+            val shown = findNodeScreenState(conversation, null, bank)
+            assertNull(shown["package"])
+            assertNull(shown["window"])
+            assertEquals("the rest stays", bank["screen_on"], shown["screen_on"])
+            // The app it may read is named as before.
+            val chat = kotlinx.serialization.json.JsonObject(bank + ("package" to kotlinx.serialization.json.JsonPrimitive("com.example.chat")))
+            assertEquals(chat, findNodeScreenState(conversation, null, chat))
+        } finally {
+            ScreenReadGrants.record(conversation, "find_node", null)
+        }
+    }
+
+    @Test
+    fun `matches found in a later window are keyed by that window`() = kotlinx.coroutines.runBlocking {
+        var clock = 0L
+        val windows = ArrayDeque(listOf("window-2", "window-3"))
+        val (window, found) = pollForMatches(
+            first = "window-1",
+            firstFound = emptyList<String>(),
+            isEmpty = { it.isEmpty() },
+            deadlineMs = 10_000L,
+            pollMs = 1L,
+            now = { clock.also { clock += 100 } },
+            next = { windows.removeFirstOrNull() },
+            readable = { it != "window-2" },
+            find = { listOf("match in $it") },
+        )
+        assertEquals("window-3", window)
+        assertEquals(listOf("match in window-3"), found)
+    }
 }

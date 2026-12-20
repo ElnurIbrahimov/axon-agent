@@ -4,6 +4,7 @@ import kotlinx.coroutines.flow.first
 
 import android.util.Log
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.add
 import kotlinx.serialization.json.addJsonObject
 import kotlinx.serialization.json.booleanOrNull
@@ -29,6 +30,7 @@ import me.rerere.rikkahub.service.TelegramBotService.Companion.SlashCommandLog
 import me.rerere.rikkahub.service.TelegramBotService.Companion.TAG
 import me.rerere.rikkahub.service.TelegramBotService.Companion.isRunning
 import kotlin.uuid.Uuid
+import me.rerere.rikkahub.data.model.withAssistantModel
 
 /**
  * Built-in slash-command handlers + the per-turn helpers (auto-cancel, image rescue,
@@ -245,43 +247,73 @@ internal suspend fun TelegramBotService.handleResetCommand(
     // /new only unbinds it here and never stops, clears or drops it.
     val boundRoom = existing?.let { uuidOrNull(it.conversationId) }
         ?.let { chatService.getConversationFlow(it).value.roomMode.isRoom } == true
-    if (existing != null && !boundRoom) {
-        runCatching { Uuid.parse(existing.conversationId) }.getOrNull()?.let { convId ->
-            runCatching { chatService.stopGeneration(convId) }
+    val oldConvId = existing?.let { uuidOrNull(it.conversationId) }
+    // Whether the old conversation is shared (his room, or another chat bound to it too), counted while
+    // this chat is still bound to it: counted after the unbind below, a conversation this chat shared
+    // with one other chat read as not shared, and this /new stopped the other chat's helpers there.
+    val oldShared = oldConvId != null && !boundRoom && stopsOwnTurnOnly(chatId, oldConvId)
+    // Messages still waiting (behind the running turn, or held for the rest of an album) belong to
+    // the old conversation: they go, and each is told. Follow-ups and pieces sent after the /new stay.
+    dropQueuedTurns(chatId, heldBefore, command)
+    // The running turn is taken now, before the generation stops: stopping it frees the chat for the
+    // follow-up kept for after the /new, which becomes the running turn and must not be cancelled.
+    val running = takeTurnBefore(chatId, heldBefore)
+    // Unbound before the old turn stops, so the kept follow-up that takes the chat then starts the
+    // fresh conversation, not the old one. Under the binding lock: a turn answering a message sent
+    // after this /new (a backlog) has either looked up the old conversation already (then it is
+    // known here) or finds the chat unbound and starts the fresh one.
+    val later = bindingLockFor(chatId).withLock {
+        chatRepo.deleteByChatId(chatId)
+        if (running == null) turnAfter(chatId, heldBefore) else null
+    }
+    if (oldConvId != null && !boundRoom) {
+        if (later != null && later.conversationId == oldConvId) {
+            // The message sent after this /new already runs in the old conversation (a backlog that
+            // won the race): it, and what it started, go on there. What came before it still stops:
+            // a generation it waits behind, and every helper started before it.
+            // With the chat unbound, the next /stop here finds no conversation: it stops what that
+            // message left running there all the same (until its turn ends, then its helpers only).
+            // Recorded first: a turn that ends meanwhile then finds it and marks it ended.
+            if (!oldShared) recordStranded(chatId, oldConvId, later)
+            stopAheadOf(chatId, oldConvId, later, ownTurnOnly = oldShared)
+            // A clean approval slate, as /new promises: that message asks again for what the old
+            // chat had allowed.
+            me.rerere.rikkahub.data.ai.tools.ToolApprovalAllowList.clearChat(oldConvId)
+        } else {
+            runCatching { chatService.stopGeneration(oldConvId) }
             // /new also drops the old conversation's "Allow for this chat" grants so
             // a fresh conversation starts with a clean approval slate. "Always Allow"
             // grants persist (they live in DataStore, scoped globally — the user
             // revokes them via Settings → Tool approvals).
-            me.rerere.rikkahub.data.ai.tools.ToolApprovalAllowList.clearChat(convId)
+            me.rerere.rikkahub.data.ai.tools.ToolApprovalAllowList.clearChat(oldConvId)
             // Drop the system-prompt addendum too; the next inbound message rebuilds
             // it with the firstTurnOfChat hint set, matching a true fresh chat.
-            me.rerere.rikkahub.data.ai.tools.ConversationSystemAddendum.clear(convId)
+            me.rerere.rikkahub.data.ai.tools.ConversationSystemAddendum.clear(oldConvId)
             // Drop the in-memory ChatService session entry so a straggler can't
             // resurrect the conversation by writing back via getOrCreateSession.
-            chatService.dropSession(convId)
+            chatService.dropSession(oldConvId)
             // Release any headless browser session held for this conv — browser_done no
             // longer auto-releases (so sessions persist across LLM turns), so /new is
             // the user's explicit close signal. Releases ~30 MB and unbinds the
             // BrowserController so the next browser_open starts fresh.
             runCatching {
-                me.rerere.rikkahub.browser.BrowserController.unbindHeadless(convId.toString())
-                me.rerere.rikkahub.browser.HeadlessBrowserSessionPool.release(convId.toString())
+                me.rerere.rikkahub.browser.BrowserController.unbindHeadless(oldConvId.toString())
+                me.rerere.rikkahub.browser.HeadlessBrowserSessionPool.release(oldConvId.toString())
             }
         }
     }
     // Cancel the parked handleLlmTurn coroutine if any so the per-chat mutex
     // releases. Without this, the user's next message bounces off tryLock forever.
-    // Messages still waiting (behind it, or held for the rest of an album) belong to the old
-    // conversation: they go too, and he is told which. Pieces sent after the /new stay.
-    dropQueuedTurns(chatId, heldBefore, command)
-    turnJobs.remove(chatId)?.cancelAndJoin()
-    // Edit dead approval keyboards in place so the user knows tapping them won't
-    // do anything. Then drop the registry entries.
-    cancelStaleApprovalKeyboards(chatId, reason = "/new")
-    // Drop any unanswered ask_user clarify so the user's next message starts fresh instead
-    // of being swallowed as the answer to a question from the discarded conversation.
-    clearClarifyForChat(chatId)
-    chatRepo.deleteByChatId(chatId)
+    running?.cancelAndJoin()
+    // Only once the old turn has stopped: a keyboard it posted in the meantime would stay looking live.
+    // Edit dead approval keyboards in place so the user knows tapping them won't do anything, then
+    // drop the registry entries; drop any unanswered ask_user clarify, so the next message starts
+    // fresh instead of being swallowed as the answer to a question from the discarded conversation.
+    // Not while the message sent after this /new runs: they are its own.
+    if (later == null) {
+        cancelStaleApprovalKeyboards(chatId, reason = "/new")
+        clearClarifyForChat(chatId)
+    }
     // Someone else's chat hears nothing about his model (as /start).
     val msg = if (!forOwner) {
         "🆕 Fresh conversation started. What's up?"
@@ -303,25 +335,55 @@ internal suspend fun TelegramBotService.handleStopCommand(
 ) {
     // Messages still waiting (held for the rest of an album, or behind a running turn) are stopped
     // too, as the app's Stop holds its queue; that holds even before the chat has a conversation.
-    // He is told which held ones went; pieces sent after the /stop stay.
-    dropQueuedTurns(chatId, heldBefore, command)
+    // Each is told it was not processed; follow-ups and pieces sent after the /stop stay.
+    val dropped = dropQueuedTurns(chatId, heldBefore, command)
+    // The running turn is taken now, before the generation stops: stopping it frees the chat for the
+    // follow-up kept for after the /stop, which becomes the running turn and must not be cancelled.
+    val running = takeTurnBefore(chatId, heldBefore)
+    val later = if (running == null) turnAfter(chatId, heldBefore) else null
     val mapping = chatRepo.getByChatId(chatId)
-    if (mapping == null) {
-        try { client.sendMessage(chatId, "🛑 Nothing to stop — no active conversation in this chat.") } catch (_: Throwable) {}
+    if (later != null) {
+        // The turn running answers a message sent after this /stop (a backlog): it, and what it
+        // started, go on. What came before it still stops: a generation it waits behind, and every
+        // helper started before it, so "Nothing to stop" never leaves one running.
+        val convId = later.conversationId ?: uuidOrNull(mapping?.conversationId)
+        val stoppedAhead = convId != null && stopAheadOf(chatId, convId, later)
+        // And what a /new left running in the conversation it unbound, unless it is that message's own.
+        val strandedStopped = stopStranded(chatId, except = convId, later = later)
+        val text = if (dropped > 0 || stoppedAhead || strandedStopped) "🛑 Stopped what came before this /stop. The message after it is being answered."
+        else "🛑 Nothing to stop: the message after this /stop is being answered."
+        try { client.sendMessage(chatId, text) } catch (_: Throwable) {}
         return
     }
-    val convId = try { Uuid.parse(mapping.conversationId) } catch (_: Throwable) {
-        try { client.sendMessage(chatId, "🛑 Could not resolve the conversation id. Try /new.") } catch (_: Throwable) {}
+    // The conversation to stop: the running turn's own (a /new can unbind it from the chat while the
+    // turn runs), else the chat's.
+    val convId = running?.let { conversationOf(it) } ?: mapping?.let { bound ->
+        uuidOrNull(bound.conversationId) ?: run {
+            running?.cancelAndJoin()
+            try { client.sendMessage(chatId, "🛑 Could not resolve the conversation id. Try /new.") } catch (_: Throwable) {}
+            return
+        }
+    }
+    if (convId == null) {
+        // No conversation yet (its first message is still starting, or a /new just unbound it).
+        running?.cancelAndJoin()
+        // What a /new left running in the conversation it unbound stops too.
+        val strandedStopped = stopStranded(chatId, except = null)
+        val text = if (dropped == 0 && running == null && !strandedStopped) "🛑 Nothing to stop — no active conversation in this chat."
+        else "🛑 Stopped. Send a new message when you're ready."
+        try { client.sendMessage(chatId, text) } catch (_: Throwable) {}
         return
     }
     // Someone else's chat on a conversation it shares (his room, or one another chat is bound
     // to too) stops only its own turn here, never his room's reply or his sub-agents.
     val ownTurnOnly = stopsOwnTurnOnly(chatId, convId)
     if (!ownTurnOnly) chatService.stopGeneration(convId)
+    // And what a /new left running in the conversation it unbound.
+    stopStranded(chatId, except = convId)
     // ALSO cancel the handleLlmTurn coroutine if it's parked waiting for a new
     // generation that won't come (typical when /stop is sent during the gap between
     // approval iterations). Without this, the per-chat mutex stays held forever.
-    turnJobs.remove(chatId)?.cancelAndJoin()
+    running?.cancelAndJoin()
     cancelStaleApprovalKeyboards(chatId, reason = "/stop")
     // Drop any unanswered ask_user clarify so the user's next message starts a new turn
     // instead of being consumed as the answer to the stopped turn's question.
@@ -520,14 +582,9 @@ internal suspend fun TelegramBotService.handleModelCommand(chatId: Long, arg: St
     }
 
     val (provider, model) = match
-    // Update the assistant's chatModelId so the next turn uses this model.
-    settingsStore.update { settings ->
-        settings.copy(
-            assistants = settings.assistants.map {
-                if (it.id == assistant.id) it.copy(chatModelId = model.id) else it
-            }
-        )
-    }
+    // Update the assistant's chatModelId so the next turn uses this model (its crew members that
+    // ran on the old one follow).
+    settingsStore.update { settings -> settings.withAssistantModel(assistant.id, model.id) }
     try {
         val name = model.displayName.ifBlank { model.modelId }
         client.sendMessage(chatId, "🔄 Switched to $name (${provider.name}).")
@@ -748,6 +805,9 @@ internal suspend fun TelegramBotService.tryRescueImageFromTurn(
     return false
 }
 
+/** How long /doctor waits for a check still running when its report went out (then it says to ask again). */
+internal const val DOCTOR_SCAN_WAIT_MS = 3 * 60_000L
+
 /**
  * /doctor — run all DoctorChecks and stream the formatted report back to Telegram.
  * Same data the in-app Doctor screen renders; useful when the user is remote and only
@@ -755,6 +815,7 @@ internal suspend fun TelegramBotService.tryRescueImageFromTurn(
  */
 internal suspend fun TelegramBotService.handleDoctorCommand(chatId: Long) {
     try { client.sendChatAction(chatId, "typing") } catch (_: Throwable) {}
+    val startedAtMs = System.currentTimeMillis()
     val results = runCatching { doctorChecks.runAll() }.getOrElse {
         try {
             client.sendMessage(
@@ -821,6 +882,39 @@ internal suspend fun TelegramBotService.handleDoctorCommand(chatId: Long) {
             client.sendMessage(chatId, body, replyMarkup = markup)
         }
     }
+    // A check still running at its deadline (a large database's integrity scan) says its answer shows
+    // when the check ends: it comes here as a message of its own once it lands, also when it landed
+    // while the report went out (doctorFollowUps).
+    val followUps = doctorFollowUps(results, DOCTOR_SCAN_WAIT_MS) {
+        runCatching { doctorChecks.runAll(reuseSinceMs = startedAtMs) }
+            .onFailure { Log.w(TAG, "handleDoctorCommand: the run again failed", it) }
+            .getOrNull()
+    }
+    for (line in followUps) {
+        runCatching { client.sendMessage(chatId, line) }
+            .onFailure { Log.w(TAG, "handleDoctorCommand: a follow-up was not sent", it) }
+    }
+}
+
+/**
+ * What /doctor sends after its report for the rows whose check was still running then
+ * ([me.rerere.rikkahub.ui.pages.setting.doctor.DoctorCheck.awaits]). Once one lands within [waitMs]:
+ * each such row's answer, from the checks run again by [runAgain] (the answer reused, no second
+ * scan); nothing when that run fails. Past [waitMs] (a scan that never ends must not hold the command
+ * for the life of the service): one line per row saying its answer will not come here and to send
+ * /doctor again, since those rows said it would. Nothing when no row waits.
+ */
+internal suspend fun doctorFollowUps(
+    results: List<me.rerere.rikkahub.ui.pages.setting.doctor.DoctorCheck>,
+    waitMs: Long,
+    runAgain: suspend () -> List<me.rerere.rikkahub.ui.pages.setting.doctor.DoctorCheck>?,
+): List<String> {
+    val waited = results.filter { it.awaits != null }
+    if (waited.isEmpty()) return emptyList()
+    kotlinx.coroutines.withTimeoutOrNull(waitMs) { me.rerere.rikkahub.ui.pages.setting.doctor.awaitRowAnswers(results) }
+        ?: return waited.map { "🩺 ${it.label}: still checking, so its answer will not come here. Send /doctor again later for it." }
+    val ids = waited.mapTo(HashSet()) { it.id }
+    return runAgain().orEmpty().filter { it.id in ids }.map { "🩺 ${it.label}: ${it.detail}" }
 }
 
 /**

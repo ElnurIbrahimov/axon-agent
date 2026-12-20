@@ -100,6 +100,8 @@ internal class GatedScriptedProvider : Provider<ProviderSetting.OpenAI> {
         val toolNames: List<String> = emptyList(),
         /** The provider's own built-in tools the request's model carried (search, image generation…). */
         val builtInTools: Set<me.rerere.ai.provider.BuiltInTools> = emptySet(),
+        /** The request headers it carried (the assistant's, a crew lead's, the model's). */
+        val headers: List<me.rerere.ai.provider.CustomHeader> = emptyList(),
     )
 
     private val scripts = ConcurrentHashMap<String, ArrayDeque<Step>>()
@@ -182,8 +184,9 @@ internal class GatedScriptedProvider : Provider<ProviderSetting.OpenAI> {
         reasoningLevel: ReasoningLevel? = null,
         toolNames: List<String> = emptyList(),
         builtInTools: Set<me.rerere.ai.provider.BuiltInTools> = emptySet(),
+        headers: List<me.rerere.ai.provider.CustomHeader> = emptyList(),
     ): Pair<Step, Int> {
-        requests += Recorded(modelId, messages, streamed, reasoningLevel, toolNames, builtInTools)
+        requests += Recorded(modelId, messages, streamed, reasoningLevel, toolNames, builtInTools, headers)
         val replyNo = replyCounts.merge(modelId, 1, Int::plus)!!
         val step = synchronized(scripts) { scripts[modelId]?.removeFirstOrNull() }
             ?: error("the script for $modelId ran out at reply $replyNo")
@@ -209,7 +212,7 @@ internal class GatedScriptedProvider : Provider<ProviderSetting.OpenAI> {
                 usage = routeUsage,
             )
         }
-        val (step, replyNo) = next(params.model.modelId, messages, streamed = false, params.reasoningLevel, params.tools.map { it.name }, params.model.tools)
+        val (step, replyNo) = next(params.model.modelId, messages, streamed = false, params.reasoningLevel, params.tools.map { it.name }, params.model.tools, params.customHeaders)
         val reply = when (step) {
             is Step.Fail -> throw step.error
             is Step.Reply -> step.message.also { if (step.pauseAfterChunk != null) pause(params.model.modelId, replyNo) }
@@ -235,7 +238,7 @@ internal class GatedScriptedProvider : Provider<ProviderSetting.OpenAI> {
                 throw IllegalStateException("This model's maximum context length is $limit characters")
             }
         }
-        val (step, replyNo) = next(modelId, messages, streamed = true, params.reasoningLevel, params.tools.map { it.name }, params.model.tools)
+        val (step, replyNo) = next(modelId, messages, streamed = true, params.reasoningLevel, params.tools.map { it.name }, params.model.tools, params.customHeaders)
         val reply = when (step) {
             is Step.Fail -> throw step.error
             is Step.Reply -> step

@@ -2,11 +2,11 @@
   "generatedBy": "tools/classify-source-pins.mjs",
   "notes": "Frozen baseline for P2.4.1. Counts may only go DOWN; raising one is a reviewed diff. Target: pinFiles < 60. assertions = contains( / containsMatchIn( tokens per pin file (rule in the script header); the total and each file's count may only go down.",
   "targetPinFiles": 60,
-  "totalTestFiles": 1973,
+  "totalTestFiles": 1985,
   "pinFiles": 247,
-  "totalAssertions": 2568,
+  "totalAssertions": 2547,
   "categories": {
-    "behavior": 1722,
+    "behavior": 1734,
     "mixed": 177,
     "source": 62,
     "other-pin": 5,
@@ -153,7 +153,7 @@
     {
       "path": "app/src/test/java/me/rerere/rikkahub/data/ai/memory/MemoryRevisionWiringTest.kt",
       "category": "source",
-      "assertions": 60
+      "assertions": 59
     },
     {
       "path": "app/src/test/java/me/rerere/rikkahub/data/ai/memory/MemoryUxTruthTest.kt",
@@ -233,7 +233,7 @@
     {
       "path": "app/src/test/java/me/rerere/rikkahub/data/ai/SmartRoutingWiringTest.kt",
       "category": "mixed",
-      "assertions": 8
+      "assertions": 5
     },
     {
       "path": "app/src/test/java/me/rerere/rikkahub/data/ai/StyleSignalsTest.kt",
@@ -338,7 +338,7 @@
     {
       "path": "app/src/test/java/me/rerere/rikkahub/data/ai/transformers/PlaceholderCacheTest.kt",
       "category": "mixed",
-      "assertions": 13
+      "assertions": 12
     },
     {
       "path": "app/src/test/java/me/rerere/rikkahub/data/ai/UserProfileTest.kt",
@@ -673,7 +673,7 @@
     {
       "path": "app/src/test/java/me/rerere/rikkahub/runs/AutomationControlTest.kt",
       "category": "mixed",
-      "assertions": 18
+      "assertions": 12
     },
     {
       "path": "app/src/test/java/me/rerere/rikkahub/ScreenSerializationGuardTest.kt",
@@ -683,7 +683,7 @@
     {
       "path": "app/src/test/java/me/rerere/rikkahub/SearchStackWiringTest.kt",
       "category": "mixed",
-      "assertions": 8
+      "assertions": 6
     },
     {
       "path": "app/src/test/java/me/rerere/rikkahub/service/AutomationGatesTest.kt",
@@ -1078,12 +1078,12 @@
     {
       "path": "app/src/test/java/me/rerere/rikkahub/ui/pages/setting/SearchCurationWiringTest.kt",
       "category": "mixed",
-      "assertions": 11
+      "assertions": 7
     },
     {
       "path": "app/src/test/java/me/rerere/rikkahub/ui/pages/setting/SearchSettingsResidualsTest.kt",
       "category": "source",
-      "assertions": 6
+      "assertions": 4
     },
     {
       "path": "app/src/test/java/me/rerere/rikkahub/ui/pages/setting/VideoGenSeedingTest.kt",
@@ -1123,7 +1123,7 @@
     {
       "path": "app/src/test/java/me/rerere/rikkahub/utils/PrivacyPackTest.kt",
       "category": "mixed",
-      "assertions": 18
+      "assertions": 16
     },
     {
       "path": "app/src/test/java/me/rerere/rikkahub/utils/QuickEntryTest.kt",

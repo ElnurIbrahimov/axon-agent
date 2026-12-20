@@ -300,4 +300,52 @@ class ForecastValidationTest {
             db.close()
         }
     }
+
+    @Test
+    fun `places are ranked by his visits in the two weeks before the day, not all-time or the day's own`() = runBlocking {
+        val db = Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(), AppDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        try {
+            val logs = db.phoneLogDao()
+            (1..3).forEach { back ->
+                logs.upsertCoverage(
+                    me.rerere.rikkahub.data.db.entity.ObservationCoverageEntity(day.minusDays(back.toLong()).toString(), ProbeChannels.PLACES, 1440),
+                )
+            }
+            // A place he went to fifty times long ago, and one he goes to now.
+            logs.upsertPlace(me.rerere.rikkahub.data.db.entity.KnownPlaceEntity("1.000,2.000", label = "Old gym", lat = 1.0, lng = 2.0, visits = 50))
+            logs.upsertPlace(me.rerere.rikkahub.data.db.entity.KnownPlaceEntity("3.000,4.000", label = "Office", lat = 3.0, lng = 4.0, visits = 3))
+            fun visit(back: Long, key: String) = me.rerere.rikkahub.data.db.entity.PlaceVisitEntity(
+                day = day.minusDays(back).toString(),
+                placeKey = key,
+                arrivedAt = day.minusDays(back).atTime(9, 0).atZone(zone).toInstant().toEpochMilli(),
+                source = "fused",
+            )
+            logs.insertVisit(visit(1, "3.000,4.000"))
+            logs.insertVisit(visit(2, "3.000,4.000"))
+            // The day being forecast: a late first run must not count it.
+            logs.insertVisit(visit(0, "1.000,2.000"))
+            val prompts = mutableListOf<String>()
+            val forecasts = Forecasts(
+                forecastDao = db.forecastDao(),
+                phoneLogDao = logs,
+                beliefDao = db.beliefDao(),
+                memoryDao = db.memoryDao(),
+                commitmentDao = db.commitmentDao(),
+                journal = JournalStore(folder.newFolder("journal")),
+                phone = Calls(emptyList()),
+                probes = emptyMap(),
+                ask = { prompt -> prompts += prompt; null },
+                zone = zone,
+            )
+
+            forecasts.generate(at(20))
+
+            assertTrue(prompts.single(), prompts.single().contains("- Office (2 visits)"))
+            assertFalse("no visit in the two weeks before the day", prompts.single().contains("Old gym"))
+        } finally {
+            db.close()
+        }
+    }
 }

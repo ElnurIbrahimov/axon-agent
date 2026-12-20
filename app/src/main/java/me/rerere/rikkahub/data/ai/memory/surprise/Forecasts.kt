@@ -393,7 +393,7 @@ internal object ForecastPrompt {
         }
         if (input.places.isNotEmpty()) {
             appendLine()
-            appendLine("Places he goes most:")
+            appendLine("Places he went most (last 14 days):")
             input.places.forEach { appendLine("- ${oneLine(it.label.orEmpty())} (${it.visits} visits)") }
         }
         if (input.apps.isNotEmpty()) {
@@ -567,7 +567,12 @@ class Forecasts(
         val contacts = topContacts(seenUntil - BASELINE_DAYS * DAY_MS, seenUntil, watched)
         val known = phoneLogDao.allPlaces()
         val places = if (ProbeChannels.PLACES in watched) {
+            // His visits over the same 14 days before the day, as for calls and apps: the stored count
+            // is all-time (a gym he left a year ago led the list) and grows with the day's own visits.
+            val recent = recentVisits(day)
             known.filter { !it.label.isNullOrBlank() && !ForecastHealth.mentions(it.label.orEmpty()) }
+                .map { it.copy(visits = recent[it.placeKey] ?: 0) }
+                .filter { it.visits > 0 }
                 .sortedByDescending { it.visits }
                 .take(MAX_PLACES)
         } else {
@@ -602,6 +607,17 @@ class Forecasts(
             .map { ContactCount(it, callCounts[it] ?: 0, smsCounts[it] ?: 0) }
             .sortedWith(compareByDescending<ContactCount> { it.calls + it.sms }.thenBy { it.name })
             .take(MAX_CONTACTS)
+    }
+
+    /** Visits to each place (by key) over the [BASELINE_DAYS] days before [day]. */
+    private suspend fun recentVisits(day: LocalDate): Map<String, Int> {
+        val counts = HashMap<String, Int>()
+        for (back in 1..BASELINE_DAYS) {
+            phoneLogDao.visitsForDay(day.minusDays(back.toLong()).toString()).forEach { visit ->
+                counts[visit.placeKey] = (counts[visit.placeKey] ?: 0) + 1
+            }
+        }
+        return counts
     }
 
     /** Minutes in each app over the [BASELINE_DAYS] days before [day]. */

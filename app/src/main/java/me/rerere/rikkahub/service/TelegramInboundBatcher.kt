@@ -110,8 +110,9 @@ private const val HELD_PREVIEW_CHARS = 40
  * pieces otherwise each started a turn, and all but the first were turned away as "busy". Only a
  * message with more pieces expected waits here ([expectsMorePieces]); a lone one never does. Each new
  * piece restarts the [quietMs] wait; a batch never waits longer than [maxWaitMs] from its first
- * piece ([albumMaxWaitMs] while it holds album pieces), nor grows past [maxItems]. Batches are kept
- * per chat AND sender, so nobody's words ever ride on someone else's message.
+ * piece ([albumMaxWaitMs] while it holds album pieces), nor grows past [maxItems]: a full batch goes
+ * at once and the next piece starts a new one, even when a backlog offers many pieces in one go.
+ * Batches are kept per chat AND sender, so nobody's words ever ride on someone else's message.
  */
 internal class TelegramInboundBatcher(
     private val scope: CoroutineScope,
@@ -167,10 +168,19 @@ internal class TelegramInboundBatcher(
             val batch = batches.getOrPut(key) { Batch(now) }
             batch.items += m
             batch.cfg = cfg
+            batch.timer?.cancel()
+            if (batch.items.size >= maxItems) {
+                // Full: it goes now and leaves the map, so the next piece starts a batch of its own. A
+                // timer with no wait was not enough: a backlog offers every piece before any timer runs,
+                // and each one cancelled the last one's and joined the same batch, past the cap.
+                batches.remove(key)
+                val items = batch.items.toList()
+                scope.launch { dispatch(cfg, mergeIncoming(items), items) }
+                return
+            }
             val generation = ++batch.generation
             val cap = if (batch.items.any { it.mediaGroupId != null }) albumMaxWaitMs else maxWaitMs
-            val wait = if (batch.items.size >= maxItems) 0L else minOf(quietMs, cap - (now - batch.startedAtMs)).coerceAtLeast(0L)
-            batch.timer?.cancel()
+            val wait = minOf(quietMs, cap - (now - batch.startedAtMs)).coerceAtLeast(0L)
             batch.timer = scope.launch {
                 delay(wait)
                 val (items, latestCfg) = synchronized(batches) {
@@ -185,4 +195,47 @@ internal class TelegramInboundBatcher(
     }
 
     private fun nowMs(): Long = System.nanoTime() / 1_000_000
+}
+
+/**
+ * The follow-ups of each chat waiting for its running turn: by coroutine, with the update each came
+ * in, so a /stop or /new drops only what came before it ([takeBefore]). A chat whose last one is gone
+ * leaves no entry behind (empty sets used to stay for every chat the bot ever queued in). Every
+ * change of a chat's set runs under that chat's entry lock, so a mark never lands in a set an unmark
+ * has just dropped.
+ */
+internal class PendingTurns {
+    private val byChat = java.util.concurrent.ConcurrentHashMap<Long, Map<Job, Long>>()
+
+    fun mark(chatId: Long, job: Job, updateId: Long) {
+        byChat.compute(chatId) { _, waiting -> waiting.orEmpty() + (job to updateId) }
+    }
+
+    /**
+     * Takes [job] off; false when it was no longer there ([takeBefore] took it for a /stop or /new,
+     * which cancels it). Under the same entry lock as [takeBefore], so exactly one of them has it.
+     */
+    fun unmark(chatId: Long, job: Job?): Boolean {
+        if (job == null) return false
+        var had = false
+        byChat.computeIfPresent(chatId) { _, waiting ->
+            had = job in waiting
+            (waiting - job).takeIf { it.isNotEmpty() }
+        }
+        return had
+    }
+
+    /** Takes off the jobs of [chatId] that came before update [beforeUpdateId] and returns them. */
+    fun takeBefore(chatId: Long, beforeUpdateId: Long): List<Job> {
+        var taken = emptyList<Job>()
+        byChat.computeIfPresent(chatId) { _, waiting ->
+            val (before, after) = waiting.entries.partition { it.value < beforeUpdateId }
+            taken = before.map { it.key }
+            after.associate { it.key to it.value }.takeIf { it.isNotEmpty() }
+        }
+        return taken
+    }
+
+    /** The chats with a message on its way. */
+    fun chats(): Set<Long> = byChat.keys.toSet()
 }

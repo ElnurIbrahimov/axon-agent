@@ -295,26 +295,11 @@ class AssistantDetailVM(
         }
     }
 
-    fun update(assistant: Assistant) {
-        viewModelScope.launch {
-            val settings = settings.value
-            settingsStore.update(
-                settings = settings.copy(
-                    assistants = withCrewSeatsFollowing(
-                        assistant,
-                        settings.assistants.map {
-                            if (it.id == assistant.id) {
-                                checkAvatarDelete(old = it, new = assistant) // 删除旧头像
-                                checkBackgroundDelete(old = it, new = assistant) // 删除旧背景
-                                assistant
-                            } else {
-                                it
-                            }
-                        },
-                    ))
-            )
-        }
-    }
+    /**
+     * Saves [assistant] as edited on its pages, through the same path as [updateAssistant]: a model
+     * picked on a lead's Basic page reaches its crew members ([assistantsAfterEdit]).
+     */
+    fun update(assistant: Assistant) = save(assistant.id) { assistant }
 
     /**
      * Atomic transform-based update for the active assistant. Use this for any rapid
@@ -326,22 +311,17 @@ class AssistantDetailVM(
      * serialise; each transform sees the result of the previous one. Avatar / background
      * cleanup runs against the genuinely-prior assistant (read inside the lock).
      */
-    fun updateAssistant(transform: (Assistant) -> Assistant) {
+    fun updateAssistant(transform: (Assistant) -> Assistant) = save(assistantId, transform)
+
+    private fun save(id: Uuid, transform: (Assistant) -> Assistant) {
         viewModelScope.launch {
             settingsStore.update { current ->
-                val prior = current.assistants.firstOrNull { it.id == assistantId }
+                val prior = current.assistants.firstOrNull { it.id == id }
                     ?: return@update current
                 val next = transform(prior)
-                checkAvatarDelete(old = prior, new = next)
-                checkBackgroundDelete(old = prior, new = next)
-                current.copy(
-                    assistants = withCrewSeatsFollowing(
-                        next,
-                        current.assistants.map {
-                            if (it.id == assistantId) next else it
-                        },
-                    )
-                )
+                checkAvatarDelete(old = prior, new = next) // 删除旧头像
+                checkBackgroundDelete(old = prior, new = next) // 删除旧背景
+                current.copy(assistants = assistantsAfterEdit(prior, next, current))
             }
         }
     }
@@ -875,6 +855,19 @@ class AssistantDetailVM(
             }
         }
     }
+}
+
+/**
+ * The assistants after his edit of [prior] to [next] on its pages, in one write.
+ * - A model picked on a lead's Basic page reaches the crew members still on its old one
+ *   ([withCrewFollowingLead]); it used to leave every helper on the old model. Request headers are
+ *   saved as he typed them: a member stores only its own, and a lead's reach its members at request
+ *   time ([me.rerere.rikkahub.data.model.requestHeadersOf]), a key rotated on its Request page too.
+ * - A member's name and face reach every seat running as it ([withCrewSeatsFollowing]).
+ */
+internal fun assistantsAfterEdit(prior: Assistant, next: Assistant, settings: Settings): List<Assistant> {
+    val replaced = settings.assistants.map { if (it.id == next.id) next else it }
+    return withCrewSeatsFollowing(next, me.rerere.rikkahub.data.model.withCrewFollowingLead(prior, next, replaced))
 }
 
 /**

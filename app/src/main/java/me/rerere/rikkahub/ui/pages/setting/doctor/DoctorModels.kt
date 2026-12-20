@@ -26,6 +26,12 @@ data class DoctorCheck(
     val detail: String,
     val severity: Severity,
     val fix: FixAction? = null,
+    /**
+     * The answer of this row's check when it was still running at its deadline (a large database's
+     * integrity scan): the Doctor runs again once it lands, also when it landed while the rest of
+     * the run went on ([awaitRowAnswers]).
+     */
+    val awaits: kotlinx.coroutines.Deferred<Any?>? = null,
 )
 
 enum class Severity { OK, INFO, WARN, FAIL }

@@ -3686,6 +3686,14 @@
   <string name="doctor_detail_tg_token_ok">Token configured (%1$d chars, hidden).</string>
   <string name="doctor_detail_tg_token_missing">Telegram bot is enabled but no token is set — the service will fail at startup.</string>
   <string name="doctor_detail_tg_running">Service is running.</string>
+  <string name="doctor_detail_tg_answered_ago">Telegram answered %1$d s ago.</string>
+  <string name="doctor_detail_tg_waiting">Service is running; waiting for Telegram\'s first answer (%1$d s so far).</string>
+  <string name="doctor_detail_tg_silent">Service is running, but Telegram has not answered for %1$d min. Check the network, or the bot token in BotFather.</string>
+  <string name="doctor_detail_tg_conflict">Service is running, but Telegram answers 409 Conflict (%1$d in a row): a webhook or another copy of the bot is taking its messages.</string>
+  <plurals name="doctor_detail_tg_restarts">
+    <item quantity="one">The poll loop was restarted %1$d time since the app started.</item>
+    <item quantity="other">The poll loop was restarted %1$d times since the app started.</item>
+  </plurals>
   <string name="doctor_detail_tg_stopped">Service is stopped. Telegram messages won\'t reach the assistant. The watchdog will retry on the next 30-min health pass.</string>
   <string name="doctor_detail_tg_disabled">Disabled — that\'s fine if you don\'t use Telegram.</string>
   <string name="doctor_detail_tg_proxy">%1$s proxy at %2$s:%3$s.</string>
@@ -3736,9 +3744,12 @@
   <string name="doctor_fix_browser_mkdirs_failed">mkdirs() returned false; underlying storage may be read-only.</string>
   <string name="doctor_detail_db_version_ok">v%1$d — migrations completed, schema is consistent.</string>
   <string name="doctor_detail_db_version_fail">Couldn\'t read DB version — Room may have failed to open the database.</string>
-  <string name="doctor_detail_db_integrity_timeout">Integrity check timed out or failed.</string>
   <string name="doctor_detail_db_integrity_ok">PRAGMA integrity_check returned ok.</string>
   <string name="doctor_detail_db_integrity_result">Integrity check returned: %1$s</string>
+  <string name="doctor_detail_db_integrity_still_running">Still checking after %1$d s (a large database takes longer). The answer shows here when the check ends.</string>
+  <string name="doctor_detail_db_integrity_no_answer">The check gave no answer. That alone does not mean the database is damaged.</string>
+  <string name="doctor_detail_checked_ago">(checked %1$d min ago)</string>
+  <string name="doctor_detail_db_integrity_error">The check could not run (%1$s: %2$s). That alone does not mean the database is damaged.</string>
   <string name="doctor_fix_db_rebuilt">Rebuilt message_fts from %1$d conversation(s).</string>
   <string name="doctor_fix_db_repair_failed">Repair failed: %1$s: %2$s</string>
   <string name="doctor_detail_tools_count">%1$d total, %2$d enabled.</string>
@@ -3838,6 +3849,7 @@
   <string name="doctor_fix_browser_not_writable_2">Directory created but still not writable — check storage permission.</string>
   <string name="doctor_fix_browser_mkdirs_failed_2">mkdirs() returned false; underlying storage may be read-only.</string>
   <string name="doctor_detail_cache_using">Cache is using %1$s. </string>
+  <string name="doctor_detail_cache_clearable">%1$s of it can be cleared.</string>
   <string name="doctor_detail_cache_clear_hint">Consider clearing — over 200 MB.</string>
   <string name="doctor_detail_cache_normal">Within normal range.</string>
   <string name="doctor_fix_cache_freed">Freed %1$s.</string>
@@ -3850,6 +3862,7 @@
   <string name="doctor_detail_subagents_broken_2">%1$d profile(s) configured. %2$d reference a model that no longer resolves to a chat model of an enabled provider: %3$s.</string>
   <string name="doctor_detail_storage_grants_2">%1$d directory(ies) granted: %2$s.</string>
   <string name="doctor_detail_dns_ok">dns.google resolved within 2.5 s.</string>
+  <string name="doctor_detail_dns_still_running">Still resolving dns.google after 2.5 s, so not checked this time.</string>
   <string name="doctor_detail_termux_installed_2">com.termux is installed on this device.</string>
   <string name="doctor_detail_worker_stranded_2">%1$d run(s) started &gt; 30 min ago and never reported back. Likely process kill mid-run.</string>
   <string name="doctor_detail_default_assistant_suffix">Used for new chats, cron jobs, and Telegram when no override is set.</string>

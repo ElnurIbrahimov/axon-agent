@@ -149,7 +149,8 @@ private fun LocalToolOption.shortName(ctx: Context): String = when (this) {
  *
  * Most checks are cheap (Settings.Secure reads, package manager queries, in-memory state)
  * but a few do I/O (DB integrity PRAGMA, DNS resolve). Run on Dispatchers.IO at the call
- * site; the function itself is suspending so individual probes can withTimeoutOrNull.
+ * site; the two blocking probes run on threads of their own with real deadlines, one at a time
+ * for the whole app, their answers kept for the next run ([SharedProbe], [DoctorProbes]).
  *
  * Adding a new check: append to the appropriate `runXxxChecks` block. Each helper function
  * returns either a single check or a list. Keep checks short — one concern per row.
@@ -186,8 +187,14 @@ class DoctorChecks(
     private val agentRunRepository: AgentRunRepository? = null,
     // llama.cpp: its build and the CPU features its backend uses. Nullable + defaulted as above.
     private val llamaCppRuntime: me.rerere.llamacpp.LlamaCppRuntime? = null,
+    // S5: the Telegram poll loop's answers (silence, 409s, restarts). Nullable + defaulted as above.
+    private val telegramPollStall: me.rerere.rikkahub.data.telegram.TelegramPollStallTracker? = null,
 ) {
-    suspend fun runAll(): List<DoctorCheck> = withContext(Dispatchers.IO) {
+    /**
+     * Every check. [reuseSinceMs]: the start of the run before, when this one runs again for a check
+     * that was still running then; its answer, whatever it was, is shown ([SharedProbe.read]).
+     */
+    suspend fun runAll(reuseSinceMs: Long? = null): List<DoctorCheck> = withContext(Dispatchers.IO) {
         // Aggregate enabled tools across every assistant. A tool is "in use" if at least
         // one assistant has its LocalToolOption switched on. The Doctor uses this to
         // decide whether a missing capability is actually a problem worth flagging.
@@ -200,7 +207,7 @@ class DoctorChecks(
             addAll(serviceChecks(enabled))
             addAll(assistantChecks())
             addAll(toolGroupChecks(assistants))
-            addAll(databaseChecks(enabled))
+            addAll(databaseChecks(enabled, reuseSinceMs))
             addAll(networkChecks())
             addAll(providerHealthChecks())
             addAll(termuxChecks(enabled))
@@ -518,18 +525,33 @@ class DoctorChecks(
                     else null,
                 )
             )
+            // S5: whether polling works, from the poll loop's own tracker, not only the service flag:
+            // a revoked token or a second poller (409) kept the service up and this row green.
+            val tracker = telegramPollStall
+            // Since Telegram last answered: a clock the stall checker's restarts do not move.
+            val silentMs = tracker?.millisSinceLastAnswer() ?: 0L
+            val verdict = telegramPollVerdictOf(TelegramBotService.isRunning, tg.token.isBlank(), tracker)
+            val restarts = tracker?.restartCount ?: 0
+            val restartNote = if (restarts > 0) " " + context.resources.getQuantityString(R.plurals.doctor_detail_tg_restarts, restarts, restarts) else ""
             add(
                 DoctorCheck(
                     id = "service.telegram_running",
                     category = DoctorCategory.Services,
                     label = context.getString(R.string.doctor_check_tg_fgs),
-                    detail = if (TelegramBotService.isRunning) context.getString(R.string.doctor_detail_tg_running)
-                    else context.getString(R.string.doctor_detail_tg_stopped),
-                    severity = when {
-                        TelegramBotService.isRunning -> Severity.OK
-                        tg.token.isBlank() -> Severity.INFO  // token issue covers this
-                        else -> Severity.FAIL
+                    detail = when (verdict) {
+                        TelegramPollVerdict.ANSWERING -> context.getString(R.string.doctor_detail_tg_running) +
+                            (if (tracker != null) " " + context.getString(R.string.doctor_detail_tg_answered_ago, silentMs / 1000) else "") +
+                            restartNote
+                        TelegramPollVerdict.WAITING_FIRST_ANSWER ->
+                            context.getString(R.string.doctor_detail_tg_waiting, silentMs / 1000) + restartNote
+                        TelegramPollVerdict.SILENT ->
+                            context.getString(R.string.doctor_detail_tg_silent, silentMs / 60_000) + restartNote
+                        TelegramPollVerdict.CONFLICT ->
+                            context.getString(R.string.doctor_detail_tg_conflict, tracker?.conflictsInARow ?: 0)
+                        TelegramPollVerdict.STOPPED, TelegramPollVerdict.STOPPED_NO_TOKEN ->
+                            context.getString(R.string.doctor_detail_tg_stopped)
                     },
+                    severity = verdict.severity,
                 )
             )
         } else {
@@ -940,7 +962,7 @@ class DoctorChecks(
 
     // ----- Database --------------------------------------------------------------------
 
-    private suspend fun databaseChecks(enabled: Set<LocalToolOption>): List<DoctorCheck> = buildList {
+    private suspend fun databaseChecks(enabled: Set<LocalToolOption>, reuseSinceMs: Long?): List<DoctorCheck> = buildList {
         // Migration version
         val version = conversationRepository.databaseVersion()
         add(
@@ -958,10 +980,16 @@ class DoctorChecks(
                 severity = if (version > 0) Severity.OK else Severity.WARN,
             )
         )
-        // Integrity check
-        val integrity = runCatching {
-            withTimeoutOrNull(5_000L) { conversationRepository.integrityCheck() }
-        }.getOrNull()
+        // Integrity check. S4: the PRAGMA cannot be cancelled, so it runs on a thread of its own
+        // with a real deadline, one scan at a time for the whole app; a check still running then is
+        // "still checking" (INFO), and its answer shows when it lands (the Doctor, or Telegram's
+        // /doctor, runs again for it) and at the next open when it is "ok" or the corruption found (a
+        // check that threw or gave no answer is asked again). A check that threw says so (WARN):
+        // neither is a corrupt database.
+        val checked = DoctorProbes.integrity.read(INTEGRITY_DEADLINE_MS, reuseSinceMs) { conversationRepository.integrityCheck() }
+        val probe = checked.result
+        val checkedAgo = checkedAgoNote(checked)
+        val integrity: String? = if (probe is ProbeResult.Done) probe.value else null
         // Offer an AutoFix only when the corruption mentions message_fts — that's the one
         // we know how to repair (DROP + recreate + reindex from the messages table). For
         // any other integrity failure, surface the message and let the user decide; we
@@ -972,17 +1000,28 @@ class DoctorChecks(
                 id = "db.integrity",
                 category = DoctorCategory.Database,
                 label = context.getString(R.string.doctor_check_db_integrity),
-                detail = when (integrity) {
-                    null -> context.getString(R.string.doctor_detail_db_integrity_timeout)
-                    "ok" -> context.getString(R.string.doctor_detail_db_integrity_ok)
-                    else -> context.getString(R.string.doctor_detail_db_integrity_result, integrity)
-                },
-                severity = if (integrity == "ok") Severity.OK else Severity.FAIL,
+                detail = when (probe) {
+                    ProbeResult.StillRunning -> context.getString(R.string.doctor_detail_db_integrity_still_running, INTEGRITY_DEADLINE_MS / 1000)
+                    is ProbeResult.Failed -> context.getString(
+                        R.string.doctor_detail_db_integrity_error,
+                        probe.error::class.simpleName ?: "?",
+                        probe.error.message ?: "?",
+                    )
+                    is ProbeResult.Done -> when (val answer = probe.value) {
+                        null -> context.getString(R.string.doctor_detail_db_integrity_no_answer)
+                        "ok" -> context.getString(R.string.doctor_detail_db_integrity_ok)
+                        else -> context.getString(R.string.doctor_detail_db_integrity_result, answer)
+                    }
+                } + checkedAgo,
+                severity = integritySeverity(probe),
+                awaits = checked.pending,
                 fix = if (mentionsFts) FixAction.AutoFix(
                     label = context.getString(R.string.doctor_fix_rebuild_index),
                     run = {
                         runCatching {
                             val n = conversationRepository.repairAndRebuildIndexes()
+                            // The kept answer described the database before the repair.
+                            DoctorProbes.integrity.forget()
                             AutoFixResult(ok = true, message = context.getString(R.string.doctor_fix_db_rebuilt, n))
                         }.getOrElse {
                             AutoFixResult(
@@ -1279,18 +1318,21 @@ class DoctorChecks(
                 android.util.Log.w("DoctorChecks", "llama.cpp rows", e)
             }
         }
-        // DNS sanity — confirms the OkHttp clients aren't stuck on a stale resolver.
-        val dnsOk = withTimeoutOrNull(2_500L) {
-            runCatching { InetAddress.getByName("dns.google") != null }.getOrDefault(false)
-        } == true
+        // DNS sanity — confirms the OkHttp clients aren't stuck on a stale resolver. S4: the lookup
+        // blocks and cannot be cancelled, so it gets a thread of its own and a real deadline; one
+        // still resolving then is "not checked" (INFO), not a failure.
+        val dns = DoctorProbes.dns.read(DNS_DEADLINE_MS) { InetAddress.getByName("dns.google") != null }.result
         add(
             DoctorCheck(
                 id = "net.dns",
                 category = DoctorCategory.Network,
                 label = context.getString(R.string.doctor_check_dns),
-                detail = if (dnsOk) context.getString(R.string.doctor_detail_dns_ok)
-                else context.getString(R.string.doctor_detail_dns_fail),
-                severity = if (dnsOk) Severity.OK else Severity.WARN,
+                detail = when {
+                    dns == ProbeResult.StillRunning -> context.getString(R.string.doctor_detail_dns_still_running)
+                    dns is ProbeResult.Done && dns.value -> context.getString(R.string.doctor_detail_dns_ok)
+                    else -> context.getString(R.string.doctor_detail_dns_fail)
+                },
+                severity = dnsSeverity(dns),
             )
         )
     }
@@ -1982,20 +2024,28 @@ class DoctorChecks(
     // ----- Maintenance -----------------------------------------------------------------
 
     private fun maintenanceChecks(): List<DoctorCheck> = buildList {
-        // Cache size on disk
+        // Cache size on disk. The hint and the warning follow what Clear cache can free (S7: work in
+        // progress is never cleared, so a warning on the whole folder could never go away).
         val cacheBytes = directorySize(context.cacheDir)
+        val clearable = runCatching { disposableCacheFiles(context.cacheDir).sumOf { it.length() } }
+            .onFailure { android.util.Log.w("DoctorChecks", "cache size", it) }
+            .getOrDefault(0L)
         add(
             DoctorCheck(
                 id = "maint.cache_size",
                 category = DoctorCategory.Maintenance,
                 label = context.getString(R.string.doctor_check_cache_size),
                 detail = context.getString(R.string.doctor_detail_cache_using, humanBytes(cacheBytes)) +
-                    if (cacheBytes > 200L * 1024 * 1024) context.getString(R.string.doctor_detail_cache_clear_hint) else context.getString(R.string.doctor_detail_cache_normal),
-                severity = if (cacheBytes > 500L * 1024 * 1024) Severity.WARN else Severity.OK,
+                    context.getString(R.string.doctor_detail_cache_clearable, humanBytes(clearable)) + " " +
+                    if (clearable > 200L * 1024 * 1024) context.getString(R.string.doctor_detail_cache_clear_hint) else context.getString(R.string.doctor_detail_cache_normal),
+                severity = if (clearable > 500L * 1024 * 1024) Severity.WARN else Severity.OK,
                 fix = FixAction.AutoFix(
                     label = context.getString(R.string.doctor_fix_clear_cache),
                     run = {
-                        val freed = clearDirectoryContents(context.cacheDir)
+                        // S7: cacheDir also holds work in progress (a backup being staged, a restore
+                        // download, a recording, share staging): only the caches the app rebuilds go,
+                        // and nothing written in the last ten minutes.
+                        val freed = clearDisposableCache(context.cacheDir)
                         AutoFixResult(ok = true, message = context.getString(R.string.doctor_fix_cache_freed, humanBytes(freed)))
                     },
                 ),
@@ -2082,21 +2132,16 @@ class DoctorChecks(
         ),
     )
 
+    /** " (checked N min ago)" for a kept answer a minute old or more; nothing for a fresh one. */
+    private fun checkedAgoNote(checked: SharedProbe.Checked<*>): String {
+        val minutes = (System.currentTimeMillis() - checked.atMs) / 60_000
+        return if (checked.result != ProbeResult.StillRunning && minutes >= 1) " " + context.getString(R.string.doctor_detail_checked_ago, minutes) else ""
+    }
+
     private fun directorySize(dir: File): Long = runCatching {
         if (!dir.exists()) return@runCatching 0L
         dir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
     }.getOrDefault(0L)
-
-    private fun clearDirectoryContents(dir: File): Long {
-        var freed = 0L
-        runCatching {
-            dir.listFiles()?.forEach { f ->
-                freed += directorySize(f)
-                f.deleteRecursively()
-            }
-        }
-        return freed
-    }
 
     private fun humanBytes(bytes: Long): String {
         val mb = 1024.0 * 1024
@@ -2401,3 +2446,248 @@ internal data class SkillSeedEntry(
 
 internal fun staleSeedSkillNames(entries: List<SkillSeedEntry>): List<String> =
     entries.filter { it.isBundled && it.storedHash != it.currentHash }.map { it.name }
+
+// ----- S4: blocking probes with real deadlines ------------------------------------------
+
+internal const val INTEGRITY_DEADLINE_MS = 5_000L
+internal const val DNS_DEADLINE_MS = 2_500L
+
+/** What a probe on its own thread came back with by its deadline. */
+internal sealed interface ProbeResult<out T> {
+    data class Done<T>(val value: T) : ProbeResult<T>
+    data class Failed(val error: Throwable) : ProbeResult<Nothing>
+    data object StillRunning : ProbeResult<Nothing>
+}
+
+/**
+ * One probe of a blocking call for the whole app (the integrity PRAGMA, the DNS lookup), and its last
+ * answer with the time it came. A blocking call cannot be cancelled: `withTimeoutOrNull` around it
+ * waited for the whole call and then threw the answer away as a timeout. Here the call runs on a
+ * plain thread of its own and [read] waits at most its deadline; the run goes on, and its answer is
+ * kept. Opening the Doctor again while a run is under way waits on that run (no second scan
+ * competes with it for the disk). Only a definitive answer ([definitive]) younger than [keepMs] is
+ * shown instead of a new run: a check that threw (a locked database) or gave no answer is asked
+ * again at the next open.
+ */
+internal class SharedProbe<T>(
+    private val name: String,
+    private val keepMs: Long,
+    private val clock: () -> Long = System::currentTimeMillis,
+    private val definitive: (T) -> Boolean = { true },
+) {
+    /**
+     * An answer and when it came (for [ProbeResult.StillRunning], when it was asked, with [pending]:
+     * the run's answer, once it lands).
+     */
+    data class Checked<out T>(
+        val result: ProbeResult<T>,
+        val atMs: Long,
+        val pending: kotlinx.coroutines.Deferred<ProbeResult<T>>? = null,
+    )
+
+    private val lock = Any()
+    private var running: kotlinx.coroutines.CompletableDeferred<ProbeResult<T>>? = null
+
+    /** The last answer that landed, whatever it was. */
+    private var last: Checked<T>? = null
+
+    /**
+     * The kept answer, else a run's (a new one, or the one under way) by [deadlineMs]. [reuseSinceMs]:
+     * an answer that landed at or after it is shown whatever it was, so the Doctor run again for a
+     * check still running shows that check's own answer, a failure too, and starts no second scan.
+     */
+    suspend fun read(deadlineMs: Long, reuseSinceMs: Long? = null, block: suspend () -> T): Checked<T> {
+        val answer = synchronized(lock) {
+            last?.takeIf { shown(it, reuseSinceMs) }?.let { return it }
+            running ?: kotlinx.coroutines.CompletableDeferred<ProbeResult<T>>().also { started ->
+                running = started
+                val thread = Thread({
+                    val result: ProbeResult<T> = try {
+                        ProbeResult.Done(kotlinx.coroutines.runBlocking { block() })
+                    } catch (e: Throwable) {
+                        ProbeResult.Failed(e)
+                    }
+                    synchronized(lock) {
+                        last = Checked(result, clock())
+                        running = null
+                    }
+                    started.complete(result)
+                }, "doctor-$name")
+                thread.isDaemon = true
+                thread.start()
+            }
+        }
+        val result = withTimeoutOrNull(deadlineMs) { answer.await() }
+            ?: return Checked(ProbeResult.StillRunning, clock(), pending = answer)
+        return Checked(result, clock())
+    }
+
+    private fun shown(checked: Checked<T>, reuseSinceMs: Long?): Boolean {
+        if (reuseSinceMs != null && checked.atMs >= reuseSinceMs) return true
+        val result = checked.result
+        return result is ProbeResult.Done && definitive(result.value) && clock() - checked.atMs < keepMs
+    }
+
+    /** The run under way, if any: its answer, once it lands. */
+    fun runningAnswer(): kotlinx.coroutines.Deferred<ProbeResult<T>>? = synchronized(lock) { running }
+
+    /** Drops the kept answer (it described the state before a repair). */
+    fun forget() {
+        synchronized(lock) { last = null }
+    }
+}
+
+/**
+ * Waits for the answer of any row's check that was still running when its run read it
+ * ([DoctorCheck.awaits]), also one that landed while the rest of the run went on (looking for a check
+ * still running at the end of the run missed that one, and its row said "still checking" for good);
+ * true when there was one, so the caller runs the checks again and shows it (reused: no second scan).
+ * False at once when none was.
+ */
+internal suspend fun awaitRowAnswers(results: List<DoctorCheck>): Boolean {
+    val pending = results.mapNotNull { it.awaits }
+    if (pending.isEmpty()) return false
+    kotlinx.coroutines.selects.select<Unit> { pending.forEach { answer -> answer.onAwait { } } }
+    return true
+}
+
+/** The app's two shared probes: an integrity answer is kept 10 minutes, a DNS one half a minute. */
+internal object DoctorProbes {
+    /** Kept: "ok" or the corruption found. Not kept: a check that threw or gave no answer. */
+    val integrity = SharedProbe<String?>("integrity", keepMs = 10 * 60_000L, definitive = { it != null })
+    val dns = SharedProbe<Boolean>("dns", keepMs = 30_000L)
+}
+
+/**
+ * "ok" is OK, any other answer is a corrupt database; a check that gave no answer, threw or is still
+ * running is not.
+ */
+internal fun integritySeverity(result: ProbeResult<String?>): Severity = when (result) {
+    is ProbeResult.Done -> when (result.value) {
+        "ok" -> Severity.OK
+        null -> Severity.WARN
+        else -> Severity.FAIL
+    }
+    is ProbeResult.Failed -> Severity.WARN
+    ProbeResult.StillRunning -> Severity.INFO
+}
+
+/** A name that resolved is OK; one that failed is a WARN; one still resolving was not checked. */
+internal fun dnsSeverity(result: ProbeResult<Boolean>): Severity = when (result) {
+    is ProbeResult.Done -> if (result.value) Severity.OK else Severity.WARN
+    is ProbeResult.Failed -> Severity.WARN
+    ProbeResult.StillRunning -> Severity.INFO
+}
+
+// ----- S5: the Telegram poll row ----------------------------------------------------------
+
+/** What the Telegram service row says: whether Telegram answers the poll loop, not only whether the service is up. */
+internal enum class TelegramPollVerdict(val severity: Severity) {
+    ANSWERING(Severity.OK),
+    /** Started, no answer yet, inside the stall threshold. */
+    WAITING_FIRST_ANSWER(Severity.INFO),
+    /** Silent past the stall threshold: a dead network, a wedged socket, a token Telegram no longer answers. */
+    SILENT(Severity.WARN),
+    /** Telegram's last answer was 409 Conflict: a webhook or another poller has the bot's updates. */
+    CONFLICT(Severity.WARN),
+    STOPPED(Severity.FAIL),
+    /** Stopped with no token: the token row says why. */
+    STOPPED_NO_TOKEN(Severity.INFO),
+}
+
+internal fun telegramPollVerdict(
+    running: Boolean,
+    tokenBlank: Boolean,
+    answeredSinceStart: Boolean,
+    silentMs: Long,
+    conflictsInARow: Int,
+    stallThresholdMs: Long = me.rerere.rikkahub.data.telegram.TelegramPollStallTracker.DEFAULT_STALL_THRESHOLD_MS,
+    /** As the conflict notice: one 409 is often the old long poll of a recycle, five in a row are not. */
+    conflictThreshold: Int = TelegramBotService.CONFLICT_NOTICE_AFTER,
+): TelegramPollVerdict = when {
+    !running && tokenBlank -> TelegramPollVerdict.STOPPED_NO_TOKEN
+    !running -> TelegramPollVerdict.STOPPED
+    silentMs > stallThresholdMs -> TelegramPollVerdict.SILENT
+    conflictsInARow >= conflictThreshold -> TelegramPollVerdict.CONFLICT
+    !answeredSinceStart -> TelegramPollVerdict.WAITING_FIRST_ANSWER
+    else -> TelegramPollVerdict.ANSWERING
+}
+
+/**
+ * The row's verdict from the poll loop's [tracker] (null: the service flag alone, as before S5). The
+ * silence is counted from Telegram's last answer, which the stall checker's restarts do not reset.
+ */
+internal fun telegramPollVerdictOf(
+    running: Boolean,
+    tokenBlank: Boolean,
+    tracker: me.rerere.rikkahub.data.telegram.TelegramPollStallTracker?,
+    stallThresholdMs: Long = me.rerere.rikkahub.data.telegram.TelegramPollStallTracker.DEFAULT_STALL_THRESHOLD_MS,
+): TelegramPollVerdict = telegramPollVerdict(
+    running = running,
+    tokenBlank = tokenBlank,
+    answeredSinceStart = tracker?.answeredSinceStart ?: true,
+    silentMs = tracker?.millisSinceLastAnswer() ?: 0L,
+    conflictsInARow = tracker?.conflictsInARow ?: 0,
+    stallThresholdMs = stallThresholdMs,
+)
+
+// ----- S7: Clear cache ----------------------------------------------------------------------
+
+/**
+ * The entries of cacheDir the app rebuilds by itself: the image cache, extracted document text, OCR
+ * results, WebView content and HTTP caches, screenshots, thumbnails. Everything else there is work in
+ * progress (a backup being staged, a restore download, a recording, share staging, transcription
+ * pieces, a salvage copy, pending approval crops) and is never cleared from here.
+ */
+internal val DISPOSABLE_CACHE_ENTRIES = setOf(
+    "image_cache",
+    "doc_text",
+    "ocr_cache.json",
+    "webview_content",
+    "skill-webview",
+    "WebView",
+    "screenshots",
+    "browser-shots",
+    "browser-stream",
+    "interactive-stream",
+    "artifact-thumbs",
+)
+
+/** A file written this recently may still be in use, even in a disposable folder. */
+internal const val CACHE_CLEAR_MIN_AGE_MS = 10 * 60_000L
+
+/**
+ * Throwaway files the app writes straight into cacheDir: a screenshot sent to Telegram, a reply sent
+ * there as a document, an accessibility diagnostic. A camera shot or a download target there is not
+ * one of them.
+ */
+internal val DISPOSABLE_CACHE_FILE_PREFIXES = listOf("telegram-screen-", "rikkahub_reply_", "diag-")
+
+/**
+ * The files Clear cache deletes now: those in [DISPOSABLE_CACHE_ENTRIES] and the root files named in
+ * [DISPOSABLE_CACHE_FILE_PREFIXES], older than [CACHE_CLEAR_MIN_AGE_MS].
+ */
+internal fun disposableCacheFiles(cacheDir: File, nowMs: Long = System.currentTimeMillis()): List<File> {
+    val cutoff = nowMs - CACHE_CLEAR_MIN_AGE_MS
+    val entries = cacheDir.listFiles().orEmpty().filter { f ->
+        f.name in DISPOSABLE_CACHE_ENTRIES || (f.isFile && DISPOSABLE_CACHE_FILE_PREFIXES.any { f.name.startsWith(it) })
+    }
+    return entries.flatMap { entry -> entry.walkTopDown().filter { it.isFile && it.lastModified() < cutoff }.toList() }
+}
+
+/**
+ * Deletes [disposableCacheFiles], and the folders inside the entries that leaves empty (never an
+ * entry itself). Returns the bytes freed.
+ */
+internal fun clearDisposableCache(cacheDir: File, nowMs: Long = System.currentTimeMillis()): Long {
+    var freed = 0L
+    disposableCacheFiles(cacheDir, nowMs).forEach { f ->
+        val size = f.length()
+        if (f.delete()) freed += size
+    }
+    DISPOSABLE_CACHE_ENTRIES.map { File(cacheDir, it) }.filter { it.isDirectory }.forEach { entry ->
+        // Only succeeds on a folder that is empty now.
+        entry.walkBottomUp().filter { it.isDirectory && it != entry }.forEach { it.delete() }
+    }
+    return freed
+}

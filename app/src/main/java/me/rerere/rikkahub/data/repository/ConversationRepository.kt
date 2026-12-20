@@ -411,6 +411,13 @@ class ConversationRepository(
         } else null
     }
 
+    /**
+     * The conversation's own row (title, room mode and config, flags) without its messages, for a
+     * check that reads none: [getConversationById] loads every message node.
+     */
+    suspend fun getConversationShell(uuid: Uuid): Conversation? =
+        conversationDAO.getConversationById(uuid.toString())?.let { conversationEntityToConversation(it, emptyList()) }
+
     suspend fun existsConversationById(uuid: Uuid): Boolean {
         return conversationDAO.existsById(uuid.toString())
     }

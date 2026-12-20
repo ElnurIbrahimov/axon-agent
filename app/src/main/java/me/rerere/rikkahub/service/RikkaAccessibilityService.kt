@@ -98,7 +98,7 @@ class RikkaAccessibilityService : AccessibilityService() {
                 packageName = event.packageName?.toString(),
                 nowMs = android.os.SystemClock.uptimeMillis(),
                 agentWorking = AgentOverlay.isWorking,
-                ownPackagePrefix = "excp.rikkahub",
+                ownPackagePrefix = me.rerere.rikkahub.data.ai.tools.AXON_PACKAGE_PREFIX,
             )
         }
         // SOTA plan 5.3 - teach-by-demonstration recorder tap (no-op unless recording).

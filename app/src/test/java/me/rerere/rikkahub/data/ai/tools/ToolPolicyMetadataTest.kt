@@ -214,4 +214,23 @@ class ToolPolicyMetadataTest {
         }
         assertTrue("budget mechanism documented", text.contains("ToolSurfaceBudget.MAX_REGISTERED_TOOLS"))
     }
+
+    @Test
+    fun `every classified tool has a line in tool-surface md`() {
+        // AGENTS.md rule 5 (E14): a tool needs a policy class AND a tool-surface.md line. Only the
+        // class was machine-checked, and 124+ tools had no line. A line names the tool in backticks.
+        val doc = File(repoRoot(), "docs/references/tool-surface.md").readText()
+        // Longer than the naming scheme's 41: external_automation_remove_trusted_package is 42 and classified.
+        val named = Regex("`([a-z][a-z0-9_]{2,63})`").findAll(doc).map { it.groupValues[1] }.toSet()
+        val missing = TOOL_POLICY_CLASSES.keys - named
+        assertTrue(
+            "tools with a policy class but no tool-surface.md line (add one, see its last section): ${missing.sorted()}",
+            missing.isEmpty(),
+        )
+        // Its "one line each" table names each tool's class: that column says what the table here says.
+        val classColumn = Regex("""\| `([a-z][a-z0-9_]{2,63})` \| ([A-Z_]+) \|""").findAll(doc)
+            .associate { it.groupValues[1] to it.groupValues[2] }
+        val disagree = classColumn.filter { (name, cls) -> TOOL_POLICY_CLASSES[name]?.name != cls }
+        assertTrue("tool-surface.md's class column disagrees with ToolPolicyMetadata: $disagree", disagree.isEmpty())
+    }
 }

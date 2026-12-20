@@ -467,6 +467,8 @@ val appModule = module {
             agentRunRepository = get(),
             // llama.cpp rows: the build, the CPU features, the fast cores.
             llamaCppRuntime = get(),
+            // S5: the Telegram row reads the poll loop's answers, not only the service flag.
+            telegramPollStall = get(),
         )
     }
 }

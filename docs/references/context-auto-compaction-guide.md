@@ -22,10 +22,10 @@
 关键位置：
 
 ```text
-app/src/main/java/me/rerere/rikkahub/service/ChatService.kt:1252-1341
-app/src/main/java/me/rerere/rikkahub/data/repository/ConversationRepository.kt:296-306
-app/src/main/java/me/rerere/rikkahub/data/db/dao/MessageNodeDAO.kt:37-38
-app/src/main/res/values/strings.xml:273
+app/src/main/java/me/rerere/rikkahub/service/ChatService.kt (compressConversation)
+app/src/main/java/me/rerere/rikkahub/data/repository/ConversationRepository.kt (updateConversation)
+app/src/main/java/me/rerere/rikkahub/data/db/dao/MessageNodeDAO.kt (deleteByConversation)
+app/src/main/res/values/strings.xml (the CompressContextDialog warning)
 ```
 
 ### 1.2 改造前：没有通用的自动压缩或溢出恢复
@@ -49,11 +49,11 @@ FilesPicker -> ChatPage -> ChatVM.handleCompressContext -> ChatService.compressC
 关键位置：
 
 ```text
-app/src/main/java/me/rerere/rikkahub/service/ChatService.kt:858-864, 1018-1036
+app/src/main/java/me/rerere/rikkahub/service/ChatService.kt (handleMessageComplete)
 app/src/main/java/me/rerere/rikkahub/data/ai/GenerationLoop.kt (turn assembly + planning pass)
-ai/src/main/java/me/rerere/ai/ui/Message.kt:272-315
-app/src/main/java/me/rerere/rikkahub/data/model/Assistant.kt:27
-ai/src/main/java/me/rerere/ai/provider/Model.kt:21
+ai/src/main/java/me/rerere/ai/ui/Message.kt (limitContext)
+app/src/main/java/me/rerere/rikkahub/data/model/Assistant.kt (contextMessageSize)
+ai/src/main/java/me/rerere/ai/provider/Model.kt (contextLength)
 ```
 
 ### 1.3 改造前：设置页没有自动压缩开关和阈值

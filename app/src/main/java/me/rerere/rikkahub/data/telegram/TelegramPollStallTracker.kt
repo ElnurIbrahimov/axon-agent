@@ -8,8 +8,8 @@ import java.util.concurrent.atomic.AtomicLong
  * `TelegramBotHealthWorker` only knows whether the foreground service is alive — it can't
  * see a `getUpdates` loop that's gone silent INSIDE a live FGS (stuck socket, OEM network
  * freeze, DNS wedge after a background transition). This tracker closes that gap: the poll
- * loop calls [markUpdate] on every `getUpdates` Telegram answers (updates, an empty result,
- * or a 409 Conflict while something else holds the bot's update stream), and a companion
+ * loop calls [markUpdate] on every `getUpdates` Telegram answers (updates, an empty result),
+ * or [markConflict] on a 409 Conflict while something else holds the bot's update stream, and a companion
  * checker periodically asks [isStalled].
  *
  * One instance per [me.rerere.rikkahub.service.TelegramBotService] lifecycle. Thread-safe:
@@ -22,6 +22,15 @@ class TelegramPollStallTracker {
     private fun now(): Long = System.nanoTime() / 1_000_000L
 
     private val lastUpdateAtMs = AtomicLong(now())
+
+    /**
+     * When Telegram last answered, and when the bot last started: only answers and a start move
+     * these, never [resetBaseline] (the stall checker's restart, a 409 back-off). The Doctor reads
+     * them ([millisSinceLastAnswer]): the stall clock reset by every recycle read "answered 0 s ago"
+     * all through an outage.
+     */
+    private val lastAnswerAtMs = AtomicLong(now())
+    private val runStartedAtMs = AtomicLong(now())
 
     /**
      * Number of times the stall checker has recycled the poll loop. Telemetry only — read
@@ -38,12 +47,48 @@ class TelegramPollStallTracker {
     val successCount: Long get() = successes.get()
 
     /**
-     * Called on every `getUpdates` round trip Telegram answers: updates, an empty result, or a
-     * 409 Conflict (Telegram is reachable; another poller or a webhook has the stream).
+     * 409 Conflicts in a row, up to the latest answer: more than 0 means another poller or a
+     * webhook has the bot's updates right now. Read by the Doctor's Telegram row.
      */
+    @Volatile
+    var conflictsInARow: Int = 0
+        private set
+
+    /** Whether Telegram has answered since the service last started ([startRun]). */
+    @Volatile
+    var answeredSinceStart: Boolean = false
+        private set
+
+    /** Called on every `getUpdates` round trip Telegram answers with updates or an empty result. */
     fun markUpdate() {
         lastUpdateAtMs.set(now())
+        lastAnswerAtMs.set(now())
         successes.incrementAndGet()
+        conflictsInARow = 0
+        answeredSinceStart = true
+    }
+
+    /**
+     * A `getUpdates` answered 409 Conflict: Telegram is reachable (the stall checker must not read
+     * the loop as dead), but another poller or a webhook has the stream.
+     */
+    fun markConflict() {
+        lastUpdateAtMs.set(now())
+        lastAnswerAtMs.set(now())
+        successes.incrementAndGet()
+        conflictsInARow++
+        answeredSinceStart = true
+    }
+
+    /**
+     * The service started (or restarted) the bot: a fresh silence clock, nothing answered yet.
+     * Not an answer, so [successCount] does not move.
+     */
+    fun startRun() {
+        lastUpdateAtMs.set(now())
+        runStartedAtMs.set(now())
+        conflictsInARow = 0
+        answeredSinceStart = false
     }
 
     /**
@@ -56,8 +101,14 @@ class TelegramPollStallTracker {
         lastUpdateAtMs.set(now())
     }
 
-    /** Milliseconds since the last successful `getUpdates`. */
+    /** Milliseconds since the last successful `getUpdates`, or since the last [resetBaseline]. */
     fun millisSinceLastUpdate(): Long = now() - lastUpdateAtMs.get()
+
+    /**
+     * Milliseconds since Telegram last answered in this run of the bot (since its start, when it has
+     * not answered yet). Not moved by [resetBaseline].
+     */
+    fun millisSinceLastAnswer(): Long = now() - maxOf(lastAnswerAtMs.get(), runStartedAtMs.get())
 
     /**
      * True when the poll loop has been silent longer than [thresholdMs].

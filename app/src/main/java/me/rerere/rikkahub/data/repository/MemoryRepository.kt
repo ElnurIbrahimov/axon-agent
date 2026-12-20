@@ -486,7 +486,7 @@ class MemoryRepository(
 
     /** A scope's pinned memories: they ride every prompt, a trivial turn's included. */
     suspend fun pinnedMemories(scope: String, limit: Int = PINNED_PROMPT_LIMIT): List<AssistantMemory> =
-        memoryDAO.recallScan(scope, limit).filter { it.pinned }.map { it.toAssistantMemory() }
+        memoryDAO.recallScan(scope, model = null, limit = limit).filter { it.pinned }.map { it.toAssistantMemory() }
 
     /** A pool's memories. Their vectors are never read here: a memory as the app shows it has none. */
     suspend fun getMemoriesOfAssistant(assistantId: String): List<AssistantMemory> {
@@ -697,8 +697,10 @@ class MemoryRepository(
         // Bound the scan in SQL. `SELECT *` with no LIMIT read every row
         // (embedding BLOB included) and then threw most of them away here; the serving cap is a
         // query parameter now, so the read is bounded by construction.
+        // Vectors of the current model only: one of another model is never ranked, so it is not read.
+        val currentModelId = embeddingService?.currentModelId()
         val all = run {
-            val rows = memoryDAO.recallScan(assistantId, RECALL_SCAN_CAP + 1)
+            val rows = memoryDAO.recallScan(assistantId, model = currentModelId, limit = RECALL_SCAN_CAP + 1)
             if (rows.size <= RECALL_SCAN_CAP) {
                 rows
             } else {
@@ -722,7 +724,7 @@ class MemoryRepository(
         // semantic arm's computeDispatcher hop.
         // Per-row recall signals ride along: which arm carried each served
         // row; the loop persists them on the turn's annotation and the debug log prints them.
-        val floor = recallFloorFor(embeddingService?.currentModelId())
+        val floor = recallFloorFor(currentModelId)
         // True once the query was embedded in time (its vector is cached for the archive check).
         var rankedByMeaning = false
         val (selected, servedSignals) = withContext(computeDispatcher) {

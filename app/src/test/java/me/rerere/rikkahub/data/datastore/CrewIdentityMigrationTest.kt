@@ -14,6 +14,7 @@ import me.rerere.rikkahub.data.model.CREW_MEMBERS_TAG_NAME
 import me.rerere.rikkahub.data.model.CrewIds
 import me.rerere.rikkahub.data.model.Tag
 import me.rerere.rikkahub.data.model.isCrewMember
+import me.rerere.rikkahub.data.model.requestHeadersOf
 import me.rerere.rikkahub.subagent.SubAgentChildPlan
 import me.rerere.rikkahub.subagent.SubAgentOverlay
 import me.rerere.rikkahub.subagent.SubAgentProfile
@@ -125,9 +126,10 @@ class CrewIdentityMigrationTest {
         assertEquals("", member.subAgentSystemPrompt)
         assertEquals(Assistant().maxConcurrentSubAgents, member.maxConcurrentSubAgents)
         assertEquals(listOf(LocalToolOption.TimeInfo, LocalToolOption.Clipboard), member.localTools)
+        assertEquals("none of the lead's request headers: they reach it at request time", emptyList<CustomHeader>(), member.customHeaders)
         // Everything else is the lead's, as the child ran as the lead.
         val listed = member.copy(
-            id = lead.id, name = lead.name, systemPrompt = lead.systemPrompt, chatModelId = lead.chatModelId,
+            id = lead.id, name = lead.name, systemPrompt = lead.systemPrompt, chatModelId = lead.chatModelId, customHeaders = lead.customHeaders,
             avatar = lead.avatar, background = lead.background, look = lead.look, accent = lead.accent, roomRole = lead.roomRole, roomVoice = lead.roomVoice,
             tags = lead.tags, enableMemory = lead.enableMemory, useGlobalMemory = lead.useGlobalMemory,
             enableRecentChatsReference = lead.enableRecentChatsReference, subAgents = lead.subAgents,
@@ -248,6 +250,28 @@ class CrewIdentityMigrationTest {
     // ---- MIG-2: idempotence and derived ids ----
 
     @Test
+    fun `a member copies none of its lead's headers, whatever provider it runs on`() {
+        // B9b fix round 4: the lead's headers are his proxy's key. A copy would go wherever the
+        // member's model later moves; they reach it at request time instead, on the lead's provider only.
+        val elsewhereModel = Model(id = Uuid.parse("10000000-0000-4000-8000-000000000003"), modelId = "elsewhere-model", displayName = "Elsewhere", type = ModelType.CHAT)
+        val elsewhere = ProviderSetting.OpenAI(name = "Elsewhere", enabled = true, models = listOf(elsewhereModel))
+        val courier = SubAgentProfile(id = Uuid.parse("40000000-0000-4000-8000-000000000003"), name = "Courier", modelId = elsewhereModel.id)
+        val before = Settings(
+            assistants = listOf(lead.copy(subAgents = listOf(scout, critic, courier))),
+            assistantTags = listOf(otherTag),
+            providers = providers + elsewhere,
+        )
+
+        val migrated = CrewIdentityMigration.apply(before)
+
+        fun memberOf(seat: SubAgentProfile) = migrated.byId(CrewIds.member(lead.id.toString(), seat.id))
+        assertEquals("another provider", emptyList<CustomHeader>(), memberOf(courier).customHeaders)
+        assertEquals("the lead's provider", emptyList<CustomHeader>(), memberOf(scout).customHeaders)
+        assertEquals("no model of its own", emptyList<CustomHeader>(), memberOf(critic).customHeaders)
+        assertSame("still a single pass", migrated, CrewIdentityMigration.apply(migrated))
+    }
+
+    @Test
     fun `a second pass changes nothing, and an old backup lands on the same members`() {
         val old = settings(lead, library = listOf(SubAgentProfile(id = Uuid.parse("40000000-0000-4000-8000-000000000006"), name = "Writer")))
         val once = CrewIdentityMigration.apply(old)
@@ -298,9 +322,16 @@ class CrewIdentityMigrationTest {
     /** What the child's tools and requests come from. */
     private fun toolSide(a: Assistant) = listOf(
         a.localTools.filterNot { it == LocalToolOption.SubAgents }, a.mcpServers, a.enableWebSearch, a.toolSearchEnabled,
-        a.workspaceId, a.enabledSkills, a.modeInjectionIds, a.lorebookIds, a.customHeaders, a.customBodies,
+        a.workspaceId, a.enabledSkills, a.modeInjectionIds, a.lorebookIds, a.customBodies,
         a.temperature, a.topP, a.reasoningLevel, a.maxTokens, a.contextMessageLimit, a.fallbackModelIds,
     )
+
+    /** The headers the run's requests carry ([requestHeadersOf]): a member holds none, its lead's come by reference. */
+    private fun requestHeaders(plan: SubAgentChildPlan, s: Settings): List<CustomHeader> {
+        val runsAs = s.byId(plan.childAssistantId)
+        val model = s.findModelById(plan.chatModelId ?: runsAs.chatModelId ?: s.chatModelId)!!
+        return s.requestHeadersOf(runsAs, model.findProvider(s.providers)!!.id, delegated = true)
+    }
 
     @Test
     fun `none, own and shared seats, a null model and a request override plan the same child`() {
@@ -320,6 +351,7 @@ class CrewIdentityMigrationTest {
             assertEquals("${request.agentName} ${request.modelId}", observable(was, before), observable(now, after))
             assertEquals(was.agentId, now.agentId)
             assertEquals(toolSide(before.byId(was.childAssistantId)), toolSide(after.byId(now.childAssistantId)))
+            assertEquals("${request.agentName} ${request.modelId}", requestHeaders(was, before), requestHeaders(now, after))
         }
         assertEquals("shared still runs as the lead", lead.id, plan(SubAgentRequest(task = "t", agentName = "Critic"), after).childAssistantId)
         assertEquals(

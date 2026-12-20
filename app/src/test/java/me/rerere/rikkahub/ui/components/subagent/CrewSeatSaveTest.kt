@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.ui.components.subagent
 
+import me.rerere.ai.provider.CustomHeader
 import me.rerere.rikkahub.data.ai.tools.LocalToolOption
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.model.Assistant
@@ -195,5 +196,24 @@ class CrewSeatSaveTest {
         val own = Assistant(name = "Coder")
         val linkedToOwn = SubAgentProfile(name = "Dev", systemPrompt = "x", linkedAssistantId = own.id)
         assertEquals(linkedToOwn, SubAgentRosterOps.draftOf(linkedToOwn, listOf(lead, own)))
+    }
+
+    @Test
+    fun `a seat's member holds none of the lead's headers, and an edit keeps its own as they are`() {
+        // B9b fix round 4: a lead's headers (his proxy's key) reach a member at request time, on the
+        // lead's provider only; a copy in the member would go wherever its model moves.
+        val key = CustomHeader("X-Proxy-Key", "proxy-key")
+        val ownHeader = CustomHeader("X-Team", "red")
+        val keyed = lead.copy(customHeaders = listOf(key))
+        val seat = SubAgentProfile(name = "Scout")
+
+        val made = SubAgentRosterOps.saveCrewSeat(settings(keyed), keyed.id, seat)!!
+
+        val memberId = CrewIds.member(keyed.id.toString(), seat.id)
+        assertEquals("no copy of the lead's key", emptyList<CustomHeader>(), made.assistants.single { it.id == memberId }.customHeaders)
+        val withOwn = made.copy(assistants = made.assistants.map { if (it.id == memberId) it.copy(customHeaders = listOf(ownHeader)) else it })
+        val opened = SubAgentRosterOps.draftOf(withOwn.seatsOf(keyed.id).single(), withOwn.assistants)
+        val edited = SubAgentRosterOps.saveCrewSeat(withOwn, keyed.id, opened.copy(modelId = Uuid.random()), opened)!!
+        assertEquals("his own header stays, wherever its model goes", listOf(ownHeader), edited.assistants.single { it.id == memberId }.customHeaders)
     }
 }

@@ -1596,7 +1596,9 @@ class ChatService(
         notPresent: Boolean = false,
         /** Their Telegram name: see [QueuedMessage.senderName]. */
         senderName: String? = null,
-    ): TurnTicket = TurnTicket().also { ticket ->
+        /** Made by the sender beforehand when it must know the message's state from the start. */
+        ticket: TurnTicket = TurnTicket(),
+    ): TurnTicket = ticket.also {
         sendMessage(
             conversationId, content, appOrigin = appOrigin, ticket = ticket, ownerTyped = ownerTyped,
             notPresent = notPresent, senderName = senderName,
@@ -4737,13 +4739,25 @@ withContext(Dispatchers.IO) {
     fun clearTranslationField(conversationId: Uuid, messageId: Uuid)
         = mutations.clearTranslationField(conversationId, messageId)
 
-    suspend fun stopGeneration(conversationId: Uuid) {
+    /**
+     * Stops [conversationId]'s generation, its long task and its sub-agents. With [aheadOf] (a
+     * Telegram /stop or /new handled while that chat's turn answers a message sent after the command,
+     * a backlog): only what runs ahead of that message, and nothing once the message has started (its
+     * own generation is the one running then, and what ran ahead of it has ended). Its message, when
+     * it waits in the queue, goes on: the stop pauses the queue, and it is resumed for it once the
+     * stopped jobs have ended, as the message would have resumed it had it been sent after the stop.
+     * Returns whether anything was stopped.
+     */
+    internal suspend fun stopGeneration(conversationId: Uuid, aheadOf: TurnTicket?): Boolean {
         // Cancel BEFORE the mutex so the cancelled coroutines can drain their own writes
         // (which may try to acquire the same mutex via their save path). Also pause the
         // message queue so nothing auto-dispatches into the conversation we're stopping.
         val session = getOrCreateSession(conversationId)
-        endLongTask(conversationId)
         val jobs = synchronized(session) {
+            // Checked with the cancel, under the lock the message's dispatch takes: no job of its own
+            // starts in between.
+            if (aheadOf != null && (aheadOf.started.isCompleted || session.submittingMessage?.ticket === aheadOf)) return false
+            endLongTask(conversationId)
             session.messageQueue.pause()
             session.cancelJobs()
         }
@@ -4752,8 +4766,9 @@ withContext(Dispatchers.IO) {
         // from its own completion path. Before this the cascade existed only in the
         // Telegram /stop handler, so an in-app Stop left sub-agents running and spending.
         // It runs before the join, so a turn blocked in a tool cannot hold it back.
-        runCatching { subAgentRegistry.cancelAllForParent(conversationId.toString()) }
+        val helpers = runCatching { subAgentRegistry.cancelAllForParent(conversationId.toString()) }
             .onFailure { Log.w(TAG, "stopGeneration: sub-agent cascade failed", it) }
+            .getOrDefault(0)
 
         // The join is bounded: a tool blocked in IO cannot be interrupted and used to keep
         // Stop (and the notification's goAsync Stop) waiting until its call timed out. Past
@@ -4762,6 +4777,7 @@ withContext(Dispatchers.IO) {
         // and navigating away right after Stop cancels it mid-join.
         val joined = joinThenRepair(jobs, STOP_JOIN_TIMEOUT_MS, appScope) {
             approval.repairPendingTools(conversationId)
+            if (aheadOf != null) resumeQueueFor(conversationId, aheadOf)
         }
         if (!joined) Log.w(TAG, "stopGeneration: $conversationId still busy after ${STOP_JOIN_TIMEOUT_MS}ms; repair deferred")
 
@@ -4770,6 +4786,21 @@ withContext(Dispatchers.IO) {
         runCatching { notifications.cancelLiveUpdateNotification(conversationId) }
         // The widget's status line follows the stop.
         runCatching { me.rerere.rikkahub.widget.QuickAskWidgetProvider.notifyStateChanged(context) }
+        return jobs.isNotEmpty() || helpers > 0
+    }
+
+    suspend fun stopGeneration(conversationId: Uuid) {
+        stopGeneration(conversationId, aheadOf = null)
+    }
+
+    /** Resumes the queue for [ticket]'s message when it waits there, and dispatches it. */
+    private fun resumeQueueFor(conversationId: Uuid, ticket: TurnTicket) {
+        val session = sessions[conversationId] ?: return
+        val waits = synchronized(session) {
+            session.messageQueue.state.value.messages.any { it.ticket === ticket }
+                .also { if (it) session.messageQueue.resume() }
+        }
+        if (waits) dispatchNextQueuedMessage(conversationId)
     }
 
 }

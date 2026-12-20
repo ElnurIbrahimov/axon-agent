@@ -63,9 +63,6 @@ class PrivacyPackTest {
         assertTrue(nudge.contains("hideNotificationContentOnLockScreen"))
         val cron = repoFile("app/src/main/java/me/rerere/rikkahub/service/CronJobWorker.kt").readText().replace("\r\n", "\n")
         assertTrue(cron.contains("hideNotificationContentOnLockScreen"))
-
-        val prefs = repoFile("app/src/main/java/me/rerere/rikkahub/data/datastore/PreferencesStore.kt").readText().replace("\r\n", "\n")
-        assertTrue(prefs.contains("val secureWindow: Boolean = false"))
-        assertTrue(prefs.contains("val hideNotificationContentOnLockScreen: Boolean = true"))
+        // The defaults (screenshots allowed, locked notifications hide their words): SettingsRoundTripTest.
     }
 }

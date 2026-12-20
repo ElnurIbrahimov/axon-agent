@@ -236,6 +236,9 @@ internal class LiveTally {
 
     fun tokensOf(childId: String): Long = synchronized(lock) { active[childId]?.tokens ?: 0L }
 
+    /** A working child's spend so far; nothing for one that is not working. */
+    fun spendOf(childId: String): SubAgentBudget.Spend = synchronized(lock) { active[childId] ?: SubAgentBudget.Spend() }
+
     fun total(): SubAgentBudget.Spend = synchronized(lock) { sum() }
 
     private fun sum(): SubAgentBudget.Spend = active.values.fold(baseline) { total, spend -> total + spend }
