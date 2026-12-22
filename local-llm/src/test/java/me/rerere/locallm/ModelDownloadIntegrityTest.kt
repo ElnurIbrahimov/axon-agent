@@ -3,6 +3,7 @@ package me.rerere.locallm
 import me.rerere.common.crypto.sha256Hex
 
 import java.io.File
+import java.io.IOException
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
 import okhttp3.Interceptor
@@ -10,7 +11,11 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Response
+import okhttp3.ResponseBody.Companion.asResponseBody
 import okhttp3.ResponseBody.Companion.toResponseBody
+import okio.Buffer
+import okio.ForwardingSource
+import okio.buffer
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -260,5 +265,209 @@ class ModelDownloadIntegrityTest {
         } finally {
             dir.deleteRecursively()
         }
+    }
+
+    // A model found by search: no checksum, and the repo's main branch can move between two taps.
+
+    private val oldCommit = "cd0c74c575b5c416f3011b5b4c298077f26ca8c2"
+    private val newCommit = "0f1e2d3c4b5a69788796a5b4c3d2e1f001122334"
+    private val newUrl = pinnedUrl.replace(oldCommit, newCommit)
+
+    /** A repo holding one version of the file per commit; the connection breaks after [breakAfter] bytes while it is set. */
+    private class Repo(private val versions: Map<String, ByteArray>) {
+        val requests = mutableListOf<Pair<String, String?>>()
+        val callLimits = mutableListOf<Long>()
+        val readLimits = mutableListOf<Int>()
+        var breakAfter: Long? = null
+
+        /** Has a limit on the whole call, as the app's shared client does. */
+        val client: OkHttpClient = OkHttpClient.Builder()
+            .callTimeout(15, java.util.concurrent.TimeUnit.MINUTES)
+            .readTimeout(10, java.util.concurrent.TimeUnit.MINUTES)
+            .addInterceptor(Interceptor { chain ->
+                val request = chain.request()
+                val range = request.header("Range")
+                requests += request.url.toString() to range
+                callLimits += chain.call().timeout().timeoutNanos()
+                readLimits += chain.readTimeoutMillis()
+                val content = versions[request.url.toString()]
+                val builder = Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
+                if (content == null) {
+                    return@Interceptor builder.code(404).message("Not Found").body("".toResponseBody(null)).build()
+                }
+                val from = range?.removePrefix("bytes=")?.removeSuffix("-")?.toInt() ?: 0
+                val rest = content.copyOfRange(from, content.size)
+                if (range != null) {
+                    builder.code(206).message("Partial Content")
+                        .header("Content-Range", "bytes $from-${content.size - 1}/${content.size}")
+                } else {
+                    builder.code(200).message("OK")
+                }
+                val limit = breakAfter
+                val source = object : ForwardingSource(Buffer().write(if (limit == null) rest else rest.copyOf(limit.toInt()))) {
+                    override fun read(sink: Buffer, byteCount: Long): Long {
+                        val read = super.read(sink, byteCount)
+                        if (read == -1L && limit != null) throw IOException("connection reset")
+                        return read
+                    }
+                }
+                builder.header("Content-Length", rest.size.toString())
+                    .body(source.buffer().asResponseBody("application/octet-stream".toMediaType(), rest.size.toLong()))
+                    .build()
+            })
+            .build()
+
+        fun download(url: String, target: File): ModelInstall.Progress = runBlocking { ModelInstall.download(client, url, target).toList().last() }
+    }
+
+    private fun inFolder(test: (File) -> Unit) {
+        val dir = java.nio.file.Files.createTempDirectory("searched-model").toFile()
+        try {
+            test(File(dir, "LFM3-1.7B-QAD-Q4_0.gguf"))
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    private fun partial(target: File) = File(target.absolutePath + ".partial")
+
+    /** Two versions of one file: same length, other bytes, as a re-upload is. */
+    private val oldVersion = ggufBytes(200_000)
+    private val newVersion = oldVersion.copyOf().also { bytes -> for (i in 4 until bytes.size) bytes[i] = (bytes[i] + 1).toByte() }
+
+    @Test
+    fun `a download has no limit on the whole call, whatever client it is given`() = inFolder { target ->
+        val repo = Repo(mapOf(pinnedUrl to oldVersion))
+        assertTrue(repo.download(pinnedUrl, target) is ModelInstall.Progress.Done)
+        assertEquals("15 minutes ended every big download on an ordinary line", listOf(0L), repo.callLimits)
+        assertEquals("a silent minute still ends it", listOf(60_000), repo.readLimits)
+    }
+
+    @Test
+    fun `an interrupted searched model goes on where it stopped`() = inFolder { target ->
+        val repo = Repo(mapOf(pinnedUrl to oldVersion)).apply { breakAfter = 70_000 }
+        assertTrue(repo.download(pinnedUrl, target) is ModelInstall.Progress.Failed)
+        assertEquals(70_000L, partial(target).length())
+        assertEquals("the address its bytes came from is noted", pinnedUrl, ModelInstall.unfinishedDownloadUrl(target))
+
+        repo.breakAfter = null
+        val end = repo.download(pinnedUrl, target)
+
+        assertTrue("expected Done, got $end", end is ModelInstall.Progress.Done)
+        assertEquals(listOf(pinnedUrl to null, pinnedUrl to "bytes=70000-"), repo.requests)
+        assertArrayEquals(oldVersion, target.readBytes())
+        assertFalse("the note goes with the finished file", unfinishedUrlFile(target).exists())
+        assertNull(ModelInstall.unfinishedDownloadUrl(target))
+    }
+
+    @Test
+    fun `when main has moved the unfinished file is finished from its old commit`() = inFolder { target ->
+        val repo = Repo(mapOf(pinnedUrl to oldVersion, newUrl to newVersion)).apply { breakAfter = 70_000 }
+        repo.download(pinnedUrl, target)
+        repo.breakAfter = null
+
+        val end = repo.download(ModelInstall.unfinishedDownloadUrl(target)!!, target)
+
+        assertTrue("expected Done, got $end", end is ModelInstall.Progress.Done)
+        assertEquals(pinnedUrl to "bytes=70000-", repo.requests.last())
+        assertArrayEquals("one version, whole", oldVersion, target.readBytes())
+    }
+
+    @Test
+    fun `an unfinished file from another address is dropped, never spliced`() = inFolder { target ->
+        val repo = Repo(mapOf(pinnedUrl to oldVersion, newUrl to newVersion)).apply { breakAfter = 70_000 }
+        repo.download(pinnedUrl, target)
+        repo.breakAfter = null
+
+        val end = repo.download(newUrl, target)
+
+        assertTrue("expected Done, got $end", end is ModelInstall.Progress.Done)
+        assertEquals("from the start", newUrl to null, repo.requests.last())
+        assertArrayEquals(newVersion, target.readBytes())
+    }
+
+    @Test
+    fun `an unfinished file from main is dropped even when main is asked for again`() = inFolder { target ->
+        val mainUrl = pinnedUrl.replace(oldCommit, "main")
+        val repo = Repo(mapOf(mainUrl to newVersion))
+        partial(target).writeBytes(oldVersion.copyOf(70_000))
+        unfinishedUrlFile(target).writeText(mainUrl)
+
+        repo.download(mainUrl, target)
+
+        assertEquals(listOf(mainUrl to null), repo.requests)
+        assertArrayEquals(newVersion, target.readBytes())
+    }
+
+    /** The build before this one kept no note, and downloaded a searched model from main at whatever commit that was. */
+    @Test
+    fun `an unfinished file the last build left is not trusted without a checksum`() = inFolder { target ->
+        val repo = Repo(mapOf(newUrl to newVersion))
+        partial(target).writeBytes(oldVersion.copyOf(70_000))
+
+        val end = repo.download(newUrl, target)
+
+        assertTrue("expected Done, got $end", end is ModelInstall.Progress.Done)
+        assertEquals("from the start", listOf(newUrl to null), repo.requests)
+        assertArrayEquals(newVersion, target.readBytes())
+    }
+
+    @Test
+    fun `an unfinished catalog model the last build left goes on, and still counts as unknown`() = inFolder { target ->
+        val repo = Repo(mapOf(pinnedUrl to oldVersion)).apply { breakAfter = 50_000 }
+        partial(target).writeBytes(oldVersion.copyOf(70_000))
+
+        runBlocking { ModelInstall.download(repo.client, pinnedUrl, target, sha256Hex(oldVersion)).toList() }
+
+        assertEquals("its checksum would find a mixed file out", listOf(pinnedUrl to "bytes=70000-"), repo.requests)
+        assertEquals(120_000L, partial(target).length())
+        assertNull("part of it came from an unknown address", ModelInstall.unfinishedDownloadUrl(target))
+    }
+
+    @Test
+    fun `an import takes the note of the download it replaces`() = inFolder { target ->
+        val repo = Repo(mapOf(pinnedUrl to oldVersion)).apply { breakAfter = 70_000 }
+        repo.download(pinnedUrl, target)
+
+        // Cut off after its first piece, as when the app is killed: the import's bytes stay behind.
+        val cutOff = object : java.io.InputStream() {
+            private var given = false
+            override fun read(): Int = error("not used")
+            override fun read(b: ByteArray, off: Int, len: Int): Int {
+                check(!given) { "the app is killed here" }
+                given = true
+                newVersion.copyInto(b, off, 0, 1_000)
+                return 1_000
+            }
+        }
+        runCatching {
+            runBlocking { ModelInstall.copyFromStream(cutOff, target, newVersion.size.toLong(), "gguf").toList() }
+        }
+
+        assertEquals("precondition: the import's bytes are what is left", 1_000L, partial(target).length())
+        assertNull("not from that address any more", ModelInstall.unfinishedDownloadUrl(target))
+    }
+
+    @Test
+    fun `an unfinished file whose version is gone is dropped, so the next tap starts anew`() = inFolder { target ->
+        val repo = Repo(mapOf(newUrl to newVersion))
+        partial(target).writeBytes(oldVersion.copyOf(70_000))
+        unfinishedUrlFile(target).writeText(pinnedUrl)
+
+        val end = repo.download(pinnedUrl, target)
+
+        assertTrue("$end", end is ModelInstall.Progress.Failed)
+        assertTrue("$end", "start over" in (end as ModelInstall.Progress.Failed).cause.message!!)
+        assertFalse(partial(target).exists())
+        assertFalse(unfinishedUrlFile(target).exists())
+    }
+
+    @Test
+    fun `deleting a model takes an unfinished download and its note along`() = inFolder { target ->
+        partial(target).writeBytes(ByteArray(10))
+        unfinishedUrlFile(target).writeText(pinnedUrl)
+        ModelInstall.deleteModelFiles(target.path)
+        assertFalse(partial(target).exists())
+        assertFalse(unfinishedUrlFile(target).exists())
     }
 }

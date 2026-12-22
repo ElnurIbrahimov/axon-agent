@@ -176,8 +176,6 @@ fun ScheduledJobDetailScreen(
                             val msgRes = when (outcome) {
                                 ScheduledJobsViewModel.RunNowOutcome.Fired ->
                                     R.string.setting_page_scheduled_jobs_run_now_fired
-                                ScheduledJobsViewModel.RunNowOutcome.Disabled ->
-                                    R.string.setting_page_scheduled_jobs_run_now_disabled
                                 ScheduledJobsViewModel.RunNowOutcome.NotFound ->
                                     R.string.setting_page_scheduled_jobs_run_now_not_found
                             }
@@ -344,7 +342,7 @@ fun ScheduledJobDetailScreen(
                 // outcome yet (its row reads success until it ends), so only finished runs count.
                 val recent = history.take(5).filter { it.finishedAtMs != null }
                 if (recent.isNotEmpty()) {
-                    val ok = recent.count { it.outcome == "success" }
+                    val ok = recent.count { runWentWell(it.outcome) }
                     Text(
                         stringResource(
                             R.string.setting_page_scheduled_jobs_health_line,
@@ -376,6 +374,7 @@ fun ScheduledJobDetailScreen(
                                 "skipped_cap" -> stringResource(R.string.cron_run_outcome_skipped_cap)
                                 "process_killed_replay" -> stringResource(R.string.cron_run_outcome_process_killed_replay)
                                 "timed_out" -> stringResource(R.string.cron_run_outcome_timed_out)
+                                "approval_granted" -> stringResource(R.string.cron_run_outcome_approval_granted)
                                 else -> r.outcome
                             }
                             val late = me.rerere.rikkahub.service.runLateMinutes(r.scheduledAtMs, r.startedAtMs, r.outcome)

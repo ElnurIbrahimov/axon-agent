@@ -1356,7 +1356,6 @@ mDNSアドレス: .localホスト名を使用し、IPを知らなくても同じ
   <string name="setting_page_scheduled_jobs_how_it_works_title">スケジュールジョブの仕組み</string>
   <string name="setting_page_scheduled_jobs_no_actions">（アクションが定義されていません）</string>
   <string name="setting_page_scheduled_jobs_run_now">今すぐ実行</string>
-  <string name="setting_page_scheduled_jobs_run_now_disabled">ジョブは一時停止中です — 先に有効にしてください。</string>
   <string name="setting_page_scheduled_jobs_run_now_fired">発火をリクエストしました。</string>
   <string name="setting_page_scheduled_jobs_run_now_not_found">ジョブが見つかりません。</string>
   <string name="setting_page_scheduled_jobs_schedule_ends">終了：%1$s</string>

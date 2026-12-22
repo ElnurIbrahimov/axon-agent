@@ -123,6 +123,9 @@ private fun parseDows(spec: String): List<DayOfWeek>? {
 fun lastFiredMs(job: ScheduledJobEntity, lastRealRunMs: Long?): Long? =
     listOfNotNull(job.lastRunAtMs, lastRealRunMs).maxOrNull()
 
+/** Whether a finished run went well: it did its work, or stopped to ask and went on once he approved it. */
+fun runWentWell(outcome: String): Boolean = outcome == "success" || outcome == "approval_granted"
+
 /** Localized one-line summary of the job's schedule. */
 @Composable
 fun summariseSchedule(job: ScheduledJobEntity): String {

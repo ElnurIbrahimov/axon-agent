@@ -1355,7 +1355,6 @@
   <string name="setting_page_scheduled_jobs_how_it_works_title">排程任務的運作方式</string>
   <string name="setting_page_scheduled_jobs_no_actions">（未定義操作）</string>
   <string name="setting_page_scheduled_jobs_run_now">立即執行</string>
-  <string name="setting_page_scheduled_jobs_run_now_disabled">任務已暫停 — 請先啟用它。</string>
   <string name="setting_page_scheduled_jobs_run_now_fired">已請求觸發。</string>
   <string name="setting_page_scheduled_jobs_run_now_not_found">未找到任務。</string>
   <string name="setting_page_scheduled_jobs_schedule_ends">結束：%1$s</string>

@@ -64,6 +64,23 @@ internal fun notOwnerChat(fromChatId: Long, ownerChatId: Long?): Boolean = owner
 internal fun builtInRefused(cmd: String, fromChatId: Long, ownerChatId: Long?): Boolean =
     cmd !in OPEN_BUILT_INS && notOwnerChat(fromChatId, ownerChatId)
 
+/** A command's word (lower case, without the "@botname" Telegram appends in groups) and the rest of its line. */
+internal fun commandAndArgument(text: String): Pair<String, String> {
+    val withoutMention = text.trim().replace(Regex("@\\w+"), "").trim()
+    val tokens = withoutMention.split(Regex("\\s+"), limit = 2)
+    return tokens[0].lowercase() to tokens.getOrNull(1)?.trim().orEmpty()
+}
+
+/** Whether [text] is a command that ends what the chat was busy with: /stop, /new, or a /room that names one. */
+internal fun endsRunningTurn(text: String): Boolean {
+    val (command, argument) = commandAndArgument(text)
+    return when (command) {
+        "/stop", "/cancel", "/new", "/reset", "/clear" -> true
+        "/room" -> argument.isNotEmpty()
+        else -> false
+    }
+}
+
 /**
  * Dispatch a built-in slash command. Returns true when the message was handled by the
  * app (no LLM round-trip), false if the command is unknown and should fall through to
@@ -74,12 +91,7 @@ internal suspend fun TelegramBotService.handleBuiltInCommand(
     cfg: me.rerere.rikkahub.data.telegram.TelegramBotConfig,
     m: TelegramIncomingMessage,
 ): Boolean {
-    val raw = m.text.trim()
-    // Allow the "@botname" suffix Telegram appends in groups.
-    val withoutMention = raw.replace(Regex("@\\w+"), "").trim()
-    val tokens = withoutMention.split(Regex("\\s+"), limit = 2)
-    val cmd = tokens[0].lowercase()
-    val arg = tokens.getOrNull(1)?.trim().orEmpty()
+    val (cmd, arg) = commandAndArgument(m.text)
     val fromOwner = !notOwnerChat(m.chatId, cfg.ownerChatId())
 
     // Each built-in as an action, run below only when this chat may use it.
@@ -88,7 +100,7 @@ internal suspend fun TelegramBotService.handleBuiltInCommand(
         "/help", "/?" -> suspend { sendHelp(m.chatId, forOwner = fromOwner) }
         // Only what was held before this command is dropped (the pieces it came after).
         "/new", "/reset", "/clear" -> suspend { handleResetCommand(m.chatId, forOwner = fromOwner, heldBefore = m.updateId, command = cmd) }
-        "/room" -> suspend { handleRoomCommand(m.chatId, arg) }
+        "/room" -> suspend { handleRoomCommand(m.chatId, arg, heldBefore = m.updateId, command = cmd) { takeBackTurnEnder(m) } }
         "/stop", "/cancel" -> suspend { handleStopCommand(m.chatId, heldBefore = m.updateId, command = cmd) }
         "/status" -> suspend { handleStatusCommand(m.chatId) }
         "/model" -> suspend { handleModelCommand(m.chatId, arg) }
@@ -681,11 +693,13 @@ internal suspend fun TelegramBotService.hasInFlightApprovedTool(chatId: Long): B
 /**
  * A tool that was let through and is still running (not waiting, no output yet). A running
  * record_audio does not count: a new message while it records is bounced ("still generating"), not
- * taken as "drop the stuck turn", which cancelled the recording and lost its file.
+ * taken as "drop the stuck turn", which cancelled the recording and lost its file. Nor does a question
+ * he just answered (ask_user runs nothing): a second message sent right after the answer would
+ * otherwise cancel the turn that is about to go on with it.
  */
 internal fun inFlightApprovedTool(messages: List<me.rerere.ai.ui.UIMessage>): Boolean = messages
     .flatMap { it.parts.filterIsInstance<UIMessagePart.Tool>() }
-    .any { !it.isPending && !it.isExecuted && it.toolName != "record_audio" }
+    .any { !it.isPending && !it.isExecuted && it.toolName != "record_audio" && it.toolName != "ask_user" }
 
 /**
  * Whether a stop from [chatId] may only cancel that chat's own turn: it is not his own chat and
@@ -1064,11 +1078,56 @@ internal suspend fun TelegramBotService.registerBuiltInCommandsWithTelegram() {
 }
 
 /**
+ * Binds [chatId] to [room]. When the turn of the chat he leaves waits for him (a question, an
+ * approval), that turn ends first, the way /new ends it: it holds the chat, and its open question
+ * would take the first message he means for the crew as its answer. A crew he leaves is only unbound:
+ * what waits there stays, to be answered in the app. A turn that is still working goes on (its reply
+ * comes here; a question of its own waits in the app: [TelegramBotService.startClarify]). Returns
+ * what he should know about it, or null.
+ */
+private suspend fun TelegramBotService.bindToRoom(chatId: Long, room: Uuid, heldBefore: Long, command: String): String? {
+    val old = uuidOrNull(chatRepo.getByChatId(chatId)?.conversationId)?.takeIf { it != room }
+    val oldChat = old?.let { id ->
+        chatService.peekConversationState(id)?.takeIf { it.messageNodes.isNotEmpty() } ?: conversationRepo.getConversationById(id)
+    }
+    val waitsForHim = oldChat?.currentMessages.orEmpty()
+        .any { message -> message.parts.any { it is UIMessagePart.Tool && it.isPending } }
+    // What he sent before the /room belongs to the chat he leaves; each message is told.
+    if (waitsForHim) dropQueuedTurns(chatId, heldBefore, command)
+    val running = if (waitsForHim) takeTurnBefore(chatId, heldBefore) else null
+    // Bound before the old turn ends, so a message sent after the /room finds the crew ([handleResetCommand]).
+    val later = bindingLockFor(chatId).withLock {
+        val now = System.currentTimeMillis()
+        chatRepo.upsert(me.rerere.rikkahub.data.db.entity.TelegramChatEntity(chatId, room.toString(), now, now))
+        if (running == null) turnAfter(chatId, heldBefore) else null
+    }
+    // A message sent after the /room already runs (a backlog): what waits now is its own.
+    if (!waitsForHim || old == null || later != null) return null
+    val crew = oldChat?.roomMode?.isRoom == true
+    if (!crew) {
+        runCatching { chatService.stopGeneration(old) }
+            .onFailure { Log.w(TAG, "/room: ending the turn of the chat he left failed", it) }
+    }
+    running?.cancelAndJoin()
+    cancelStaleApprovalKeyboards(chatId, reason = command)
+    clearClarifyForChat(chatId)
+    return if (crew) "What waited for your answer in the other crew still waits, in the app."
+    else "What waited for your answer in the chat you left is cancelled."
+}
+
+/**
  * `/room` lists the app's rooms; `/room 2` (or part of its name) makes this Telegram chat talk
  * to that room: every agent answers here under its own name, and @Name asks one. /new goes
  * back to a normal chat.
  */
-internal suspend fun TelegramBotService.handleRoomCommand(chatId: Long, arg: String) {
+internal suspend fun TelegramBotService.handleRoomCommand(
+    chatId: Long,
+    arg: String,
+    heldBefore: Long = Long.MAX_VALUE,
+    command: String = "/room",
+    /** Called before the reply when the chat stays where it was. */
+    nothingEnded: () -> Unit = {},
+) {
     val rooms = conversationRepo.observeRooms().first()
     val names = settingsStore.settingsFlow.value.assistants.associate { it.id to it.name }
     fun label(room: me.rerere.rikkahub.data.model.Conversation): String {
@@ -1077,7 +1136,10 @@ internal suspend fun TelegramBotService.handleRoomCommand(chatId: Long, arg: Str
         return room.title.ifBlank { members.joinToString(", ") }
     }
     val reply = when {
-        rooms.isEmpty() -> "No rooms yet. Make one in the app: drawer → Rooms → New room."
+        rooms.isEmpty() -> {
+            nothingEnded()
+            "No rooms yet. Make one in the app: drawer → Rooms → New room."
+        }
         arg.isBlank() -> buildString {
             append("Rooms:\n")
             rooms.forEachIndexed { index, room -> append(index + 1).append(". ").append(label(room)).append('\n') }
@@ -1086,12 +1148,13 @@ internal suspend fun TelegramBotService.handleRoomCommand(chatId: Long, arg: Str
         else -> {
             val pick = arg.toIntOrNull()?.let { rooms.getOrNull(it - 1) }
                 ?: rooms.firstOrNull { label(it).contains(arg, ignoreCase = true) }
+            if (pick == null || pick.id == uuidOrNull(chatRepo.getByChatId(chatId)?.conversationId)) nothingEnded()
             if (pick == null) {
                 "No room matches \"$arg\". Send /room to see them."
             } else {
-                val now = System.currentTimeMillis()
-                chatRepo.upsert(me.rerere.rikkahub.data.db.entity.TelegramChatEntity(chatId, pick.id.toString(), now, now))
-                "Now in ${label(pick)}. Everyone answers here; start with @Name to ask one agent."
+                val left = bindToRoom(chatId, pick.id, heldBefore, command)
+                "Now in ${label(pick)}. Everyone answers here; start with @Name to ask one agent." +
+                    left?.let { "\n\n$it" }.orEmpty()
             }
         }
     }

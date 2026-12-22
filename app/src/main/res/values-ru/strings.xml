@@ -1371,7 +1371,6 @@
   <string name="setting_page_scheduled_jobs_how_it_works_title">Как работают запланированные задачи</string>
   <string name="setting_page_scheduled_jobs_no_actions">(действия не определены)</string>
   <string name="setting_page_scheduled_jobs_run_now">Запустить сейчас</string>
-  <string name="setting_page_scheduled_jobs_run_now_disabled">Задача приостановлена — сначала включите её.</string>
   <string name="setting_page_scheduled_jobs_run_now_fired">Срабатывание запрошено.</string>
   <string name="setting_page_scheduled_jobs_run_now_not_found">Задача не найдена.</string>
   <string name="setting_page_scheduled_jobs_schedule_ends">Окончание: %1$s</string>

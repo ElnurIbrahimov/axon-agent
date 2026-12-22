@@ -28,7 +28,9 @@ import me.rerere.asr.ASRState
 import me.rerere.asr.ASRStatus
 import me.rerere.asr.appendAmplitude
 import me.rerere.asr.calculateRmsAmplitude
-import okhttp3.OkHttpClient
+import me.rerere.asr.failed
+import me.rerere.asr.starting
+import me.rerere.asr.warned
 import okhttp3.Request
 import okhttp3.Response
 import okhttp3.WebSocket
@@ -43,7 +45,8 @@ private const val SESSION_FINISH_TIMEOUT_MS = 10_000L
 
 class DashScopeASRController(
     private val context: Context,
-    private val httpClient: OkHttpClient,
+    /** OkHttpClient in the app; a fake in tests. */
+    private val httpClient: WebSocket.Factory,
     private val provider: ASRProviderSetting.DashScope
 ) : ASRController {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -73,12 +76,7 @@ class DashScopeASRController(
         this.onTranscriptChange = onTranscriptChange
         completedTranscripts.clear()
         partialTranscripts.clear()
-        _state.update {
-            ASRState(
-                status = ASRStatus.Connecting,
-                isAvailable = true
-            )
-        }
+        _state.update { it.starting(ASRStatus.Connecting) }
 
         val request = Request.Builder()
             .url(provider.websocketEndpoint())
@@ -109,10 +107,6 @@ class DashScopeASRController(
                 Log.e(TAG, "DashScope ASR websocket failed$handshakeResult", t)
                 if (this@DashScopeASRController.webSocket !== webSocket) return
 
-                finishTimeoutJob?.cancel()
-                finishTimeoutJob = null
-                this@DashScopeASRController.webSocket = null
-                releaseRecorder()
                 setError(t.message ?: "ASR websocket failed")
             }
 
@@ -252,7 +246,9 @@ class DashScopeASRController(
                     setError(e.message ?: "Audio recording failed")
                 }
             } finally {
-                releaseRecorder()
+                // Its own recorder only: after an error a new session may have one already.
+                recorder.release()
+                if (audioRecord === recorder) audioRecord = null
             }
         }
     }
@@ -304,13 +300,14 @@ class DashScopeASRController(
             }
 
             "conversation.item.input_audio_transcription.failed" -> {
+                // One phrase (a cough, say): it is dropped and he is told, and the dictation goes on.
                 val itemId = event.optString("item_id", "default")
                 val error = event.optJSONObject("error")
                 val message = error?.optString("message") ?: "ASR transcription failed"
                 Log.e(TAG, "DashScope ASR transcription failed: $message")
                 partialTranscripts.remove(itemId)
                 publishTranscript()
-                _state.update { it.copy(errorMessage = message) }
+                _state.update { it.warned(message) }
             }
 
             "error" -> {
@@ -342,21 +339,16 @@ class DashScopeASRController(
         }
     }
 
+    /** Ends the session with [message]: the microphone and the connection first. The text stays. */
     private fun setError(message: String) {
-        _state.update {
-            it.copy(
-                status = ASRStatus.Error,
-                errorMessage = message,
-                // Nonce so the same message re-toasts next time.
-                errorNonce = System.currentTimeMillis(),
-            )
-        }
-        // An error must not leave capture/socket alive: the recorder
-        // kept the mic open and the websocket stayed billed until dispose().
+        finishTimeoutJob?.cancel()
+        finishTimeoutJob = null
         recorderJob?.cancel()
         releaseRecorder()
-        webSocket?.cancel()
+        val socket = webSocket
         webSocket = null
+        socket?.cancel()
+        _state.update { it.failed(message) }
     }
 
     private fun releaseRecorder() {

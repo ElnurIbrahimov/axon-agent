@@ -157,6 +157,35 @@ private suspend fun closePark(
     )
 }
 
+/**
+ * His Approve, once the approved run starts: it is a run of its own, so the parked one's row and
+ * ledger row close (approval_granted) instead of reading "waiting for approval" for good. Only while
+ * it still waits. The row keeps a read it refused as not present: the approved run reports it
+ * ([runRefusedRead]).
+ */
+internal suspend fun closeApprovedPark(
+    approvals: CronApprovalDao,
+    runs: me.rerere.rikkahub.data.repository.ScheduledJobRunRepository,
+    ledger: me.rerere.rikkahub.data.agentrun.AgentRunRepository,
+    approvalId: String,
+    nowMs: Long,
+) {
+    val runId = approvals.getById(approvalId)?.takeIf { it.status == "approved" }?.runId ?: return
+    val parked = runs.getById(runId)?.takeIf { it.outcome == "awaiting_approval" } ?: return
+    runs.update(
+        parked.copy(
+            outcome = "approval_granted",
+            finishedAtMs = nowMs,
+            errorMessage = parked.errorMessage?.replaceFirst("awaiting approval:", "approved:"),
+        ),
+    )
+    ledger.closeByDomain(
+        kind = me.rerere.rikkahub.data.agentrun.AgentRunKind.Cron,
+        domainId = "${parked.jobId}:${parked.scheduledAtMs}",
+        status = me.rerere.rikkahub.data.agentrun.AgentRunStatus.succeeded,
+        lastError = "approval_granted",
+    )
+}
 
 /**
  * The run a parked approval holds: its own [CronApprovalEntity.runId], or for a park filed before

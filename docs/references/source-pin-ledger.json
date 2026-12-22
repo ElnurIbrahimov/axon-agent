@@ -2,11 +2,11 @@
   "generatedBy": "tools/classify-source-pins.mjs",
   "notes": "Frozen baseline for P2.4.1. Counts may only go DOWN; raising one is a reviewed diff. Target: pinFiles < 60. assertions = contains( / containsMatchIn( tokens per pin file (rule in the script header); the total and each file's count may only go down.",
   "targetPinFiles": 60,
-  "totalTestFiles": 1998,
+  "totalTestFiles": 2003,
   "pinFiles": 246,
-  "totalAssertions": 2543,
+  "totalAssertions": 2537,
   "categories": {
-    "behavior": 1748,
+    "behavior": 1753,
     "mixed": 177,
     "source": 61,
     "other-pin": 5,
@@ -713,7 +713,7 @@
     {
       "path": "app/src/test/java/me/rerere/rikkahub/service/ChatNotificationActionReceiverTest.kt",
       "category": "mixed",
-      "assertions": 28
+      "assertions": 26
     },
     {
       "path": "app/src/test/java/me/rerere/rikkahub/service/ChatServiceSplitPinsTest.kt",
@@ -833,7 +833,7 @@
     {
       "path": "app/src/test/java/me/rerere/rikkahub/service/VoiceC27WiringTest.kt",
       "category": "mixed",
-      "assertions": 15
+      "assertions": 11
     },
     {
       "path": "app/src/test/java/me/rerere/rikkahub/share/ShareIntakeTest.kt",

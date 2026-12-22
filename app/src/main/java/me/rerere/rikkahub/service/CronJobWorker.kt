@@ -673,6 +673,9 @@ class CronJobWorker(
     private val isRetry = retrySlotMs > 0L
     // Set only on a post-approval resume fire.
     private val approvalResumeId: String? = inputData.getString(KEY_APPROVAL_RESUME)
+    // Set only by his own taps (Run now, Retry, Approve). The model's trigger_job_now and another
+    // app's RUN_JOB never set it.
+    private val ownerAsked = inputData.getBoolean(KEY_OWNER_ASKED, false)
 
     /** Set by [doWork] before the job is taken: hide notification text on the lock screen. */
     private var hideOnLock = false
@@ -767,7 +770,10 @@ class CronJobWorker(
 
         try {
             val job = repo.getById(jobId) ?: return Result.success()
-            if (!job.enabled) return Result.success()
+            // A job that is off runs only when he asks for it. A one-time job is off from its first run
+            // on, also when that run stopped to ask him, and a job that kept failing switched itself
+            // off: his Approve and his Retry ended here without a word.
+            if (!job.enabled && !ownerAsked) return Result.success()
             val scheduledAtMs = gate(jobId, job) ?: return Result.success()
             return run(jobId, job, scheduledAtMs)
         } catch (t: kotlinx.coroutines.CancellationException) {
@@ -782,7 +788,7 @@ class CronJobWorker(
         }
     }
 
-    /** Another fire holds this job: a catch-up waits for it, any other fire records a skip. */
+    /** Another fire holds this job: a catch-up or an approved run waits for it, any other fire records a skip. */
     private suspend fun concurrentSkip(jobId: String): Result {
         val skippedAtMs = System.currentTimeMillis()
         // A catchup fire that loses the in-process
@@ -794,6 +800,9 @@ class CronJobWorker(
         if (isCatchup && !isManual && runAttemptCount < MAX_CATCHUP_RETRIES) {
             return Result.retry()
         }
+        // His Approve waits for the running fire to end, however long that takes: a skip here used
+        // the approval up, and the run it was for said "waiting for approval" for good.
+        if (approvalResumeId != null) return Result.retry()
         recordRun(jobId, scheduledAtMs = skippedAtMs,
             outcome = "concurrent_skip", mode = "?", convId = null, errorMessage = null)
         // When a MANUAL run holds the job, its tail never re-arms (gated
@@ -822,8 +831,9 @@ class CronJobWorker(
      * runs for, or null when a check stopped it (that path has recorded and re-armed already).
      */
     private suspend fun gate(jobId: String, job: ScheduledJobEntity): Long? {
-        // Bounds re-check (defends against a stale enqueue surviving a job edit).
-        if (boundsExpired(job, nowMs)) {
+        // Bounds re-check (defends against a stale enqueue surviving a job edit). Not for a run he
+        // approved: it is the parked run going on, and he has just said yes to it.
+        if (approvalResumeId == null && boundsExpired(job, nowMs)) {
             // This disable used to be silent AND kept a stale next-run
             // timestamp. Null the timestamp, and when this was a MANUAL fire answer it
             // (the run-now flow said "queued" while nothing ran and no row appeared).
@@ -968,7 +978,9 @@ class CronJobWorker(
         // Per-job DAILY cap. Counts runs that actually STARTED
         // today (any outcome), so a failing/timing-out high-frequency job cannot burn
         // money all day. A capped slot records a skip row and re-arms the next natural
-        // slot instead of silently disappearing.
+        // slot instead of silently disappearing. An approved run was counted when it parked: with a
+        // cap of one a day it could never go on.
+        if (approvalResumeId != null) return scheduledAtMs
         val dayStartMs = me.rerere.rikkahub.service.dailyCapStartMs(nowMs)
         val startedToday = runCatching { runRepo.countStartedSince(jobId, dayStartMs) }
             .onFailure { Log.w(TAG, "daily-cap count failed for $jobId", it) }
@@ -1006,6 +1018,11 @@ class CronJobWorker(
             conversationId = null,
             errorMessage = null,
         ))
+        // The parked run goes on as this one, so it no longer waits for his answer.
+        approvalResumeId?.let { id ->
+            runCatching { closeApprovedPark(cronApprovalDao, runRepo, agentRunRepo, id, nowMs) }
+                .onFailure { Log.w(TAG, "approved run's first half not closed for $jobId", it) }
+        }
         // Live Updates round - promoted-ongoing chip while the job runs; replaced by
         // the failure notification (same id) or cancelled on success.
         postRunningNotification(jobId, job.name)
@@ -1822,6 +1839,8 @@ class CronJobWorker(
     companion object {
         const val KEY_JOB_ID = "cron_job_id"
         const val KEY_MANUAL = "cron_job_manual"
+        /** He asked for this run himself: it goes ahead even when the job is off. */
+        const val KEY_OWNER_ASKED = "cron_job_owner_asked"
         const val KEY_CATCHUP = "cron_job_catchup"
         const val KEY_CATCHUP_SLOT = "cron_job_catchup_slot"
         const val KEY_APPROVAL_RESUME = "cron_job_approval_resume"

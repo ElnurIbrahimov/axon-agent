@@ -601,7 +601,7 @@ class SettingLocalLlmViewModel(
     }
 
     /**
-     * Both entry points below set [_downloadProgress] to a non-null placeholder
+     * The entry points below set [_downloadProgress] to a non-null placeholder
      * synchronously, before [viewModelScope.launch] ever suspends, and refuse to start a
      * second download while one is already in flight. The Install buttons in
      * `ProviderConfigure.kt` disable on `downloadProgress != null`, but that value used to
@@ -693,14 +693,30 @@ class SettingLocalLlmViewModel(
         _hfSelectedRepoFiles.value = null
     }
 
-    /** Install a file found via HuggingFace search through the same [startManualDownload]
-     *  path a pasted URL uses: [ModelInstall.download] already resumes and validates. */
+    /**
+     * Install a file found via HuggingFace search, at the commit the repo stands at now so that an
+     * interrupted download goes on with the next tap. An unfinished one of the same file goes on
+     * from the commit it started at, also when the repo has a newer one. The placeholder is set
+     * before the commit is looked up, so a double tap starts one download (see [startDefaultDownload]).
+     */
     fun installFromHuggingFace(repoId: String, fileName: String) {
-        startManualDownload(HuggingFaceModelSearch.resolveUrl(repoId, fileName))
+        if (_downloadProgress.value != null) return
+        _errorMessage.value = null
+        _downloadProgress.value = Progress(0, 0L, null)
+        viewModelScope.launch {
+            val unfinished = withContext(Dispatchers.IO) {
+                val target = ModelInstall.targetFile(
+                    ModelInstall.localModelsDir(context), runtime, ModelInstall.extractFileNameFromUrl(fileName),
+                )
+                ModelInstall.unfinishedDownloadUrl(target)
+            }?.takeIf { HuggingFaceModelSearch.isPinnedFileOf(it, repoId, fileName) }
+            executeDownload(unfinished ?: HuggingFaceModelSearch.pinnedUrl(hfApi, repoId, fileName))
+        }
     }
 
     /**
-     * Core download loop shared by [startDefaultDownload] and [startManualDownload].
+     * Core download loop shared by [startDefaultDownload], [startManualDownload] and
+     * [installFromHuggingFace].
      * Streams progress into [_downloadProgress], registers the finished file in
      * [LocalRuntimePreferences] and the provider's models list, then calls [refreshFromDisk].
      */

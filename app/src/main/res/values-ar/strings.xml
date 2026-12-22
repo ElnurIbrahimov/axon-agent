@@ -1206,7 +1206,6 @@
   <string name="setting_page_scheduled_jobs_delete_confirm_yes">حذف</string>
   <string name="setting_page_scheduled_jobs_delete_confirm_no">إلغاء</string>
   <string name="setting_page_scheduled_jobs_run_now_fired">تم طلب الانطلاق.</string>
-  <string name="setting_page_scheduled_jobs_run_now_disabled">المهمة مُوقَفة مؤقتًا — فعّلها أولًا.</string>
   <string name="setting_page_scheduled_jobs_run_now_not_found">لم تُعثر على المهمة.</string>
   <string name="setting_page_scheduled_jobs_edit_prefill">عدّل المهمة المجدوَلة المُسمّاة “%1$s” (المعرّف: %2$s).</string>
   <string name="setting_page_scheduled_jobs_stat_last_run">آخر تشغيل: %1$s</string>

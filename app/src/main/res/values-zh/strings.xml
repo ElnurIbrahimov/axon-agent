@@ -2379,7 +2379,6 @@ mDNS 地址：使用 .local 主机名，同一网络中的其他设备可通过�
   <string name="setting_page_scheduled_jobs_how_it_works_title">定时任务的运作方式</string>
   <string name="setting_page_scheduled_jobs_no_actions">（未定义操作）</string>
   <string name="setting_page_scheduled_jobs_run_now">立即运行</string>
-  <string name="setting_page_scheduled_jobs_run_now_disabled">任务已暂停 — 请先启用它。</string>
   <string name="setting_page_scheduled_jobs_run_now_fired">已请求触发。</string>
   <string name="setting_page_scheduled_jobs_run_now_not_found">未找到任务。</string>
   <string name="setting_page_scheduled_jobs_schedule_ends">结束：%1$s</string>
@@ -4161,7 +4160,6 @@ mDNS 地址：使用 .local 主机名，同一网络中的其他设备可通过�
     <string name="workspace_editor_discard_body">当前修改尚未保存，离开将放弃这些修改。</string>
     <string name="workspace_editor_discard_confirm">放弃</string>
     <string name="chat_message_tool_screen_scope">屏幕范围：%1$s —— “始终允许”仅限此应用 8 小时，切换其他应用会再次询问。</string>
-    <string name="runs_toast_job_disabled">该任务已被禁用——请先启用</string>
     <string name="runs_toast_run_stale">该运行已结束——请刷新列表</string>
     <string name="chat_starter_prompt_1">你能做什么？</string>
     <string name="chat_starter_prompt_2">帮我总结一个网页</string>

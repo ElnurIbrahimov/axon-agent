@@ -177,7 +177,7 @@ class ChatNotificationActionReceiver : BroadcastReceiver(), KoinComponent {
                 // Never touch the DB while a staged restore install is pending.
                 bootRestoreGate.await()
                 if (retry) {
-                    cronScheduler.triggerNow(jobId)
+                    cronScheduler.triggerNow(jobId, ownerAsked = true)
                 } else {
                     scheduledJobs.getById(jobId)?.let { job ->
                         scheduledJobs.update(job.copy(enabled = false))

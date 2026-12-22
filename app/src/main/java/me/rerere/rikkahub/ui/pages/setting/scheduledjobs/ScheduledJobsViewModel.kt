@@ -162,11 +162,10 @@ class ScheduledJobsViewModel(
         }
     }
 
-    /** Manually fire — same path as the LLM's trigger_job_now tool. */
+    /** Run now. His own tap, so a job that is off runs too, and stays off. */
     suspend fun runNow(id: String): RunNowOutcome {
-        val job = repository.getById(id) ?: return RunNowOutcome.NotFound
-        if (!job.enabled) return RunNowOutcome.Disabled
-        scheduler.triggerNow(id)
+        if (repository.getById(id) == null) return RunNowOutcome.NotFound
+        scheduler.triggerNow(id, ownerAsked = true)
         return RunNowOutcome.Fired
     }
 
@@ -284,7 +283,7 @@ class ScheduledJobsViewModel(
         }
     }
 
-    enum class RunNowOutcome { Fired, NotFound, Disabled }
+    enum class RunNowOutcome { Fired, NotFound }
 
     private companion object {
         const val TAG = "ScheduledJobsVM"

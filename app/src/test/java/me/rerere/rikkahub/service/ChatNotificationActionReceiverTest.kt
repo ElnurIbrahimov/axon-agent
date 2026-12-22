@@ -57,9 +57,7 @@ class ChatNotificationActionReceiverTest {
         assertTrue(receiver.contains("ACTION_TOOL_APPROVE"))
         assertTrue(receiver.contains("isKeyguardLocked"))
         assertTrue(receiver.contains("ApprovalScope.Once"))
-        // Automation: retry re-fires; pause disables + cancels.
-        assertTrue(receiver.contains("ACTION_CRON_RETRY"))
-        assertTrue(receiver.contains("cronScheduler.triggerNow(jobId)"))
+        // Automation: pause disables + cancels (retry: CronOwnerAskedRunTest).
         assertTrue(receiver.contains("job.copy(enabled = false)"))
         // Commitments: done closes; snooze defers.
         assertTrue(receiver.contains("ACTION_COMMITMENT_DONE"))

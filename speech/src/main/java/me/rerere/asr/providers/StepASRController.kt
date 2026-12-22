@@ -29,6 +29,8 @@ import me.rerere.asr.ASRState
 import me.rerere.asr.ASRStatus
 import me.rerere.asr.appendAmplitude
 import me.rerere.asr.calculateRmsAmplitude
+import me.rerere.asr.failed
+import me.rerere.asr.starting
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -101,19 +103,18 @@ class StepASRController(
             segmentStartElapsedMs = SystemClock.elapsedRealtime()
         }
         completedTranscripts.clear()
+        // An upload left from a session that ended in an error is not this session's text.
+        flushJob?.cancel()
         flushJob = null
 
         // Step 是 HTTP 一次性接口, 没有 WebSocket 连接阶段, 直接进入 Listening
-        _state.update {
-            ASRState(
-                status = ASRStatus.Listening,
-                isAvailable = true
-            )
-        }
+        _state.update { it.starting(ASRStatus.Listening) }
         startRecorder()
     }
 
     override fun stop() {
+        // An error ended the session already: what is left in the buffer is not sent any more.
+        if (state.value.status == ASRStatus.Error) return
         recorderJob?.cancel()
         releaseRecorder()
         _state.update { it.copy(status = ASRStatus.Stopping) }
@@ -123,11 +124,15 @@ class StepASRController(
             try {
                 // 等当前正在跑的 flushJob 完成, 避免并发 flush 导致缓冲区竞争
                 flushJob?.join()
-                flushSegment()
+                // That upload may just have failed: its message stays, and nothing more is sent.
+                if (state.value.status != ASRStatus.Error) flushSegment()
             } catch (e: Exception) {
-                Log.e(TAG, "Final flush failed", e)
-                setError(e.message ?: "Step ASR final flush failed")
+                if (isActive) {
+                    Log.e(TAG, "Final flush failed", e)
+                    setError(e.message ?: "Step ASR final flush failed")
+                }
             } finally {
+                // The message and its nonce stay on the state, so the composer still shows them.
                 _state.update { it.copy(status = ASRStatus.Idle) }
             }
         }
@@ -183,7 +188,7 @@ class StepASRController(
                             }
                         }
 
-                        if (shouldFlush) {
+                        if (shouldFlush && isActive) {
                             // 用单独协程异步 flush, 不阻塞录音主循环
                             triggerFlush()
                         }
@@ -192,10 +197,15 @@ class StepASRController(
                     }
                 }
             } catch (e: Exception) {
-                Log.e(TAG, "Audio recording failed", e)
-                setError(e.message ?: "Audio recording failed")
+                // A stop releases the recorder under the read, which then fails: that is no error.
+                if (isActive) {
+                    Log.e(TAG, "Audio recording failed", e)
+                    setError(e.message ?: "Audio recording failed")
+                }
             } finally {
-                releaseRecorder()
+                // Its own recorder only: after an error a new session may have one already.
+                recorder.release()
+                if (audioRecord === recorder) audioRecord = null
             }
         }
     }
@@ -204,8 +214,15 @@ class StepASRController(
         // 同一时刻只跑一个 flush, 避免后发先至导致结果乱序
         if (flushJob?.isActive == true) return
         flushJob = scope.launch(Dispatchers.IO) {
-            runCatching { flushSegment() }
-                .onFailure { Log.e(TAG, "Segment flush failed", it) }
+            try {
+                flushSegment()
+            } catch (e: Exception) {
+                // Only logged before: that part of the speech was gone without a word.
+                if (isActive) {
+                    Log.e(TAG, "Segment flush failed", e)
+                    setError(e.message ?: "Step ASR upload failed")
+                }
+            }
         }
     }
 
@@ -422,13 +439,12 @@ class StepASRController(
         scope.launch { onTranscriptChange?.invoke(transcript) }
     }
 
+    /** Ends the session with [message]: the microphone and any upload first. The text stays. */
     private fun setError(message: String) {
-        _state.update {
-            it.copy(
-                status = ASRStatus.Error,
-                errorMessage = message
-            )
-        }
+        recorderJob?.cancel()
+        releaseRecorder()
+        flushJob?.cancel()
+        _state.update { it.failed(message) }
     }
 
     private fun releaseRecorder() {

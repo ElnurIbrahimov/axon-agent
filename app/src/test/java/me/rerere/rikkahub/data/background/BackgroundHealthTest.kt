@@ -46,6 +46,14 @@ class BackgroundHealthTest {
     }
 
     @Test
+    fun `a run he approved is not a missed one`() {
+        val timing = jobTimings(listOf(run("backup", 0, outcome = "approval_granted"), run("backup", 0)), sinceMs = 0L).single()
+        assertEquals(2, timing.runs)
+        assertEquals(0, timing.missed)
+        assertEquals(0, timing.late)
+    }
+
+    @Test
     fun `a run that timed out was late and missed`() {
         val timing = jobTimings(listOf(run("big", 20, outcome = "timed_out")), sinceMs = 0L).single()
         assertEquals(1, timing.missed)

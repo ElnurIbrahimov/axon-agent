@@ -101,8 +101,6 @@ internal fun RunsBody(
 
     val firedLabel = stringResource(R.string.runs_toast_fired)
     val notFoundLabel = stringResource(R.string.runs_toast_job_unavailable)
-    // A disabled job EXISTS; the VM already distinguishes it.
-    val disabledLabel = stringResource(R.string.runs_toast_job_disabled)
     // A stale/finished research run no longer blindly stop-generates.
     val staleRunLabel = stringResource(R.string.runs_toast_run_stale)
 
@@ -162,8 +160,7 @@ internal fun RunsBody(
                                     toaster.show(
                                         when (outcome) {
                                             RunsViewModel.RerunOutcome.Fired -> firedLabel
-                                            RunsViewModel.RerunOutcome.Disabled -> disabledLabel
-                                            else -> notFoundLabel
+                                            RunsViewModel.RerunOutcome.NotFound -> notFoundLabel
                                         },
                                         type = if (outcome == RunsViewModel.RerunOutcome.Fired) ToastType.Success else ToastType.Warning,
                                     )
@@ -202,8 +199,7 @@ internal fun RunsBody(
                                     toaster.show(
                                         when (outcome) {
                                             RunsViewModel.RerunOutcome.Fired -> firedLabel
-                                            RunsViewModel.RerunOutcome.Disabled -> disabledLabel
-                                            else -> notFoundLabel
+                                            RunsViewModel.RerunOutcome.NotFound -> notFoundLabel
                                         },
                                         type = if (outcome == RunsViewModel.RerunOutcome.Fired) ToastType.Success else ToastType.Warning,
                                     )

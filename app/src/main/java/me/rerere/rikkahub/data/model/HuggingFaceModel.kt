@@ -61,4 +61,6 @@ data class HfModelDetail(
     @Serializable(with = HfGatedSerializer::class) val gated: Boolean = false,
     val private: Boolean = false,
     val siblings: List<HfSibling> = emptyList(),
+    /** The commit the repo's main branch stands at now. */
+    val sha: String? = null,
 )

@@ -31,7 +31,8 @@ import me.rerere.asr.ASRState
 import me.rerere.asr.ASRStatus
 import me.rerere.asr.appendAmplitude
 import me.rerere.asr.calculateRmsAmplitude
-import okhttp3.OkHttpClient
+import me.rerere.asr.failed
+import me.rerere.asr.starting
 import okhttp3.Request
 import okhttp3.Response
 import okhttp3.WebSocket
@@ -45,7 +46,8 @@ private const val MAX_WEBSOCKET_QUEUE_BYTES = 100_000L
 
 class VolcengineASRController(
     private val context: Context,
-    private val httpClient: OkHttpClient,
+    /** OkHttpClient in the app; a fake in tests. */
+    private val httpClient: WebSocket.Factory,
     private val provider: ASRProviderSetting.Volcengine
 ) : ASRController {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -75,12 +77,7 @@ class VolcengineASRController(
         }
 
         this.onTranscriptChange = onTranscriptChange
-        _state.update {
-            ASRState(
-                status = ASRStatus.Connecting,
-                isAvailable = true
-            )
-        }
+        _state.update { it.starting(ASRStatus.Connecting) }
 
         val request = Request.Builder()
             .url(provider.websocketUrl)
@@ -258,7 +255,7 @@ class VolcengineASRController(
         val socket = webSocket
         webSocket = null
         socket?.cancel()
-        _state.update { it.copy(status = ASRStatus.Error, errorMessage = message) }
+        _state.update { it.failed(message) }
     }
 
     companion object {

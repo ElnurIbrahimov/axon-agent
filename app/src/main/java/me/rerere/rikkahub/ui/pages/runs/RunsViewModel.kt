@@ -130,7 +130,7 @@ class RunsViewModel(
         }
     }
 
-    /** Manual re-fire of a cron row's job — same path as the LLM's `trigger_job_now` tool. */
+    /** Manual re-fire of a cron row's job. His own tap, so a job that is off runs too, and stays off. */
     fun rerunCron(run: AgentRun, onOutcome: (RerunOutcome) -> Unit) {
         val jobId = cronJobId(run)
         if (jobId == null) {
@@ -138,18 +138,15 @@ class RunsViewModel(
             return
         }
         viewModelScope.launch(Dispatchers.IO) {
-            val job = scheduledJobRepository.getById(jobId)
-            val outcome = when {
-                job == null -> RerunOutcome.NotFound
-                !job.enabled -> RerunOutcome.Disabled
-                else -> {
-                    scheduler.triggerNow(jobId)
-                    RerunOutcome.Fired
-                }
+            val outcome = if (scheduledJobRepository.getById(jobId) == null) {
+                RerunOutcome.NotFound
+            } else {
+                scheduler.triggerNow(jobId, ownerAsked = true)
+                RerunOutcome.Fired
             }
             withContext(Dispatchers.Main) { onOutcome(outcome) }
         }
     }
 
-    enum class RerunOutcome { Fired, NotFound, Disabled }
+    enum class RerunOutcome { Fired, NotFound }
 }

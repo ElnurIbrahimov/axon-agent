@@ -14,11 +14,11 @@ import org.junit.Test
  */
 class TelegramInFlightToolTest {
 
-    private fun running(tool: String) = listOf(
+    private fun running(tool: String, state: ToolApprovalState = ToolApprovalState.Approved) = listOf(
         UIMessage.user("go"),
         UIMessage(
             role = me.rerere.ai.core.MessageRole.ASSISTANT,
-            parts = listOf(UIMessagePart.Tool(toolCallId = "c1", toolName = tool, input = "{}", approvalState = ToolApprovalState.Approved)),
+            parts = listOf(UIMessagePart.Tool(toolCallId = "c1", toolName = tool, input = "{}", approvalState = state)),
         ),
     )
 
@@ -26,5 +26,11 @@ class TelegramInFlightToolTest {
     fun aRunningRecordingIsNotAStuckTurn() {
         assertFalse(inFlightApprovedTool(running("record_audio")))
         assertTrue(inFlightApprovedTool(running("termux_run_command")))
+    }
+
+    /** A second message right after a typed answer used to cancel the turn that was about to go on with it. */
+    @Test
+    fun aQuestionJustAnsweredIsNotAStuckTurn() {
+        assertFalse(inFlightApprovedTool(running("ask_user", ToolApprovalState.Answered("""{"answers":{"q0":"blue"}}"""))))
     }
 }

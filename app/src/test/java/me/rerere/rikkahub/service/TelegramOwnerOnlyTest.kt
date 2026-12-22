@@ -418,13 +418,31 @@ class TelegramOwnerOnlyTest {
         val telegram = FakeTelegram()
         val bot = rig.bot(telegram)
         val id = rig.room(owner, other)
-        val ask = UIMessagePart.Tool(toolCallId = "ask1", toolName = "ask_user", input = """{"questions":[{"id":"day","question":"Which day?"}]}""")
-        rig.drive { bot.startClarify(other, id, ask) }
-        listOf(10L, 11L).forEach { n ->
-            rig.drive { bot.handleIncoming(cfg, TelegramIncomingMessage(updateId = n, messageId = n, chatId = other, senderId = other, text = "Friday")) }
+        // Two questions his room's turn waits on: one to type an answer to, one with buttons.
+        val asks = listOf(
+            """{"questions":[{"id":"day","question":"Which day?"}]}""",
+            """{"questions":[{"id":"time","question":"When?","options":["Morning","Evening"]}]}""",
+        ).mapIndexed { i, input ->
+            UIMessagePart.Tool(toolCallId = "ask$i", toolName = "ask_user", input = input, approvalState = me.rerere.ai.ui.ToolApprovalState.Pending)
         }
-        val sent = telegram.sentTexts(other)
-        assertEquals(sent.toString(), 2, sent.count { it == ONLY_OWNER_MAY_USE })
+        rig.drive {
+            rig.service.updateConversationState(id) { c ->
+                c.copy(messageNodes = listOf(me.rerere.rikkahub.data.model.MessageNode.of(me.rerere.ai.ui.UIMessage(role = MessageRole.ASSISTANT, parts = asks))))
+            }
+        }
+        asks.forEachIndexed { i, ask ->
+            rig.drive {
+                bot.clearClarifyForChat(other)
+                bot.startClarify(other, id, ask)
+            }
+            // Numbered after the bot's question, which the fake numbers from 101.
+            listOf(501L, 502L).forEach { n ->
+                rig.drive { bot.handleIncoming(cfg, TelegramIncomingMessage(updateId = n, messageId = n, chatId = other, senderId = other, text = "Friday")) }
+            }
+            val sent = telegram.sentTexts(other)
+            assertEquals(sent.toString(), 2 * (i + 1), sent.count { it == ONLY_OWNER_MAY_USE })
+            assertTrue("it still waits for him", rig.drive { rig.service.isToolApprovalPending(id, ask.toolCallId) })
+        }
         assertTrue("no model turn: ${rig.provider.requests.size}", rig.provider.requests.isEmpty())
     }
 }

@@ -623,6 +623,8 @@ class TelegramBotService : Service() {
                 runCatching { prefs.setLastOffset(0L) }
                 // A different bot has its own update ids: the old ones must not mask them.
                 recentUpdateIds.clear()
+                // And its own message ids: a /stop sent to the old bot must not end turns of the new one.
+                turnEnders.clear()
                 consecutiveErrors = 0
             }
             lastTokenSeen = cfg.token
@@ -731,6 +733,7 @@ class TelegramBotService : Service() {
         for ((u, incoming) in parsed) {
             if (incoming != null) {
                 android.util.Log.i(TAG, "pollLoop: dispatching message ${incoming.messageId} from chat=${incoming.chatId} sender=${incoming.senderId}")
+                noteTurnEnder(liveCfg, incoming)
                 val waits = holdsForBatch(incoming, liveCfg.whitelist) && expectsMorePieces(
                     incoming,
                     piecesInBatch = piecesPerSender[incoming.chatId to incoming.senderId] ?: 0,
@@ -1035,6 +1038,9 @@ class TelegramBotService : Service() {
         // Cancel any parked turn for this chat so the per-chat mutex releases.
         dropQueuedTurns(update.chatId, heldBefore = update.updateId, command = null)
         turnJobs.remove(update.chatId)?.let { runCatching { it.cancelAndJoin() } }
+        // A question asked there is answered in the app now: back in the chat, his first message is not
+        // its answer. Before the mapping goes, or a message right behind it could still be taken for one.
+        clearClarifyForChat(update.chatId)
         // Drop the chat -> conversation mapping. Conversation rows stay in the DB so the
         // user can still browse history in-app; only the Telegram routing breaks.
         runCatching { chatRepo.deleteByChatId(update.chatId) }
@@ -1142,6 +1148,7 @@ class TelegramBotService : Service() {
         when (inboundRateLimiter.check(m.chatId)) {
             InboundRateLimiter.Decision.ALLOW -> Unit
             InboundRateLimiter.Decision.DENY_NOTIFY -> {
+                takeBackTurnEnder(m)
                 runCatching {
                     client.sendMessage(
                         m.chatId,
@@ -1152,6 +1159,7 @@ class TelegramBotService : Service() {
                 return
             }
             InboundRateLimiter.Decision.DENY_SILENT -> {
+                takeBackTurnEnder(m)
                 clearAccepted(m.chatId, listOf(m.messageId))
                 return
             }
@@ -1165,17 +1173,15 @@ class TelegramBotService : Service() {
             if (handleBuiltInCommand(cfg, m)) return
         }
 
-        // A pending interactive ask_user question awaiting a free-form reply consumes this
-        // message as its answer (feeding it back to the parked generation) instead of starting
-        // a new turn.
+        // While a question of the agent's (ask_user) is open here, what he types is its answer, with
+        // or without buttons (his decision, 2026-12-22): it goes back to the waiting turn instead of
+        // starting a new one. Nothing here drops a question whose turn still waits: his message
+        // used to, and then waited ten minutes behind a turn nobody could answer any more.
         val clarifyRefusal = if (notOwnerChat(m.chatId, cfg.ownerChatId())) ownerOnlyText(ONLY_OWNER_MAY_USE, cfg.ownerChatId()) else null
-        if (tryResolveClarifyText(m.chatId, m.text, refusal = clarifyRefusal)) {
+        if (tryResolveClarifyText(m, refusal = clarifyRefusal)) {
             clearAccepted(m.chatId, listOf(m.messageId))
             return
         }
-        // Otherwise the message starts something new, so any earlier unanswered clarify for this
-        // chat is abandoned — drop it so a stale entry doesn't linger.
-        clearClarifyForChat(m.chatId)
 
         // Non-built-in messages run the LLM and must be serialized per-chat so two model
         // turns from the same chat don't interleave. Built-ins above ran without this lock
@@ -1329,6 +1335,9 @@ class TelegramBotService : Service() {
         // A room is the owner's own chat: never marked (a mark that outlives a crash would
         // make the start-up sweep treat it as an interrupted background run).
         val isRoom = chatService.getConversationFlow(convId).value.roomMode.isRoom
+        // A question still open that this chat does not know of (after a restart above all): his
+        // message would wait behind it. In a crew it closes what waits instead, as ever.
+        if (!isRoom && m.chatId == cfg.ownerChatId() && askOpenQuestionAgain(m, convId)) return
         if (!isRoom) HeadlessConversations.markOwnerChannel(convId)
         // The owner's own DM is his words: it feeds memory like the app's chat. The headless mark
         // above stays as it is (it also drives approvals); groups and other people stay out.
@@ -1940,9 +1949,20 @@ class TelegramBotService : Service() {
         val questions: List<ClarifyQuestion>,
     ) {
         val answers = LinkedHashMap<String, String>()
+        @Volatile
         var currentIdx = 0
+
+        /** He tapped "Other" on it: of two open questions, his text is for this one. */
+        @Volatile
         var awaitingText = false
-        /** message_id of the question currently on screen, so we can clear its keyboard once answered. */
+        val askedAtNs: Long = System.nanoTime()
+
+        /** One answer at a time: a tap and a message, or two quick messages, never answer the same question. */
+        val answering = Mutex()
+        /**
+         * message_id of the question currently on screen, so we can clear its keyboard once answered, and
+         * so a message older than it is never its answer ([answerByText]). Null when it was not delivered.
+         */
         var questionMessageId: Long? = null
     }
 
@@ -1980,9 +2000,21 @@ class TelegramBotService : Service() {
             )
             return
         }
+        // He moved the chat to a crew (/room) while this turn ran. Asked here, the question would sit
+        // between him and the crew, so it waits in the app and the chat is free.
+        val bound = chatRepo.getByChatId(chatId)?.conversationId
+        if (bound != null && bound != convId.toString()) {
+            try { client.sendMessage(chatId, QUESTION_IN_THE_APP) } catch (e: Exception) { android.util.Log.w(TAG, "left-behind question notice failed", e) }
+            turnJobs[chatId]?.takeIf { conversationOf(it) == convId }?.let { left ->
+                turnJobs.remove(chatId, left)
+                left.cancel()
+            }
+            return
+        }
         val entry = ClarifyPending(chatId, convId, tool.toolCallId, questions)
         clarifyPending[tool.toolCallId] = entry
-        sendClarifyQuestion(entry)
+        // A message that comes in meanwhile waits for the question's own message id ([answerByText]).
+        entry.answering.withLock { sendClarifyQuestion(entry) }
     }
 
     private suspend fun sendClarifyQuestion(entry: ClarifyPending) {
@@ -1999,7 +2031,7 @@ class TelegramBotService : Service() {
             entry.awaitingText = false
             runCatching {
                 client.sendMessage(
-                    entry.chatId, body, parseMode = PARSE_MODE_HTML,
+                    entry.chatId, "$body\n\n<i>(or type your answer)</i>", parseMode = PARSE_MODE_HTML,
                     replyMarkup = buildClarifyKeyboard(entry.toolCallId, entry.currentIdx, q.options),
                 )
             }.getOrNull()
@@ -2016,6 +2048,14 @@ class TelegramBotService : Service() {
             ?: run { client.answerCallbackQuery(cq.callbackQueryId, "question expired"); return }
         val entry = clarifyPending[toolCallId]
         if (entry == null) { client.answerCallbackQuery(cq.callbackQueryId, "question expired"); return }
+        entry.answering.withLock {
+            if (stillAsked(entry)) answerByButton(cq, entry, qIdx, sel)
+            else client.answerCallbackQuery(cq.callbackQueryId, APPROVAL_ALREADY_HANDLED)
+        }
+    }
+
+    /** A tap on one of [entry]'s buttons: option [sel] of question [qIdx], or "o" for "Other". */
+    private suspend fun answerByButton(cq: TelegramCallbackQuery, entry: ClarifyPending, qIdx: Int?, sel: String) {
         if (qIdx != entry.currentIdx) { client.answerCallbackQuery(cq.callbackQueryId, "already answered"); return }
         val q = entry.questions.getOrNull(entry.currentIdx)
             ?: run { client.answerCallbackQuery(cq.callbackQueryId, "done"); return }
@@ -2037,21 +2077,101 @@ class TelegramBotService : Service() {
         recordAndAdvance(entry, q, chosen)
     }
 
-    /** Consume a free-form message as the answer to a clarify question awaiting text. Returns
-     *  true when consumed — the caller must NOT then treat the message as a new prompt. */
-    private suspend fun tryResolveClarifyText(chatId: Long, text: String, refusal: String?): Boolean {
-        if (text.isBlank()) return false
-        val entry = clarifyPending.values.firstOrNull { it.chatId == chatId && it.awaitingText } ?: return false
+    /**
+     * Takes [m] as the answer to the question open in its chat, with or without buttons. True when it
+     * was dealt with here: the caller must NOT then treat it as a new prompt.
+     */
+    private suspend fun tryResolveClarifyText(m: TelegramIncomingMessage, refusal: String?): Boolean {
+        val entry = openClarifyFor(m.chatId) ?: return false
+        return entry.answering.withLock { answerByText(entry, m, refusal) }
+    }
+
+    /**
+     * [m] while [entry] is open, one message or tap at a time. It answers the current question only
+     * when he can have seen that question: Telegram numbers a chat's messages in order, so his must
+     * have a higher number. An older one (sent while the agent worked, held for its album, or typed
+     * right behind the answer to the question before) stays an ordinary message that waits its turn.
+     */
+    private suspend fun answerByText(entry: ClarifyPending, m: TelegramIncomingMessage, refusal: String?): Boolean {
+        // While this one waited for its place, a /stop may have ended the turn, or the message before
+        // it may have answered the last question.
+        if (!stillAsked(entry)) return overtakenByCommand(m)
+        val q = entry.questions.getOrNull(entry.currentIdx) ?: return overtakenByCommand(m)
+        val askedIn = entry.questionMessageId
+        if (askedIn != null && m.messageId <= askedIn) return overtakenByCommand(m)
+        // Sent after a /stop, /new or /room that came after the question: that command is ending the
+        // question right now, and this is his next request.
+        val ender = turnEnders[m.chatId]
+        if (askedIn != null && ender != null && ender > askedIn && m.messageId > ender) return false
         // Only he answers a question his turn asked: from any other chat it is refused ([refusal]
         // set), and the question keeps waiting for him.
         if (refusal != null) {
-            try { client.sendMessage(chatId, refusal) } catch (e: Exception) { android.util.Log.w(TAG, "clarify refusal failed", e) }
+            try { client.sendMessage(m.chatId, refusal) } catch (e: Exception) { android.util.Log.w(TAG, "clarify refusal failed", e) }
             return true
         }
-        val q = entry.questions.getOrNull(entry.currentIdx) ?: return false
+        // It never reached him (the send failed): it is asked again, and his message is no answer to it.
+        if (askedIn == null) {
+            sendClarifyQuestion(entry)
+            if (entry.questionMessageId == null) return false
+            sendClarifyNote(m, QUESTION_STILL_OPEN)
+            return true
+        }
+        // A photo, a file or a voice note is no answer: the question stays, and he is told.
+        if (m.text.isBlank()) {
+            sendClarifyNote(m, if (q.options.isEmpty()) ANSWER_FIRST_TYPED else ANSWER_FIRST)
+            return true
+        }
         entry.awaitingText = false
-        recordAndAdvance(entry, q, text.trim())
+        recordAndAdvance(entry, q, m.text.trim())
+        // Its text is the answer; what came with the text is not lost without a word.
+        if (m.photoFileIds.isNotEmpty() || m.attachments.isNotEmpty()) sendClarifyNote(m, ANSWER_TEXT_ONLY)
         return true
+    }
+
+    /**
+     * The question his next message in [chatId] answers: the one he tapped "Other" on, else the one
+     * asked first; null when none is open. One answered in the app, or gone with its turn, is dropped
+     * here: it must not swallow a new request.
+     */
+    private suspend fun openClarifyFor(chatId: Long): ClarifyPending? = clarifyPending.values
+        .filter { it.chatId == chatId && stillAsked(it) && it.currentIdx < it.questions.size }
+        .minWithOrNull(compareBy<ClarifyPending>({ !it.awaitingText }, { it.askedAtNs }))
+
+    /** Whether [entry]'s turn still waits for the answer; one that does not is forgotten. */
+    private suspend fun stillAsked(entry: ClarifyPending): Boolean {
+        if (chatService.isToolApprovalPending(entry.convId, entry.toolCallId)) return true
+        clarifyPending.remove(entry.toolCallId, entry)
+        return false
+    }
+
+    /**
+     * Asks a question of [convId]'s again when the chat waits for its answer but the bot does not know
+     * of it: the app was killed since, or the turn that asked was not started from here. His message
+     * would only wait behind it. It is not taken as the answer (he may never have seen the question,
+     * and earlier answers of a longer card are gone), so he is told it was not used. Called by the
+     * turn that holds the chat, so no other turn of this chat is about to ask it. True when the
+     * question reached him; if not, his message goes the ordinary way.
+     */
+    private suspend fun askOpenQuestionAgain(m: TelegramIncomingMessage, convId: Uuid): Boolean {
+        val tool = chatService.getConversationFlow(convId).value.currentMessages
+            .flatMap { it.parts.filterIsInstance<UIMessagePart.Tool>() }
+            .firstOrNull { it.isPending && it.toolName == "ask_user" && !clarifyPending.containsKey(it.toolCallId) }
+            ?: return false
+        startClarify(m.chatId, convId, tool)
+        if (clarifyPending[tool.toolCallId]?.questionMessageId == null) return false
+        sendClarifyNote(m, QUESTION_STILL_OPEN)
+        return true
+    }
+
+    /** A short note under [m] about the open question; a failed send only logs. */
+    private suspend fun sendClarifyNote(m: TelegramIncomingMessage, text: String) {
+        try {
+            client.sendMessage(chatId = m.chatId, text = text, replyToMessageId = m.messageId)
+        } catch (c: kotlinx.coroutines.CancellationException) {
+            throw c
+        } catch (e: Exception) {
+            android.util.Log.w(TAG, "clarify note failed", e)
+        }
     }
 
     private suspend fun recordAndAdvance(entry: ClarifyPending, q: ClarifyQuestion, answer: String) {
@@ -2075,8 +2195,8 @@ class TelegramBotService : Service() {
         if (entry.currentIdx < entry.questions.size) sendClarifyQuestion(entry) else finalizeClarify(entry)
     }
 
+    /** Hands the answers to the waiting turn. The entry goes once the turn no longer waits ([stillAsked]). */
     private fun finalizeClarify(entry: ClarifyPending) {
-        clarifyPending.remove(entry.toolCallId)
         val answerJson = buildJsonObject {
             put("answers", buildJsonObject {
                 entry.questions.forEach { q ->
@@ -2093,7 +2213,40 @@ class TelegramBotService : Service() {
         )
     }
 
-    /** Drop any pending clarify prompts for a chat — the user moved on or cancelled the turn. */
+    /**
+     * Per chat, the message number of the last /stop, /new or /room that ends what came before it, noted
+     * as the update is handed out: before the command, or any message behind it, has done anything
+     * ([dispatchUpdates]). They all run side by side, so only this tells a message which side of the
+     * command it is on ([answerByText]).
+     */
+    private val turnEnders = java.util.concurrent.ConcurrentHashMap<Long, Long>()
+
+    private fun noteTurnEnder(cfg: me.rerere.rikkahub.data.telegram.TelegramBotConfig, m: TelegramIncomingMessage) {
+        val sender = m.senderId ?: return
+        if (!isTelegramCommand(m) || !endsRunningTurn(m.text)) return
+        if (!isTelegramSenderAllowed(sender, m.chatId, cfg.whitelist)) return
+        if (builtInRefused(commandAndArgument(m.text).first, m.chatId, cfg.ownerChatId())) return
+        turnEnders.merge(m.chatId, m.messageId) { noted, new -> maxOf(noted, new) }
+    }
+
+    /** [m] ended nothing after all (over the rate limit, or a /room that leads nowhere): an open question takes his answer as before. */
+    internal fun takeBackTurnEnder(m: TelegramIncomingMessage) {
+        turnEnders.remove(m.chatId, m.messageId)
+    }
+
+    /**
+     * [m] is no answer to the question it waited for: false, and it goes on as an ordinary message. But
+     * when a /stop, /new or /room came after it, it is what those drop: it does not start anything
+     * now, and he is told. True then.
+     */
+    private suspend fun overtakenByCommand(m: TelegramIncomingMessage): Boolean {
+        val ender = turnEnders[m.chatId] ?: return false
+        if (m.messageId > ender) return false
+        tellNotProcessed(m)
+        return true
+    }
+
+    /** Drops the questions of a chat whose turn was ended (/stop, /new, /room) or that the bot left. */
     internal fun clearClarifyForChat(chatId: Long) {
         clarifyPending.values.removeAll { it.chatId == chatId }
     }
@@ -2642,6 +2795,21 @@ class TelegramBotService : Service() {
 
         /** Under a follow-up that never got its turn (given up, stopped, or the bot went away). */
         const val QUEUED_NOT_PROCESSED = "⚠️ This message was not processed. Please send it again."
+
+        /** Under a photo, a file or a voice note sent while a question with buttons is open. */
+        const val ANSWER_FIRST = "Please answer the question above first: tap a button or type your answer. /stop drops it."
+
+        /** The same for a question without buttons. */
+        const val ANSWER_FIRST_TYPED = "Please answer the question above first: type your answer. /stop drops it."
+
+        /** Under an answer that came with a photo or a file. */
+        const val ANSWER_TEXT_ONLY = "I took your text as the answer. What you attached was not used; send it again after my reply if I should see it."
+
+        /** Under his message, after a question that was asked again ([askOpenQuestionAgain], [answerByText]). */
+        const val QUESTION_STILL_OPEN = "I am still waiting for your answer to the question above, so I did not use this message. /stop drops the question."
+
+        /** The turn of a chat he left with /room has a question ([startClarify]). */
+        const val QUESTION_IN_THE_APP = "The chat you left has a question for you. Please answer it in the app."
 
         /** Trailing tick the live edit appends so the user can tell the bot is mid-stream
          *  versus finished. The final edit drops it. */

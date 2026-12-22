@@ -83,7 +83,7 @@ class CronJobScheduler(
         val nextRun = nextRunMs(job, nowMs)
         if (nextRun == null) {
             repo.update(terminalJobUpdate(job))
-            cancel(job.id)
+            cancelSchedule(job.id)
             return null
         }
         repo.update(job.copy(nextRunAtMs = nextRun))
@@ -96,21 +96,22 @@ class CronJobScheduler(
      * The worker's own snapshot is minutes old by the time a run ends, so [schedule] (which
      * writes the whole row) is the wrong tool here: it reverted a disable / rename / prompt
      * edit the user made mid-run. This reads the live row, writes only nextRunAtMs, and
-     * enqueues from the fresh schedule. A job the user disabled meanwhile stays disabled and
-     * its pending work is cancelled.
+     * enqueues from the fresh schedule. A job that is off by now (it was its last run, it paused
+     * itself, he switched it off) stays off and its schedule is cancelled, but never a run he asked
+     * for himself: an approval that waits for this very run to end would be lost with it.
      */
     suspend fun rearmById(jobId: String) {
         val fresh = repo.getById(jobId) ?: return
         if (!fresh.enabled) {
             repo.setNextRunAtMs(jobId, null)
-            cancel(jobId)
+            cancelSchedule(jobId)
             return
         }
         val nowMs = System.currentTimeMillis()
         val nextRun = nextRunMs(fresh, nowMs)
         if (nextRun == null) {
             repo.setNextRunAtMs(jobId, null)
-            cancel(jobId)
+            cancelSchedule(jobId)
             return
         }
         repo.setNextRunAtMs(jobId, nextRun)
@@ -131,7 +132,8 @@ class CronJobScheduler(
         val job = repo.getById(jobId) ?: return false
         if (!enabled) {
             repo.setEnabled(jobId, false)
-            rearmById(jobId)
+            repo.setNextRunAtMs(jobId, null)
+            cancel(jobId)
             return true
         }
         if (nextRunMs(job.copy(enabled = true), System.currentTimeMillis()) == null) return false
@@ -232,13 +234,17 @@ class CronJobScheduler(
      * Trigger a manual fire (trigger_job_now). Distinct work name from the regular schedule
      * + sets KEY_MANUAL=true so the worker skips lastRunAtMs / runs_so_far bumps. Manual
      * fires are bonus — they don't disturb the regular schedule's accounting.
+     *
+     * [ownerAsked]: he tapped Run now or Retry himself, so the job runs even when it is off (and
+     * stays off). The model's trigger_job_now and another app's RUN_JOB leave it false.
      */
-    suspend fun triggerNow(jobId: String) {
+    suspend fun triggerNow(jobId: String, ownerAsked: Boolean = false) {
         val req = OneTimeWorkRequestBuilder<CronJobWorker>()
             .setInitialDelay(0L, TimeUnit.MILLISECONDS)
             .setInputData(Data.Builder()
                 .putString(CronJobWorker.KEY_JOB_ID, jobId)
                 .putBoolean(CronJobWorker.KEY_MANUAL, true)
+                .putBoolean(CronJobWorker.KEY_OWNER_ASKED, ownerAsked)
                 .build())
             .build()
         // KEEP: a second Run now while one is queued or running used to replace (cancel) it.
@@ -248,7 +254,8 @@ class CronJobScheduler(
     /**
      * Resume a parked run after the user approved the blocked tool. The
      * resume is a manual-shaped fire (no schedule accounting) with the approval id riding
-     * along so the worker reuses the parked conversation and grants the tool.
+     * along so the worker reuses the parked conversation and grants the tool. He asked for it, so
+     * it runs even when the job is off (a one-time job is, once it has parked).
      */
     fun triggerApprovalResume(jobId: String, approvalId: String) {
         val req = OneTimeWorkRequestBuilder<CronJobWorker>()
@@ -256,8 +263,12 @@ class CronJobScheduler(
             .setInputData(Data.Builder()
                 .putString(CronJobWorker.KEY_JOB_ID, jobId)
                 .putBoolean(CronJobWorker.KEY_MANUAL, true)
+                .putBoolean(CronJobWorker.KEY_OWNER_ASKED, true)
                 .putString(CronJobWorker.KEY_APPROVAL_RESUME, approvalId)
                 .build())
+            // While another fire of the job runs it tries again, after 30 seconds, then 60, 90 and so on
+            // (each wait is longer than the last).
+            .setBackoffCriteria(androidx.work.BackoffPolicy.LINEAR, 30L, TimeUnit.SECONDS)
             .build()
         // Queued after a manual fire still running, never instead of it.
         wm.enqueueUniqueWork(manualWorkNameFor(jobId), ExistingWorkPolicy.APPEND_OR_REPLACE, req)
@@ -280,12 +291,18 @@ class CronJobScheduler(
         wm.enqueueUniqueWork(retryWorkNameFor(jobId), ExistingWorkPolicy.REPLACE, req)
     }
 
+    /** He turned the job off, deleted it or stopped its run: everything of it goes. */
     fun cancel(jobId: String) {
-        wm.cancelUniqueWork(workNameFor(jobId))
+        cancelSchedule(jobId)
         // The manual fire has its own unique work name;
         // cancelling the job must stop it too (it used to survive and fire anyway).
         wm.cancelUniqueWork(manualWorkNameFor(jobId))
-        // So does a pending retry of a failed fire.
+    }
+
+    /** The job will not fire by itself any more. A run he asked for (Run now, Retry, Approve) stays. */
+    private fun cancelSchedule(jobId: String) {
+        wm.cancelUniqueWork(workNameFor(jobId))
+        // A pending retry of a failed fire has its own name.
         wm.cancelUniqueWork(retryWorkNameFor(jobId))
         // P1.3.2 - disarm any exact alarm for this job (delete/disable/edit paths).
         ExactAlarmScheduler.cancel(context, jobId)

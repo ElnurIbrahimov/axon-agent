@@ -1356,7 +1356,6 @@ mDNS 주소: .local 호스트네임을 사용하며, IP를 몰라도 같은 네�
   <string name="setting_page_scheduled_jobs_how_it_works_title">예약 작업 작동 방식</string>
   <string name="setting_page_scheduled_jobs_no_actions">(정의된 작업 없음)</string>
   <string name="setting_page_scheduled_jobs_run_now">지금 실행</string>
-  <string name="setting_page_scheduled_jobs_run_now_disabled">작업이 일시 중지됨 — 먼저 활성화하세요.</string>
   <string name="setting_page_scheduled_jobs_run_now_fired">발생을 요청했습니다.</string>
   <string name="setting_page_scheduled_jobs_run_now_not_found">작업을 찾을 수 없습니다.</string>
   <string name="setting_page_scheduled_jobs_schedule_ends">종료: %1$s</string>

@@ -30,6 +30,8 @@ import me.rerere.asr.ASRState
 import me.rerere.asr.ASRStatus
 import me.rerere.asr.appendAmplitude
 import me.rerere.asr.calculateRmsAmplitude
+import me.rerere.asr.failed
+import me.rerere.asr.starting
 import okhttp3.Request
 import okhttp3.Response
 import okhttp3.WebSocket
@@ -151,15 +153,13 @@ internal class StreamingASRController(
             return
         }
 
-        // A session that ended in an error can leave its socket open and its recorder running;
-        // a new start used to open a second socket next to them.
         teardown()
         this.onTranscriptChange = onTranscriptChange
         transcript.reset()
         finished = CompletableDeferred()
         val session = newProtocol()
         protocol = session
-        _state.update { ASRState(status = ASRStatus.Connecting, isAvailable = true) }
+        _state.update { it.starting(ASRStatus.Connecting) }
 
         webSocket = httpClient.newWebSocket(session.request(), object : WebSocketListener() {
             // Socket callbacks arrive on OkHttp's threads and hop onto the main thread, which owns
@@ -198,7 +198,6 @@ internal class StreamingASRController(
                     if (this@StreamingASRController.webSocket !== webSocket) return@launch
                     Log.e(tag, "streaming ASR websocket failed", t)
                     setError(if (refused) "The speech service refused the API key" else t.message ?: "ASR websocket failed")
-                    stopRecorder()
                 }
             }
 
@@ -362,10 +361,13 @@ internal class StreamingASRController(
         runCatching { audioRecord?.stop() }.onFailure { Log.w(tag, "recorder stop failed", it) }
     }
 
+    /**
+     * Ends the session with [message]: the microphone and the connection first. An error the service
+     * reported used to leave both going until the next start. The text stays.
+     */
     private fun setError(message: String) {
-        _state.update {
-            it.copy(status = ASRStatus.Error, errorMessage = message, errorNonce = it.errorNonce + 1)
-        }
+        teardown()
+        _state.update { it.failed(message) }
     }
 
 }

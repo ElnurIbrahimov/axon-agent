@@ -28,6 +28,11 @@ class ScheduledJobSummariesTest {
         mode = mode,
     )
 
+    @Test fun `a run that went on after his approval counts as one that went well`() {
+        val outcomes = listOf("success", "approval_granted", "approval_denied", "approval_expired", "awaiting_approval", "failed", "timed_out")
+        assertEquals(listOf("success", "approval_granted"), outcomes.filter(::runWentWell))
+    }
+
     @Test fun `once with and without time`() {
         assertEquals(ScheduleShape.OnceNoTime, parseSchedule(job("once", atUnixMs = null)))
         assertEquals(ScheduleShape.OnceAt(1234L), parseSchedule(job("once", atUnixMs = 1234L)))

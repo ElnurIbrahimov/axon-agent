@@ -4,16 +4,21 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.util.Log
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.onCompletion
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import me.rerere.common.crypto.sha256Hex
 import java.io.File
 import java.io.FileInputStream
+import java.io.IOException
 import java.io.InputStream
 import java.security.MessageDigest
+import java.util.concurrent.TimeUnit
 
 private const val TAG = "ModelInstall"
 
@@ -73,6 +78,48 @@ internal fun writePinnedDigest(target: File, digestHex: String): Boolean {
         if (sidecar.exists()) sidecar.delete()
         temp.renameTo(sidecar)
     }.getOrDefault(false)
+}
+
+/**
+ * Beside an unfinished download (`x.partial`): the address its bytes came from. Written before the
+ * first of them, so bytes on disk are never credited to an address they did not come from.
+ */
+internal fun unfinishedUrlFile(target: File): File = File(target.absolutePath + ".partial.url")
+
+private fun readUnfinishedUrl(target: File): String? {
+    val note = unfinishedUrlFile(target)
+    return try {
+        if (note.isFile) note.readText().trim().ifEmpty { null } else null
+    } catch (e: IOException) {
+        Log.w(TAG, "the address of the unfinished ${target.name} is unreadable; it starts again", e)
+        null
+    }
+}
+
+/** No note at all when it cannot be written: the unfinished file then starts again ([mayResume]). */
+private fun noteUnfinishedUrl(target: File, url: String) {
+    val note = unfinishedUrlFile(target)
+    note.delete()
+    try {
+        note.writeText(url)
+    } catch (e: IOException) {
+        Log.w(TAG, "the address of ${target.name} could not be noted", e)
+        note.delete()
+    }
+}
+
+/**
+ * Whether an unfinished file may go on from [url], given the address its bytes came from
+ * ([startedFrom]). Only the same address, and only one whose file cannot change: a HuggingFace
+ * branch may hold another version by now, and a file made of two versions looks finished.
+ *
+ * No note of the address: the file was left by an app version that kept none. Its bytes can be of
+ * any version (a searched model came from main then, and is asked for at a commit now), so it goes on
+ * only when the whole file's checksum is known, which finds a mixed file out.
+ */
+internal fun mayResume(url: String, startedFrom: String?, checksumKnown: Boolean): Boolean {
+    if (url.contains("huggingface.co") && !isImmutableHuggingFaceResolveUrl(url)) return false
+    return if (startedFrom == null) checksumKnown else startedFrom == url
 }
 
 private fun updateDigestFromFile(file: File, digest: MessageDigest) {
@@ -169,17 +216,25 @@ object ModelInstall {
 
     /**
      * Deletes the installed model at [path] and what its install left next to it: a partial
-     * download, and the digest its first install pinned when its source named none
-     * ([digestSidecarFor]). A pin left behind failed every later install of a re-uploaded file of
-     * the same name as a checksum mismatch. Best effort: a file that cannot be deleted is left.
+     * download with the note of its address, and the digest its first install pinned when its source
+     * named none ([digestSidecarFor]). A pin left behind failed every later install of a re-uploaded
+     * file of the same name as a checksum mismatch. Best effort: a file that cannot be deleted is left.
      */
     fun deleteModelFiles(path: String) {
         val target = File(path)
         val sidecar = digestSidecarFor(target)
-        listOf(target, File("$path.partial"), sidecar, File(sidecar.absolutePath + ".tmp")).forEach { file ->
+        listOf(target, File("$path.partial"), unfinishedUrlFile(target), sidecar, File(sidecar.absolutePath + ".tmp")).forEach { file ->
             runCatching { file.delete() }
         }
     }
+
+    /**
+     * The address the unfinished download of [target] came from, while both the file and its note
+     * exist: asking for exactly this one again goes on where it stopped, also when the repo's main
+     * branch has moved to another version since.
+     */
+    fun unfinishedDownloadUrl(target: File): String? =
+        if (File(target.absolutePath + ".partial").length() > 0L) readUnfinishedUrl(target) else null
 
     /**
      * Returns true if the first [count] bytes of [buf] look like an HTML document.
@@ -280,28 +335,26 @@ object ModelInstall {
         val resumeFromCandidate = if (partial.exists() && partial.length() > 0) partial.length() else 0L
 
         val normalized = normalizeHuggingFaceUrl(url)
-        // Never resume across a mutable ref: /resolve/main (or a
-        // branch) can point at a different file version than the bytes already on disk.
-        val resumeFrom = if (
-            resumeFromCandidate > 0 &&
-            normalized.contains("huggingface.co") &&
-            !isImmutableHuggingFaceResolveUrl(normalized)
-        ) {
+        val expectedDigest = normalizeSha256(expectedSha256)
+        // When the catalog has no vendor checksum, fall back to
+        // the digest pinned on the first successful download (TOFU).
+        val pinnedDigest = if (expectedDigest == null) readPinnedDigest(target) else null
+        val effectiveExpectedDigest = expectedDigest ?: pinnedDigest
+        // Never resume across a mutable ref, nor from another address than the bytes on disk came
+        // from: either could splice two file versions into one model (see [mayResume]).
+        val startedFrom = readUnfinishedUrl(target)
+        val resumeFrom = if (resumeFromCandidate > 0 && !mayResume(normalized, startedFrom, checksumKnown = effectiveExpectedDigest != null)) {
             Log.w(
                 TAG,
-                "Discarding $resumeFromCandidate-byte partial for $normalized: the ref is not " +
-                    "pinned to an immutable commit, so a resume could splice two file versions",
+                "Discarding $resumeFromCandidate-byte partial for $normalized: it came from " +
+                    "${startedFrom ?: "an address that was not noted"} (pinned to a commit now: " +
+                    "${isImmutableHuggingFaceResolveUrl(normalized)}), so a resume could splice two file versions",
             )
             runCatching { partial.delete() }
             0L
         } else {
             resumeFromCandidate
         }
-        val expectedDigest = normalizeSha256(expectedSha256)
-        // When the catalog has no vendor checksum, fall back to
-        // the digest pinned on the first successful download (TOFU).
-        val pinnedDigest = if (expectedDigest == null) readPinnedDigest(target) else null
-        val effectiveExpectedDigest = expectedDigest ?: pinnedDigest
         // Always hash the stream: catalog verification uses it when a checksum is known,
         // and the first successful uncurated download records it as the TOFU pin.
         val digest: MessageDigest = MessageDigest.getInstance("SHA-256")
@@ -313,8 +366,11 @@ object ModelInstall {
             requestBuilder.header("Range", "bytes=$resumeFrom-")
         }
         val request = requestBuilder.build()
+        // The app's shared client ends any call after 15 minutes, body included: a big model on an
+        // ordinary line never got finished. No limit on the whole here; a silent minute still ends it.
+        val http = client.newBuilder().callTimeout(0, TimeUnit.SECONDS).readTimeout(60, TimeUnit.SECONDS).build()
 
-        client.newCall(request).execute().use { response ->
+        http.newCall(request).execute().use { response ->
             // 416 Range Not Satisfiable — partial bigger than server file (corruption or
             // server-side replacement). Restart fresh.
             if (response.code == 416 && resumeFrom > 0) {
@@ -328,6 +384,14 @@ object ModelInstall {
             }
             if (!response.isSuccessful) {
                 Log.w(TAG, "Download failed: HTTP ${response.code} for $normalized")
+                if (resumeFrom > 0 && (response.code == 404 || response.code == 410)) {
+                    // Kept, the unfinished file would send every next tap to the same missing version.
+                    runCatching { partial.delete() }
+                    emit(Progress.Failed(IllegalStateException(
+                        "The version this download started from is no longer there. Tap Install again to start over."
+                    )))
+                    return@flow
+                }
                 emit(Progress.Failed(IllegalStateException("HTTP ${response.code}")))
                 return@flow
             }
@@ -400,6 +464,9 @@ object ModelInstall {
             // positive would otherwise nuke valid partials.
             var sniffed = isResume
             var bailed = false
+            // Noted before the first byte. A file resumed without a note stays without one: part of
+            // it came from who knows where, so only a checksum may let it go on again.
+            if (!isResume) noteUnfinishedUrl(target, normalized)
             // FileOutputStream(file, append=true) when resuming so we extend rather than
             // truncate. partial.outputStream() truncates implicitly.
             val out = if (isResume) {
@@ -430,6 +497,9 @@ object ModelInstall {
                                     break
                                 }
                             }
+                            // He may have left the page while the read was blocked, and a new download
+                            // may be writing the same file by now.
+                            currentCoroutineContext().ensureActive()
                             digest.update(buf, 0, n)
                             sink.write(buf, 0, n)
                             totalRead += n
@@ -528,6 +598,9 @@ object ModelInstall {
             Log.i(TAG, "Download complete: ${target.absolutePath}")
             emit(Progress.Done(target))
         }
+    }.onCompletion {
+        // The note goes with its file: installed, or dropped as unusable.
+        if (!File(target.absolutePath + ".partial").exists()) unfinishedUrlFile(target).delete()
     }.flowOn(Dispatchers.IO)
 
     /**
@@ -550,6 +623,8 @@ object ModelInstall {
     ): Flow<Progress> = flow {
         target.parentFile?.mkdirs()
         val partial = File(target.absolutePath + ".partial")
+        // These bytes replace an unfinished download of the same name: they are not from its address.
+        unfinishedUrlFile(target).delete()
         emit(Progress.Started(totalBytes))
 
         var invalidMagic = false

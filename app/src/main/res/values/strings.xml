@@ -2502,7 +2502,6 @@
   <string name="setting_page_scheduled_jobs_delete_confirm_yes">Delete</string>
   <string name="setting_page_scheduled_jobs_delete_confirm_no">Cancel</string>
   <string name="setting_page_scheduled_jobs_run_now_fired">Fire requested.</string>
-  <string name="setting_page_scheduled_jobs_run_now_disabled">Job is paused — enable it first.</string>
   <string name="setting_page_scheduled_jobs_run_now_not_found">Job not found.</string>
   <string name="setting_page_scheduled_jobs_edit_prefill">Edit the scheduled job named “%1$s” (id: %2$s).</string>
   <string name="setting_page_scheduled_jobs_stat_last_run">Last run: %1$s</string>
@@ -3385,6 +3384,7 @@
   <string name="cron_run_outcome_skipped_cap">skipped - daily limit reached</string>
   <string name="cron_run_outcome_process_killed_replay">suppressed duplicate</string>
   <string name="cron_run_outcome_timed_out">timed out</string>
+  <string name="cron_run_outcome_approval_granted">stopped to ask, went on after your OK</string>
   <string name="cron_run_late">ran %1$s late</string>
   <string name="assistant_page_memory_new">New memory</string>
   <string name="artifact_search_clear">Clear search</string>
@@ -4459,7 +4459,6 @@
     <string name="workspace_editor_discard_confirm">Discard</string>
     <string name="chat_message_tool_screen_scope">Screen scope: %1$s — “Always” is limited to this app for 8 hours; other apps ask again.</string>
     <string name="chat_message_tool_screen_scope_unknown">Screen scope: this chat only. “Always” covers an app only when another app was on screen as this asked.</string>
-    <string name="runs_toast_job_disabled">This job is disabled - enable it first</string>
     <string name="runs_toast_run_stale">This run already finished - refresh the list</string>
     <string name="chat_starter_prompt_1">What can you do?</string>
     <string name="chat_starter_prompt_2">Summarize a web page for me</string>

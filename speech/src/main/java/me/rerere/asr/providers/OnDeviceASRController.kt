@@ -15,6 +15,7 @@ import kotlinx.coroutines.flow.update
 import me.rerere.asr.ASRController
 import me.rerere.asr.ASRState
 import me.rerere.asr.ASRStatus
+import me.rerere.asr.failed
 import java.util.Locale
 
 /**
@@ -72,9 +73,7 @@ class OnDeviceASRController(
                         finish()
                     } else {
                         finish()
-                        _state.update {
-                            it.copy(status = ASRStatus.Error, errorMessage = errorText(error), errorNonce = it.errorNonce + 1)
-                        }
+                        _state.update { it.failed(errorText(error)) }
                     }
                 }
 

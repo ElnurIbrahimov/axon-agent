@@ -349,8 +349,9 @@ internal fun buildApprovalKeyboard(
 /**
  * Build the inline keyboard for one interactive ask_user (clarify) question: one button per
  * predefined option (callback "clr:<qIdx>:<optIdx>:<toolCallId>") plus a final
- * "type your own answer" button (sel = "o") that flips the entry into text-capture mode. Open-
- * ended questions (no options) skip this keyboard entirely and just await the next message.
+ * "type your own answer" button (sel = "o"). What he types is the answer without it too; with two
+ * questions open, it says which one his text is for. Open-ended questions (no options) skip this
+ * keyboard entirely.
  */
 internal fun buildClarifyKeyboard(toolCallId: String, qIdx: Int, options: List<String>): JsonObject =
     buildJsonObject {

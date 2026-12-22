@@ -31,6 +31,7 @@ import me.rerere.rikkahub.data.datastore.secure.SecretKeyProvider
 import me.rerere.rikkahub.data.model.HfModelDetail
 import me.rerere.rikkahub.data.model.HfModelSearchResult
 import okhttp3.OkHttpClient
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -76,7 +77,26 @@ class SettingLocalLlmLlamaCppTest {
             return results
         }
 
-        override suspend fun getModel(repoId: String, blobs: Boolean): HfModelDetail = error("not asked here")
+        /** The commit the repo stands at; each lookup waits for [lookup]. */
+        val sha = "0f1e2d3c4b5a69788796a5b4c3d2e1f001122334"
+        val lookup = CompletableDeferred<Unit>()
+        var lookups = 0
+        override suspend fun getModel(repoId: String, blobs: Boolean): HfModelDetail {
+            lookups++
+            lookup.await()
+            return HfModelDetail(id = repoId, sha = sha)
+        }
+    }
+
+    /** Refuses every download (503) and keeps the address and the Range it was asked for. */
+    private class Downloads {
+        val asked = java.util.concurrent.CopyOnWriteArrayList<Pair<String, String?>>()
+        val client: OkHttpClient = OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            asked += request.url.toString() to request.header("Range")
+            okhttp3.Response.Builder().request(request).protocol(okhttp3.Protocol.HTTP_1_1).code(503).message("busy")
+                .body("".toResponseBody(null)).build()
+        }.build()
     }
 
     private val app: Application get() = RuntimeEnvironment.getApplication()
@@ -105,13 +125,14 @@ class SettingLocalLlmLlamaCppTest {
         delete: suspend (String, suspend () -> Unit) -> Unit = { _, removeFileAndFlags -> removeFileAndFlags() },
         facts: suspend (String) -> me.rerere.llamacpp.LlamaCppLoadFacts? = { null },
         savedStarts: suspend (Boolean) -> Unit = {},
+        httpClient: OkHttpClient = OkHttpClient(),
     ) =
         SettingLocalLlmViewModel(
             runtime = LocalRuntime.LlamaCpp,
             context = app,
             prefs = prefs,
             liteRtRuntime = LiteRtRuntime(app),
-            httpClient = OkHttpClient(),
+            httpClient = httpClient,
             settingsStore = SettingsStore(app, scope, Memory(), SecretKeyProvider { key }),
             hfApi = hf,
             llamaCppTemplateThinks = { null },
@@ -128,6 +149,49 @@ class SettingLocalLlmLlamaCppTest {
             assertTrue("timed out", System.currentTimeMillis() < deadline)
             shadowOf(Looper.getMainLooper()).idle()
             Thread.sleep(10)
+        }
+    }
+
+    @Test
+    fun `a searched model is asked for at a commit, once however often he taps`() {
+        val downloads = Downloads()
+        val vm = vm(httpClient = downloads.client)
+
+        vm.installFromHuggingFace("someone/model-GGUF", "model.gguf")
+        assertNotNull("the button is off before the commit is known", vm.downloadProgress.value)
+        vm.installFromHuggingFace("someone/model-GGUF", "model.gguf")
+        waitUntil { hf.lookups > 0 }
+        hf.lookup.complete(Unit)
+        waitUntil { vm.downloadProgress.value == null }
+
+        assertEquals(listOf("https://huggingface.co/someone/model-GGUF/resolve/${hf.sha}/model.gguf" to null), downloads.asked.toList())
+        assertEquals(1, hf.lookups)
+    }
+
+    @Test
+    fun `an unfinished searched model goes on from the commit it started at`() {
+        val started = "https://huggingface.co/someone/model-GGUF/resolve/cd0c74c575b5c416f3011b5b4c298077f26ca8c2/model.gguf"
+        val target = me.rerere.locallm.ModelInstall.targetFile(me.rerere.locallm.ModelInstall.localModelsDir(app), LocalRuntime.LlamaCpp, "model.gguf")
+        target.parentFile!!.mkdirs()
+        val partial = File(target.path + ".partial").apply { writeText("GGUF") }
+        val note = File(target.path + ".partial.url").apply { writeText(started) }
+        hf.lookup.complete(Unit)
+        val downloads = Downloads()
+        val vm = vm(httpClient = downloads.client)
+        try {
+            // The repo stands at another commit by now.
+            vm.installFromHuggingFace("someone/model-GGUF", "model.gguf")
+            waitUntil { vm.downloadProgress.value == null }
+            assertEquals(listOf<Pair<String, String?>>(started to "bytes=4-"), downloads.asked.toList())
+            assertEquals("no need to ask", 0, hf.lookups)
+
+            // Another repo's file of the same name is another file.
+            vm.installFromHuggingFace("another/model-GGUF", "model.gguf")
+            waitUntil { vm.downloadProgress.value == null }
+            assertEquals("https://huggingface.co/another/model-GGUF/resolve/${hf.sha}/model.gguf" to null, downloads.asked.last())
+        } finally {
+            partial.delete()
+            note.delete()
         }
     }
 

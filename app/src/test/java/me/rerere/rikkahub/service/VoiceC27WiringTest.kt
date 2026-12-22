@@ -6,8 +6,8 @@ import org.junit.Test
 
 /**
  * deep-20 C27 (L15) pins: FGS phase updates reuse the full builder (contentIntent), the
- * UI interrupt routes through the session, the ASR error toast is nonce-keyed, and the
- * DashScope error path releases capture + socket.
+ * UI interrupt routes through the session, and the ASR error toast is nonce-keyed (that every
+ * speech engine's error raises the nonce and releases capture + socket: AsrErrorContractTest).
  */
 class VoiceC27WiringTest {
 
@@ -40,15 +40,6 @@ class VoiceC27WiringTest {
         val input = src("app/src/main/java/me/rerere/rikkahub/ui/components/ai/ChatInput.kt")
         assertTrue(input.contains("LaunchedEffect(asrState.errorNonce)"))
         assertTrue(input.contains("onInterruptVoiceMode ?: { voiceTtsState.stop() }"))
-    }
-
-    @Test
-    fun `dashscope error releases capture and socket`() {
-        val dash = src("speech/src/main/java/me/rerere/asr/providers/DashScopeASRController.kt")
-        assertTrue(dash.contains("recorderJob?.cancel()"))
-        assertTrue(dash.contains("releaseRecorder()"))
-        assertTrue(dash.contains("webSocket?.cancel()"))
-        assertTrue("nonce stamped on error", dash.contains("errorNonce = System.currentTimeMillis()"))
     }
 
     @Test

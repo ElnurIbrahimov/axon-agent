@@ -4,20 +4,24 @@ import android.content.Context
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.util.Log
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
-import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import me.rerere.common.android.appTempFolder
 import me.rerere.tts.model.AudioChunk
 import me.rerere.tts.model.TTSRequest
 import me.rerere.tts.provider.TTSProvider
 import me.rerere.tts.provider.TTSProviderSetting
 import java.io.File
+import java.io.IOException
 import java.util.Locale
 import java.util.UUID
-import kotlinx.coroutines.CancellableContinuation
-import kotlin.coroutines.resume
-import kotlin.coroutines.resumeWithException
+import java.util.concurrent.atomic.AtomicReference
 
 private const val TAG = "SystemTTSProvider"
 
@@ -64,72 +68,100 @@ private fun azWordShare(text: String): Double {
 
 private val WORD_BREAK = Regex("[^\\p{L}]+")
 
-class SystemTTSProvider : TTSProvider<TTSProviderSetting.SystemTTS> {
+/** How long the phone's voice engine may take to start. */
+private const val ENGINE_START_MS = 10_000L
 
-    /**
-     * Engine cached per provider: spinning up TextToSpeech costs
-     * ~100 ms per call, and the engine is stateless across utterances (the progress
-     * listener is rebound per call). A failed initialization or synthesis clears the
-     * cache so the next call retries from scratch.
-     */
-    @Volatile
-    private var engine: TextToSpeech? = null
+/** How long one piece may take, the pieces before it in the engine's queue included. */
+private const val PIECE_MS = 45_000L
 
-    @Volatile
-    private var engineReady = false
+/** A text far longer than a read-aloud piece (text_to_speech saving a whole text) gets more time. */
+private const val PIECE_MS_PER_CHAR = 40L
+
+/** What the System voice needs of Android's [TextToSpeech]; a test stands in its own. */
+internal interface SpeechEngine {
+    fun hasVoice(locale: Locale): Boolean
+
+    /** False when the engine has no voice for [locale]. */
+    fun setLanguage(locale: Locale): Boolean
+    fun setSpeechRate(rate: Float)
+    fun setPitch(pitch: Float)
+
+    /** Queues [text] as utterance [id], spoken into [file]; false when the engine did not take it. */
+    fun synthesizeToFile(text: String, file: File, id: String): Boolean
+    fun shutdown()
+}
+
+/** Starts an engine whose finished and failed utterances go to the waiters; the last argument hears once whether it came up. */
+internal typealias SpeechEngineOpener = (Context, UtteranceWaiters, (Boolean) -> Unit) -> SpeechEngine
+
+private class AndroidSpeechEngine(
+    context: Context,
+    waiters: UtteranceWaiters,
+    onReady: (Boolean) -> Unit,
+) : SpeechEngine {
+    // The listener may be called before the constructor returns (no engine on the phone).
+    private val tts = TextToSpeech(context) { status -> onReady(status == TextToSpeech.SUCCESS) }
+
+    init {
+        // Once, for the engine's whole life: each request used to replace it with its own, so the
+        // answers of the others went to the wrong request or to nobody.
+        tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+            override fun onStart(utteranceId: String?) = Unit
+
+            override fun onDone(utteranceId: String?) = waiters.finished(utteranceId)
+
+            @Deprecated("UtteranceProgressListener.onError(String) was deprecated in API 21 in favor of onError(String, Int); kept for back-compat")
+            override fun onError(utteranceId: String?) = waiters.failed(utteranceId, TextToSpeech.ERROR)
+
+            override fun onError(utteranceId: String?, errorCode: Int) = waiters.failed(utteranceId, errorCode)
+
+            override fun onStop(utteranceId: String?, interrupted: Boolean) = waiters.failed(utteranceId, TextToSpeech.STOPPED)
+        })
+    }
+
+    override fun hasVoice(locale: Locale): Boolean = tts.isLanguageAvailable(locale) >= TextToSpeech.LANG_AVAILABLE
+
+    override fun setLanguage(locale: Locale): Boolean = tts.setLanguage(locale) >= TextToSpeech.LANG_AVAILABLE
+
+    override fun setSpeechRate(rate: Float) {
+        tts.setSpeechRate(rate)
+    }
+
+    override fun setPitch(pitch: Float) {
+        tts.setPitch(pitch)
+    }
+
+    override fun synthesizeToFile(text: String, file: File, id: String): Boolean =
+        tts.synthesizeToFile(text, null, file, id) == TextToSpeech.SUCCESS
+
+    override fun shutdown() = tts.shutdown()
+}
+
+class SystemTTSProvider internal constructor(
+    private val openEngine: SpeechEngineOpener,
+    private val engineStartMs: Long = ENGINE_START_MS,
+    private val pieceMs: Long = PIECE_MS,
+) : TTSProvider<TTSProviderSetting.SystemTTS> {
+
+    constructor() : this(::AndroidSpeechEngine)
+
+    /** An engine that came up, with the requests waiting for it. */
+    private class Voice(val engine: SpeechEngine, val waiters: UtteranceWaiters)
+
+    /** Kept across requests: starting an engine costs ~100 ms. Replaced when it stops answering. */
+    private val current = AtomicReference<Voice?>(null)
+
+    /** One engine is started at a time: the player asks for three pieces at once. */
+    private val starting = Mutex()
 
     override fun generateSpeech(
         context: Context,
         providerSetting: TTSProviderSetting.SystemTTS,
         request: TTSRequest
     ): Flow<AudioChunk> = flow {
-        val audioData = suspendCancellableCoroutine<ByteArray> { continuation ->
-            val cached = engine
-            if (cached != null && engineReady) {
-                // Reuse path: the engine already initialized once; rebind the listener
-                // for this utterance and synthesize directly.
-                try {
-                    configureAndSynthesize(cached, continuation, context, providerSetting, request)
-                } catch (e: Exception) {
-                    engine = null
-                    engineReady = false
-                    if (continuation.isActive) continuation.resumeWithException(e)
-                }
-                return@suspendCancellableCoroutine
-            }
-            var tts: TextToSpeech? = null
-            val listener = TextToSpeech.OnInitListener { status ->
-                if (status == TextToSpeech.SUCCESS) {
-                    engineReady = true
-                    val ttsInstance = tts
-                    if (ttsInstance == null) {
-                        if (continuation.isActive) continuation.resumeWithException(
-                            Exception("TextToSpeech instance is null")
-                        )
-                        return@OnInitListener
-                    }
-                    try {
-                        configureAndSynthesize(ttsInstance, continuation, context, providerSetting, request)
-                    } catch (e: Exception) {
-                        if (continuation.isActive) continuation.resumeWithException(e)
-                    }
-                } else {
-                    // The init-failure branch used to leak the
-                    // engine (shutdown existed only for a failure AFTER a successful
-                    // init). Clear the cache and shut the dead instance down.
-                    engine = null
-                    engineReady = false
-                    tts?.shutdown()
-                    if (continuation.isActive) continuation.resumeWithException(
-                        Exception("Failed to initialize TextToSpeech engine")
-                    )
-                }
-            }
-            tts = TextToSpeech(context, listener).also { engine = it }
-        }
         emit(
             AudioChunk(
-                data = audioData,
+                data = synthesize(context, providerSetting, request.text),
                 format = me.rerere.tts.model.AudioFormat.WAV,
                 isLast = true,
                 metadata = mapOf(
@@ -141,81 +173,66 @@ class SystemTTSProvider : TTSProvider<TTSProviderSetting.SystemTTS> {
         )
     }
 
-    private fun configureAndSynthesize(
-        ttsInstance: TextToSpeech,
-        continuation: CancellableContinuation<ByteArray>,
-        context: Context,
-        providerSetting: TTSProviderSetting.SystemTTS,
-        request: TTSRequest,
-    ) {
+    private suspend fun synthesize(context: Context, setting: TTSProviderSetting.SystemTTS, text: String): ByteArray {
+        // Android refuses such a text the way a dead engine refuses everything, and the engine would be
+        // restarted under the pieces it still works on.
+        val limit = TextToSpeech.getMaxSpeechInputLength()
+        if (text.length >= limit) {
+            throw IOException("This text is too long for the phone's voice: ${text.length} characters, and it takes less than $limit at a time")
+        }
+        val voice = readyVoice(context)
+        val id = UUID.randomUUID().toString()
+        val file = File(context.appTempFolder, "tts_$id.wav")
+        try {
+            voice.waiters.await(id, maxOf(pieceMs, text.length * PIECE_MS_PER_CHAR)) { voice.engine.speakInto(file, id, setting, text) }
+            val audio = withContext(Dispatchers.IO) { file.readBytes() }
+            if (audio.isEmpty()) throw IOException("The phone's voice engine gave no audio")
+            return audio
+        } catch (e: VoiceEngineStuckException) {
+            discard(voice)
+            throw e
+        } finally {
+            file.delete()
+        }
+    }
+
+    /**
+     * Language, speed, pitch and the text go to the engine as one step: they are the engine's own
+     * settings, so another request's would otherwise land in between.
+     */
+    private fun SpeechEngine.speakInto(file: File, id: String, setting: TTSProviderSetting.SystemTTS, text: String): Boolean = synchronized(this) {
         // The text's own language: Russian or Azerbaijani read on an English phone used to come out
         // in the English voice (or not at all).
-        val locale = ttsLocaleFor(request.text, Locale.getDefault()) { candidate ->
-            ttsInstance.isLanguageAvailable(candidate) >= TextToSpeech.LANG_AVAILABLE
+        val locale = ttsLocaleFor(text, Locale.getDefault(), this::hasVoice)
+        if (!setLanguage(locale)) Log.w(TAG, "generateSpeech: Language $locale not supported")
+        setSpeechRate(setting.speechRate)
+        setPitch(setting.pitch)
+        synthesizeToFile(text, file, id)
+    }
+
+    private suspend fun readyVoice(context: Context): Voice =
+        current.get() ?: starting.withLock { current.get() ?: startVoice(context).also(current::set) }
+
+    /** A new engine that has come up; one that fails, stays quiet or is no longer wanted is shut down. */
+    private suspend fun startVoice(context: Context): Voice {
+        val ready = CompletableDeferred<Boolean>()
+        val waiters = UtteranceWaiters()
+        val engine = openEngine(context.applicationContext, waiters) { ready.complete(it) }
+        var up = false
+        try {
+            up = withTimeoutOrNull(engineStartMs) { ready.await() } ?: throw IOException("The phone's voice engine did not answer")
+            if (!up) throw IOException("The phone's voice engine did not start")
+            return Voice(engine, waiters)
+        } finally {
+            if (!up) engine.shutdown()
         }
-        val langResult = ttsInstance.setLanguage(locale)
+    }
 
-        if (langResult == TextToSpeech.LANG_MISSING_DATA ||
-            langResult == TextToSpeech.LANG_NOT_SUPPORTED
-        ) {
-            Log.w(TAG, "generateSpeech: Language $locale not supported")
-        }
-
-        // Set speech parameters
-        ttsInstance.setSpeechRate(providerSetting.speechRate)
-        ttsInstance.setPitch(providerSetting.pitch)
-
-        // Create temporary file for audio output using temp directory like RikkaHubApp
-        val tempDir = context.appTempFolder
-        val audioFile = File(tempDir, "tts_${System.currentTimeMillis()}.wav")
-
-        val utteranceId = UUID.randomUUID().toString()
-
-        ttsInstance.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-            override fun onStart(utteranceId: String?) {
-                Log.i(TAG, "onStart: TTS engine started!")
-            }
-
-            override fun onDone(utteranceId: String?) {
-                try {
-                    if (audioFile.exists()) {
-                        val audioData = audioFile.readBytes()
-                        audioFile.delete()
-
-                        if (continuation.isActive) continuation.resume(audioData)
-                    } else {
-                        if (continuation.isActive) continuation.resumeWithException(
-                            Exception("Failed to generate audio file")
-                        )
-                    }
-                } catch (e: Exception) {
-                    if (continuation.isActive) continuation.resumeWithException(e)
-                }
-                // The engine is REUSED across calls now; no shutdown
-                // here (shutting down per utterance defeated the cache).
-            }
-
-            @Deprecated("UtteranceProgressListener.onError(String) was deprecated in API 21 in favor of onError(String, Int); kept for back-compat")
-            override fun onError(utteranceId: String?) {
-                Log.e(TAG, "onError: TTS synthesis failed!")
-                audioFile.delete()
-                if (continuation.isActive) continuation.resumeWithException(
-                    Exception("TTS synthesis failed")
-                )
-            }
-        })
-
-        val result = ttsInstance.synthesizeToFile(
-            request.text,
-            null,
-            audioFile,
-            utteranceId
-        )
-
-        if (result != TextToSpeech.SUCCESS) {
-            if (continuation.isActive) continuation.resumeWithException(
-                Exception("Failed to start TTS synthesis")
-            )
-        }
+    /** [voice] stopped answering: the next request starts a new engine, and those still waiting for this one hear so. */
+    private fun discard(voice: Voice) {
+        if (!current.compareAndSet(voice, null)) return
+        Log.w(TAG, "the voice engine stopped answering; starting a new one for the next piece")
+        voice.waiters.abandon()
+        voice.engine.shutdown()
     }
 }

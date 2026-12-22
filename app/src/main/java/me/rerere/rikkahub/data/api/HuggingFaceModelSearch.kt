@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.data.api
 
+import android.util.Log
 import kotlinx.coroutines.CancellationException
 import me.rerere.rikkahub.data.model.HfModelDetail
 import me.rerere.rikkahub.data.model.HfModelSearchResult
@@ -69,10 +70,34 @@ object HuggingFaceModelSearch {
         return FilesResult.Files(files)
     }
 
-    /** A search result's file on the repo's main branch. A curated entry pins a commit instead
-     *  ([me.rerere.llamacpp.LlamaCppCatalogEntry.resolveUrl]); `ModelInstall.download` normalises
-     *  and streams both shapes, so a HuggingFace search result installs through the same path,
-     *  but only a pinned download resumes after an interruption: main can move in between. */
-    fun resolveUrl(repoId: String, fileName: String): String =
-        "https://huggingface.co/$repoId/resolve/main/$fileName"
+    /**
+     * [repoId]'s [fileName] at the commit main stands at now, so an interrupted download can go on:
+     * `ModelInstall.download` never resumes a file from main, which can move in between. When the
+     * commit cannot be looked up it is main itself, which installs but starts again if interrupted.
+     */
+    suspend fun pinnedUrl(api: HuggingFaceAPI, repoId: String, fileName: String): String {
+        val sha = try {
+            api.getModel(repoId = repoId, blobs = false).sha
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "commit of $repoId not found; downloading from main", e)
+            null
+        }
+        return resolveUrl(repoId, fileName, ref = sha?.takeIf(COMMIT::matches) ?: "main")
+    }
+
+    /** Whether [url] is [repoId]'s [fileName] at some commit: an unfinished download that can go on. */
+    fun isPinnedFileOf(url: String, repoId: String, fileName: String): Boolean {
+        val ref = url.substringAfter("/resolve/", "").substringBefore('/')
+        return COMMIT.matches(ref) && url == resolveUrl(repoId, fileName, ref)
+    }
+
+    /** [repoId]'s [fileName] at [ref], a branch or a commit. A curated entry pins its commit itself
+     *  ([me.rerere.llamacpp.LlamaCppCatalogEntry.resolveUrl]). */
+    fun resolveUrl(repoId: String, fileName: String, ref: String = "main"): String =
+        "https://huggingface.co/$repoId/resolve/$ref/$fileName"
+
+    private const val TAG = "HuggingFaceModelSearch"
+    private val COMMIT = Regex("^[0-9a-f]{40}$")
 }
