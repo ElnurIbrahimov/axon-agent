@@ -37,6 +37,25 @@ interface VideoGenTaskDao {
     @Query("SELECT * FROM VideoGenTaskEntity WHERE status IN ('pending', 'running') ORDER BY createdAt ASC")
     suspend fun unfinished(): List<VideoGenTaskEntity>
 
+    /** Closes a job the app stops asking about; one a poll ended meanwhile is left alone (returns 0). */
+    @Query("UPDATE VideoGenTaskEntity SET status = 'failed', error = :error, notified = 0, updatedAt = :now WHERE id = :id AND status IN ('pending', 'running')")
+    suspend fun giveUp(id: String, error: String, now: Long): Int
+
+    /** Opens a job again that failed with one of [errors]; any other is left alone (returns 0). */
+    @Query(
+        "UPDATE VideoGenTaskEntity SET status = 'running', error = NULL, notified = 0, updatedAt = :now " +
+            "WHERE id = :id AND status = 'failed' AND error IN (:errors)",
+    )
+    suspend fun reopen(id: String, errors: List<String>, now: Long): Int
+
+    /** A finished job's notice was shown; a job opened again meanwhile still owes its next one. */
+    @Query("UPDATE VideoGenTaskEntity SET notified = 1, updatedAt = :now WHERE id = :id AND status IN ('succeeded', 'failed')")
+    suspend fun markNotified(id: String, now: Long): Int
+
+    /** He was told why an open job's finished video is not on the phone ([error]); a new reason since then is still to tell. */
+    @Query("UPDATE VideoGenTaskEntity SET notified = 1 WHERE id = :id AND status IN ('pending', 'running') AND error = :error")
+    suspend fun markToldNotSaved(id: String, error: String): Int
+
     @Query("DELETE FROM VideoGenTaskEntity WHERE id = :id")
     suspend fun delete(id: String)
 

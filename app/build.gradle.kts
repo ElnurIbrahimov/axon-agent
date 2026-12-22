@@ -38,7 +38,7 @@ android {
         // Credentials on: the old build refuses a backup the new one made ("This backup was created
         // by a newer version"). The uninstall also deletes the pre-upgrade copy, the auto snapshots
         // and the Keystore-sealed secrets.
-        versionName = "2.8.93-myagent"
+        versionName = "2.9.0-myagent"
         // The commit a build came from: tools/release.sh passes -Prikkahub.gitSha (a Gradle
         // property rather than a git call here, so a new commit does not invalidate the
         // configuration cache). Local builds say "dev".

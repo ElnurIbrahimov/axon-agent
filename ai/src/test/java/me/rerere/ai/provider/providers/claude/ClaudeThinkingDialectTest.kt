@@ -46,4 +46,16 @@ class ClaudeThinkingDialectTest {
             resolveClaudeThinkingDialect(setting("https://gateway.example.com/v1", "adaptive")),
         )
     }
+
+    @Test
+    fun `a model without a thinking field speaks only effort, whatever the setting`() {
+        val caps = thinkingCapsFor("MiniMax-M4")
+        for (dialect in listOf("auto", "classic", "adaptive")) {
+            assertEquals(
+                dialect,
+                ClaudeThinkingDialect.ADAPTIVE,
+                resolveClaudeThinkingDialect(setting("https://api.minimax.io/anthropic/v1", dialect), caps),
+            )
+        }
+    }
 }

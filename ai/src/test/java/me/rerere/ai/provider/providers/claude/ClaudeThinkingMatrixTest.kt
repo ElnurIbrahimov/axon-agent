@@ -21,8 +21,9 @@ import org.junit.Test
 
 /**
  * Thinking, effort and sampling are chosen per Claude model, not per server: Opus 5.5 and
- * Fable reject `thinking: disabled`, Sonnet 5.5 turns thinking off with `between_tools`, the
- * 4.5-and-older models still need `budget_tokens`, and the newest reject temperature/top_p.
+ * Fable reject `thinking: disabled`, Sonnet 5.5 (and only it) turns thinking off with
+ * `between_tools`, the 4.5-and-older models still need `budget_tokens`, and the newest reject
+ * temperature/top_p. MiniMax's always-thinking models take an effort and nothing else.
  */
 class ClaudeThinkingMatrixTest {
 
@@ -35,6 +36,7 @@ class ClaudeThinkingMatrixTest {
         temperature: Float? = 0.7f,
         baseUrl: String = "https://api.anthropic.com/v1",
         dialect: String = "auto",
+        abilities: List<ModelAbility> = listOf(ModelAbility.REASONING),
     ): JsonObject {
         val method = ClaudeProvider::class.java.getDeclaredMethod(
             "buildMessageRequest",
@@ -46,7 +48,7 @@ class ClaudeThinkingMatrixTest {
         method.isAccessible = true
         val setting = ProviderSetting.Claude(baseUrl = baseUrl, thinkingDialect = dialect)
         val params = TextGenerationParams(
-            model = Model(modelId = modelId, abilities = listOf(ModelAbility.REASONING)),
+            model = Model(modelId = modelId, abilities = abilities),
             maxTokens = maxTokens,
             reasoningLevel = level,
             temperature = temperature,
@@ -143,5 +145,68 @@ class ClaudeThinkingMatrixTest {
         val maxTokens = body["max_tokens"]!!.jsonPrimitive.int
         val budget = body["thinking"]!!.jsonObject["budget_tokens"]!!.jsonPrimitive.int
         assertTrue("budget $budget < max_tokens $maxTokens", budget < maxTokens)
+    }
+
+    @Test
+    fun `sonnet 5_6 off is low effort, never between_tools or disabled`() {
+        val body = request("claude-sonnet-5-6", ReasoningLevel.OFF)
+        assertEquals("adaptive", body.thinkingType())
+        assertEquals("low", body.effort())
+        assertNull(request("claude-sonnet-5-6", ReasoningLevel.OFF, baseUrl = "https://gw.example/v1").thinkingType())
+        assertEquals("between_tools", request("claude-sonnet-5-5", ReasoningLevel.OFF).thinkingType())
+    }
+
+    @Test
+    fun `a small sonnet 5_6 request has room to answer after thinking`() {
+        // The title and check-up helpers ask for 200 to 512 tokens, with thinking off.
+        val body = request("claude-sonnet-5-6", ReasoningLevel.OFF, maxTokens = 200)
+        assertEquals("low", body.effort())
+        assertEquals(ALWAYS_THINKING_MIN_MAX_TOKENS, body["max_tokens"]!!.jsonPrimitive.int)
+        assertEquals("high", request("claude-sonnet-5-6", ReasoningLevel.HIGH).effort())
+    }
+
+    @Test
+    fun `minimax's always-thinking models get an effort and no thinking field`() {
+        val url = "https://api.minimax.io/anthropic/v1"
+        for (id in listOf("MiniMax-M4", "MiniMax-M4-Highspeed", "MiniMax-M3.1-Flash")) {
+            for ((level, effort) in listOf(ReasoningLevel.OFF to "low", ReasoningLevel.AUTO to "medium", ReasoningLevel.HIGH to "high")) {
+                val body = request(id, level, baseUrl = url)
+                assertFalse("$id $level", body.containsKey("thinking"))
+                assertEquals("$id $level", effort, body.effort())
+            }
+            // A "classic" override would send the refused shape.
+            assertFalse(request(id, ReasoningLevel.OFF, baseUrl = url, dialect = "classic").containsKey("thinking"))
+            assertEquals(ALWAYS_THINKING_MIN_MAX_TOKENS, request(id, ReasoningLevel.OFF, maxTokens = 200, baseUrl = url)["max_tokens"]!!.jsonPrimitive.int)
+        }
+    }
+
+    @Test
+    fun `an always-thinking minimax model added by hand still gets its effort`() {
+        // Without the reasoning mark the effort was left out, and MiniMax then thinks at max.
+        val body = request("MiniMax-M4", ReasoningLevel.LOW, maxTokens = 200, baseUrl = "https://api.minimax.io/anthropic/v1", abilities = emptyList())
+        assertEquals("low", body.effort())
+        assertFalse(body.containsKey("thinking"))
+        assertEquals(ALWAYS_THINKING_MIN_MAX_TOKENS, body["max_tokens"]!!.jsonPrimitive.int)
+        // Any other unmarked model says nothing about thinking, as before.
+        val plain = request("MiniMax-M3", ReasoningLevel.LOW, maxTokens = 200, baseUrl = "https://api.minimax.io/anthropic/v1", abilities = emptyList())
+        assertFalse(plain.containsKey("thinking") || plain.containsKey("output_config"))
+        assertEquals(200, plain["max_tokens"]!!.jsonPrimitive.int)
+    }
+
+    @Test
+    fun `minimax m3 and older keep the classic shape`() {
+        assertEquals("disabled", request("MiniMax-M3", ReasoningLevel.OFF, baseUrl = "https://api.minimax.io/anthropic/v1").thinkingType())
+        assertEquals("enabled", request("MiniMax-M2.7", ReasoningLevel.HIGH, baseUrl = "https://api.minimax.io/anthropic/v1").thinkingType())
+    }
+
+    @Test
+    fun `minimax ids are recognised in their usual spellings, and no other model is taken for one`() {
+        for (id in listOf("MiniMax-M4", "minimax/minimax-m4", "minimax-m4:free", "MiniMax-M4.5", "MiniMax-M3.1-Flash")) {
+            assertEquals(id, false, thinkingCapsFor(id)?.thinkingField)
+        }
+        for (id in listOf("MiniMax-M3", "MiniMax-M3.1", "MiniMax-M2.7-highspeed", "MiniMax-Text-01", "minimax", "glm-m4", "m4")) {
+            assertNull(id, thinkingCapsFor(id))
+        }
+        assertEquals("a Claude model keeps its own row", claudeCapsFor("claude-opus-5-5"), thinkingCapsFor("claude-opus-5-5"))
     }
 }

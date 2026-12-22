@@ -2,13 +2,13 @@
   "generatedBy": "tools/classify-source-pins.mjs",
   "notes": "Frozen baseline for P2.4.1. Counts may only go DOWN; raising one is a reviewed diff. Target: pinFiles < 60. assertions = contains( / containsMatchIn( tokens per pin file (rule in the script header); the total and each file's count may only go down.",
   "targetPinFiles": 60,
-  "totalTestFiles": 1985,
-  "pinFiles": 247,
-  "totalAssertions": 2547,
+  "totalTestFiles": 1991,
+  "pinFiles": 246,
+  "totalAssertions": 2544,
   "categories": {
-    "behavior": 1734,
+    "behavior": 1741,
     "mixed": 177,
-    "source": 62,
+    "source": 61,
     "other-pin": 5,
     "build": 2,
     "docs": 1,
@@ -608,7 +608,7 @@
     {
       "path": "app/src/test/java/me/rerere/rikkahub/platform/BuildConfigIntegrityTest.kt",
       "category": "mixed",
-      "assertions": 12
+      "assertions": 11
     },
     {
       "path": "app/src/test/java/me/rerere/rikkahub/platform/CommentMarkerBudgetTest.kt",
@@ -1139,11 +1139,6 @@
       "path": "app/src/test/java/me/rerere/rikkahub/videogen/VideoGenAtomicityWiringTest.kt",
       "category": "mixed",
       "assertions": 8
-    },
-    {
-      "path": "app/src/test/java/me/rerere/rikkahub/videogen/VideoGenPollBoundsTest.kt",
-      "category": "source",
-      "assertions": 2
     },
     {
       "path": "app/src/test/java/me/rerere/rikkahub/web/ConversationRouteGuardsTest.kt",

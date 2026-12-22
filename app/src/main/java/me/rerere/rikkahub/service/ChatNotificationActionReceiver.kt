@@ -17,6 +17,8 @@ import me.rerere.rikkahub.data.intentions.Intentions
 import me.rerere.rikkahub.data.repository.ConversationRepository
 import me.rerere.rikkahub.data.repository.ScheduledJobRepository
 import me.rerere.rikkahub.utils.cancelNotification
+import me.rerere.rikkahub.videogen.VideoGenNotifier
+import me.rerere.rikkahub.videogen.VideoGenRepository
 import org.koin.core.component.KoinComponent
 import org.koin.core.component.inject
 
@@ -34,6 +36,7 @@ class ChatNotificationActionReceiver : BroadcastReceiver(), KoinComponent {
     private val scheduledJobs: ScheduledJobRepository by inject()
     private val commitmentStore: CommitmentStore by inject()
     private val intentions: Intentions by inject()
+    private val videos: VideoGenRepository by inject()
     private val scope = CoroutineScope(
         SupervisorJob() + Dispatchers.IO +
             kotlinx.coroutines.CoroutineExceptionHandler { _, e ->
@@ -48,6 +51,7 @@ class ChatNotificationActionReceiver : BroadcastReceiver(), KoinComponent {
             when (intent.action) {
                 ACTION_COMMITMENT_DONE, ACTION_COMMITMENT_SNOOZE -> onCommitmentAction(context, intent)
                 ACTION_CRON_RETRY, ACTION_CRON_PAUSE -> onCronAction(intent)
+                ACTION_VIDEO_CHECK_AGAIN -> onVideoCheckAgain(context, intent)
             }
             return
         }
@@ -186,6 +190,22 @@ class ChatNotificationActionReceiver : BroadcastReceiver(), KoinComponent {
         }
     }
 
+    /** "Check again" on a paid video the app stopped asking about (handled before the conversation check). */
+    private fun onVideoCheckAgain(context: Context, intent: Intent) {
+        val taskId = intent.getStringExtra(EXTRA_VIDEO_TASK_ID) ?: return
+        val pending = goAsync()
+        scope.launch {
+            try {
+                // Never touch the DB while a staged restore install is pending.
+                bootRestoreGate.await()
+                // Opened again, its notice reads "Generating video..."; one whose job is gone goes.
+                if (!videos.checkAgain(taskId) && videos.get(taskId) == null) VideoGenNotifier.cancel(context, taskId)
+            } finally {
+                pending.finish()
+            }
+        }
+    }
+
     /** The commitment nudge's Done and Snooze (handled before the conversation check). */
     private fun onCommitmentAction(context: Context, intent: Intent) {
         val commitmentId = intent.getStringExtra(EXTRA_COMMITMENT_ID) ?: return
@@ -225,6 +245,7 @@ class ChatNotificationActionReceiver : BroadcastReceiver(), KoinComponent {
         const val ACTION_TOOL_DENY = "me.rerere.rikkahub.action.TOOL_DENY"
         const val ACTION_CRON_RETRY = "me.rerere.rikkahub.action.CRON_RETRY"
         const val ACTION_CRON_PAUSE = "me.rerere.rikkahub.action.CRON_PAUSE"
+        const val ACTION_VIDEO_CHECK_AGAIN = "me.rerere.rikkahub.action.VIDEO_CHECK_AGAIN"
         const val ACTION_COMMITMENT_DONE = "me.rerere.rikkahub.action.COMMITMENT_DONE"
         const val ACTION_COMMITMENT_SNOOZE = "me.rerere.rikkahub.action.COMMITMENT_SNOOZE"
         const val KEY_REPLY_TEXT = "chat_reply_text"
@@ -235,17 +256,19 @@ class ChatNotificationActionReceiver : BroadcastReceiver(), KoinComponent {
         const val EXTRA_JOB_ID = "chat_action_job_id"
         const val EXTRA_COMMITMENT_ID = "chat_action_commitment_id"
         const val EXTRA_NUDGE_TAG = "chat_action_nudge_tag"
+        const val EXTRA_VIDEO_TASK_ID = "chat_action_video_task_id"
     }
 }
 
 /**
  * Whether a notification action needs a conversation id. Reply, Stop, Approve and Deny act on a
- * chat; the commitment nudge (Done, Snooze) and the automation failure chip (Retry, Pause) carry
- * only their own id and must not stop at the conversation check.
+ * chat; the commitment nudge (Done, Snooze), the automation failure chip (Retry, Pause) and the
+ * video notice (Check again) carry only their own id and must not stop at the conversation check.
  */
 internal fun actionNeedsConversation(action: String?): Boolean = action !in setOf(
     ChatNotificationActionReceiver.ACTION_COMMITMENT_DONE,
     ChatNotificationActionReceiver.ACTION_COMMITMENT_SNOOZE,
     ChatNotificationActionReceiver.ACTION_CRON_RETRY,
     ChatNotificationActionReceiver.ACTION_CRON_PAUSE,
+    ChatNotificationActionReceiver.ACTION_VIDEO_CHECK_AGAIN,
 )

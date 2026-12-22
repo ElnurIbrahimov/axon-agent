@@ -20,13 +20,21 @@
 # the re-root, or whose commit is here - is a MISSING TAG and fails: that release can be
 # checked out, so it must be tagged.
 #
+# Public snapshot (RELEASE_AUDIT_SNAPSHOT=1, set by the workflows). The public repository gets the
+# tree of a batch as one commit; the release commits and tags stay in the private clone
+# (docs/releases.md: tags are not pushed). There, an untagged row whose commit is no object here
+# is reported as NOT HERE and does not fail. The private clone never sets it: a release row
+# without its tag fails there as before.
+#
 # Usage: tools/audit-release-history.sh [--strict]
-#   --strict: also fail on legacy exceptions (pre-cutoff tags and pre-re-root untagged rows).
+#   --strict: also fail on legacy exceptions (pre-cutoff tags and pre-re-root untagged rows) and
+#   on rows that are not here.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 CUTOFF="${RELEASE_AUDIT_CUTOFF:-2026-10-18}"
 REROOT="${RELEASE_AUDIT_REROOT:-2026-12-06}"
+SNAPSHOT="${RELEASE_AUDIT_SNAPSHOT:-0}"
 STRICT=0
 for arg in "$@"; do
     case "$arg" in
@@ -109,6 +117,7 @@ done
 # is unrecoverable HERE whatever is done, so it is reported as LEGACY instead of failing forever.
 MISSING=0
 REROOTED=0
+ELSEWHERE=0
 while IFS= read -r version; do
     [ -n "$version" ] || continue
     if git rev-parse -q --verify "refs/tags/v$version" >/dev/null 2>&1; then
@@ -128,6 +137,13 @@ while IFS= read -r version; do
         fi
         continue
     fi
+    if [ "$SNAPSHOT" = "1" ] && [[ "$hash" =~ ^[0-9a-f]{7,40}$ ]] &&
+        [ -z "$(git rev-parse --disambiguate="$hash" 2>/dev/null || true)" ]; then
+        ELSEWHERE=$((ELSEWHERE + 1))
+        if [ "$STRICT" -eq 1 ]; then FAILED=1; fi
+        echo "audit: NOT HERE v$version -> $hash ($rdate): its commit and tag are in the private clone"
+        continue
+    fi
     MISSING=$((MISSING + 1))
     echo "audit: MISSING TAG v$version (documented in docs/releases.md)"
 done < <(grep -oE '[0-9]+\.[0-9]+\.[0-9]+-myagent' docs/releases.md | sort -u)
@@ -136,7 +152,7 @@ if [ "$REROOTED" -gt 0 ] && [ "$STRICT" -eq 0 ]; then
     echo "audit: $REROOTED untagged row(s) were recorded before the $REROOT history re-root and their commits are not in this repository - LEGACY (docs/releases.md, 'History re-root'); --strict fails on them"
 fi
 
-echo "audit: $CHECKED compliant tag(s), $LEGACY pre-$CUTOFF legacy exception(s), $REROOTED pre-$REROOT untagged legacy row(s), $MISSING row(s) without a tag"
+echo "audit: $CHECKED compliant tag(s), $LEGACY pre-$CUTOFF legacy exception(s), $REROOTED pre-$REROOT untagged legacy row(s), $ELSEWHERE row(s) not in this snapshot, $MISSING row(s) without a tag"
 if [ "$FAILED" -ne 0 ]; then
     echo "release history audit FAILED - fix the tag/row/release-commit chain or re-tag" >&2
     exit 1

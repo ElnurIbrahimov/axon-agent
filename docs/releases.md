@@ -18,7 +18,7 @@ upstream** (`ExTV/rikkahub-agent`); the tags exist only in the local clone.
 
 1. Bump `versionName` in `app/build.gradle.kts` (and `versionCode` only when a release must refuse
    a downgrade: it stays put so the previous APK installs over the new one as a rollback that keeps
-   the data) (current: `284` / `"2.8.93-myagent"`). `DocDriftTest` asserts this line matches the build
+   the data) (current: `284` / `"2.9.0-myagent"`). `DocDriftTest` asserts this line matches the build
    file, so update both in the same commit.
 2. Commit as `chore: release <versionName> (<versionCode>)`. That commit **is** the release
    identity: the tag, the history table and `check_app_updates` all point at it.
@@ -45,7 +45,9 @@ upstream** (`ExTV/rikkahub-agent`); the tags exist only in the local clone.
 two-file string compare is not a release.
 
 Release tags are deliberately **not** pushed: `origin` is the upstream fork point and
-upstream has its own release line.
+upstream has its own release line. The public snapshot repository has neither the release commits
+nor the tags, so its nightly runs the audit with `RELEASE_AUDIT_SNAPSHOT=1`, which reports such a
+row as NOT HERE instead of failing; in this clone a missing tag still fails.
 
 ## Release history
 
@@ -145,6 +147,7 @@ upstream has its own release line.
 | v2.8.91-myagent | `60c86b72` | 2.8.91-myagent | 282 | 2026-10-27 |
 | v2.8.92-myagent | `98de95b4` | 2.8.92-myagent | 283 | 2026-10-28 |
 | v2.8.93-myagent | `4ad02995` | 2.8.93-myagent | 284 | 2026-10-29 |
+| v2.9.0-myagent | `467f02cd5` | 2.9.0-myagent | 284 | 2026-12-20 |
 
 > v2.8.89 was tagged on **partial gate evidence** (owner time constraint), and says so here
 > because the table is the release record. The `--from-scratch` full lane was attempted four

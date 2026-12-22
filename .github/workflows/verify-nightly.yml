@@ -152,6 +152,9 @@ jobs:
 
       - name: Audit release history
         if: ${{ !cancelled() }}
+        env:
+          # This repository holds snapshots; release commits and tags stay in the private clone.
+          RELEASE_AUDIT_SNAPSHOT: "1"
         run: bash tools/audit-release-history.sh
 
       # tools/verify.sh tees every run to .hermes/verify/<stamp>-<lane>.log, here

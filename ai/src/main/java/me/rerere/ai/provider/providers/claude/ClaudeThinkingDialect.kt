@@ -8,7 +8,7 @@ import me.rerere.ai.provider.ProviderSetting
  * - ADAPTIVE: `thinking: {type: "adaptive", display}` + `output_config.effort` - Anthropic's
  *   current API (the old enabled+budget_tokens shape is rejected on their newest models).
  * - CLASSIC: `thinking: {type: "enabled", budget_tokens: N}` - every third-party
- *   Anthropic-compatible host (MiniMax's /anthropic endpoint and most gateways).
+ *   Anthropic-compatible host (MiniMax's /anthropic endpoint up to M3, and most gateways).
  *
  * Sending the wrong one is a hard 4xx on the host, so the choice is per-provider: explicit
  * via [ProviderSetting.Claude.thinkingDialect], otherwise host-derived. Gateways never
@@ -20,12 +20,14 @@ internal fun resolveClaudeThinkingDialect(setting: ProviderSetting.Claude): Clau
     resolveClaudeThinkingDialect(setting, caps = null)
 
 /**
- * An explicit setting wins. On "auto", a recognised Claude model decides (a gateway forwarding
+ * A model that takes no `thinking` field has only the effort to say, whatever is set. Otherwise an
+ * explicit setting wins. On "auto", a recognised Claude model decides (a gateway forwarding
  * claude-opus-5-5 needs the adaptive shape too, and Haiku 4.5 needs budget_tokens even on
  * Anthropic's own API); an unrecognised model falls back to the host rule.
  */
-internal fun resolveClaudeThinkingDialect(setting: ProviderSetting.Claude, caps: ClaudeCaps?): ClaudeThinkingDialect =
-    when (setting.thinkingDialect.lowercase()) {
+internal fun resolveClaudeThinkingDialect(setting: ProviderSetting.Claude, caps: ClaudeCaps?): ClaudeThinkingDialect {
+    if (caps?.thinkingField == false) return ClaudeThinkingDialect.ADAPTIVE
+    return when (setting.thinkingDialect.lowercase()) {
         "adaptive" -> ClaudeThinkingDialect.ADAPTIVE
         "classic" -> ClaudeThinkingDialect.CLASSIC
         else -> when {
@@ -34,3 +36,4 @@ internal fun resolveClaudeThinkingDialect(setting: ProviderSetting.Claude, caps:
             else -> ClaudeThinkingDialect.CLASSIC
         }
     }
+}

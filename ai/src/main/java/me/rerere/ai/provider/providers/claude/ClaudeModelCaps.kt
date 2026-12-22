@@ -7,13 +7,14 @@ package me.rerere.ai.provider.providers.claude
  * 400. Matched by model id; an id that is not a known Claude family returns null and the
  * caller keeps its per-host behaviour.
  *
- * Source: Anthropic's per-model thinking table (claude-api reference, 2026-10).
+ * Sources, checked 2026-12-22: Anthropic's "Thinking configuration" page (its per-model table) and
+ * MiniMax's "Anthropic SDK" page, for the MiniMax models that always think ([miniMaxCapsFor]).
  */
 internal enum class ClaudeOff {
     /** Thinking cannot be turned off: send no `thinking` and the lowest effort. */
     OMIT_LOW_EFFORT,
 
-    /** `{type: "between_tools"}` is the off switch (Sonnet 5.5); no other thinking fields. */
+    /** `{type: "between_tools"}` is the off switch (Sonnet 5.5 only; the rest answer 400); no other thinking fields. */
     BETWEEN_TOOLS,
 
     /** `{type: "disabled"}`. */
@@ -28,6 +29,8 @@ internal data class ClaudeCaps(
     val efforts: List<String>,
     /** temperature / top_p may be sent (only ever with thinking off). */
     val samplingAllowed: Boolean,
+    /** false: the host thinks by itself; only the effort is said, no `thinking` field is sent. */
+    val thinkingField: Boolean = true,
 )
 
 private val ALL_EFFORTS = listOf("low", "medium", "high", "xhigh", "max")
@@ -57,7 +60,8 @@ internal fun claudeCapsFor(modelId: String): ClaudeCaps? {
             else -> ClaudeCaps(false, ClaudeOff.DISABLED, emptyList(), samplingAllowed = true)
         }
         "sonnet" -> when {
-            version >= 55 -> ClaudeCaps(true, ClaudeOff.BETWEEN_TOOLS, ALL_EFFORTS, samplingAllowed = false)
+            version >= 56 -> ClaudeCaps(true, ClaudeOff.OMIT_LOW_EFFORT, ALL_EFFORTS, samplingAllowed = false)
+            version == 55 -> ClaudeCaps(true, ClaudeOff.BETWEEN_TOOLS, ALL_EFFORTS, samplingAllowed = false)
             version >= 50 -> ClaudeCaps(true, ClaudeOff.DISABLED, ALL_EFFORTS, samplingAllowed = false)
             version == 46 -> ClaudeCaps(true, ClaudeOff.DISABLED, NO_XHIGH, samplingAllowed = true)
             else -> ClaudeCaps(false, ClaudeOff.DISABLED, emptyList(), samplingAllowed = true)
@@ -71,6 +75,22 @@ internal fun claudeCapsFor(modelId: String): ClaudeCaps? {
 }
 
 private val FAMILIES = setOf("opus", "sonnet", "haiku", "fable", "mythos")
+
+/**
+ * MiniMax's always-thinking models (M4, M4-Highspeed, M3.1-Flash), by id; null for M3 and older, which
+ * take the classic shape. They refuse `disabled`, and read the depth only from `output_config.effort`:
+ * left out, they think at `max`.
+ */
+internal fun miniMaxCapsFor(modelId: String): ClaudeCaps? {
+    val tokens = modelId.lowercase().substringAfterLast('/').split('-', '_', ':').filter { it.isNotEmpty() }
+    if (tokens.firstOrNull() != "minimax") return null
+    val version = tokens.getOrNull(1)?.removePrefix("m")?.toFloatOrNull() ?: return null
+    val alwaysThinks = version >= 4f || (version >= 3.1f && "flash" in tokens)
+    return if (alwaysThinks) ClaudeCaps(true, ClaudeOff.OMIT_LOW_EFFORT, ALL_EFFORTS, samplingAllowed = false, thinkingField = false) else null
+}
+
+/** What [modelId] takes on an Anthropic-shaped host. */
+internal fun thinkingCapsFor(modelId: String): ClaudeCaps? = claudeCapsFor(modelId) ?: miniMaxCapsFor(modelId)
 
 /**
  * [effort] if the model accepts it, else the nearest lower level it does accept (falling back

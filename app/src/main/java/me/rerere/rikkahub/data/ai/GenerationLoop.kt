@@ -2416,12 +2416,46 @@ class GenerationLoop(
         var turnUsage: TokenUsage? = null
         // W0.3 - each request's own numbers and, when it missed the cache, the likely reason.
         val stepUsages = mutableListOf<me.rerere.ai.ui.StepUsage>()
+        // True once the running request's usage is part of [turnUsage]; false while a request writes the reply.
+        var stepCounted = true
         var previousStepToolNames: List<String>? = null
         var previousStepAtMs: Long? = null
         var compactedSinceLastStep = false
         // Spend of the conversation outside this request's messages. Grows when a mid-turn
         // compaction folds messages (and their usage) away, so the cap still counts them.
         var budgetBaseline = tokenBudgetBaseline
+
+        /** The reply this turn writes, when [list] ends with it (in a room, a peer's reply is not it). */
+        private fun replyIn(list: List<UIMessage>): UIMessage? =
+            list.lastOrNull()?.takeIf { it.role == MessageRole.ASSISTANT && room?.replyOwner?.owns(it) != false }
+
+        // DeepSeek bills by the hour the request ran (peak is twice off-peak).
+        private fun plusRequest(usage: TokenUsage?): TokenUsage? = accumulateStepUsage(
+            turnUsage,
+            me.rerere.rikkahub.data.ai.cost.CostEngine.withDeepSeekHourCost(provider, model, usage),
+        )
+
+        /** Adds the request that just ended, or failed, to the turn's total, once; returns its own usage. */
+        private fun countStep(): TokenUsage? {
+            if (stepCounted) return null
+            stepCounted = true
+            return replyIn(messages)?.usage.also { turnUsage = plusRequest(it) }
+        }
+
+        /**
+         * [list] as the chat gets it: the reply carries what the whole turn has cost so far. The loop's
+         * own copy keeps one request's figure, and the chat saves what it is given, so a Stop or a kill
+         * used to save the last request's cost only.
+         */
+        private fun withCostSoFar(list: List<UIMessage>): List<UIMessage> {
+            val reply = replyIn(list) ?: return list
+            val total = (if (stepCounted) turnUsage else plusRequest(reply.usage)) ?: return list
+            val steps = stepUsages.toList().ifEmpty { reply.stepUsages }
+            if (reply.usage == total && reply.stepUsages == steps) return list
+            return list.dropLast(1) + reply.copy(usage = total, stepUsages = steps)
+        }
+
+        private suspend fun emitMessages(list: List<UIMessage>) = emit(GenerationChunk.Messages(withCostSoFar(list)))
 
         // The turn's stop mark, total usage and plan on the reply.
         fun stampTurnEnd(list: List<UIMessage>, reason: String?): List<UIMessage> {
@@ -3150,6 +3184,7 @@ class GenerationLoop(
                 // The request's usage starts empty on the reply here too, as on the copy it is
                 // sent from: a request that fails then leaves only its own figure on it.
                 messages = messages.withStepUsageCleared(room?.replyOwner)
+                stepCounted = false
                 val tail = messages.lastOrNull()?.takeIf { it.role == MessageRole.ASSISTANT }
                 // A continuation's first step writes into the existing last part, so none of
                 // that part counts as "earlier" text.
@@ -3182,7 +3217,7 @@ class GenerationLoop(
                     messages = messages,
                     onUpdateMessages = {
                         messages = it.outputTransforms()
-                        emit(GenerationChunk.Messages(withPlanAnnotation(messages.outputVisualTransforms(), currentPlanAnnotation())))
+                        emitMessages(withPlanAnnotation(messages.outputVisualTransforms(), currentPlanAnnotation()))
                     },
                     transformers = inputTransformers,
                     model = model,
@@ -3229,20 +3264,11 @@ class GenerationLoop(
                                 ))
                             } else part
                         }
-                        // The requests that finished keep their cost on the reply (only the turn's
-                        // end used to stamp it): a retry re-enters the reply and adds to it.
-                        val ownReply = lastMsg.role == MessageRole.ASSISTANT && room?.replyOwner?.owns(lastMsg) != false
-                        val failed = if (ownReply && turnUsage != null) {
-                            lastMsg.copy(
-                                parts = newParts,
-                                usage = accumulateStepUsage(turnUsage, lastMsg.usage),
-                                stepUsages = stepUsages.toList(),
-                            )
-                        } else {
-                            lastMsg.copy(parts = newParts)
-                        }
-                        messages = messages.dropLast(1) + failed
-                        emit(GenerationChunk.Messages(messages))
+                        // What the failed request reported was billed too: counted with the
+                        // requests that finished. A retry re-enters the reply and adds to it.
+                        countStep()
+                        messages = messages.dropLast(1) + lastMsg.copy(parts = newParts)
+                        emitMessages(messages)
                     }
                 }
                 // The extra look before "done" failed: the answer, and what the look did before
@@ -3251,7 +3277,7 @@ class GenerationLoop(
                 if (t !is CancellationException && verifyActive && answered != null) {
                     Log.w(TAG, "generateText: the verify look failed; keeping the finished answer", t)
                     messages = answered
-                    emit(GenerationChunk.Messages(messages))
+                    emitMessages(messages)
                     verifyActive = false
                     exitedNaturally = true
                     return StepOutcome.Stop
@@ -3264,16 +3290,11 @@ class GenerationLoop(
                 finishedAt = Clock.System.now()
                     .toLocalDateTime(TimeZone.currentSystemDefault())
             )
-            emit(GenerationChunk.Messages(messages))
+            emitMessages(messages)
 
             // Fold THIS step's usage into the turn total before
             // the next iteration overwrites the same assistant message's usage field.
-            val stepUsage = messages.lastOrNull { it.role == MessageRole.ASSISTANT }?.usage
-            // DeepSeek bills by the hour the request ran (peak is twice off-peak).
-            turnUsage = accumulateStepUsage(
-                turnUsage,
-                me.rerere.rikkahub.data.ai.cost.CostEngine.withDeepSeekHourCost(provider, model, stepUsage),
-            )
+            val stepUsage = countStep()
             val stepToolNames = lastStepTools?.map { it.name }
             val nowMs = android.os.SystemClock.elapsedRealtime()
             stepUsageOf(
@@ -3330,7 +3351,7 @@ class GenerationLoop(
                         }
                     },
                 )
-                emit(GenerationChunk.Messages(messages))
+                emitMessages(messages)
                 return StepOutcome.Stop
             }
 
@@ -3359,7 +3380,7 @@ class GenerationLoop(
             // If any tools were updated to Pending, update the message and break
             if (updatedTools != toolCalls) {
                 messages = messages.withToolParts(updatedTools)
-                emit(GenerationChunk.Messages(messages))
+                emitMessages(messages)
             }
 
             // If there are pending approvals, break and wait for user
@@ -3614,7 +3635,7 @@ class GenerationLoop(
                 run.forEach { startedAt[it.tool.toolCallId] = batchStart }
                 messages.lastOrNull()?.let { lastMsg ->
                     messages = messages.dropLast(1) + lastMsg.copy(parts = lastMsg.parts.map { p -> withStartStamp(p, startedAt) })
-                    emit(GenerationChunk.Messages(messages))
+                    emitMessages(messages)
                 }
                 // Incremental emission: bodies run concurrently, but each
                 // completed tool is applied + emitted as its slot arrives (order-preserving
@@ -3663,7 +3684,7 @@ class GenerationLoop(
                     // final batch pass performs; the end-of-step pass stays as the safety net).
                     messages = messages.withToolParts(listOfNotNull(executedById[exec.tool.toolCallId]))
                     messages = withPlanAnnotation(messages, currentPlanAnnotation())
-                    emit(GenerationChunk.Messages(messages.outputTransforms()))
+                    emitMessages(messages.outputTransforms())
                 }
             } else {
                 run.forEach { exec ->
@@ -3691,7 +3712,7 @@ class GenerationLoop(
                     startedAt[exec.tool.toolCallId] = System.currentTimeMillis()
                     messages.lastOrNull()?.let { lastMsg ->
                         messages = messages.dropLast(1) + lastMsg.copy(parts = lastMsg.parts.map { p -> withStartStamp(p, startedAt) })
-                        emit(GenerationChunk.Messages(messages))
+                        emitMessages(messages)
                     }
                     // A call with side effects runs only once its "started" mark is saved: killed
                     // mid-call, the replay then reads "may have happened", not "never ran" (and
@@ -3749,7 +3770,7 @@ class GenerationLoop(
                     // the repair then labelled a send that DID happen "ended before this tool
                     // completed", and the model could do it again.
                     messages = messages.withToolParts(listOfNotNull(executedById[exec.tool.toolCallId]))
-                    emit(GenerationChunk.Messages(messages.outputTransforms()))
+                    emitMessages(messages.outputTransforms())
                 }
             }
             }
@@ -3788,7 +3809,7 @@ class GenerationLoop(
                     budgetNoteSent = true
                 }
             }
-            emit(GenerationChunk.Messages(messages.outputTransforms()))
+            emitMessages(messages.outputTransforms())
 
             // A room member that called room_pass has said all it will this turn: it ends here,
             // with no further request (the room reads the call itself, RoomPass.call).
@@ -3882,8 +3903,11 @@ class GenerationLoop(
                 // The stop mark and the turn's usage go on the reply first, so a Stop during the
                 // wrap-up still leaves an honestly marked turn.
                 messages = stampTurnEnd(messages, stopReason)
-                emit(GenerationChunk.Messages(messages))
+                emitMessages(messages)
                 val partsBeforeWrapUp = messages.last().parts.size
+                // From here the reply's own figure is the wrap-up request's, as in a step.
+                messages = messages.withStepUsageCleared(room?.replyOwner)
+                stepCounted = false
                 try {
                     onBeforeModelRequest()
                     generateInternal(
@@ -3899,7 +3923,7 @@ class GenerationLoop(
                         messages = messages,
                         onUpdateMessages = {
                             messages = it.outputTransforms()
-                            emit(GenerationChunk.Messages(withPlanAnnotation(messages, currentPlanAnnotation())))
+                            emitMessages(withPlanAnnotation(messages, currentPlanAnnotation()))
                         },
                         transformers = inputTransformers,
                         model = model,
@@ -3917,20 +3941,13 @@ class GenerationLoop(
                         tailRequest = wrapUpPrompt(stopReason),
                         turnDeadlineElapsedMs = android.os.SystemClock.elapsedRealtime() + WRAP_UP_BUDGET_MS,
                     )
-                    turnUsage = accumulateStepUsage(
-                        turnUsage,
-                        me.rerere.rikkahub.data.ai.cost.CostEngine.withDeepSeekHourCost(
-                            provider,
-                            model,
-                            messages.lastOrNull { it.role == MessageRole.ASSISTANT }?.usage,
-                        ),
-                    )
                 } catch (t: Throwable) {
                     // Stopped mid wrap-up: ChatService saves the reply as it stands (this flow cannot
                     // emit once cancelled); the turn's stop mark went on it above.
                     if (t is CancellationException) throw t
                     Log.w(TAG, "generateText: wrap-up reply failed; the turn keeps its stop mark", t)
                 }
+                countStep()
                 // Nothing the wrap-up asked for runs: the turn is over, so its calls are dropped
                 // (a call left without a result would block Continue and resume).
                 messages = withoutWrapUpCalls(messages, partsBeforeWrapUp)
@@ -3974,7 +3991,7 @@ class GenerationLoop(
                     }
                     if (updated !== last || wrapUpRan) {
                         messages = messages.dropLast(1) + updated
-                        emit(GenerationChunk.Messages(messages.outputTransforms()))
+                        emitMessages(messages.outputTransforms())
                     }
                 } else if (needsSyntheticStopTail(stopReason, messages)) {
                     // A guard can force-end BEFORE any assistant
@@ -3989,7 +4006,7 @@ class GenerationLoop(
                         parts = emptyList(),
                         stopReason = stopReason,
                     )
-                    emit(GenerationChunk.Messages(messages.outputTransforms()))
+                    emitMessages(messages.outputTransforms())
                 }
             }
         }
