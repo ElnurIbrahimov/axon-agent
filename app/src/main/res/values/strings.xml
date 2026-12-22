@@ -2807,6 +2807,7 @@
   <string name="browser_mini_chat_placeholder">Tell the AI what to do…</string>
   <string name="browser_mini_chat_generating">Thinking…</string>
   <string name="browser_mini_chat_send">Send</string>
+  <string name="browser_question_waits">Axon is waiting for your answer in the chat. Going there closes this page.</string>
   <string name="skill_webview_card_embedded">Embedded viewer</string>
   <string name="skill_webview_card_direct">Direct viewer</string>
   <string name="skill_webview_card_default_title">Open in a viewer</string>

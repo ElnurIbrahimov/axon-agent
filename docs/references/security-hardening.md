@@ -975,6 +975,16 @@ answer is only a label (120 characters, hidden characters written out). A page t
 within 2 seconds asks and the card says so; that Allow holds when the page then turns out to say
 something harmless. A hostile page can still lie about its own button; the rule covers an agent
 steered into a real one. The tools do not reach inside frames, so neither does the check.
+The card that asks also stands on the in-app browser's own screen, over the page
+(`BrowserWaitingCard`): leaving that screen closes the page, and the approved press is then refused.
+Both screens draw `PendingToolCard`, so the rules are in one place. Over the page a card takes no
+answer in its first 0.7 seconds, and its place swallows taps for half a second after the last card
+has gone: a tap meant for the page, or for the card before, never answers or presses anything. Stop
+on that screen also closes the call that waits. A browser task may run for a few minutes from
+browser_open, and waiting for his answer counts; any answer of his in the chat the page belongs to
+starts that time again (`reopenBrowserWindow`). Not for a scheduled run, the chat it left behind, a
+turn he was not there for, or a refusal the app gave by itself. The button and the site are still
+read again before the press.
 
 B4 (2026-12-13) screen and listing fixes:
 - An action whose window's app can't be read (a screen change under way) is refused with

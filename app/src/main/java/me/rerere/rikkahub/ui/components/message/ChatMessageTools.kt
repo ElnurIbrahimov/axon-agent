@@ -61,11 +61,9 @@ import me.rerere.hugeicons.stroke.Tick01
 import me.rerere.hugeicons.stroke.Tools
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.ai.tools.ToolResultProvenance
-import me.rerere.rikkahub.ui.components.message.tools.CardLine
 import me.rerere.rikkahub.ui.components.message.tools.ToolUIContext
 import me.rerere.rikkahub.ui.components.message.tools.ToolUIRegistry
 import me.rerere.rikkahub.ui.components.message.tools.ToolUIRenderer
-import me.rerere.rikkahub.ui.components.message.tools.WholeArguments
 import me.rerere.rikkahub.ui.components.richtext.ZoomableAsyncImage
 import me.rerere.rikkahub.ui.components.ui.ChainOfThoughtScope
 import me.rerere.rikkahub.ui.components.ui.DotLoading
@@ -82,7 +80,7 @@ import me.rerere.rikkahub.ui.theme.appSurfaces
 // (see message/tools/BuiltinToolUIs.kt). This file only keeps the cross-cutting
 // approval-card UI and the interactive ask_user flow.
 
-private const val ASK_USER_TOOL_NAME = "ask_user"
+internal const val ASK_USER_TOOL_NAME = "ask_user"
 
 @Composable
 fun ChainOfThoughtScope.ChatMessageServerToolStep(tool: UIMessagePart.ServerTool) {
@@ -286,196 +284,18 @@ fun ChainOfThoughtScope.ChatMessageToolStep(
                         // and can race the persisted state mutation. Keyed on toolCallId so a
                         // recomposition for a different tool doesn't carry the flag.
                         var inFlight by remember(tool.toolCallId) { mutableStateOf(false) }
-                        // Tools listed in ToolApprovalDefaults.NO_ALWAYS_ALLOW (e.g. mcp_add /
-                        // mcp_update — adding an MCP server is a privilege-escalation surface)
-                        // drop the Always-Allow button so each call requires fresh confirmation.
-                        val allowAlwaysButton = me.rerere.rikkahub.data.ai.tools.ToolApprovalDefaults
-                            .allowsAlwaysAllow(tool.toolName)
-                        val answer = { scope: me.rerere.rikkahub.service.ChatService.ApprovalScope ->
-                            if (!inFlight) {
-                                inFlight = true
-                                onToolApproval(tool.toolCallId, true, "", scope, tool.toolName)
-                            }
-                        }
-                        // A renderer's own wording names the action, so its detail (or the tool's name)
-                        // follows it; the generic request already names the tool.
-                        val requestTitle = renderer.approvalTitle(context)
-                        // A shell call's review (risk flags, outside text this turn): a flagged call
-                        // needs a hold, and one a task grant would not cover offers no grant.
-                        val review = remember(tool) { me.rerere.rikkahub.data.ai.tools.ShellRisk.cardReview(tool) }
-                        // C1: a read of one host offers "Allow <host> for this task" instead.
-                        val hostGrant = remember(tool) { me.rerere.rikkahub.data.ai.tools.ToolApprovalDefaults.hostGrantOffered(tool) }
-                        val grantOffer = remember(tool) { me.rerere.rikkahub.data.ai.tools.ToolApprovalDefaults.grantOffer(tool) }
-                        // F8 - a tap on Send / Pay / Delete / Accept / Allow names the button and the
-                        // app, needs a hold, and is never covered by a chat grant. An OK / Confirm (or a
-                        // control with no label) asked about because of outside text in the chat says so
-                        // and takes a plain Allow.
-                        val sensitive = remember(tool) { me.rerere.rikkahub.data.ai.tools.SensitiveTargets.of(tool) }
-                        val cautiousPress = sensitive?.kind?.cautious == true
-                        val packages = androidx.compose.ui.platform.LocalContext.current.packageManager
-                        val sensitiveApp = sensitive?.packageName?.let { pkg ->
-                            remember(pkg) {
-                                runCatching {
-                                    packages.getApplicationLabel(packages.getApplicationInfo(pkg, 0)).toString()
-                                }.onFailure { android.util.Log.w("ChatMessageTools", "no label for $pkg", it) }.getOrDefault(pkg)
-                            }
-                        }
-                        // U2 - a call without wording of its own asks in one plain sentence: the verb,
-                        // what it acts on (the button and app a screen call points at), and whether it
-                        // can be taken back. A calendar call's is read off the main thread.
-                        val sentence = me.rerere.rikkahub.ui.components.message.tools.rememberCardSentence(tool).sentence
-                        val plainName = me.rerere.rikkahub.ui.components.message.tools.humanToolName(tool.toolName)
-                        val ownTitle = requestTitle?.takeIf { it != plainName }
-                        ToolApprovalCard(
-                            title = when {
-                                sensitive != null -> stringResource(R.string.tool_approval_sensitive_title, sensitive.label, sensitiveApp ?: "")
-                                ownTitle != null -> ownTitle
-                                else -> stringResource(R.string.tool_approval_sentence, sentence.text)
-                            },
-                            detail = when {
-                                sensitive?.label == me.rerere.rikkahub.data.ai.tools.SensitiveTargets.NO_ANSWER_LABEL ->
-                                    stringResource(R.string.tool_approval_press_no_answer_detail)
-                                cautiousPress -> stringResource(R.string.tool_approval_press_caution_detail)
-                                sensitive != null -> stringResource(R.string.tool_approval_sensitive_detail)
-                                ownTitle != null -> renderer.approvalDetail(context) ?: tool.toolName
-                                else -> sentence.keyArgs
-                            },
-                            allowAlways = allowAlwaysButton,
+                        PendingToolCard(
+                            renderer = renderer,
+                            context = context,
                             enabled = !inFlight,
-                            onAllow = { answer(me.rerere.rikkahub.service.ChatService.ApprovalScope.Once) },
-                            onAllowChat = { answer(me.rerere.rikkahub.service.ChatService.ApprovalScope.ChatScope) },
-                            onAlways = { answer(me.rerere.rikkahub.service.ChatService.ApprovalScope.Always) },
-                            onDeny = { if (!inFlight) showDenyDialog = true },
-                            // The install tools ask every call, so a chat grant would promise
-                            // something the next call does not do (the rule the web companion reads too).
-                            allowChat = grantOffer != null,
-                            // A flagged call, or one the intent check says does not match the
-                            // request, needs a deliberate hold.
-                            holdToAllow = (sensitive != null && !cautiousPress) || review?.flags?.isNotEmpty() == true ||
-                                me.rerere.rikkahub.data.ai.tools.TermuxIntentCheck.results[tool.toolCallId]?.match ==
-                                me.rerere.rikkahub.data.ai.tools.TermuxIntentCheck.Match.NO,
-                            // C1: the host grant answers this flagged call too, so it is a hold as well.
-                            holdToAllowChat = hostGrant != null,
-                            // A shell tool's grant covers one task, not the whole chat; a read of one
-                            // host offers that host for the task (C1).
-                            allowChatLabel = when (grantOffer?.scope) {
-                                me.rerere.rikkahub.data.ai.tools.ToolApprovalDefaults.GrantOffer.Scope.HOST ->
-                                    stringResource(R.string.tool_approval_allow_host_task, grantOffer?.host.orEmpty())
-                                me.rerere.rikkahub.data.ai.tools.ToolApprovalDefaults.GrantOffer.Scope.TASK ->
-                                    stringResource(R.string.tool_approval_allow_task)
-                                else -> stringResource(R.string.tool_approval_allow_chat)
+                            onAllow = { scope ->
+                                if (!inFlight) {
+                                    inFlight = true
+                                    onToolApproval(tool.toolCallId, true, "", scope, tool.toolName)
+                                }
                             },
-                            // The tool's own icon leads the question, so the card says what is asking.
-                            icon = renderer.icon(context),
-                        ) {
-                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                // U2 - what it can't take back, and the spot it will touch.
-                                if (sentence.irreversible && sensitive == null) {
-                                    Text(
-                                        text = stringResource(R.string.tool_approval_cant_undo),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.error,
-                                    )
-                                }
-                                ApprovalCropImage(tool.toolCallId)
-                                // Fix round 1 (m9): what "Allow <host> for this task" covers, exactly.
-                                if (hostGrant != null) {
-                                    Text(
-                                        text = stringResource(R.string.tool_approval_host_task_note, hostGrant),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                }
-                                renderer.ApprovalBody(context)
-                                // MCP control tools: render args via the redacting helper so headers
-                                // like Authorization / X-Api-Key never appear plainly in the approval
-                                // card. Generic args display would leak them (audit finding).
-                                val mcpRendered = if (tool.toolName.startsWith("mcp_")) {
-                                    runCatching {
-                                        (tool.inputAsJson() as? JsonObject)?.let {
-                                            me.rerere.rikkahub.data.ai.mcp.control.McpApprovalRenderer
-                                                .render(tool.toolName, it)
-                                        }
-                                    }.getOrNull()
-                                } else {
-                                    null
-                                }
-                                if (!mcpRendered.isNullOrBlank()) {
-                                    Text(
-                                        text = mcpRendered,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                }
-                                // Workflow_* mutators: human-readable approval body ("Create workflow X /
-                                // When: WiFi connects to HomeWiFi / Do: 1. ssh_exec_saved(host=home) / …").
-                                // Action arg values whose key is in the secret-redaction list are masked.
-                                if (me.rerere.rikkahub.workflow.tools.WorkflowApprovalRenderer.isWorkflowTool(tool.toolName)
-                                    && tool.toolName !in setOf("workflow_list", "workflow_get")) {
-                                    val workflowRendered = runCatching {
-                                        me.rerere.rikkahub.workflow.tools.WorkflowApprovalRenderer
-                                            .renderPlain(tool.toolName, tool.input.ifBlank { "{}" })
-                                    }.getOrNull()
-                                    if (!workflowRendered.isNullOrBlank()) {
-                                        Text(
-                                            text = workflowRendered,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        )
-                                    }
-                                }
-                                me.rerere.rikkahub.ui.components.message.tools.JobApprovalNote(tool.toolName, tool.inputAsJson())
-                                // What the lines above do not show in full, whole: he approves what he can read.
-                                if (mcpRendered.isNullOrBlank()) {
-                                    val cardLine = when {
-                                        sensitive != null -> CardLine.Sentence(emptySet())
-                                        ownTitle != null -> CardLine.Words(ownTitle + "\n" + renderer.approvalDetail(context).orEmpty())
-                                        sentence.keyArgs != null -> CardLine.Arguments
-                                        else -> CardLine.Sentence(sentence.says)
-                                    }
-                                    WholeArguments(tool, cardLine)
-                                }
-                                if (tool.toolName == "skill_install_from_url") {
-                                    Text(
-                                        text = stringResource(R.string.tool_approval_skill_url_note),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.error,
-                                    )
-                                }
-                                // schedule_job is the one approval that AUTHORISES future autonomous
-                                // execution, not just one tool. Surface the consequence here so the
-                                // user knows what they're approving — every tool the cron prompt
-                                // invokes will run without prompts. (HARDLINE blocks still apply.)
-                                // Its prompt or tool calls are above, whole.
-                                if (tool.toolName == "schedule_job") {
-                                    Text(
-                                        text = stringResource(R.string.chat_message_tool_schedule_job_warning),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.error,
-                                    )
-                                }
-                                // For screen-read tools "Always allow" is really
-                                // "this app for 8 hours", so the card names the app the grant would
-                                // cover: the one in front when the call asked (T9), or this chat only.
-                                if (me.rerere.rikkahub.data.ai.tools.ToolApprovalDefaults
-                                        .isScopedScreenTool(tool.toolName)
-                                ) {
-                                    val foregroundPackage = me.rerere.rikkahub.service.chat.screenGrantPackage(
-                                        tool,
-                                        androidx.compose.ui.platform.LocalContext.current.packageName,
-                                    )
-                                    Text(
-                                        text = if (foregroundPackage != null) {
-                                            stringResource(R.string.chat_message_tool_screen_scope, foregroundPackage)
-                                        } else {
-                                            stringResource(R.string.chat_message_tool_screen_scope_unknown)
-                                        },
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                }
-                            }
-                        }
+                            onDeny = { if (!inFlight) showDenyDialog = true },
+                        )
                     }
                     renderer.Summary(context)
                     liveSession?.let { session ->

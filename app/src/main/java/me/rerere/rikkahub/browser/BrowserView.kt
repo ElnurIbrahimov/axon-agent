@@ -13,8 +13,10 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.ui.unit.dp
 import androidx.compose.material3.LinearProgressIndicator
@@ -72,6 +74,8 @@ fun BrowserView(
     initialUrl: String,
     conversationId: Uuid?,
 ) {
+    val waiting = rememberWaitingOverPage(conversationId)
+    val stop = stopWithWaiting(waiting, onStopAi)
     Scaffold(
         topBar = {
             BrowserAddressBar(
@@ -82,12 +86,12 @@ fun BrowserView(
                 onBack = onBackTap,
                 onForward = onForwardTap,
                 onRefresh = onRefreshTap,
-                onStopAi = onStopAi,
+                onStopAi = stop,
                 onNavigate = onNavigate,
             )
         },
         bottomBar = {
-            BrowserAiStripe(onStopAi = onStopAi)
+            BrowserAiStripe(onStopAi = stop)
         },
         containerColor = MaterialTheme.colorScheme.surface,
     ) { innerPadding ->
@@ -123,6 +127,13 @@ fun BrowserView(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(bottom = 8.dp),
+            )
+            // Last, so nothing covers it: leaving this screen to answer in the chat closes the page.
+            BrowserWaitingCard(
+                waiting = waiting,
+                modifier = Modifier
+                    .consumeWindowInsets(innerPadding)
+                    .imePadding(),
             )
         }
     }
