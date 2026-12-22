@@ -38,7 +38,6 @@ import me.rerere.rikkahub.service.chat.pendingCallIds
 import me.rerere.rikkahub.service.chat.waitingIn
 import me.rerere.rikkahub.service.chat.WebCompanionTurns
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.onCompletion
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -48,21 +47,16 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.jsonObject
 import me.rerere.ai.core.MessageRole
-import me.rerere.ai.core.plus
 import me.rerere.ai.core.ReasoningLevel
 import me.rerere.ai.core.Tool
 import me.rerere.ai.provider.Model
-import me.rerere.ai.provider.ModelAbility
 import me.rerere.ai.provider.ProviderManager
 import me.rerere.ai.provider.TextGenerationParams
 import me.rerere.ai.ui.ToolApprovalState
-import me.rerere.ai.agent.ports.MemorySnapshot
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessageAnnotation
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.ui.finishPendingTools
-import me.rerere.rikkahub.data.model.finishReasoningOn
-import me.rerere.rikkahub.data.model.stampFailedById
 import me.rerere.rikkahub.data.model.updateRoomMessage
 import me.rerere.ai.ui.canResumeToolExecution
 import me.rerere.ai.ui.finishToolsWhere
@@ -85,31 +79,20 @@ import me.rerere.rikkahub.service.chat.ChatNotificationController
 import me.rerere.rikkahub.service.chat.ChatRoomRoundController
 import me.rerere.rikkahub.utils.sendNotification
 import me.rerere.rikkahub.R
-import me.rerere.rikkahub.data.ai.isContextLimitError
-import me.rerere.rikkahub.data.ai.GenerationChunk
-import me.rerere.rikkahub.data.ai.failoverAttemptNames
-import me.rerere.rikkahub.data.ai.failoverReasonFor
 import me.rerere.rikkahub.data.ai.GenerationLoop
-import me.rerere.rikkahub.data.ai.ContextBudgetPlanner
 import me.rerere.rikkahub.data.ai.CompactedMessageView
-import me.rerere.rikkahub.data.ai.ContextCompactionView
 import me.rerere.rikkahub.data.ai.ReflectionPolicy
 import me.rerere.rikkahub.data.ai.TranslationHandler
 import me.rerere.rikkahub.data.ai.mcp.McpManager
 import me.rerere.rikkahub.data.ai.tools.ChatToolFactory
-import me.rerere.rikkahub.data.ai.tools.InvalidMcpServerNamesException
 import me.rerere.rikkahub.data.ai.tools.LocalTools
-import me.rerere.rikkahub.data.ai.tools.shouldUseExternalWebSearch
 import me.rerere.rikkahub.data.preferences.isWorkspaceToolName
 import me.rerere.rikkahub.data.files.SkillManager
-import me.rerere.rikkahub.data.ai.transformers.Base64ImageToLocalFileTransformer
 import me.rerere.rikkahub.data.ai.transformers.DocumentAsPromptTransformer
 import me.rerere.rikkahub.data.ai.transformers.OcrTransformer
 import me.rerere.rikkahub.data.ai.transformers.PlaceholderTransformer
 import me.rerere.rikkahub.data.ai.transformers.PromptInjectionTransformer
-import me.rerere.rikkahub.data.ai.transformers.RegexOutputTransformer
 import me.rerere.rikkahub.data.ai.transformers.TemplateTransformer
-import me.rerere.rikkahub.data.ai.transformers.ThinkTagTransformer
 import me.rerere.rikkahub.data.ai.transformers.TimeReminderTransformer
 import me.rerere.rikkahub.data.ai.transformers.WorkspaceReminderTransformer
 import me.rerere.rikkahub.data.event.AppEventBus
@@ -126,16 +109,11 @@ import me.rerere.rikkahub.data.files.FilesManager
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.addVariant
-import me.rerere.rikkahub.service.chat.isHeadlessPerCallConsentBlock
-import me.rerere.rikkahub.service.chat.isToolAutoApproved
+import me.rerere.rikkahub.service.chat.turn.TurnRunner
 import me.rerere.rikkahub.data.model.markBranched
 import me.rerere.rikkahub.data.model.mergeRestoredSnapshot
-import me.rerere.rikkahub.room.RoomTaskBoard
 import me.rerere.rikkahub.room.RoomTaskStore
-import me.rerere.rikkahub.room.RoomTurnInputs
-import me.rerere.rikkahub.room.RoomScheduler
 import me.rerere.rikkahub.room.RoomWake
-import me.rerere.rikkahub.room.wire
 import me.rerere.rikkahub.data.model.ConversationCompaction
 import me.rerere.rikkahub.data.model.MessageNode
 import me.rerere.rikkahub.data.model.AssistantAffectScope
@@ -148,9 +126,7 @@ import me.rerere.rikkahub.data.repository.ConversationRepository
 import me.rerere.rikkahub.data.repository.rehomeRestoredChat
 import me.rerere.rikkahub.data.repository.FolderRepository
 import me.rerere.rikkahub.data.repository.MemoryRepository
-import me.rerere.rikkahub.data.repository.isTrivialRecallQuery
 import me.rerere.rikkahub.data.repository.WorkspaceRepository
-import java.time.Instant
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.uuid.Uuid
@@ -175,15 +151,6 @@ internal const val PANEL_TIMEOUT_MS = 60_000L
 /** SOTA plan 11 - panel thread caps: at most 6 prior turns / 12k chars per model. */
 internal const val PANEL_THREAD_MAX_TURNS = 6
 internal const val PANEL_THREAD_MAX_CHARS = 12_000
-
-
-private val outputTransformers by lazy {
-    listOf(
-        ThinkTagTransformer,
-        Base64ImageToLocalFileTransformer,
-        RegexOutputTransformer,
-    )
-}
 
 /** Aux-generation kind tracked by [AuxJobRegistry]. */
 internal enum class AuxJobKind { TITLE, EXTRACTION, COMPACTION_DISTILL, COMPANION, COMMITMENTS, ROOM_SPLIT, ROOM_MINUTES, ROOM_STANDING, TASK_CHECK }
@@ -312,16 +279,10 @@ internal suspend fun selectAssistantOnOpen(selectAssistant: Boolean, assistantId
 /** Rooms: how long a room is quiet before today's minutes are written. */
 internal const val ROOM_MINUTES_QUIET_MS = 90_000L
 
-/** Rooms: shared memories about the owner each member reads besides its own. */
-private const val ROOM_SHARED_MEMORIES = 6
-
 /** D5: the relevance check may hold a turn back this long at most. */
 // E4 - it runs before the first word of every recalled turn: 3 s was a long wait for a
 // 200-token answer, and a check that has not answered by now keeps everything anyway.
 private const val MEMORY_RELEVANCE_TIMEOUT_MS = 1_500L
-
-/** The longest a call with side effects waits for its "started" mark to be saved (one Room write, normally). */
-private const val TOOL_START_SAVE_WAIT_MS = 5_000L
 
 /** E1 - a mid-task note is a redirect, not a document. */
 private const val MAX_STEER_CHARS = 2_000
@@ -333,12 +294,12 @@ class ChatService(
     internal val settingsStore: SettingsStore,
     internal val conversationRepo: ConversationRepository,
     internal val memoryRepository: MemoryRepository,
-    private val generationLoop: GenerationLoop,
+    internal val generationLoop: GenerationLoop,
     internal val translationHandler: TranslationHandler,
-    private val templateTransformer: TemplateTransformer,
+    internal val templateTransformer: TemplateTransformer,
     internal val providerManager: ProviderManager,
     internal val localTools: me.rerere.rikkahub.data.ai.tools.LocalToolSource,
-    private val chatToolFactory: ChatToolFactory,
+    internal val chatToolFactory: ChatToolFactory,
     val mcpManager: McpManager,
     internal val filesManager: FilesManager,
     internal val skillManager: SkillManager,
@@ -361,7 +322,7 @@ class ChatService(
     private val researchCheckpoints: me.rerere.rikkahub.data.ai.research.ResearchCheckpointStore? = null,
 ) {
     // workspace 系统提示注入 (依赖 workspaceRepository, 故在类内构造)
-    private val workspaceReminderTransformer = WorkspaceReminderTransformer(workspaceRepository)
+    internal val workspaceReminderTransformer = WorkspaceReminderTransformer(workspaceRepository)
 
     // 统一会话管理
     internal val sessions = ConcurrentHashMap<Uuid, ConversationSession>()
@@ -1252,7 +1213,7 @@ class ChatService(
      * deleted by then writes nothing back (null drops the entry): checked before the launch only,
      * a delete in between let this late save bring the deleted chat's queue back.
      */
-    private fun persistQueuedInput(conversationId: Uuid) {
+    internal fun persistQueuedInput(conversationId: Uuid) {
         val session = sessions[conversationId] ?: return
         if (!session.inputRestored.get()) return
         val current = {
@@ -2256,67 +2217,18 @@ class ChatService(
                 )
                 finished = true
             } finally {
-                restoreContinuedUsage(conversationId, reply.id, prepared, finished)
+                turns.restoreContinuedUsage(conversationId, reply.id, prepared, finished)
             }
-        }
-    }
-
-    /**
-     * Puts back the usage and steps a Continue or a re-entry set aside, even when the turn was
-     * stopped or failed: otherwise every earlier round's cost on the reply would be lost. A
-     * continuation that [finished] is saved as settled; one that threw is saved as a live reply, so
-     * a reply it never wrote to (its stop mark already cleared for the continuation) is saved
-     * "interrupted".
-     */
-    private suspend fun restoreContinuedUsage(
-        conversationId: Uuid,
-        replyId: Uuid,
-        prepared: Continuation,
-        finished: Boolean,
-    ) = kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
-        // Deleted mid-turn: writing here would open a new, empty session for the gone chat.
-        if (deletedConversations.isDeleted(conversationId)) return@withContext
-        updateConversationState(conversationId) { it.withContinuedUsage(replyId, prepared.priorUsage, prepared.priorSteps) }
-        if (finished) saveSettledState(conversationId) else saveLiveState(conversationId)
-    }
-
-    /**
-     * Writes into [replyId] again, a reply this turn already wrote: the approval resume, the
-     * reflection retry, the context-limit retry, a failover and the resume after a dropped
-     * connection. As Continue does, its usage and steps are set aside and added back after the run
-     * however it ends (the run's totals would replace them), and a stop the app forced on it is
-     * cleared (a retry that finishes must not read "Stopped early"). The attempt owns the reply, so
-     * a Stop marks it cancelled and a failure marks it failed. A room member's turn, or no reply
-     * ([replyId] null or no longer shown), runs [attempt] as it is.
-     */
-    internal suspend fun reenterReply(conversationId: Uuid, replyId: Uuid?, attempt: TurnAttempt) {
-        if (replyId == null || attempt.roomTurn != null) {
-            handleMessageComplete(conversationId, attempt)
-            return
-        }
-        var prepared: Continuation? = null
-        updateConversationState(conversationId) { current ->
-            prepareReentry(current, replyId).also { prepared = it }?.conversation ?: current
-        }
-        val setAside = prepared ?: return handleMessageComplete(conversationId, attempt)
-        var finished = false
-        try {
-            // An outer re-entry's set-aside cost stays counted in this one too.
-            val reentered = listOfNotNull(attempt.reenteredUsage, setAside.priorUsage).reduceOrNull { a, b -> a + b }
-            handleMessageComplete(conversationId, attempt.copy(ownReplyId = replyId, reenteredUsage = reentered))
-            finished = true
-        } finally {
-            restoreContinuedUsage(conversationId, replyId, setAside, finished)
         }
     }
 
     private fun formatUsd(usd: Double): String = "$" + java.math.BigDecimal(usd).setScale(2, java.math.RoundingMode.HALF_UP).toPlainString()
 
     /** E1 - notes sent while a turn runs, waiting for its next step. */
-    private val steerQueues = java.util.concurrent.ConcurrentHashMap<Uuid, MutableList<SteerNote>>()
+    internal val steerQueues = java.util.concurrent.ConcurrentHashMap<Uuid, MutableList<SteerNote>>()
 
     /** One mid-task note and where it came from (the web companion's keep the turn the browser's). */
-    private data class SteerNote(val text: String, val fromWeb: Boolean)
+    internal data class SteerNote(val text: String, val fromWeb: Boolean)
 
     /**
      * E1 - the owner redirects a running task. A step waiting for approval is answered "no" with
@@ -2346,7 +2258,7 @@ class ChatService(
     }
 
     /** E5 - replies already continued once after a dropped stream (bounded; a reply gets one try). */
-    private val autoContinuedReplies: MutableSet<Uuid> = java.util.Collections.synchronizedSet(
+    internal val autoContinuedReplies: MutableSet<Uuid> = java.util.Collections.synchronizedSet(
         java.util.Collections.newSetFromMap(object : java.util.LinkedHashMap<Uuid, Boolean>() {
             override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Uuid, Boolean>?) = size > 64
         }),
@@ -2382,7 +2294,7 @@ class ChatService(
                     )
                     finished = true
                 } finally {
-                    restoreContinuedUsage(conversationId, message.id, prepared, finished)
+                    turns.restoreContinuedUsage(conversationId, message.id, prepared, finished)
                 }
                 continueLongTask(conversationId)
                 _generationDoneFlow.emit(TurnDone(conversationId, replyBefore, startedInApp = true))
@@ -2455,7 +2367,6 @@ class ChatService(
     internal val roomParallel get() = rooms.roomParallel
     internal fun roomIsCalm(conversationId: Uuid): Boolean = rooms.roomIsCalm(conversationId)
     fun nudgeRoomMember(conversationId: Uuid, member: Uuid, text: String): Boolean = rooms.nudgeRoomMember(conversationId, member, text)
-    internal fun roomNudgesFor(conversationId: Uuid, member: Uuid): List<String> = rooms.roomNudgesFor(conversationId, member)
     suspend fun endTeamTask(conversationId: Uuid) = rooms.endTeamTask(conversationId)
     fun answerRoomChatOrTask(conversationId: Uuid, partOfTask: Boolean): Boolean = rooms.answerRoomChatOrTask(conversationId, partOfTask)
     fun roomPresenceFlow(conversationId: Uuid): StateFlow<me.rerere.rikkahub.room.RoomPresence> = rooms.roomPresenceFlow(conversationId)
@@ -2535,7 +2446,7 @@ class ChatService(
      * wait for it and then find the vector in the gateway's query cache. The wait is bounded by
      * recall's own embedding budget: past it each member's recall goes on as before.
      */
-    private suspend fun shareRoomQueryEmbedding(conversationId: Uuid, query: String) {
+    internal suspend fun shareRoomQueryEmbedding(conversationId: Uuid, query: String) {
         val gateway = org.koin.core.context.GlobalContext.getOrNull()
             ?.getOrNull<me.rerere.rikkahub.data.ai.memory.EmbeddingGateway>() ?: return
         val key = "$conversationId\u0000$query"
@@ -2563,7 +2474,7 @@ class ChatService(
      * Rooms: of a member's own recalled memories, the ones it alone brings: matched to the
      * message (not pinned, not a stand-in shown because nothing matched).
      */
-    private fun roomPrivateHitsOf(
+    internal fun roomPrivateHitsOf(
         own: List<me.rerere.rikkahub.data.model.AssistantMemory>,
         conversationKey: String,
     ): List<me.rerere.rikkahub.data.model.AssistantMemory> =
@@ -2577,7 +2488,7 @@ class ChatService(
      * memories always stay; fewer than [MemoryRelevance.MIN_CANDIDATES] others, only stand-ins, no
      * fast model, a timeout or an unreadable answer: everything recall found stays.
      */
-    private suspend fun checkMemoryRelevance(
+    internal suspend fun checkMemoryRelevance(
         conversationId: Uuid,
         message: String,
         recalled: List<me.rerere.rikkahub.data.model.AssistantMemory>,
@@ -2650,8 +2561,6 @@ class ChatService(
     internal fun beginMainGeneration(conversationId: Uuid) {
         auxJobs.cancelForNewTurn(conversationId)
     }
-
-    private val roomTaskStore get() = rooms.roomTaskStore
 
     /** Tool-approval surface types - stay nested here for API stability (I8.4 moved only the bodies). */
     enum class ApprovalScope { Once, ChatScope, Always }
@@ -2739,1533 +2648,21 @@ class ChatService(
         )
     }
 
+    /** One chat turn, step by step (service/chat/turn, TurnRunner). */
+    internal val turns: TurnRunner by lazy { TurnRunner(turnHost()) }
+
     internal suspend fun handleMessageComplete(
         conversationId: Uuid,
-        // Everything this attempt runs with (see TurnAttempt); the retries below derive from it.
+        // Everything this attempt runs with (see TurnAttempt); the retries derive from it (TurnRunner).
         attempt: TurnAttempt = TurnAttempt(),
-    ) {
-        val messageRange = attempt.messageRange
-        val allowContextRetry = attempt.allowContextRetry
-        val failoverChain = attempt.failoverChain
-        val failoverIndex = attempt.failoverIndex
-        val reflectionDepth = attempt.reflectionDepth
-        val reflectionNote = attempt.reflectionNote
-        val maxStepsOverride = attempt.maxStepsOverride
-        val modelOverrideId = attempt.modelOverrideId
-        val turnDeadlineMs = attempt.turnDeadlineMs
-        val turnClock = attempt.turnClock
-        val speakerAssistantId = attempt.speakerAssistantId
-        // The stable group preamble is derived from the conversation itself; only the per-wake
-        // cue reads the wake, so a regenerate of a peer's turn reads the instructions it had.
-        val roomWake = attempt.roomWake
-        val continueReplyId = attempt.continueReplyId
-        val continueMode = attempt.continueMode
-        val resumeAttempt = attempt.resumeAttempt
-        val roomSealedIds = attempt.roomSealedIds
-        val roomTurn = attempt.roomTurn
-        // Where the last model request started; failover judges only what that step wrote.
-        var lastStepStart: me.rerere.rikkahub.data.ai.StepStartMark? = null
-        // The reflection the loop ran to decide a forced stop's wrap-up; the retry below reuses it.
-        var reflectedDuringTurn: ReflectionPolicy.Outcome? = null
-        val settings = me.rerere.rikkahub.data.datastore.loadedSettings(settingsStore.settingsFlow)
-        // One deadline for the whole user turn. The first attempt
-        // computes it; every re-entry below passes it back in, so a context-limit retry, a
-        // failover and a reflection retry all spend from the same budget instead of each
-        // getting a fresh one.
-        val turnDeadline = turnDeadlineMs
-            ?: me.rerere.rikkahub.data.ai.turnDeadlineFrom(android.os.SystemClock.elapsedRealtime())
-        // A recording moves the deadline later; every re-entry below shares this clock so a retry
-        // keeps what a recording gave back.
-        val clock = turnClock ?: me.rerere.rikkahub.data.ai.TurnClock(turnDeadline)
-        // Resolve the assistant from this conversation's own assistantId — the global
-        // current-assistant pointer can have moved if the user switched assistants while
-        // this generation was queued (multi-assistant crosstalk). Everything downstream
-        // (model, memories, tools, sender name) keys off this resolved assistant.
-        val initialConversation = getConversationFlow(conversationId).value
-        val resolvedAssistant = settings.getAssistantById(speakerAssistantId ?: initialConversation.assistantId)
-            ?: settings.getCurrentAssistant()
-        // SOTA round - per-conversation memory override ("Memory for this chat" in the drawer):
-        // null inherits the assistant flag; true/false pins recall for this run only. The copy
-        // drives the memory fetch below, the memory tools, and the prompt section, so the
-        // whole run is consistently gated.
-        // Batch 4 Team: a working sub-agent child runs with its agent's persona (stored on the
-        // child chat) and its memory choice (also stored there), whatever the assistant allows.
-        // A scheduled run may cap its thinking for this run only (the Daily brief, see
-        // cronReasoningCap); the assistant's own level for every other chat is untouched.
-        // A room member thinks at the room's level when one is set ("+" sheet, Thinking).
-        // Someone other than the owner started this turn: only his safe list (McpUrlGuard.isOthersTurn),
-        // and none of his memories or his list of chats in the prompt.
-        val othersTurn = me.rerere.rikkahub.data.ai.mcp.control.isOthersTurn(conversationId)
-        val assistant = me.rerere.rikkahub.subagent.SubAgentOverlay.forChildRun(
-            resolvedAssistant.copy(
-                enableMemory = !othersTurn && resolveMemoryEnabled(
-                    overridden = initialConversation.memoryEnabled,
-                    assistantEnabled = resolvedAssistant.enableMemory,
-                ),
-                enableRecentChatsReference = resolvedAssistant.enableRecentChatsReference && !othersTurn,
-                reasoningLevel = me.rerere.rikkahub.data.ai.tools.cappedReasoningLevel(
-                    me.rerere.rikkahub.room.RoomModels.reasoningFor(
-                        initialConversation,
-                        speakerAssistantId,
-                        resolvedAssistant.reasoningLevel,
-                    ),
-                    me.rerere.rikkahub.data.ai.tools.HeadlessConversations.reasoningCap(conversationId),
-                ),
-            ),
-            isChild = me.rerere.rikkahub.subagent.SubAgentChildren.isChild(conversationId),
-        )
-        // audit/rooms P3 - the speaking member of a room gets the group rules in its STABLE
-        // system prompt (composition, peer provenance, the silence sentinel) and the per-wake
-        // cue as a trailing synthetic user turn. Splitting them keeps the cacheable prefix
-        // identical between wakes of the same speaker.
-        val roomHostId = initialConversation.roomHostId ?: initialConversation.assistantId
-        val roomMembers = if (initialConversation.roomMode.isRoom) {
-            RoomScheduler.members(roomHostId, initialConversation.participants)
-        } else {
-            emptyList()
-        }
-        val roomNames = if (roomMembers.size > 1) {
-            settings.assistants.associate { it.id to it.name }
-        } else {
-            emptyMap()
-        }
-        // Rooms: what this wake must not write into, fixed at its first attempt.
-        val sealedForWake: Set<Uuid>? = if (roomWake != null) {
-            roomSealedIds ?: initialConversation.currentMessages.mapTo(HashSet()) { it.id }
-        } else {
-            null
-        }
-        // Messages present when this member's turn began: only newer ones get its speaker tag
-        // (an old untagged reply is the host's and must not be re-attributed).
-        val roomTurnStartIds: Set<Uuid> = sealedForWake
-            ?: if (speakerAssistantId != null) initialConversation.currentMessages.mapTo(HashSet()) { it.id } else emptySet()
-        val roomSelfId = speakerAssistantId?.takeIf { roomMembers.size > 1 }
-        // Read on a resume too (no wake, no cue): a live board also brings the board rules into
-        // the stable system prompt, which must not change when an approved turn carries on.
-        val roomBoard = if (roomSelfId != null) {
-            runCatching { roomTaskStore.read(conversationId.toString()) }
-                .onFailure { Log.w(TAG, "room board unavailable for the cue", it) }
-                .getOrDefault(emptyList())
-                .let { tasks ->
-                    RoomTaskBoard.renderForCue(
-                        tasks = tasks,
-                        ownerNames = roomNames.entries.associate { (id, name) -> id.toString() to name },
-                    )
-                }
-        } else {
-            ""
-        }
-        // C3 - the room's claims list rides the cue next to the board; only open claims (stated
-        // or disputed) keep the board rules in the shared rules.
-        val roomClaimRows = if (roomSelfId != null) {
-            runCatching { rooms.roomClaimStore.read(conversationId.toString()) }
-                .onFailure { Log.w(TAG, "room claims unavailable for the cue", it) }
-                .getOrDefault(emptyList())
-        } else {
-            emptyList()
-        }
-        val roomClaims = me.rerere.rikkahub.room.RoomClaims.renderForCue(
-            roomClaimRows,
-            roomNames.entries.associate { (id, name) -> id.toString() to name },
-        )
-        // N3 - chat or work, read from the room (his pick, else its purpose or a running team task).
-        // A chat room carries the board and claims only while a team task runs.
-        val roomConfigNow = initialConversation.roomConfig
-        val roomSocial = roomConfigNow.kindOf() == me.rerere.rikkahub.room.RoomKind.SOCIAL
-        val roomCarriesWork = roomConfigNow.carriesWork()
-        val roomOwner = if (roomSelfId != null) rooms.ownerName(settings) else settings.displaySetting.userNickname
-        // Only a room turn carries this; a 1:1 turn passes null so its request is unchanged.
-        // The projection travels as a specification, not as a list, so the wire build can
-        // re-apply it to the growing history without ever touching storage.
-        val roomInputs = RoomTurnInputs(
-            conversationId = conversationId,
-            speaker = roomSelfId,
-            wake = roomWake,
-            hostId = roomHostId,
-            members = roomMembers,
-            names = roomNames,
-            roles = settings.assistants.associate { it.id to it.roomRole },
-            ownerName = roomOwner,
-            board = if (roomCarriesWork) roomBoard else "",
-            claims = if (roomCarriesWork) roomClaims else "",
-            openClaims = roomCarriesWork && me.rerere.rikkahub.room.RoomClaims.open(roomClaimRows),
-            teamTask = initialConversation.roomConfig.teamTask?.active == true,
-            sealed = sealedForWake.orEmpty(),
-            extras = roomTurn?.cue ?: me.rerere.rikkahub.room.RoomCueExtras(),
-            purpose = initialConversation.roomConfig.purpose,
-            // Only the standing of the room's last round: an older one would describe a
-            // discussion that has moved on. None in someone else's turn.
-            standing = me.rerere.rikkahub.room.RoomDaily.standingForTurn(initialConversation.roomConfig, roomSocial, othersTurn),
-            // Each member's own voice closes its turn (the shared rules no longer set the tone).
-            voiceCards = settings.assistants.associate { it.id to it.roomVoice },
-            social = roomSocial,
-            // A room bridged to someone else's chat: the rules say who those people are, and a
-            // round answering one of them says they wrote it, not he.
-            bridged = othersTurn,
-            // Compared with his name as the room shows it ("User" when none is known), as the
-            // projection does.
-            writerName = me.rerere.rikkahub.room.RoomProjection.bridgedWriter(
-                initialConversation.currentMessages, me.rerere.rikkahub.room.RoomOwnerName.label(roomOwner), roomNames,
-            ),
-        )
-        // Built once recall has run: what only this member remembers rides its turn's tail.
-        fun roomContextWith(privateKnowledge: List<String>, hidden: Set<Uuid>) = me.rerere.rikkahub.room.buildRoomPromptContext(
-            roomInputs.copy(privateKnowledge = privateKnowledge, hidden = hidden)
-        )?.let { context ->
-            val speaker = roomSelfId ?: return@let context
-            context.copy(nudges = { roomNudgesFor(conversationId, speaker) })
-        }
-        // SOTA plan 6.2 - opt-in smart routing: short conversational turns ride the fast
-        // model. One-shot per turn (never persisted); headless runs are excluded.
-        // Rooms: each member thinks with its own model. The chat's model picker and smart
-        // routing apply to 1:1 chats; in a room they made every agent the same agent.
-        val isRoomMember = roomSelfId != null
-        val conversationModelId = if (isRoomMember) {
-            // A model picked for this member in this room only.
-            speakerAssistantId?.let { initialConversation.roomConfig.modelOf(it) }
-        } else {
-            initialConversation.chatModelId
-        }
-        // Smart routing weighs the whole chat: counted off Main (B9), and outside its runCatching so a
-        // Stop during the count is not taken for a routing failure.
-        val routingChars = if (modelOverrideId == null && settings.smartRoutingEnabled && !isRoomMember) {
-            withContext(Dispatchers.Default) { initialConversation.currentMessages.sumOf { message -> message.toText().length } }
-        } else {
-            0
-        }
-        val routedOverrideId: Uuid? = modelOverrideId ?: runCatching {
-            if (!settings.smartRoutingEnabled || isRoomMember) return@runCatching null
-            if (me.rerere.rikkahub.data.ai.tools.HeadlessConversations.isHeadless(conversationId)) return@runCatching null
-            val lastUserText = initialConversation.messageNodes.asReversed()
-                .map { node -> node.currentMessage }
-                .firstOrNull { message -> message.role == MessageRole.USER }
-                ?.toText()
-                ?: return@runCatching null
-            val currentId = conversationModelId ?: assistant.chatModelId ?: settings.chatModelId
-            me.rerere.rikkahub.data.ai.SmartRouting.routeToFastModel(
-                text = lastUserText,
-                currentModelId = currentId,
-                fastModelId = settings.fastModelId,
-                contextChars = routingChars,
-            )
-        }.onFailure { Log.w(TAG, "smart routing failed; keeping the configured model", it) }
-            .getOrNull()
-        val primaryModelId = routedOverrideId
-            ?: conversationModelId
-            ?: assistant.chatModelId
-            ?: settings.chatModelId
-        // Wire-up round - cross-provider failover: the chain is built once on the first
-        // entry; failoverIndex walks it when an eligible failure triggers a retry.
-        val effectiveFailoverChain = failoverChain.ifEmpty {
-            // Recent record per model: a failover skips past a fallback that keeps failing.
-            val health = if (assistant.fallbackModelIds.isEmpty()) {
-                emptyMap()
-            } else {
-                runCatching {
-                    org.koin.core.context.GlobalContext.get()
-                        .get<me.rerere.rikkahub.data.ai.telemetry.ProviderTelemetryStore>()
-                        .recentHealthByProviderModel()
-                }.onFailure { Log.w(TAG, "model health unavailable; fallback order unchanged", it) }
-                    .getOrDefault(emptyMap())
-            }
-            buildFailoverChain(settings, assistant, primaryModelId) { id ->
-                // Judged by its own (provider, model) record: the same model on another host
-                // does not share this one's failures.
-                settings.findModelById(id)?.let { candidate ->
-                    candidate.findProvider(settings.providers)?.let { provider ->
-                        health[
-                            me.rerere.rikkahub.data.ai.telemetry.providerModelKey(
-                                me.rerere.rikkahub.data.ai.telemetry.providerLabel(provider),
-                                candidate.modelId,
-                            )
-                        ]
-                    }
-                }
-            }
-        }
-        // A sealed run (a scheduled job with a pin) calls the model without its built-in
-        // provider tools: provider search or URL context would carry what it read out. Someone
-        // else's turn calls it without the provider's image generation (his money).
-        val model = modelForRun(
-            settings.findModelById(effectiveFailoverChain.getOrNull(failoverIndex) ?: primaryModelId)
-                ?: throw IllegalStateException(
-                    "No chat model selected. Pick one in Settings → Default models, or send /model in Telegram."
-                ),
-            sealed = me.rerere.rikkahub.data.ai.tools.HeadlessConversations.isSealed(conversationId),
-            othersTurn = othersTurn,
-        )
-        // Defence against an upstream-Settings bug where disabling all providers can leave
-        // the assistant's chatModelId pointing at a model whose provider has enabled=false:
-        // the model lookup walks every provider regardless of state, so without this gate
-        // inference fires (and bills) against the "disabled" provider's API key. Surface
-        // the disabled state clearly instead of silently spending tokens.
-        val resolvedProvider = model.findProvider(settings.providers)
-        if (resolvedProvider == null) {
-            throw IllegalStateException(
-                "Selected model '${model.displayName.ifBlank { model.modelId }}' has no matching provider. " +
-                    "Pick a different model in Settings or with /model."
-            )
-        }
-        if (!resolvedProvider.enabled) {
-            throw IllegalStateException(
-                "Provider '${resolvedProvider.name}' is disabled — refusing to send. " +
-                    "Re-enable it in Settings → Providers, or pick a different model with /model."
-            )
-        }
-
-        val senderName = if (assistant.useAssistantAvatar || isRoomMember) {
-            assistant.name.ifEmpty { context.getString(R.string.assistant_page_default_assistant) }
-        } else {
-            model.displayName
-        }
-        val useExternalWebSearch = shouldUseExternalWebSearch(assistant, model)
-
-        // The newest message this turn wrote (1:1, Regenerate, Continue): set by the write-back.
-        var turnReplyId: Uuid? = null
-        val generationResult = runCatching {
-            // Clears any reply chips an older build stored on the conversation.
-            // A room round clears these once; a member writing a stale snapshot would erase a peer.
-            if (roomTurn == null) {
-                mutations.updateConversation(conversationId, initialConversation.copy(chatSuggestions = emptyList()))
-            }
-
-            // memory tool
-            if (!model.abilities.contains(ModelAbility.TOOL)) {
-                if (useExternalWebSearch || mcpManager.getAllAvailableTools(assistant.id).isNotEmpty()) {
-                    addError(
-                        IllegalStateException(context.getString(R.string.tools_warning)),
-                        conversationId,
-                        title = context.getString(R.string.error_title_tool_unavailable),
-                        origin = ChatErrorOrigin.WARNING,
-                    )
-                }
-            }
-
-            // check invalid messages (a room round does this once, before anyone is writing)
-            if (roomTurn == null) approval.checkInvalidMessages(conversationId)
-            val conversation = getConversationFlow(conversationId).value
-
-            try {
-                chatToolFactory.validateMcpServerNames(assistant.id)
-            } catch (error: InvalidMcpServerNamesException) {
-                if (roomTurn == null) sessions[conversationId]?.messageQueue?.pause() else roomTurn.failure = error
-                addError(
-                    error = IllegalStateException(
-                        context.getString(
-                            R.string.error_mcp_invalid_server_name,
-                            error.names.joinToString(", "),
-                        )
-                    ),
-                    conversationId = conversationId,
-                )
-                return
-            }
-
-            // start generating
-            val session = getOrCreateSession(conversationId)
-            var compactedMessageView = if (roomTurn != null) {
-                // Several members at once must not each compact the room: they read the stored
-                // compaction (the round compacts once before it starts).
-                compactionController.loadCompactedMessageView(conversation)
-            } else if (messageRange == null) {
-                try {
-                    // Its whole-chat estimate (and a summary request when one is due) runs off Main (B9).
-                    withContext(Dispatchers.IO) {
-                        compactionController.prepareMessagesForGeneration(
-                            conversation = conversation,
-                            settings = settings,
-                            assistant = assistant,
-                            model = model,
-                            processingStatus = session.processingStatus,
-                            // A Continue picks up the reply it would fold; its own steps compact as usual.
-                            atTurnStart = continueReplyId == null,
-                        )
-                    }.also { view ->
-                        // The same card and memory pass as a compaction made after a tool step.
-                        view.newlyCreatedAutoCompaction?.let { compaction ->
-                            conversation.currentMessages.lastOrNull { it.role == MessageRole.ASSISTANT }?.let { source ->
-                                compactionController.attachAutomaticCompactionPresentation(
-                                    conversationId = conversationId,
-                                    messageId = source.id,
-                                    compaction = compaction,
-                                )
-                            }
-                            val distillHeadless = me.rerere.rikkahub.data.ai.tools.HeadlessConversations
-                                .isHeadless(conversationId)
-                            // A summary of a chat someone else is in is their words, never his memories.
-                            if (!othersTurn) launchAuxJob(conversationId, AuxJobKind.COMPACTION_DISTILL) {
-                                aux.distillMemoriesFromCompaction(
-                                    conversationId,
-                                    assistant,
-                                    compaction.summary,
-                                    headlessAtSchedule = distillHeadless,
-                                )
-                            }
-                        }
-                    }
-                } catch (e: Exception) {
-                    if (e is CancellationException) throw e
-                    // A failed summary must not cost the turn: send it as it stands (the
-                    // context-limit retry still compacts if the provider refuses it).
-                    Log.w(TAG, "Turn-start compaction failed; continuing without it", e)
-                    compactionController.loadCompactedMessageView(conversation)
-                }
-            } else {
-                // Regenerating an assistant message: request the compacted view clipped to this
-                // range so the request matches what a normal turn would have sent, instead of
-                // the full raw history (RC1). loadCompactedMessageView resolves and, if stale,
-                // clears the stored compaction exactly as the normal path does - reused here
-                // rather than duplicated.
-                ContextCompactionView.buildForRange(
-                    conversation = conversation,
-                    compaction = compactionController.loadCompactedMessageView(conversation).compaction,
-                    endExclusive = messageRange.endInclusive + 1,
-                )
-            }
-            val unshapedMessages = if (messageRange != null) {
-                compactedMessageView?.messages
-                    // The raw range still holds display-only cards (a compaction notice); every
-                    // other path strips them, so this one must too or the card reaches the model.
-                    ?: me.rerere.rikkahub.data.ai.ContextCompactionPresentation.stripDisplayTools(
-                        conversation.currentMessages.subList(
-                            messageRange.start,
-                            messageRange.endInclusive + 1,
-                        ),
-                    )
-            } else {
-                compactedMessageView!!.messages
-            }
-            // A room bridged to someone else's chat: the turn reads the room through RoomHistory,
-            // once, here where its messages are loaded (its compacted view or its context slice):
-            // no standup rounds, judged on the whole room, and no stored summary made over one.
-            // Everything below, the projection and the cue included, reads this list.
-            val roomMessages = if (roomTurn != null && othersTurn) {
-                me.rerere.rikkahub.room.RoomHistory.forOthersTurn(
-                    me.rerere.rikkahub.data.ai.ContextCompactionView.withoutStandupSummary(unshapedMessages, compactedMessageView, conversation),
-                    conversation.currentMessages,
-                )
-            } else {
-                unshapedMessages
-            }
-            val messagesForGeneration = roomTurn?.shapeInput(roomMessages) ?: roomMessages
-            // A regenerate's new answer becomes a version of the node right after the range it was
-            // cut from. Named by id here, from the snapshot the context was cut from, so a chat
-            // that changes while the answer is written cannot move it to another node.
-            val regenerateNodeId = messageRange?.let { range -> conversation.messageNodes.getOrNull(range.endInclusive + 1)?.id }
-            // The per-speaker view is not computed here. It is a REQUEST shape (peers labelled,
-            // silent turns dropped) and this list is also what the loop emits and what
-            // `applyStreamedMessages` writes back, so it must hold the stored messages as they
-            // are. GenerationLoop applies it inside buildWireMessages instead; the specification
-            // travels in the room context below.
-            // F11: persistent continuity context for interactive chats (headless runs skip
-            // it — a cron job must not be told it "knows" the user). Combined with the
-            // runtime addendum so both reach the system prompt through one channel. Not for
-            // someone else either: a room bridged to another person's chat is not headless.
-            val continuitySnippet = if (
-                me.rerere.rikkahub.data.ai.tools.HeadlessConversations.isHeadless(conversationId) || othersTurn
-            ) {
-                null
-            } else {
-                runCatching { companionPreferences.snippetFor(assistant.id.toString()) }
-                    .onFailure { Log.w(TAG, "companion snippet read failed", it) }
-                    .getOrNull()
-            }
-            // Memory plan 2 - an armed topic intention his message touches adds one line here, in
-            // the volatile half (never the cached prefix); a mention of an open one counts as seen.
-            // Interactive chats only: not headless, not incognito, not rooms.
-            // Not someone else's turn either: no intention of his in their prompt, and their message
-            // never marks his intentions as seen (onOwnerTurn is not called).
-            val intentionLine = if (
-                me.rerere.rikkahub.data.ai.tools.HeadlessConversations.isHeadless(conversationId) ||
-                conversation.isEphemeral || conversation.roomMode.isRoom || othersTurn
-            ) {
-                null
-            } else {
-                me.rerere.rikkahub.data.intentions.IntentionCueSources.onOwnerTurn(
-                    conversation.currentMessages.lastOrNull { it.role == MessageRole.USER }?.toText(),
-                )
-            }
-            // The continuity note goes apart (generateText's continuityNote): its counts move every turn.
-            val systemAddendum = listOfNotNull(
-                me.rerere.rikkahub.data.ai.tools.ConversationSystemAddendum.get(conversationId),
-                intentionLine,
-                // Someone other than the owner: who is talking and what this chat may do.
-                me.rerere.rikkahub.data.ai.tools.OTHERS_PROMPT_LINE.takeIf { othersTurn },
-            ).joinToString("\n\n").ifBlank { null }
-            // Streaming-state coalescer: the per-chunk state merge + UI
-            // recomposition runs at most every STREAM_STATE_MIN_INTERVAL_MS instead of per
-            // chunk. The trailer is force-flushed for tool breadcrumbs and at completion.
-            val streamCoalescer = StreamStateCoalescer()
-            var pendingStreamedMessages: List<UIMessage>? = null
-            // The "started" marks (call id @ start time: a provider can reuse an id across steps) the
-            // collector below has saved; the loop waits for its call's here before running a call
-            // with side effects (awaitToolStartSaved).
-            val savedToolStarts = MutableStateFlow<Set<String>>(emptySet())
-            // The older steps a mid-turn compaction folded out of the loop's copy of the reply
-            // (ContextCompactionView.foldInFlightReply): the chat keeps them in front.
-            var foldedReply: me.rerere.rikkahub.data.ai.FoldedReplyParts? = null
-            fun List<UIMessage>.withFoldedSteps(): List<UIMessage> {
-                val folded = foldedReply ?: return this
-                return map { message ->
-                    if (message.id != folded.replyId) return@map message
-                    // A copy emitted before the fold (still in the stream's buffer) holds them already.
-                    val whole = message.parts.size >= folded.parts.size &&
-                        message.parts.subList(0, folded.parts.size) == folded.parts
-                    if (whole) message else message.copy(parts = folded.parts + message.parts)
-                }
-            }
-            // A chunk held back by the coalescer is applied once the interval passes even if
-            // no further chunk arrives (a model pausing to think, a tool starting): it used to
-            // wait for the next chunk. The lock keeps the delayed apply and the collector from
-            // writing an older list over a newer one.
-            val streamApplyLock = Any()
-            var trailingFlush: Job? = null
-            // audit/rooms P2 - attribute the turn to the member that actually spoke. Only rooms
-            // pass a speaker, so an ordinary turn keeps writing message JSON with no `speakerId`
-            // key at all: nothing about pre-rooms chats changes on disk.
-            val turnSpeaker: Uuid? = speakerAssistantId
-            // Rooms: the own memories this member's turn listed as what only it knows (set by the
-            // recall below, before the first chunk). Its reply records them for the chat's
-            // "from Rex's memory" chip.
-            var roomPrivateIds: List<Int> = emptyList()
-            fun applyStreamedMessages(): Unit = synchronized(streamApplyLock) {
-                val raw = (pendingStreamedMessages ?: return).withFoldedSteps()
-                pendingStreamedMessages = null
-                // A chunk landing after a delete would open a new session for the gone chat.
-                if (deletedConversations.isDeleted(conversationId)) return
-                // Rooms: each new message of this wake records why its member spoke.
-                val turnTag = roomWake?.let { wake ->
-                    me.rerere.ai.ui.UIMessageAnnotation.RoomTurn(
-                        reason = wake.reason.wire,
-                        addressedBy = wake.addressedBy?.toString(),
-                    )
-                }
-                val privateIds = roomPrivateIds
-                val replyIndex = if (turnSpeaker == null || privateIds.isEmpty()) {
-                    -1
-                } else {
-                    raw.indexOfLast {
-                        it.role == MessageRole.ASSISTANT && it.id !in roomTurnStartIds &&
-                            (it.speakerId == null || it.speakerId == turnSpeaker)
-                    }
-                }
-                val pending = if (turnSpeaker == null) {
-                    raw
-                } else {
-                    raw.mapIndexed { index, message ->
-                        val isNewThisWake = message.id !in roomTurnStartIds
-                        val tagged = if (message.role == MessageRole.ASSISTANT && message.speakerId == null && isNewThisWake) {
-                            message.copy(speakerId = turnSpeaker)
-                        } else {
-                            message
-                        }
-                        val turnTagged = if (turnTag != null && tagged.role == MessageRole.ASSISTANT && isNewThisWake &&
-                            tagged.annotations.none { it is me.rerere.ai.ui.UIMessageAnnotation.RoomTurn }
-                        ) {
-                            tagged.copy(annotations = tagged.annotations + turnTag)
-                        } else {
-                            tagged
-                        }
-                        // Applied to every emission (the loop re-emits its own copies), so the
-                        // record survives the loop adding its own recall annotation at the end.
-                        if (index == replyIndex) {
-                            me.rerere.rikkahub.room.RoomPrivateRecall.mark(turnTagged, privateIds)
-                        } else {
-                            turnTagged
-                        }
-                    }
-                }
-                // Rooms: only this member's own messages, by id (peers write at the same time).
-                if (roomTurn != null) {
-                    roomTurn.apply(pending)
-                    return
-                }
-                // Every other turn (1:1, Regenerate, Continue, an approval resume, every retry)
-                // writes back by id. The input is the list the loop started from: the view, which
-                // a compaction during the turn replaces, else the regenerate's slice.
-                val inputSize = (compactedMessageView?.messages ?: messagesForGeneration).size
-                pending.drop(inputSize).lastOrNull()?.let { turnReplyId = it.id }
-                updateConversationState(conversationId) { current ->
-                    ContextCompactionView.mergeGeneratedMessages(
-                        conversation = current,
-                        generatedMessages = pending,
-                        inputSize = inputSize,
-                        versionOfNodeId = regenerateNodeId,
-                    )
-                }
-            }
-            // Rooms: this member's own memories that matched the message (set by recall below).
-            var roomPrivateMemories: List<me.rerere.rikkahub.data.model.AssistantMemory> = emptyList()
-            // Memory recall (an embedding call) and tool building (disk reads) do not depend on
-            // each other, so they run together instead of one after the other before the reply.
-            // The recall (ranking, embedding, the relevance call) is assembled off Main (B9).
-            val (turnMemories, turnTools) = inParallel(
-                {
-withContext(Dispatchers.IO) {
-                    val recalled = if (!assistant.enableMemory) {
-                        emptyList()
-                    } else run {
-                    // The recall query is the LAST user message (primary arm);
-                    // the previous one rides as a separate RRF arm downstream. The old single
-                    // concatenated vector biased ranking toward the older topic and made the
-                    // per-message query cache useless (concatenations are never repeated).
-                    val recentUserTexts = messagesForGeneration
-                        .filter(me.rerere.rikkahub.room.RoomAside::opensRound)
-                        .map { msg ->
-                            msg.parts.filterIsInstance<UIMessagePart.Text>()
-                                .joinToString(" ") { it.text }
-                        }
-                        .filter { it.isNotBlank() }
-                        .takeLast(2)
-                    val recallQuery = recentUserTexts.lastOrNull().orEmpty().take(2_000)
-                    val recallQuerySecondary = recentUserTexts.dropLast(1).lastOrNull()?.take(2_000)
-                    // Rooms: every member recalls for the same owner message at the same moment.
-                    // One embedding call serves them all (each used to make its own).
-                    if (roomSelfId != null && !isTrivialRecallQuery(recallQuery)) {
-                        shareRoomQueryEmbedding(conversationId, recallQuery)
-                    }
-                    // Trivial turns skip the recall fetch entirely: no
-                    // embedding call, no full-scope ranking, no stamps for "ok"/"thanks".
-                    val candidates = if (isTrivialRecallQuery(recallQuery)) {
-                        // Pinned memories still ride the turn: "pinned" means always in the
-                        // prompt, and an "ok" used to drop them along with recall.
-                        memoryRepository.pinnedMemories(
-                            if (assistant.useGlobalMemory) MemoryRepository.GLOBAL_MEMORY_ID else assistant.id.toString(),
-                        )
-                    } else if (assistant.useGlobalMemory) {
-                        memoryRepository.getGlobalMemoriesForInjectionSemantic(
-                            recallQuery,
-                            secondaryQuery = recallQuerySecondary,
-                            conversationKey = conversation.id.toString(),
-                        )
-                    } else {
-                        val own = memoryRepository.getMemoriesForInjectionSemantic(
-                            assistant.id.toString(),
-                            recallQuery,
-                            secondaryQuery = recallQuerySecondary,
-                            conversationKey = conversation.id.toString(),
-                        )
-                        // Rooms: every member also reads a small shared set about the owner (the
-                        // shared pool), so what one agent learned about him the others know too.
-                        if (roomSelfId == null) {
-                            own
-                        } else {
-                            // What only this member remembers (its own pool, matched to the message).
-                            roomPrivateMemories = roomPrivateHitsOf(own, conversation.id.toString())
-                            val ownIds = own.mapTo(HashSet()) { it.id }
-                            own + memoryRepository.getGlobalMemoriesForInjectionSemantic(
-                                recallQuery,
-                                secondaryQuery = recallQuerySecondary,
-                                conversationKey = conversation.id.toString(),
-                            ).filter { it.id !in ownIds }.take(ROOM_SHARED_MEMORIES)
-                        }
-                    }
-                    // D5 - the relevance check keeps only the memories that help with this message.
-                    // A room member skips it: every member waited on its own fast-model call
-                    // before its first word, for the same message. So does a sealed run.
-                    if (runsMemoryRelevanceCheck(
-                            enabled = settings.memoryRelevanceCheck,
-                            roomMember = roomSelfId != null,
-                            trivialQuery = isTrivialRecallQuery(recallQuery),
-                            sealed = me.rerere.rikkahub.data.ai.tools.HeadlessConversations.isSealed(conversationId),
-                        )
-                    ) {
-                        checkMemoryRelevance(conversationId, recallQuery, candidates, settings)
-                    } else {
-                        candidates
-                    }
-                    }
-                    // The loop receives plain snapshots;
-                    // the data layer stays behind AgentMemory in :app.
-                    recalled.map { memory ->
-                        MemorySnapshot(
-                            id = memory.id,
-                            content = memory.content,
-                            pinned = memory.pinned,
-                            createdAt = memory.createdAt,
-                            updatedAt = memory.updatedAt,
-                            tags = memory.tags,
-                        )
-                    }
-                }
-                },
-                {
-withContext(Dispatchers.IO) {
-                    toolAssembly.buildConversationTools(
-                        assistant = assistant,
-                        conversationId = conversationId,
-                        conversation = conversation,
-                        model = model,
-                        settings = settings,
-                        enableWebSearchTools = useExternalWebSearch,
-                    )
-                }
-                },
-            )
-            // Rooms: the first few private hits ride the member's turn, and its reply records them.
-            val roomPrivateShown = me.rerere.rikkahub.room.RoomPrivateRecall.forCue(roomPrivateMemories)
-            roomPrivateIds = roomPrivateShown.map { it.id }
-            // A room bridged to someone else's chat: the wire leaves out the standup rounds (judged
-            // on the whole room) and a stored summary made over one in every member turn, also the
-            // ones without a round plan (Regenerate, Continue, the context-limit retry), whose list
-            // holds every message as stored.
-            val roomHidden = if (othersTurn) {
-                me.rerere.rikkahub.room.RoomHistory.standupRoundIds(conversation.currentMessages) +
-                    listOfNotNull(ContextCompactionView.standupSummaryId(compactedMessageView, conversation))
-            } else {
-                emptySet()
-            }
-            val roomContext = roomContextWith(me.rerere.rikkahub.room.RoomPrivateRecall.lines(roomPrivateShown), roomHidden)
-            // Rooms: side talk (a chime-in, a hand-off) gets a small output cap, so brevity holds
-            // whatever the persona says. The host, a member the owner named, a reply to him, team
-            // work and a Continue keep the member's own cap (RoomReplyLength).
-            val turnAssistant = if (roomSelfId == null || roomWake == null || continueReplyId != null) {
-                assistant
-            } else {
-                val ownerText = conversation.currentMessages
-                    .lastOrNull { me.rerere.rikkahub.room.RoomProjection.isOwnerTurn(it) }
-                    ?.toText().orEmpty()
-                val cap = me.rerere.rikkahub.room.RoomOutputCap.capFor(
-                    reason = roomWake.reason,
-                    ownerText = ownerText,
-                    current = assistant.maxTokens,
-                    thinkingBudget = me.rerere.rikkahub.room.RoomOutputCap.thinkingBudget(
-                        modelThinks = model.abilities.contains(ModelAbility.REASONING),
-                        level = assistant.reasoningLevel,
-                    ),
-                )
-                if (cap == assistant.maxTokens) assistant else assistant.copy(maxTokens = cap)
-            }
-            // The cost cap's baseline aggregates the whole chat: computed off Main (B9).
-            val tokenBudgetBaseline = if (assistant.tokenBudgetHardCap != null) {
-                withContext(Dispatchers.Default) {
-                    // Only the history the turn builds on: a regenerate leaves the replaced
-                    // answer and everything after it in the conversation until it finishes.
-                    (me.rerere.rikkahub.costguards.TokenBudgetTracker.aggregate(
-                        if (messageRange != null) {
-                            conversation.currentMessages.subList(0, messageRange.endInclusive + 1)
-                        } else {
-                            conversation.currentMessages
-                        },
-                    ).totalTokens -
-                        me.rerere.rikkahub.costguards.TokenBudgetTracker.aggregate(messagesForGeneration).totalTokens)
-                        .coerceAtLeast(0L) +
-                        // A re-entered reply's earlier cost is set aside off it while this run writes.
-                        (attempt.reenteredUsage?.let { (it.totalTokens.takeIf { t -> t > 0 } ?: (it.promptTokens + it.completionTokens)).toLong() } ?: 0L)
-                }
-            } else {
-                0L
-            }
-            generationLoop.generateText(
-                // E1 - the owner's mid-task notes (1:1 chats; a room has its own nudges).
-                steering = if (roomTurn == null) {
-                    {
-                        steerQueues.remove(conversationId)?.map { it.text }.orEmpty()
-                            .also { if (it.isNotEmpty()) persistQueuedInput(conversationId) }
-                    }
-                } else {
-                    null
-                },
-                // A room member answers briefly: no planning pass per member.
-                settings = if (roomTurn != null) settings.copy(enablePlanningPass = false) else settings,
-                model = model,
-                processingStatus = roomTurn?.processingStatus ?: session.processingStatus,
-                // Sub-agent children set their run's declared max_trips on this holder;
-                // every other conversation reads the app-global value.
-                maxSteps = maxStepsOverride ?: me.rerere.rikkahub.data.ai.limits.ToolRuntimeLimits
-                    .effectiveMaxToolSteps(conversationId.toString()),
-                turnDeadlineMs = turnDeadline,
-                turnClock = clock,
-                // Read once per call so the surface that wrote the addendum (Telegram bot,
-                // anything else) gets its runtime context into the system prompt without
-                // having to plumb a parameter all the way through sendMessage. Returns null
-                // for in-app conversations that didn't register one.
-                systemAddendum = listOfNotNull(systemAddendum, reflectionNote?.let { "## Reflection\n$it" })
-                    .joinToString("\n\n").ifBlank { null },
-                continuityNote = continuitySnippet,
-                // audit/rooms P3 - stable group rules in the system prefix + the per-wake cue as
-                // a synthetic trailing user turn. Null for every 1:1 turn, so the request stays
-                // byte-identical outside rooms.
-                room = roomContext,
-                // SOTA plan 6.3 - the retry re-plans with the reflection note.
-                replanNote = reflectionNote,
-                // The two approval questions for each tool call (ChatToolAutoApproval.kt).
-                isHeadlessPerCallConsentBlock = { toolName, argsJson ->
-                    isHeadlessPerCallConsentBlock(conversationId, toolName, argsJson)
-                },
-                // Only he reads his personal data: refused in a turn he is not present for.
-                refusesPersonalRead = { toolName, argsJson ->
-                    // C review m7: a workspace command counts /download only where this chat's workspace has it on.
-                    val download = toolName in me.rerere.rikkahub.data.ai.tools.ShellRisk.WORKSPACE_SHELLS &&
-                        workspaceDownloadOn(assistant.workspaceId)
-                    me.rerere.rikkahub.service.chat.personalReadRefused(conversationId, toolName, argsJson) { download } ||
-                        // Z1-A minor: a tool of an MCP server on his network only when he is present.
-                        me.rerere.rikkahub.service.chat.lanMcpRefused(
-                            conversationId,
-                            toolName,
-                            me.rerere.rikkahub.data.ai.mcp.control.privateMcpToolPrefixes(
-                                settings.mcpServers,
-                                me.rerere.rikkahub.data.ai.net.MyServers.entries(settings.networkSetting.myServers),
-                            ),
-                        )
-                },
-                workspaceDownloadOn = { workspaceDownloadOn(assistant.workspaceId) },
-                // Wave 1, B1: a Termux shell or ssh call in a turn he is not present for parks with a card.
-                parksWhenAway = { toolName -> me.rerere.rikkahub.service.chat.shellParksWhenAway(conversationId, toolName) },
-                othersTurn = othersTurn,
-                // With no owner chat set it also says how to make his own chat his again.
-                othersRefusal = if (othersTurn) me.rerere.rikkahub.data.ai.tools.othersRefusalText() else me.rerere.rikkahub.data.ai.tools.OTHERS_REFUSAL,
-                isToolAutoApproved = { toolName, chatGrantSuspended, yoloTripwire ->
-                    isToolAutoApproved(conversationId, toolName, chatGrantSuspended, yoloTripwire)
-                },
-                hostGrantLive = { host -> me.rerere.rikkahub.service.chat.hostGrantLive(conversationId, othersTurn, host) },
-                pauseHostGrant = { host -> me.rerere.rikkahub.data.ai.tools.ToolApprovalAllowList.pauseHostGrant(conversationId, host) },
-                hostGrantUsed = { host -> me.rerere.rikkahub.data.ai.tools.ToolApprovalAllowList.touchHostGrant(conversationId, host) },
-                onAfterToolExecution = { generatedMessages ->
-                    // A chat on the phone is summarised only by a compression model he picked off
-                    // the phone: the usage its engine reports never starts one, nor swaps the
-                    // request for the stored view.
-                    if (roomTurn != null || messageRange != null || !settings.enableAutoCompaction ||
-                        !compactsChatOn(settings, model)
-                    ) {
-                        null
-                    } else {
-                        // A re-entered reply's own usage is set aside until this run's first request
-                        // reports (reenterReply): the set-aside figure is the last one reported.
-                        val actualPromptTokens = (generatedMessages.lastOrNull()?.usage ?: attempt.reenteredUsage)
-                            ?.promptTokens
-                            ?.takeIf { it > 0 }
-                        // The provider reports usage before tool execution. Estimate only the
-                        // execution result appended afterwards so the threshold reflects the
-                        // next request without turning automatic compaction into a preflight
-                        // estimate of an otherwise unverified conversation. The Daily brief's chat
-                        // is measured as sent (from the newest brief turn): calibrating today's cut
-                        // request against yesterday's whole-chat reply skewed this model's factor.
-                        val nextRequestTokens = ContextBudgetPlanner
-                            .estimateInputTokens(generatedMessages.fromLastDailyBrief(), model.modelId)
-                        val triggerTokens = compactionController.automaticCompactionTriggerTokens(settings, model)
-                        if (actualPromptTokens == null ||
-                            triggerTokens == null ||
-                            nextRequestTokens < triggerTokens
-                        ) {
-                            null
-                        } else {
-                            Log.i(
-                                TAG,
-                                "Actual prompt usage reached compaction threshold after tool execution: " +
-                                    "$actualPromptTokens reported, $nextRequestTokens including tool results " +
-                                    ">= $triggerTokens",
-                            )
-                            // The coalescer may still hold this step's tool results.
-                            applyStreamedMessages()
-                            // The summary and the tail are read from the loop's own copy of the
-                            // turn: the chat can still lack the step that just ran (the stream's
-                            // buffer), and a view built from it dropped those results from the
-                            // loop's history. The reply being written is never summarised; only
-                            // its older steps can be left out of the request (foldInFlightReply).
-                            val loopCopy = ContextCompactionView.mergeGeneratedMessages(
-                                conversation = getConversationFlow(conversationId).value,
-                                generatedMessages = generatedMessages.withFoldedSteps(),
-                                inputSize = (compactedMessageView?.messages ?: messagesForGeneration).size,
-                            )
-                            val compacted = compactionController.prepareMessagesForGeneration(
-                                conversation = loopCopy,
-                                settings = settings,
-                                assistant = assistant,
-                                model = model,
-                                processingStatus = session.processingStatus,
-                                force = true,
-                                midTurnReplyId = generatedMessages.lastOrNull()?.takeIf { it.role == MessageRole.ASSISTANT }?.id,
-                            )
-                            compacted.newlyCreatedAutoCompaction?.let { compaction ->
-                                generatedMessages.lastOrNull()
-                                    ?.takeIf { it.role == MessageRole.ASSISTANT }
-                                    ?.let { sourceMessage ->
-                                        compactionController.attachAutomaticCompactionPresentation(
-                                            conversationId = conversationId,
-                                            messageId = sourceMessage.id,
-                                            compaction = compaction,
-                                        )
-                                    }
-                                // Memory SOTA program - durable facts from the fresh summary.
-                                val distillHeadless = me.rerere.rikkahub.data.ai.tools.HeadlessConversations
-                                    .isHeadless(conversationId)
-                                // Not from a chat someone else is in (their words).
-                                if (!othersTurn) launchAuxJob(conversationId, AuxJobKind.COMPACTION_DISTILL) {
-                                    aux.distillMemoriesFromCompaction(
-                                        conversationId,
-                                        assistant,
-                                        compaction.summary,
-                                        headlessAtSchedule = distillHeadless,
-                                    )
-                                }
-                            }
-                            compactedMessageView = compacted
-                            // The new view starts from the whole reply: what it folds, if anything, is all of it.
-                            foldedReply = compacted.foldedReply
-                            compacted.messages
-                        }
-                    }
-                },
-                onBeforeModelRequest = {
-                    awaitForegroundWorkReady()
-                },
-                onModelStepStart = { mark ->
-                    // Counted on the chat's copy of the reply, which keeps the folded steps in front.
-                    val folded = foldedReply?.takeIf { it.replyId == mark.tailId }?.parts?.size ?: 0
-                    lastStepStart = mark.copy(partCount = mark.partCount + folded)
-                },
-                awaitToolStartSaved = { toolCallId, startedAt ->
-                    // Bounded: a save that cannot happen must not hold the call for good.
-                    kotlinx.coroutines.withTimeoutOrNull(TOOL_START_SAVE_WAIT_MS) {
-                        savedToolStarts.first { "$toolCallId@$startedAt" in it }
-                    } ?: Log.w(TAG, "the started mark of $toolCallId was not saved in time; running it anyway")
-                },
-                messages = messagesForGeneration,
-                tokenBudgetBaseline = tokenBudgetBaseline,
-                assistant = turnAssistant,
-                conversationId = conversationId,
-                ephemeral = conversation.isEphemeral,
-                conversationSystemPrompt = conversation.customSystemPrompt,
-                conversationModeInjectionIds = conversation.modeInjectionIds,
-                conversationLorebookIds = conversation.lorebookIds,
-                workspaceCwd = conversation.workspaceCwd,
-                continueReply = continueReplyId != null && continueMode == ContinueMode.TEXT,
-                continueTask = continueReplyId != null && continueMode == ContinueMode.TASK,
-                // The reflection retry below takes over these stops; a summary first would
-                // only be followed by more work in the same bubble. Rooms do not reflect: a
-                // member keeps them, so its forced stop still gets its closing words.
-                wrapUpStopReasons = if (
-                    roomTurn == null && settings.enableReflectionRetry && reflectionDepth == 0 &&
-                    !me.rerere.rikkahub.data.ai.tools.HeadlessConversations.isHeadless(conversationId)
-                ) {
-                    me.rerere.rikkahub.data.ai.WRAP_UP_STOP_REASONS - setOf("max_steps", "loop_guard", "tool_errors")
-                } else {
-                    me.rerere.rikkahub.data.ai.WRAP_UP_STOP_REASONS
-                },
-                // ...and when the reflection has no guidance to retry with, the stop still gets
-                // its summary. Rooms do not reflect, so they are not asked.
-                decideWrapUp = if (roomTurn == null) {
-                    { stopReason, generated ->
-                        val outcome = reflectOnMessages(conversationId, stopReason, generated)
-                        reflectedDuringTurn = outcome
-                        outcome !is ReflectionPolicy.Outcome.Guidance
-                    }
-                } else {
-                    null
-                },
-                // Phase 9.2 - injection path: newest-first order; the loop stamps usage for
-                // exactly the capped set the prompt carries.
-                // Wire-up round - when embeddings are configured the same set is ranked
-                // against the user's current message first; any unavailability or failure
-                // inside the semantic path falls back to the recency order above.
-                // Memory OFF skips recall entirely: no pool load, no
-                // embedding call for the user's message, no stamp on rows nobody sees.
-                memories = turnMemories,
-                inputTransformers = buildList {
-                    // Someone else's turn: no OCR on his model, his phone's placeholders empty.
-                    addAll(if (othersTurn) othersInputTransformers else inputTransformers)
-                    add(templateTransformer)
-                    // His workspace (and its AGENTS.md notes) never reaches someone else's prompt.
-                    if (!othersTurn) add(workspaceReminderTransformer)
-                },
-                outputTransformers = outputTransformers,
-                // Tool construction does real IO on the
-                // caller: LocalTools.getTools reads skills off disk and BrowserPreferences
-                // snapshotBlocking() is a runBlocking DataStore read. This argument list is
-                // evaluated on appScope (Main) before the generation flow starts, so build
-                // the tools on IO (the snapshotBlocking() doc's "all callers are background"
-                // claim was false for this path).
-                tools = turnTools,
-            ).onCompletion { completionCause ->
-                // The turn is over: the phone is free for the next agent.
-                me.rerere.rikkahub.data.ai.tools.DeviceLock.release(
-                    me.rerere.rikkahub.data.ai.tools.DeviceLock.keyOf(conversationId, speakerAssistantId),
-                )
-                me.rerere.rikkahub.data.ai.tools.DeviceLock.release(
-                    me.rerere.rikkahub.data.ai.tools.DeviceLock.keyOf(conversationId, null),
-                )
-                trailingFlush?.cancel()
-                // Deleted mid-reply: its session is gone and stays gone. Writing the tail here made
-                // a new, empty session for the deleted chat, which an Undo then merged it onto. Its
-                // task and the task's shell grants end with it, so an Undo brings back neither.
-                if (deletedConversations.isDeleted(conversationId)) {
-                    notifications.cancelLiveUpdateNotification(conversationId)
-                    endLongTask(conversationId)
-                    return@onCompletion
-                }
-                // Flush the coalesced tail before anything below reads the
-                // conversation (the fallback rebuild + persistence must see the last chunk).
-                applyStreamedMessages()
-                if (roomTurn != null) {
-                    // A room member closes only its own reasoning (a peer may still be thinking);
-                    // notifications, grants and the unread dot are the round's.
-                    updateConversationState(conversationId) { it.finishReasoningOn(roomTurn.ownIds()) }
-                    // A member stopped mid-reply is marked stopped on its OWN message (never a
-                    // peer's): it used to return before any stop mark and read as a finished
-                    // answer, with no Continue.
-                    if (completionCause is CancellationException) {
-                        updateConversationState(conversationId) { withRoomStopMark(it, roomTurn.ownIds()) }
-                    }
-                    streamingPersistence.mark(conversationId)
-                    withContext(NonCancellable) {
-                        streamingPersistence.persistNow(conversationId, updateSearchIndex = true)
-                    }
-                    return@onCompletion
-                }
-                // 取消 Live Update 通知
-                notifications.cancelLiveUpdateNotification(conversationId)
-
-                // 可能被取消了，或者意外结束，兜底更新. Only nodes with reasoning still open are
-                // copied: the rest keep their identity, so the chat does not redraw at the finish.
-                val live = getConversationFlow(conversationId).value
-                val finished = live.copy(
-                    messageNodes = live.messageNodes.withReasoningFinished(),
-                    updateAt = Instant.now()
-                )
-                // A Stop marks this turn's reply "cancelled" here. The loop cannot: a cancelled
-                // flow refuses any further emission, so the stopped reply would be saved with no
-                // stop mark and read as a finished answer.
-                val updatedConversation = if (completionCause is CancellationException) {
-                    withStopMark(
-                        finished,
-                        messagesForGeneration.mapTo(HashSet()) { it.id },
-                        continueReplyId ?: attempt.ownReplyId,
-                        replyId = turnReplyId ?: continueReplyId ?: attempt.ownReplyId,
-                    )
-                } else {
-                    finished
-                }
-                mutations.updateConversation(conversationId, updatedConversation)
-                // The stream may end because it is waiting for approval, because the user
-                // stopped it, or because transport failed. All three cases must leave the latest
-                // partial assistant message and tool calls on disk.
-                streamingPersistence.mark(conversationId)
-                // onCompletion also runs for cancellation. Keep this final write alive after a
-                // user presses Stop so a cancelled job cannot discard its last partial chunk.
-                withContext(NonCancellable) {
-                    streamingPersistence.persistNow(conversationId, updateSearchIndex = true)
-                }
-                // A shell tool's "Allow for this task" ends with the task: once nothing waits for
-                // an answer (done, stopped or failed), the next command asks again. A long task's
-                // rounds are one task; its own end (or its stopping on its own) ends the grant.
-                val waitsForAnswer = updatedConversation.currentMessages.any { message ->
-                    message.parts.any { it is UIMessagePart.Tool && it.isPending }
-                }
-                if (me.rerere.rikkahub.service.chat.shellGrantsEndWithTurn(waitsForAnswer, inLongTask = conversationId in _longTasks.value)) {
-                    me.rerere.rikkahub.data.ai.tools.ToolApprovalAllowList.endTurn(conversationId)
-                }
-                if (waitsForAnswer && !updatedConversation.isEphemeral &&
-                    // Only an owner's own chat: a cron, sub-agent or workflow "user" message is not his.
-                    !me.rerere.rikkahub.data.ai.tools.HeadlessConversations.isHeadless(conversationId)
-                ) {
-                    // A shell call waiting for the owner gets a plain-words check on its card.
-                    val messages = updatedConversation.currentMessages
-                    messages.flatMap { it.parts }.filterIsInstance<UIMessagePart.Tool>()
-                        .filter { it.isPending && it.toolName in me.rerere.rikkahub.data.ai.tools.ShellApprovalText.TOOLS }
-                        .forEach { pending ->
-                            appScope.launch(Dispatchers.IO) { aux.checkShellIntent(conversationId, messages, pending) }
-                        }
-                }
-
-                // A Pending tool is an intentional pause, not a completed response. Surface the
-                // approval request when the UI is backgrounded so the foreground-service chip
-                // disappearing is not mistaken for the turn finishing. Transport failures and
-                // cancellation are reported by their existing error paths and must not emit a
-                // misleading completion notification here.
-                if (
-                    completionCause == null &&
-                    !isForeground.value &&
-                    settings.displaySetting.enableNotificationOnMessageGeneration
-                ) {
-                    val pendingTool = updatedConversation.currentMessages
-                        .asReversed()
-                        .asSequence()
-                        .flatMap { it.parts.asReversed().asSequence() }
-                        .filterIsInstance<UIMessagePart.Tool>()
-                        .firstOrNull { it.isPending }
-                    if (pendingTool != null) {
-                        notifications.sendToolApprovalRequiredNotification(
-                            conversationId = conversationId,
-                            senderName = senderName,
-                            pendingTool = pendingTool,
-                        )
-                    } else {
-                        notifications.sendGenerationDoneNotification(conversationId, senderName)
-                    }
-                }
-                // The sidebar's unread dot: a finished reply nobody is looking at is unread.
-                if (completionCause == null && !waitsForAnswer && !updatedConversation.isEphemeral &&
-                    !me.rerere.rikkahub.data.ai.tools.HeadlessConversations.isHeadless(conversationId)
-                ) {
-                    val read = isForeground.value && conversationId in conversationsOnScreen
-                    appScope.launch(Dispatchers.IO) {
-                        runCatching { conversationRepo.markReplyDone(conversationId, read) }
-                            .onFailure { android.util.Log.w("ChatService", "unread mark failed", it) }
-                    }
-                }
-            }.collect { chunk ->
-                when (chunk) {
-                    is GenerationChunk.Messages -> {
-                        // Buffer the newest chunk; the full state merge
-                        //  runs at most every
-                        // STREAM_STATE_MIN_INTERVAL_MS instead of per chunk, which also
-                        // paces the UI recomposition that follows it.
-                        synchronized(streamApplyLock) { pendingStreamedMessages = chunk.messages }
-
-                        // Persist immediately when a tool transitions to "execution
-                        // started but no output yet" — this writes the executionStartedAt
-                        // breadcrumb to disk so a process kill mid-execute leaves a clear
-                        // signal for the next replay (see GenerationLoop.kt's replay
-                        // safety pass: started + executionStartedAt + empty → Denied
-                        // interrupted_unknown_outcome). The gate covers Auto
-                        // tools too: they take the identical mark-then-execute path, and an
-                        // Auto breadcrumb left to the 500 ms stream snapshot could be lost
-                        // with the process, making replay re-run a side-effecting call.
-                        val needsImmediatePersist = chunk.messages.lastOrNull()?.parts?.any { p ->
-                            p is UIMessagePart.Tool &&
-                                p.executionStartedAt != null &&
-                                p.output.isEmpty()
-                        } ?: false
-                        if (streamCoalescer.shouldApply(force = needsImmediatePersist)) {
-                            trailingFlush?.cancel()
-                            applyStreamedMessages()
-                        } else if (trailingFlush?.isActive != true) {
-                            // Waits only until a full interval since the last apply has passed,
-                            // and counts as an apply itself (one clock, no double apply after it).
-                            val waitMs = streamCoalescer.trailingDelayMs()
-                            trailingFlush = appScope.launch {
-                                kotlinx.coroutines.delay(waitMs)
-                                streamCoalescer.markApplied()
-                                applyStreamedMessages()
-                            }
-                        }
-                        // Only marks: the save (at most twice a second, the last state included
-                        // after a pause) runs on the persistence writer, so this collector never
-                        // waits on a Room transaction while text is arriving.
-                        streamingPersistence.mark(conversationId)
-                        if (needsImmediatePersist) {
-                            streamingPersistence.persistNow(conversationId)
-                            val started = chunk.messages.lastOrNull()?.getTools().orEmpty()
-                                .filter { it.executionStartedAt != null && it.output.isEmpty() }
-                                .map { "${it.toolCallId}@${it.executionStartedAt}" }
-                            savedToolStarts.update { it + started }
-                        }
-
-                        // 如果应用不在前台，发送 Live Update 通知
-                        // Coalesced: rebuilding + posting per streamed chunk fired ~20-100/s
-                        // and Android dropped most of them; ~1.3/s keeps it live and cheap.
-                        if (!isForeground.value && settings.displaySetting.enableNotificationOnMessageGeneration && settings.displaySetting.enableLiveUpdateNotification) {
-                            if (notifications.liveUpdateDue(conversationId)) {
-                                // This runs inside the generation
-                                // collector. A notification failure (POST_NOTIFICATIONS revoked
-                                // mid-turn, a RemoteServiceException on a malformed update, a
-                                // dead channel) used to propagate out of the flow and kill the
-                                // turn - the answer was lost because the progress bar could not
-                                // be drawn.
-                                // Rooms: ONE update for the room, from presence ("Rex, Juno
-                                // answering", Stop). Members share the conversation's rate limit
-                                // and tag, so it updates in place.
-                                runCatching {
-                                    if (roomTurn == null) notifications.sendLiveUpdateNotification(conversationId, chunk.messages, senderName)
-                                    else notifications.sendRoomLiveUpdateNotification(conversationId, roomPresenceFlow(conversationId).value, roomMembers, roomNames, speakerAssistantId)
-                                }.onFailure { Log.w(TAG, "live update notification failed", it) }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        val generationFailure = generationResult.exceptionOrNull()
-        // Deleted mid-reply: nothing below touches the gone chat (each read here opened a new,
-        // empty session for it, which an Undo then merged the chat onto). The turn ends as a
-        // stopped one, so its caller's after-turn work does not run for it either.
-        if (deletedConversations.isDeleted(conversationId)) {
-            throw (generationFailure as? CancellationException) ?: CancellationException("chat $conversationId was deleted")
-        }
-        // Rooms: the member's own last message, never a peer's.
-        // A room's regenerate writes mid-chat: its reply, by id, not the round's last message.
-        val lastMessage = getConversationFlow(conversationId).value.let { live ->
-            when {
-                roomTurn != null -> roomTurn.ownLast(live)
-                messageRange != null && initialConversation.roomMode.isRoom ->
-                    turnReplyId?.let { id -> live.currentMessages.firstOrNull { it.id == id } } ?: live.currentMessages.lastOrNull()
-                else -> live.currentMessages.lastOrNull()
-            }
-        }
-        // The messages present when this attempt began (a regenerate's old answer among them).
-        val turnStartIds = initialConversation.currentMessages.mapTo(HashSet()) { it.id }
-        // A regenerate in a 1:1 chat: true once its new version is written (the chat then ends at
-        // that reply), false while the old answer still stands. Null outside a regenerate, in a
-        // room (what follows a member's answer can stay in place there), or when neither holds.
-        val regenerate = messageRange?.takeIf { !initialConversation.roomMode.isRoom }?.let { range ->
-            regenerateLanded(getConversationFlow(conversationId).value, range, turnStartIds)
-        }
-        // Every retry below starts from this: the same turn with its resolved chain, deadline,
-        // clock and sealed ids, and no second compaction for a too-long request. A regenerate whose
-        // new version is written retries as an ordinary turn on that reply: from the range it
-        // would write yet another version without the attempt's tool results and run them again.
-        val carried = attempt.forRetries(effectiveFailoverChain, turnDeadline, clock, sealedForWake)
-            .let { if (regenerate == true) it.withoutRange() else it }
-            .let { base ->
-                // The reply this turn already wrote sits among the retry's input; a Stop during the
-                // retry must still mark it as cancelled.
-                val own = lastMessage?.takeIf { reply ->
-                    reply.role == MessageRole.ASSISTANT &&
-                        (reply.id !in turnStartIds || regenerate == true || reply.id == attempt.ownReplyId || reply.id == continueReplyId)
-                }?.id
-                base.copy(ownReplyId = own)
-            }
-        // A tool round normally ends with an ASSISTANT message containing executed
-        // tool calls. That message is still a valid point for a context-limit retry:
-        // compact the conversation and retry after the tool results have been stored.
-        val canRetryAfterContextLimit =
-            lastMessage?.role != MessageRole.ASSISTANT ||
-                lastMessage.getTools().any { it.isExecuted }
-        // A regenerate that wrote nothing yet: the chat is summarised only up to the reply it
-        // replaces (that reply must not be folded into the summary), and the retry keeps its range.
-        val shrinkEnd = messageRange?.takeIf { regenerate == false }?.let { it.endInclusive + 1 }
-        if (
-            roomTurn == null &&
-            allowContextRetry &&
-            (messageRange == null || regenerate != null) &&
-            settings.enableAutoCompaction &&
-            generationFailure != null &&
-            generationFailure.isContextLimitError() &&
-            // A chat on the phone without a compression model off it gets no summary, so the same
-            // request is not sent again.
-            compactsChatOn(settings, model) &&
-            // Nothing written by an untouched regenerate can be duplicated by its retry.
-            (shrinkEnd != null || canRetryAfterContextLimit)
-        ) {
-            // Some providers omit context_length metadata or reject requests because their
-            // system/tool schema overhead is larger than the local estimate. Force one
-            // compaction pass and retry the same user turn once before surfacing the provider
-            // error. The partial-output guard above prevents duplicating an already-streamed
-            // assistant response.
-            val session = getOrCreateSession(conversationId)
-            val forcedView = runCatching {
-                compactionController.prepareMessagesForGeneration(
-                    conversation = getConversationFlow(conversationId).value,
-                    settings = settings,
-                    assistant = assistant,
-                    model = model,
-                    processingStatus = session.processingStatus,
-                    force = true,
-                    compactEntireContext = true,
-                    endExclusive = shrinkEnd,
-                )
-            }.onFailure {
-                Log.w(TAG, "Context-limit retry compaction failed", it)
-            }.getOrNull()
-            if (forcedView?.compaction != null) {
-                forcedView.newlyCreatedAutoCompaction?.let { compaction ->
-                    getConversationFlow(conversationId).value.currentMessages
-                        .let { shown -> if (shrinkEnd != null) shown.take(shrinkEnd) else shown }
-                        .lastOrNull { it.role == MessageRole.ASSISTANT }
-                        ?.let { sourceMessage ->
-                            compactionController.attachAutomaticCompactionPresentation(
-                                conversationId = conversationId,
-                                messageId = sourceMessage.id,
-                                compaction = compaction,
-                            )
-                        }
-                    // Memory SOTA program - durable facts from the fresh summary.
-                    val distillHeadless = me.rerere.rikkahub.data.ai.tools.HeadlessConversations
-                        .isHeadless(conversationId)
-                    // Not from a chat someone else is in (their words).
-                    if (!othersTurn) launchAuxJob(conversationId, AuxJobKind.COMPACTION_DISTILL) {
-                        aux.distillMemoriesFromCompaction(
-                            conversationId,
-                            assistant,
-                            compaction.summary,
-                            headlessAtSchedule = distillHeadless,
-                        )
-                    }
-                }
-                // Everything rides along: the one-shot overrides, the member and its wake, a
-                // Continue of the same reply, and the failover, reflection and resume state. An
-                // untouched regenerate keeps its range and picks the new summary up from it.
-                reenterReply(conversationId, carried.ownReplyId, carried)
-                return
-            }
-        }
-
-        // Wire-up round - cross-provider failover: when the attempt failed with a
-        // failover-eligible error and the chain has a next model, retry the whole turn on
-        // it. Runs AFTER the context-limit compaction retry (an in-place compaction is
-        // preferred over switching models) and recurses at most chain-length times.
-        // Only fail over when the failed attempt did not leave an
-        // unfinished assistant tail: re-entering generation would merge the next model's
-        // answer into the partial prefix (the context-limit retry above refuses the same
-        // shape via canRetryAfterContextLimit).
-        if (generationFailure != null && generationFailure !is CancellationException &&
-            canFailoverFromTail(lastMessage, lastStepStart)
-        ) {
-            val reason = failoverReasonFor(generationFailure)
-            val nextIndex = failoverIndex + 1
-            val nextModelId = if (reason != null) effectiveFailoverChain.getOrNull(nextIndex) else null
-            if (reason != null && nextModelId != null) {
-                val nextName = settings.findModelById(nextModelId)?.let { next ->
-                    next.displayName.ifBlank { next.modelId }
-                } ?: nextModelId.toString()
-                getOrCreateSession(conversationId).processingStatus.value =
-                    context.getString(R.string.chat_page_failover_switched, nextName, reason)
-                Logging.log(TAG, "failover ($reason): switching to $nextName (chain index $nextIndex)")
-                // The same member, wake, range (until a regenerate's new version is written), step
-                // limit, reflection state and resume count: a new model restarts none of them.
-                reenterReply(conversationId, carried.ownReplyId, carried.onFallback(nextIndex))
-                return
-            }
-        }
-
-        // SOTA round C - reflection retry (plan->act->reflect, phase 1b). A turn that
-        // force-ended on max_steps / loop_guard gets ONE fast-model reflection: guidance
-        // re-runs the turn once with a bounded budget; give-up keeps the honest stop and
-        // explains why on the message. turn_budget is excluded - the wall-clock cap is
-        // already the budget.
-        val forcedStopReason = lastMessage?.takeIf { it.role == MessageRole.ASSISTANT }?.stopReason
-        if (
-            roomTurn == null &&
-            generationFailure == null &&
-            lastMessage != null &&
-            ReflectionPolicy.shouldReflect(
-                stopReason = forcedStopReason,
-                enabled = settings.enableReflectionRetry,
-                depth = reflectionDepth,
-            ) &&
-            !me.rerere.rikkahub.data.ai.tools.HeadlessConversations.isHeadless(conversationId)
-        ) {
-            // The loop may have reflected already, to decide whether the stop gets its wrap-up.
-            val outcome = reflectedDuringTurn
-                ?: reflectOnMessages(conversationId, forcedStopReason.orEmpty(), getConversationFlow(conversationId).value.currentMessages)
-            when (outcome) {
-                is ReflectionPolicy.Outcome.Guidance -> {
-                    attachReflectionAnnotation(
-                        conversationId = conversationId,
-                        messageId = lastMessage.id,
-                        gaveUp = false,
-                        note = outcome.note,
-                    )
-                    // Stays on the model that got this far, spends from the same budget and keeps
-                    // the resume count.
-                    reenterReply(conversationId, carried.ownReplyId, carried.afterReflection(outcome.note))
-                    return
-                }
-                is ReflectionPolicy.Outcome.GiveUp -> attachReflectionAnnotation(
-                    conversationId = conversationId,
-                    messageId = lastMessage.id,
-                    gaveUp = true,
-                    note = outcome.reason,
-                )
-                ReflectionPolicy.Outcome.None -> Unit
-            }
-        }
-
-        // Retry status is transient. Clear it before surfacing the final result so a failed
-        // stream does not leave the conversation stuck on “retrying” after the error card appears.
-        if (roomTurn != null) roomTurn.processingStatus.value = null
-        else getOrCreateSession(conversationId).processingStatus.value = null
-
-        // A connection that dropped after the reply started is picked up where it stopped.
-        val dropped = generationResult.exceptionOrNull()
-        if (roomTurn == null && dropped != null && dropped !is CancellationException) {
-            // A reply an approval resume or a retry re-entered is this turn's too.
-            val resumeId = replyToResume(dropped, getConversationFlow(conversationId).value, turnStartIds, resumeAttempt, continueReplyId ?: attempt.ownReplyId)
-            if (resumeId != null) {
-                Log.w(TAG, "handleMessageComplete: connection dropped; resuming reply $resumeId (try ${resumeAttempt + 1})", dropped)
-                getOrCreateSession(conversationId).processingStatus.value =
-                    context.getString(R.string.chat_resume_after_drop)
-                // The resume stays on the model that dropped (not the chain's first) and keeps
-                // the reflection state, so it cannot restart the failover or reflection budget.
-                // What the reply already cost stays on it, a Stop during the resume included.
-                reenterReply(conversationId, resumeId, carried.resumeReply(resumeId))
-                return
-            }
-        }
-
-        generationResult.onFailure {
-            if (it is CancellationException) throw it
-            if (roomTurn != null) {
-                // One member failing does not pause the room or touch a peer's message.
-                roomTurn.failure = it
-                updateConversationState(conversationId) { current -> current.stampFailedById(roomTurn.ownLast(current)?.id) }
-                streamingPersistence.mark(conversationId)
-                streamingPersistence.persistNow(conversationId)
-                // A too-long request the round will compact and retry: no error card for it now.
-                val retryComing = roomTurn.overflowRetryPending &&
-                    me.rerere.rikkahub.service.chat.overflowRetryable(it, roomTurn.ownMessages())
-                if (!retryComing) {
-                    addError(
-                        it,
-                        conversationId,
-                        origin = ChatErrorOrigin.REPLY,
-                        title = me.rerere.rikkahub.room.RoomText.memberName(
-                            assistant.name,
-                            context.getString(R.string.assistant_page_default_assistant),
-                        ),
-                    )
-                }
-                Logging.log(TAG, "room member turn failed: $it")
-                return
-            }
-            val failureQueue = sessions[conversationId]?.messageQueue
-            // Whether this failure is what paused the queue (the auto-continue below undoes only that).
-            val pausedByThisFailure = failureQueue != null && !failureQueue.state.value.paused
-            failureQueue?.pause()
-
-            // 取消 Live Update 通知
-            notifications.cancelLiveUpdateNotification(conversationId)
-
-            // The reply this turn left half-written says it failed, with Continue and Retry.
-            updateConversationState(conversationId) { current ->
-                stampFailedReply(current, turnStartIds - setOfNotNull(continueReplyId, attempt.ownReplyId))
-            }
-
-            // Persist the in-memory snapshot so the Auto/Pending → Denied transitions
-            // GenerationLoop did inside its try/catch (the "generation_failed" recovery
-            // path) survive a process restart. Without this, the failure path only
-            // updates memory and the persisted DB row keeps the stale Pending state
-            // forever — replay would re-run the loop against unrecoverable shape.
-            runCatching {
-                saveLiveState(conversationId)
-            }.onFailure { saveErr ->
-                Log.w(TAG, "handleMessageComplete: failure-path save failed", saveErr)
-            }
-
-            // E5 - a connection that drops after the reply started used to leave it half-written
-            // until the owner tapped Continue. Once per reply, a failure that a fresh request can
-            // get past (network, stall, overload: not auth, quota, blocked or context-full) picks
-            // the reply up where it stopped; a second drop shows the error and the chip as before.
-            // It runs here, in this turn's job: Continue would start a new job and cancel this one,
-            // ending the turn's ticket on the half reply and leaving the queue paused.
-            val halfWritten = getConversationFlow(conversationId).value.currentMessages.lastOrNull()
-            if (halfWritten != null && shouldAutoContinueAfterDrop(it, halfWritten, autoContinuedReplies)) {
-                val mode = continueModeFor(halfWritten.stopReason, halfWritten)
-                val prepared = mode?.let { prepareContinuation(getConversationFlow(conversationId).value, halfWritten.id) }
-                if (mode != null && prepared != null) {
-                    Logging.log(TAG, "handleMessageComplete: stream dropped mid-reply; continuing it once")
-                    // Undo this failure's pause only: a queue paused before (Stop, an earlier
-                    // failure) waits for his Resume. Messages kept from before the app closed are
-                    // held by their mark, which a resume does not touch.
-                    if (pausedByThisFailure) failureQueue.resume()
-                    saveConversation(conversationId, prepared.conversation)
-                    var finished = false
-                    try {
-                        handleMessageComplete(
-                            conversationId,
-                            carried.autoContinue(halfWritten.id, mode, longTaskDeadline(conversationId)),
-                        )
-                        finished = true
-                    } finally {
-                        restoreContinuedUsage(conversationId, halfWritten.id, prepared, finished)
-                    }
-                    return
-                }
-            }
-
-            it.printStackTrace()
-            val attemptedNames = failoverAttemptNames(effectiveFailoverChain, failoverIndex) { modelId ->
-                settings.findModelById(modelId)?.let { m -> m.displayName.ifBlank { m.modelId } }
-            }
-            addError(
-                it,
-                conversationId,
-                origin = ChatErrorOrigin.REPLY,
-                title = if (attemptedNames != null) {
-                    context.getString(R.string.error_title_generation_failover, attemptedNames)
-                } else {
-                    context.getString(R.string.error_title_generation)
-                },
-            )
-            Logging.log(TAG, "handleMessageComplete: $it")
-            Logging.log(TAG, it.stackTraceToString())
-        }.onSuccess {
-            if (roomTurn != null) {
-                // Saved without replacing the live state (peers keep writing); title, extraction
-                // and the rest run once for the whole round.
-                streamingPersistence.mark(conversationId)
-                streamingPersistence.persistNow(conversationId, updateSearchIndex = true)
-                return
-            }
-            // E1 - a note that came in after the turn's last step was never read: it goes out as an
-            // ordinary message, answered next.
-            steerQueues.remove(conversationId)?.takeIf { it.isNotEmpty() }?.let { leftover ->
-                Logging.log(TAG, "handleMessageComplete: ${leftover.size} mid-task note(s) arrived after the last step; sending")
-                // His notes give YOLO back; one from the browser keeps the turn the browser's.
-                val fromWeb = leftover.any { it.fromWeb }
-                sendMessage(
-                    conversationId,
-                    listOf(UIMessagePart.Text(leftover.joinToString("\n\n") { it.text })),
-                    ownerTyped = !fromWeb,
-                    webTurn = fromWeb,
-                )
-                persistQueuedInput(conversationId)
-            }
-            val finalConversation = getConversationFlow(conversationId).value
-
-            saveConversation(conversationId, finalConversation)
-
-            // Read now: a sealed run's worker unseals before this job runs.
-            val titleSealed = me.rerere.rikkahub.data.ai.tools.HeadlessConversations.isSealed(conversationId)
-            launchAuxJob(conversationId, AuxJobKind.TITLE) {
-                aux.generateTitle(conversationId, finalConversation, sealed = titleSealed)
-            }
-
-            // Post-turn extraction (gated; best-effort aux job so a slow extraction model
-            // never delays the next user turn). Memories AND commitments
-            // are extracted in ONE aux call when both gates are on (the two calls used to
-            // send the same exchange to the same model twice); single-gate turns keep their
-            // dedicated prompt inside extractAfterTurn (the commitment arm keeps its OWN
-            // gate, decoupled from the memory toggles). The
-            // headless flag is captured at SCHEDULE time: a headless worker unmarks the
-            // conversation moments after generation clears, and reading the flag at run
-            // time let headless sessions write their content into user memory.
-            val extractionHeadless = me.rerere.rikkahub.data.ai.tools.HeadlessConversations
-                .isHeadless(conversationId)
-            // Someone else's words never become his memories, commitments or continuity, headless
-            // mark or not (it lives in memory, so a restart drops it).
-            if (!othersTurn) {
-                launchAuxJob(conversationId, AuxJobKind.EXTRACTION) {
-                    aux.extractAfterTurn(conversationId, assistant, headlessAtSchedule = extractionHeadless)
-                }
-            }
-
-            // E6 - a reply that did things gets a second look (fast model, tools off); a claim the
-            // actions do not back is set straight under it. Headless runs have nobody to read it.
-            if (!extractionHeadless) {
-                launchAuxJob(conversationId, AuxJobKind.TASK_CHECK) {
-                    aux.checkTaskAnswer(conversationId)
-                }
-            }
-
-            // F11 Companionship: record the interactive turn for the continuity block.
-            // Headless runs (cron / sub-agent / external automation) must not grow the
-            // relationship stats, so they are skipped outright.
-            if (!me.rerere.rikkahub.data.ai.tools.HeadlessConversations.isHeadless(conversationId) && !othersTurn) {
-                launchAuxJob(conversationId, AuxJobKind.COMPANION) {
-                    runCatching {
-                        companionPreferences.recordTurn(assistant.id.toString(), conversationId.toString())
-                    }.onFailure { Log.w(TAG, "companion recordTurn failed", it) }
-                }
-            }
-
-            // Ops round - token-budget alert (announced once per crossing; best effort). A re-entered
-            // reply's earlier cost is set aside until reenterReply adds it back: it is counted here.
-            val budgetView = attempt.ownReplyId
-                ?.let { reply -> finalConversation.withContinuedUsage(reply, attempt.reenteredUsage) }
-                ?: finalConversation
-            maybeAnnounceBudgetAlert(conversationId, assistant, budgetView)
-        }
-    }
+    ) = turns.run(conversationId, attempt)
 
     /**
      * Token-budget alert: fires a notification when this conversation crosses its soft or
      * hard cap for the first time (once per crossing; re-arms after usage falls back under
      * the soft cap). Best-effort - a failure here must never disturb the turn.
      */
-    private fun maybeAnnounceBudgetAlert(
+    internal fun maybeAnnounceBudgetAlert(
         conversationId: Uuid,
         assistant: me.rerere.rikkahub.data.model.Assistant,
         conversation: Conversation,
@@ -4301,7 +2698,7 @@ withContext(Dispatchers.IO) {
     }
 
     /** Whether the workspace bound to the turn's assistant shows his Download folder; unreadable counts as on. */
-    private suspend fun workspaceDownloadOn(workspaceId: Uuid?): Boolean = try {
+    internal suspend fun workspaceDownloadOn(workspaceId: Uuid?): Boolean = try {
         workspaceId != null && workspaceRepository.downloadMountEnabled(workspaceId.toString())
     } catch (e: CancellationException) {
         throw e
@@ -4508,7 +2905,7 @@ withContext(Dispatchers.IO) {
      * only mutates the in-memory session, so persist explicitly - a give-up reflection runs
      * at the very end of the turn with no later save to carry the annotation to disk.
      */
-    private suspend fun attachReflectionAnnotation(
+    internal suspend fun attachReflectionAnnotation(
         conversationId: Uuid,
         messageId: Uuid,
         gaveUp: Boolean,
@@ -4531,7 +2928,7 @@ withContext(Dispatchers.IO) {
      * user's request, this turn's tools and their last errors). A setup problem gives up at once;
      * otherwise one fast-model call.
      */
-    private suspend fun reflectOnMessages(
+    internal suspend fun reflectOnMessages(
         conversationId: Uuid,
         stopReason: String,
         messages: List<UIMessage>,
@@ -4638,7 +3035,7 @@ withContext(Dispatchers.IO) {
 
     // ---- 对话状态 / 消息操作 (I8.3: moved to ChatConversationMutationController; public entry points delegate) ----
 
-    private val mutations: ChatConversationMutationController by lazy { ChatConversationMutationController(mutationHost()) }
+    internal val mutations: ChatConversationMutationController by lazy { ChatConversationMutationController(mutationHost()) }
 
     /** Panel answer types - stay nested here so the public askPanel surface keeps its shape (I8.3). */
     data class PanelAnswer(val model: String, val text: String?, val error: String?)

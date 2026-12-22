@@ -561,7 +561,7 @@ internal data class TurnAttempt(
     /** A retry: the reply this turn already wrote, which a Stop must still mark as cancelled. */
     val ownReplyId: Uuid? = null,
     /**
-     * The usage set aside from [ownReplyId] when this attempt re-entered it (ChatService.reenterReply):
+     * The usage set aside from [ownReplyId] when this attempt re-entered it (TurnRunner.reenterReply):
      * until this run's first request reports its own, it is the provider's last word on the prompt.
      */
     val reenteredUsage: me.rerere.ai.core.TokenUsage? = null,
@@ -688,7 +688,7 @@ internal fun prepareContinuation(conversation: Conversation, messageId: kotlin.u
 }
 
 /**
- * Readies reply [replyId] for a re-entry of the turn that wrote it (ChatService.reenterReply): an
+ * Readies reply [replyId] for a re-entry of the turn that wrote it (TurnRunner.reenterReply): an
  * approval resume or a retry. Unlike [prepareContinuation] it may still hold a call waiting to
  * run. Null when the chat does not show it as an assistant reply.
  */

@@ -190,5 +190,5 @@ lookup, downloads, the ledger row, the headless marks and the session reference.
 
 Found with the rig on its first run: `GenerationLoop` cannot finalize a stopped reply itself, since
 a cancelled flow refuses any further emission. Every stopped reply was saved without its
-`cancelled` stop mark. `ChatService` stamps it (`withStopMark`, `withRoomStopMark` in rooms), and
+`cancelled` stop mark. `TurnEnd` stamps it (`withStopMark`, `withRoomStopMark` in rooms), and
 the loop no longer tries.

@@ -5,7 +5,7 @@ index (or a link points at a file that no longer exists), so add the line with t
 
 ## Agent loop, tools, runs
 
-- [chat-generation-pipeline.md](chat-generation-pipeline.md) — end-to-end chat generation pipeline (Chinese; `GenerationLoop` + ports, and one turn's `TurnRun` steps).
+- [chat-generation-pipeline.md](chat-generation-pipeline.md) — from a sent message to the finished reply: one turn's steps (`service/chat/turn`), what happens after the stream (`TurnNext`), and `GenerationLoop`'s `TurnRun`.
 - [generation-loop-internals.md](generation-loop-internals.md) — cross-provider fallback, parallel tool batches, cache-friendly placeholders, re-entries into a reply.
 - [agent-module-extraction.md](agent-module-extraction.md) — the `:agent` extraction plan and port map; parked since 2026-12-07 (why, and what stays).
 - [context-auto-compaction-guide.md](context-auto-compaction-guide.md) — automatic context compaction.

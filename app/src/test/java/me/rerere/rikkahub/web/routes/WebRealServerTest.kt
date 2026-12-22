@@ -1,6 +1,11 @@
 package me.rerere.rikkahub.web.routes
 
 import android.app.Application
+import io.ktor.client.HttpClient
+import io.ktor.client.HttpClientConfig
+import io.ktor.client.engine.okhttp.OkHttp
+import io.ktor.client.engine.okhttp.OkHttpConfig
+import io.ktor.client.plugins.defaultRequest
 import io.ktor.client.plugins.sse.sse
 import io.ktor.client.request.delete
 import io.ktor.client.request.forms.MultiPartFormDataContent
@@ -16,11 +21,10 @@ import io.ktor.http.Headers
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.contentType
-import io.ktor.server.application.install
-import io.ktor.server.sse.SSE
-import io.ktor.server.testing.TestApplication
+import io.ktor.server.application.Application as KtorApplication
 import io.ktor.sse.ServerSentEvent
 import java.time.Instant
+import java.util.concurrent.TimeUnit
 import kotlin.time.Duration.Companion.seconds
 import kotlin.uuid.Uuid
 import kotlinx.coroutines.CompletableDeferred
@@ -61,6 +65,7 @@ import me.rerere.rikkahub.testsupport.chat.GatedScriptedProvider.Companion.reply
 import me.rerere.rikkahub.web.WebContract
 import me.rerere.rikkahub.web.WebSessions
 import me.rerere.rikkahub.web.configureWebApi
+import me.rerere.rikkahub.webserver.startWebServer
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -89,7 +94,7 @@ class WebRealServerTest {
     @get:Rule val temporary = TemporaryFolder()
 
     private var rig: ChatEngineRig? = null
-    private var server: TestApplication? = null
+    private var server: RealServer? = null
     private val rex = Assistant(
         name = "Rex", avatar = Avatar.Emoji("🦖"), systemPrompt = "Rex's private persona", tags = listOf(CREW_MEMBERS_TAG_ID),
     )
@@ -101,25 +106,51 @@ class WebRealServerTest {
         rig?.close()
     }
 
-    private class Setup(val rig: ChatEngineRig, val app: TestApplication)
+    /**
+     * The server the phone runs, on a free port of this machine, and a client that talks to it over a
+     * real connection. Ktor's test host stood here before: handing over a stream it sometimes waited
+     * for good (about one cold start in ten on a small Linux machine), with the app's side done.
+     */
+    private class RealServer(module: suspend KtorApplication.() -> Unit) {
+        private val server = startWebServer(port = 0, host = "127.0.0.1", module = module)
+        private val clients = mutableListOf<HttpClient>()
+        private var address = ""
+        val client by lazy { createClient {} }
+
+        fun createClient(configure: HttpClientConfig<OkHttpConfig>.() -> Unit): HttpClient = HttpClient(OkHttp) {
+            // A stream is quiet between its events.
+            engine { config { readTimeout(0, TimeUnit.SECONDS) } }
+            defaultRequest { url(address) }
+            configure()
+        }.also { clients += it }
+
+        suspend fun start() {
+            server.startSuspend(wait = false)
+            address = "http://127.0.0.1:${server.engine.resolvedConnectors().first().port}"
+        }
+
+        suspend fun stop() {
+            clients.forEach { it.close() }
+            server.stopSuspend(gracePeriodMillis = 0, timeoutMillis = 500)
+        }
+    }
+
+    private class Setup(val rig: ChatEngineRig, val app: RealServer)
 
     private fun setUp(): Setup {
         LockedChats.replace(emptySet())
         val rig = ChatEngineRig(configure = { it.copy(webServerAccessPassword = PASSWORD, assistants = it.assistants + rex + vera) })
             .also { rig = it }
         val sessions = WebSessions(temporary.root.resolve(WebSessions.FILE_NAME))
-        val app = TestApplication {
-            application {
-                install(SSE)
-                configureWebApi(rig.app, rig.service, rig.repo, rig.koin.get(), rig.settings, rig.koin.get(), sessions, rig.koin.get())
-            }
+        val app = RealServer {
+            configureWebApi(rig.app, rig.service, rig.repo, rig.koin.get(), rig.settings, rig.koin.get(), sessions, rig.koin.get())
         }.also { server = it }
         rig.drive(timeoutMs = 10_000) { app.start() }
         return Setup(rig, app)
     }
 
     /** One request, with the engine's work run on the rig's main looper meanwhile. */
-    private fun Setup.call(block: suspend TestApplication.() -> HttpResponse): Pair<HttpStatusCode, JsonElement?> =
+    private fun Setup.call(block: suspend RealServer.() -> HttpResponse): Pair<HttpStatusCode, JsonElement?> =
         rig.drive(timeoutMs = 20_000) {
             val response = app.block()
             val body = response.bodyAsText()

@@ -52,7 +52,7 @@ that a restored older backup brings back, are deleted at every app start
 
 - `data/companion/CompanionStore.kt`
 - `ui/pages/assistant/detail/AssistantCompanionPage.kt` (+ route/detail-card wiring)
-- `ChatService.kt` (record hook + continuity snippet)
+- `service/chat/turn/TurnFinish.kt` (record hook) and `TurnHistory.kt` (continuity snippet)
 - Tests: `CompanionStoreTest` (turn/conv caps, milestone-once, snippet formats),
   `CompanionWiringTest` (route, detail card, controller wiring pins),
   `LeadingUserFillerTest` (wire-only assistant-first normalization),

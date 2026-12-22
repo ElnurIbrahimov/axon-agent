@@ -39,7 +39,7 @@ both cache reads and writes are known.
 
 A turn writes into a reply it already wrote in five places: the approval resume, the reflection
 retry, the context-limit retry, a failover and the resume after a dropped connection.
-`ChatService.reenterReply` runs all of them the way Continue runs:
+`TurnRunner.reenterReply` (service/chat/turn) runs all of them the way Continue runs:
 
 - the reply's usage and step list are set aside and added back after the run, however it ends
   (Stop and failure included), so the run's own totals add to them instead of replacing them;
