@@ -57,4 +57,19 @@ class DocumentAsPromptTransformerTest {
         assertTrue(src.contains("OcrTransformer.performOcr("))
         assertTrue(src.contains("had no readable text layer"))
     }
+
+    @Test
+    fun `the block holds the document character for character`() {
+        val content = "|  | 5 | 7 |\n  | indented |\n\t|tab\n\nplain\r\n    four spaces  \n"
+        assertEquals(
+            "<UploadFile name=\"sheet.xlsx\" path=\"/upload/abc.xlsx\">\n```\n$content\n```\n</UploadFile>",
+            uploadFileBlock("sheet.xlsx", "/upload/abc.xlsx", content),
+        )
+        assertEquals("<UploadFile name=\"a.txt\">\n```\n|x\n```\n</UploadFile>", uploadFileBlock("a.txt", null, "|x"))
+    }
+
+    @Test
+    fun `an image is named with its path only`() {
+        assertEquals("<UploadFile name=\"abc.png\" path=\"/upload/abc.png\" />", uploadFileBlock("abc.png", "/upload/abc.png", null))
+    }
 }

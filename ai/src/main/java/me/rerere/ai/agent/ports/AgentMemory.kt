@@ -91,6 +91,13 @@ interface AgentMemory {
         sharedPool: Boolean = false,
     ): Map<Int, Int> = emptyMap()
 
+    /**
+     * When the profile of this memory scope last lost something the owner deleted (epoch ms); null
+     * when it never did, or cannot be read. A cloud chat's stored context blocks built before that
+     * still hold the old profile, so they are sent no more. The default knows of none.
+     */
+    suspend fun profileForgotAt(assistantId: Uuid, useGlobalMemory: Boolean): Long? = null
+
     /** Stamp usage after a completed turn (never for a failed/cancelled one). */
     suspend fun markUsed(ids: List<Int>)
 

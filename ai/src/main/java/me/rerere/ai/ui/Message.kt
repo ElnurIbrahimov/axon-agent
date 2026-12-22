@@ -136,6 +136,11 @@ data class SentContext(
     val day: String? = null,
     /** A hash of each other section in force when it was built (style, recent chats, notes, values), by name. */
     val sections: Map<String, Int> = emptyMap(),
+    /**
+     * When the block was built, read before the owner's profile in it was: a block older than the
+     * last time the profile lost a deleted memory is not sent again. Null: from before this existed.
+     */
+    val builtAtMs: Long? = null,
 )
 
 /**

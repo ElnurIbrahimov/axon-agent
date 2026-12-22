@@ -46,24 +46,13 @@ object DocumentAsPromptTransformer : InputMessageTransformer {
                             documents.forEach { document ->
                                 val content = readDocumentContentCached(document, ctx.context.cacheDir)
                                 val path = resolveWorkspacePath(document.url)
-                                val pathAttr = path?.let { " path=\"$it\"" } ?: ""
-                                val prompt = """
-                                  <UploadFile name="${document.fileName}"$pathAttr>
-                                  ```
-                                  $content
-                                  ```
-                                  </UploadFile>
-                                  """.trimMargin()
-                                add(0, UIMessagePart.Text(prompt))
+                                add(0, UIMessagePart.Text(uploadFileBlock(document.fileName, path, content)))
                             }
                         }
                         val images = filterIsInstance<UIMessagePart.Image>()
                         images.forEach { image ->
                             val path = resolveWorkspacePath(image.url) ?: return@forEach
-                            val prompt = """
-                              <UploadFile name="${File(path).name}" path="$path" />
-                              """.trimMargin()
-                            add(0, UIMessagePart.Text(prompt))
+                            add(0, UIMessagePart.Text(uploadFileBlock(File(path).name, path, content = null)))
                         }
                     }
                 )
@@ -206,6 +195,16 @@ object DocumentAsPromptTransformer : InputMessageTransformer {
             if (reason != null) "[ERROR, failed to read file: $fileName; $reason]" else "[ERROR, failed to read file: $fileName]"
         }
     }
+}
+
+/**
+ * The block the model reads for an attached file; without [content] (an image) only its name and path.
+ * Joined, never margin-trimmed: a table row starts with the "|" that trimMargin takes off.
+ */
+internal fun uploadFileBlock(fileName: String, path: String?, content: String?): String = buildString {
+    append("<UploadFile name=\"").append(fileName).append('"')
+    path?.let { append(" path=\"").append(it).append('"') }
+    if (content == null) append(" />") else append(">\n```\n").append(content).append("\n```\n</UploadFile>")
 }
 
 /** Longest document text sent to the model; the rest stays in the file for the workspace tools. */

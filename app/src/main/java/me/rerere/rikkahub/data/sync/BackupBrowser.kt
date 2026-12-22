@@ -8,6 +8,7 @@ import io.requery.android.database.sqlite.SQLiteDatabaseConfiguration
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -18,7 +19,9 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import me.rerere.ai.ui.UIMessage
+import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.SettingsStore
+import me.rerere.rikkahub.data.datastore.getCurrentAssistant
 import me.rerere.rikkahub.data.db.AppDatabase
 import me.rerere.rikkahub.data.db.AppDatabaseFactory
 import me.rerere.rikkahub.data.db.CorruptDatabaseQuarantine
@@ -29,9 +32,11 @@ import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.CREW_MEMBERS_TAG_ID
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.MessageNode
+import me.rerere.rikkahub.data.model.movedToAssistant
 import me.rerere.rikkahub.data.model.rebuildBranches
 import me.rerere.rikkahub.data.repository.ConversationRepository
 import me.rerere.rikkahub.data.repository.placed
+import me.rerere.rikkahub.data.repository.rehomeRestoredChat
 import me.rerere.rikkahub.data.lock.LockedChats
 import me.rerere.rikkahub.utils.JsonInstant
 import java.io.File
@@ -58,6 +63,8 @@ class BackupBrowser(
     private val settingsStore: SettingsStore,
     /** Room to unpack into a folder; the phone's own count unless a test passes one. */
     private val freeSpace: ((File) -> Long)? = null,
+    /** How long a merge waits for the stored settings before it gives up without touching a chat. */
+    private val settingsWaitMs: Long = 10_000L,
 ) {
 
     data class ConversationItem(
@@ -181,7 +188,8 @@ class BackupBrowser(
     /**
      * Merges the selected conversations (with all their message nodes) into the live
      * database. Existing rows are never touched: an id that already exists is skipped.
-     * Returns per-outcome counts.
+     * Each lands where the sidebar shows it ([homeFor]), so assistants merged along with them
+     * go first. Returns per-outcome counts.
      */
     suspend fun importConversations(
         archive: File,
@@ -191,33 +199,8 @@ class BackupBrowser(
         setAsideFolder: String = "",
     ): ConversationImportSummary = withContext(Dispatchers.IO) {
         if (ids.isEmpty()) return@withContext ConversationImportSummary(0, 0, 0)
-        var imported = 0
-        var skipped = 0
-        var failed = 0
-        withStagedDatabase(archive, trustedCopy) { staged, _ ->
-            val existing = ids.filter { database.conversationDao().getConversationById(it) != null }.toSet()
-            skipped = existing.size
-            for (id in ids - existing) {
-                runCatching {
-                    val entity = staged.conversationDao().getConversationById(id)
-                        ?: error("Conversation $id not found in backup")
-                    val nodes = nodesFromRows(
-                        staged.messageNodeDao().getNodesOfConversation(id),
-                        // Best-effort: other versions that cannot be read must not cost the chat itself.
-                        runCatching { staged.messageNodeDao().getStashedNodesOfConversationPaged(id, Int.MAX_VALUE, 0) }
-                            .onFailure { Log.w(TAG, "stashed versions of $id could not be read", it) }
-                            .getOrDefault(emptyList()),
-                        ::toDomainNode,
-                    )
-                    writeBack(conversationRepository.conversationEntityToConversation(entity, nodes))
-                    copyConversationSides(staged, archive, id, nodes)
-                }.onSuccess {
-                    imported++
-                }.onFailure {
-                    failed++
-                    Log.w(TAG, "Import of conversation $id failed", it)
-                }
-            }
+        val (imported, skipped, failed) = withStagedDatabase(archive, trustedCopy) { staged, _ ->
+            mergeConversations(staged, archive, ids)
         }
         // The damaged-database notice is his way back to the set-aside copy: it ends only when
         // a merge from that copy brought chats back and none failed, and only while it still
@@ -226,6 +209,86 @@ class BackupBrowser(
             CorruptDatabaseQuarantine.clearNoticeIfFor(context, setAsideFolder)
         }
         ConversationImportSummary(imported, skipped, failed)
+    }
+
+    /** The merge of [ids] from [staged], the opened database of [archive], into the live one. */
+    internal suspend fun mergeConversations(staged: AppDatabase, archive: File, ids: Set<String>): ConversationImportSummary {
+        val existing = ids.filter { database.conversationDao().getConversationById(it) != null }.toSet()
+        if (existing.size == ids.size) return ConversationImportSummary(0, existing.size, 0)
+        val settings = storedSettings()
+        val archivedLocks = readArchivedLocks(archive)
+        var imported = 0
+        var failed = 0
+        for (id in ids - existing) {
+            runCatching {
+                val entity = staged.conversationDao().getConversationById(id)
+                    ?: error("Conversation $id not found in backup")
+                val nodes = nodesFromRows(
+                    staged.messageNodeDao().getNodesOfConversation(id),
+                    // Best-effort: other versions that cannot be read must not cost the chat itself.
+                    runCatching { staged.messageNodeDao().getStashedNodesOfConversationPaged(id, Int.MAX_VALUE, 0) }
+                        .onFailure { Log.w(TAG, "stashed versions of $id could not be read", it) }
+                        .getOrDefault(emptyList()),
+                    ::toDomainNode,
+                )
+                val chat = homeFor(staged, conversationRepository.conversationEntityToConversation(entity, nodes), settings)
+                // Before its row: a chat locked in the archive must not show in a list for a moment,
+                // and one that cannot be locked does not come at all.
+                if (id in archivedLocks) lock(id)
+                writeBack(chat)
+                copyConversationSides(staged, archive, id, nodes)
+            }.onSuccess {
+                imported++
+            }.onFailure {
+                failed++
+                Log.w(TAG, "Import of conversation $id failed", it)
+            }
+        }
+        return ConversationImportSummary(imported, existing.size, failed)
+    }
+
+    /**
+     * The settings as stored, never the placeholder that stands in while they cannot be read: it
+     * knows none of his assistants, so every chat would be moved to another one.
+     */
+    private suspend fun storedSettings(): Settings =
+        withTimeoutOrNull(settingsWaitMs) { settingsStore.settingsFlowRaw.first { !it.init } }
+            ?: error("The app's settings cannot be read right now. Try again in a moment.")
+
+    private suspend fun lock(id: String) {
+        LockedChats.add(id)
+        settingsStore.update { if (id in it.lockedChatIds) it else it.copy(lockedChatIds = it.lockedChatIds + id) }
+    }
+
+    /**
+     * [chat] where the sidebar shows it: its folder comes along when its assistant is here, else it
+     * lands unfiled; a missing assistant or room member is replaced as for a chat from "Recently
+     * deleted" ([rehomeRestoredChat]). A chat that changes assistants leaves the old one's context
+     * blocks behind.
+     */
+    private suspend fun homeFor(staged: AppDatabase, chat: Conversation, settings: Settings): Conversation {
+        val assistants = settings.assistants.mapTo(HashSet()) { it.id }
+        val folder = chat.folderId?.takeIf { chat.assistantId in assistants && bringFolder(staged, it, chat.assistantId) }
+        val home = rehomeRestoredChat(chat, assistants, settings.getCurrentAssistant().id, setOfNotNull(folder))
+        return if (home.assistantId == chat.assistantId) home else home.movedToAssistant(home.assistantId)
+    }
+
+    /**
+     * True once [folder] of [assistant] is here, copied from [staged] when it was not. A folder that
+     * cannot be read or written costs the chat its folder, never the chat.
+     */
+    private suspend fun bringFolder(staged: AppDatabase, folder: Uuid, assistant: Uuid): Boolean = try {
+        val id = folder.toString()
+        val row = database.folderDao().getFolderById(id)
+            ?: staged.folderDao().getFolderById(id)
+                ?.takeIf { it.assistantId == assistant.toString() }
+                ?.also { database.folderDao().insert(it) }
+        row?.assistantId == assistant.toString()
+    } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Log.w(TAG, "folder $folder could not be brought along; its chat lands unfiled", e)
+        false
     }
 
     /**

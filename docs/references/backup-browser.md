@@ -91,8 +91,17 @@ updated-at, search) - and merges only the selected items:
   ones too), its starred messages, compaction, artifacts, research reports, video tasks, a
   room's task board and claims, and the files its messages name (`upload/`, `images/`,
   `videos/`, `tool_outputs/`).
+- **Where a merged chat lands**: where the sidebar shows it. Its folder comes along when its
+  assistant is here (one that exists keeps its name), else the chat lands unfiled; a missing
+  assistant or room member is replaced as for a chat from "Recently deleted"
+  (`rehomeRestoredChat`), and a chat that changes assistants drops the old one's context blocks.
+  A chat locked in the archive is locked before its row is written. An archive folder table that
+  cannot be read costs the folder, not the chat; app settings that cannot be read stop the merge.
+  Chats that earlier versions merged into folders that do not exist are taken out of them at the
+  next start (`ConversationDAO.unfileFromMissingFolders`).
 - **Assistants**: decoded from the archive `settings.json` and appended when their id
-  is not present. Nothing existing is touched.
+  is not present. Nothing existing is touched. They go in before the chats, so a chat stays with
+  an assistant merged along with it.
 - **Leaving mid-merge**: a merge that has started finishes even when he leaves the page. The
   `temp_browse_` copy is deleted when the merge ends, and until then the page says a merge is
   still finishing. Merges run one at a time, so a page opened during an earlier merge waits for it.

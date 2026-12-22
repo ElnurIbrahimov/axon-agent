@@ -69,6 +69,16 @@ similarity instead of keywords alone. This describes the current (v36) behavior.
   tool, a merge, a resolved conflict, wiping a pool) writes the row to `memory_trash` (v60) in
   the same transaction, with its pool, tags, pin and entity links. *Restore* brings it back
   with its revision trail; the bin empties itself after 30 days.
+- **Deleting takes the copies too** (`MemoryRepository.deleteMemory`; not a merge or a conflict).
+  At once and with no model call: the "About the user" profile loses the sentences that said it
+  (`forgetInProfile`; words a memory that is left still uses do not count), and the nightly
+  summaries of the names it was linked to are erased, to be written again without it. The next
+  daily profile build is told what was deleted, also below five memories. A cloud chat whose stored
+  context blocks were built before the profile lost something drops them once
+  (`SentContext.builtAtMs`, `AgentMemory.profileForgotAt`). The model that reads a
+  compaction summary is told what he deleted, and the same fact is not saved again; a change to it
+  ("cancelled the plan") is, and so are his own words in a new message. *Undo* gives the profile
+  its text back. A build never clears a profile he wrote himself.
 - An extraction "update" may only target rows offered to it in the same turn, and never one
   longer than an update may write (400 characters): such a row is offered cut and marked
   read-only, because an update replaces the whole record.

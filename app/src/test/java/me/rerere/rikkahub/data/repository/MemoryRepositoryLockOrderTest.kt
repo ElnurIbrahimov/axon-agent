@@ -14,6 +14,8 @@ import me.rerere.rikkahub.data.db.AppDatabase
 import me.rerere.rikkahub.data.db.dao.MemoryDAO
 import me.rerere.rikkahub.data.db.entity.MemoryEntity
 import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -112,5 +114,34 @@ class MemoryRepositoryLockOrderTest {
         dao.gate.complete(Unit)
 
         assertTrue("deleteMemory and resolveConflict deadlocked", bothFinish(delete, resolve))
+    }
+
+    @Test
+    fun `a delete waits for the edit that holds the lock`() = runBlocking {
+        val dao = ParkingDao(db.memoryDao())
+        val repo = MemoryRepository(dao, database = db)
+        val row = repo.addMemory("assistant-a", "User lives in Baku")
+
+        dao.parkOn = "getMemoryById"
+        val edit = scope.async { repo.updateContent(row.id, "User lives in Ganja") }
+        dao.parked.await()
+        val delete = scope.async { repo.deleteMemory(row.id) }
+        delay(500)
+        assertFalse("deleted under an edit that still held the lock", delete.isCompleted)
+        dao.gate.complete(Unit)
+
+        assertTrue("updateContent and deleteMemory deadlocked", bothFinish(edit, delete))
+        assertEquals("the edit's text is what went to the bin", "User lives in Ganja", repo.recentlyDeleted("assistant-a").single().content)
+    }
+
+    @Test
+    fun `a delete that rewrites the profile does not wait for its own lock`() = runBlocking {
+        val repo = MemoryRepository(db.memoryDao(), database = db)
+        val row = repo.addMemory("assistant-a", "User is moving to Munich")
+        repo.setUserProfile("assistant-a", "Lives in Baku. Moving to Munich.")
+        val delete = scope.async { repo.deleteMemory(row.id) }
+        assertTrue("deleteMemory waited for itself", bothFinish(delete))
+        val restore = scope.async { repo.restoreFromTrash(repo.recentlyDeleted("assistant-a").single().id) }
+        assertTrue("the restore waited for itself", bothFinish(restore))
     }
 }

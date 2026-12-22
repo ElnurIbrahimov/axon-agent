@@ -261,4 +261,25 @@ class SentContextWireTest {
         assertFalse("a read that failed decides nothing", resentMemoryGone(setOf(1, 2, 3), emptyMap()))
         assertFalse(resentMemoryGone(emptySet(), mapOf(-1 to 0)))
     }
+
+    @Test
+    fun `the kept blocks go when the profile lost something after one of them was built`() {
+        val old = base("base with the old profile").copy(builtAtMs = 1_000)
+        val window = listOf(user("first question", sent = old), assistant("an answer"), user("second question", sent = delta("its own")))
+        assertEquals("the newest message's block is not sent again", listOf(old), resentContexts(window))
+
+        assertFalse("nothing was ever forgotten", resentProfileOutdated(listOf(old, base("undated")), forgotAt = null))
+        assertTrue("forgotten after it was built", resentProfileOutdated(listOf(old), forgotAt = 2_000))
+        assertFalse("built after the profile lost it", resentProfileOutdated(listOf(old.copy(builtAtMs = 2_001)), forgotAt = 2_000))
+        assertTrue("a block of an older version says no time", resentProfileOutdated(listOf(base("undated")), forgotAt = 2_000))
+    }
+
+    @Test
+    fun `a new block counts as newer than the profile change it shows, whatever the clock says`() {
+        assertEquals(5_000L, contextBuiltAt(now = 5_000, forgotAt = null))
+        assertEquals(5_000L, contextBuiltAt(now = 5_000, forgotAt = 2_000))
+        // The clock was set back since: without this the chat dropped its blocks on every turn.
+        val stamped = base("new base").copy(builtAtMs = contextBuiltAt(now = 1_500, forgotAt = 2_000))
+        assertFalse(resentProfileOutdated(listOf(stamped), forgotAt = 2_000))
+    }
 }

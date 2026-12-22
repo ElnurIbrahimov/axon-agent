@@ -4,6 +4,7 @@ import android.util.Log
 import androidx.room.withTransaction
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.sync.Mutex
@@ -11,6 +12,11 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.yield
 import me.rerere.rikkahub.data.ai.capUserProfile
+import me.rerere.rikkahub.data.ai.forgetInProfile
+import me.rerere.rikkahub.data.ai.withoutFacts
+import me.rerere.rikkahub.data.ai.memory.factWords
+import me.rerere.rikkahub.data.ai.memory.forgottenFacts
+import me.rerere.rikkahub.data.ai.memory.holdsWord
 import me.rerere.rikkahub.data.ai.memory.EmbeddingGateway
 import me.rerere.rikkahub.data.ai.memory.MemoryEmbeddingService
 import me.rerere.rikkahub.data.ai.memory.cosineSimilarity
@@ -151,7 +157,7 @@ internal val MEMORY_OTHER_PERSON_WORDS = setOf(
     "qonşu", "ailə",
 )
 
-private val MEMORY_SUBJECT_STOPWORDS = setOf(
+internal val MEMORY_SUBJECT_STOPWORDS = setOf(
     "the", "and", "but", "for", "with", "that", "this", "from", "into", "user",
     "prefers", "prefer", "likes", "like", "wants", "want", "uses", "use",
 )
@@ -1696,13 +1702,213 @@ class MemoryRepository(
         // The public delete serializes on the write lock (it used to race
         // updates/merges: a delete interleaved into an in-flight update could lose the
         // revision write); the lock-free primitive backs callers that already hold it.
-        val deleted = writeMutex.withLock { deleteMemoryLocked(id, scopeId) }
+        val deleted = writeMutex.withLock {
+            // Read first: the delete drops the links that lead to the row's copies.
+            val row = memoryDAO.getMemoryById(id)
+            val entityIds = if (row == null) emptyList() else memoryDAO.entityIdsForMemory(id)
+            deleteMemoryLocked(id, scopeId).also { gone ->
+                // Not cancellable: a screen closed right after the tap must not leave the copies behind.
+                if (gone && row != null) withContext(NonCancellable) { forgetCopiesLocked(row, entityIds) }
+            }
+        }
         // A deleted idea's weekly research watch stops with it (a restore from the bin leaves it off).
         if (deleted) ideas?.stopWatching(id)
         // A pin suggestion for it goes too: it must not hold one of the places.
         if (deleted) beliefWrite("pin suggestion of #$id") { it.settlePinSuggestion(id, pinned = false) }
         return deleted
     }
+
+    /**
+     * Takes back what was written from [row], a memory he just deleted: the nightly summaries of the
+     * names it was linked to ([entityIds]), which the next night writes again without it, and what it
+     * said in its pool's profile. No model call and no embedding. A deleted summary has no copies: the
+     * memories it retold are still there. A failure is logged and the delete stands; the nightly
+     * profile build is told what was deleted ([deletedFacts]). Callers must hold [writeMutex].
+     */
+    private suspend fun forgetCopiesLocked(row: MemoryEntity, entityIds: List<Long>) {
+        if (row.assistantId.startsWith(PROFILE_SCOPE_PREFIX) || isInsightMemory(row.tags)) return
+        copyWrite("summaries of #${row.id}") {
+            entityIds.flatMap { memoryDAO.memoriesForEntity(it) }
+                .filter { it.assistantId == row.assistantId && isInsightMemory(it.tags) }
+                .distinctBy { it.id }
+                .forEach { memoryDAO.eraseMemory(it.id) }
+        }
+        copyWrite("profile after #${row.id}") { forgetInProfileLocked(row) }
+    }
+
+    private suspend fun forgetInProfileLocked(row: MemoryEntity) {
+        val profile = profileRowOf(row.assistantId) ?: return
+        val left = withContext(computeDispatcher) {
+            val said = factWords(profile.content)
+            // Most deletes: the profile holds no word of it, and the pool is not read.
+            if (factWords(row.content).none { said.holdsWord(it) }) return@withContext profile.content
+            forgetInProfile(profile.content, row.content, factsOf(row.assistantId))
+        }
+        when {
+            left == profile.content -> Unit
+            left.isBlank() -> deleteMemoryLocked(profile.id)
+            // Not through updateContentLocked: that sends the text off to be embedded.
+            else -> memoryDAO.updateContentWithRevision(profile.id, left, System.currentTimeMillis(), "forget")
+        }
+    }
+
+    /**
+     * Undo of a delete ([original] is the memory's old id, [restored] its new one): the profile gets
+     * back the text the delete took out of it, when that was the profile's last change. Callers must
+     * hold [writeMutex].
+     */
+    private suspend fun undoForgetLocked(assistantId: String, original: Int, restored: Int, content: String) {
+        val profile = profileRowOf(assistantId) ?: return undoEmptiedProfileLocked(assistantId, original, restored, content)
+        val before = memoryDAO.revisionsFor(profile.id).firstOrNull()?.takeIf { it.reason == "forget" } ?: return
+        val sameForget = withContext(computeDispatcher) {
+            forgetInProfile(before.content, content, factsOf(assistantId, except = restored)) == profile.content
+        }
+        if (sameForget) memoryDAO.updateContentWithRevision(profile.id, before.content, System.currentTimeMillis(), "restore")
+    }
+
+    /** The profile said nothing else, so the delete took all of it: its row comes back from the bin. */
+    private suspend fun undoEmptiedProfileLocked(assistantId: String, original: Int, restored: Int, content: String) {
+        val scope = profileScopeOf(assistantId)
+        val deleted = me.rerere.rikkahub.data.db.entity.MemoryTrashReason.DELETED.wire
+        // Only a memory he deleted himself emptied it. One wiped with its assistant did not: that
+        // profile was wiped too, and [restorePoolFromBin] brings it back on its own.
+        val deletedAt = memoryDAO.trashFor(listOf(assistantId))
+            .firstOrNull { it.originalId == original && it.reason == deleted }?.deletedAt ?: return
+        // Not one that was gone before the memory was.
+        val emptied = memoryDAO.trashFor(listOf(scope)).firstOrNull()
+            ?.takeIf { it.reason == deleted && it.deletedAt >= deletedAt } ?: return
+        val sameForget = withContext(computeDispatcher) {
+            forgetInProfile(emptied.content, content, factsOf(assistantId, except = restored)).isBlank()
+        }
+        if (!sameForget) return
+        val id = memoryDAO.insertMemory(
+            MemoryEntity(assistantId = scope, content = emptied.content, createdAt = emptied.createdAt, updatedAt = System.currentTimeMillis()),
+        ).toInt()
+        memoryDAO.reassignRevisions(emptied.originalId, id)
+        memoryDAO.deleteTrash(emptied.id)
+    }
+
+    private suspend fun profileRowOf(assistantId: String): MemoryEntity? =
+        memoryDAO.getMemoriesOfAssistant(profileScopeOf(assistantId)).firstOrNull()
+
+    /** The text of [assistantId]'s live memories, without the nightly summaries: those only retell the others. */
+    private suspend fun factsOf(assistantId: String, except: Int? = null): List<String> =
+        memoryDAO.memoriesWithoutVectors(assistantId)
+            .filter { it.id != except && !isInsightMemory(it.tags) }
+            .map { it.content }
+
+    /** A write to a copy of a memory. It never fails the delete or the undo it follows: logged. */
+    private suspend fun copyWrite(what: String, block: suspend () -> Unit) {
+        try {
+            block()
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "a deleted memory's copy was not updated ($what)", e)
+        }
+    }
+
+    /**
+     * What he deleted himself from [assistantId]'s pool since [sinceMs] and is still in "Recently
+     * deleted", newest first. Not a nightly summary, and not one that a live memory says (he took the
+     * delete back, or said it again).
+     */
+    suspend fun deletedFacts(assistantId: String, sinceMs: Long = 0L): List<String> = deletedTexts(assistantId, sinceMs, ::stillSays)
+
+    /**
+     * [deletedFacts] for a writer that reads an old chat: only the very same memory, live again, takes
+     * one off the list. "Gave up learning German" does not make "is learning German" true again.
+     */
+    suspend fun factsNotToSaveAgain(assistantId: String): List<String> = deletedTexts(assistantId, 0L, ::sameFact)
+
+    private suspend fun deletedTexts(assistantId: String, sinceMs: Long, saidBy: (live: String, deleted: String) -> Boolean): List<String> {
+        val gone = memoryDAO.trashFor(listOf(assistantId)).filter {
+            it.deletedAt >= sinceMs && !isInsightMemory(it.tags) &&
+                it.reason == me.rerere.rikkahub.data.db.entity.MemoryTrashReason.DELETED.wire
+        }
+        if (gone.isEmpty()) return emptyList()
+        return withContext(computeDispatcher) {
+            val live = factsOf(assistantId)
+            gone.map { it.content }.distinct().filter { text -> live.none { saidBy(it, text) } }
+        }
+    }
+
+    /**
+     * Whether a text is a fact he deleted from [assistantId]'s pool ([sameFact]), for a writer that
+     * reads an old chat (compaction) instead of his new words. Strict on purpose: a new fact often
+     * names the old one ("cancelled the plan" after "pays for the plan"), or repeats all of it
+     * ("postponed moving to Munich"), and must be saved. The model is told what he deleted.
+     */
+    suspend fun deletedFactCheck(assistantId: String): (String) -> Boolean {
+        val deleted = factsNotToSaveAgain(assistantId)
+        return { text -> deleted.any { sameFact(it, text) } }
+    }
+
+    /**
+     * The same words, dates and numbers, case, order and punctuation apart. Every word counts, "to"
+     * and "from" too: a text with one word more or less may be the news about the fact. The numbers
+     * are compared on their own, because as words "5" and "5.5" are the same.
+     */
+    private fun sameFact(a: String, b: String): Boolean {
+        if (normalizeMemoryContent(a) == normalizeMemoryContent(b)) return true
+        if (memoryLexicalWords(a, null) != memoryLexicalWords(b, null)) return false
+        val first = memoryAnchorsOf(a)
+        val second = memoryAnchorsOf(b)
+        return first.dates == second.dates && first.numbers == second.numbers
+    }
+
+    /** Whether the [live] memory still says what the [deleted] one did, with more detail or less: what the merge takes for a paraphrase. */
+    private fun stillSays(live: String, deleted: String): Boolean =
+        sameFact(live, deleted) ||
+            (memoryLexicalOverlap(live, deleted) >= MERGE_LEXICAL_THRESHOLD &&
+                memoryContentsShareSubject(live, deleted) &&
+                !anchorsConflict(memoryAnchorsOf(live), memoryAnchorsOf(deleted)))
+
+    /** When the nightly build last wrote [profile]: its newest "synthesis" rewrite, else its first version. */
+    suspend fun profileBuiltAt(profile: AssistantMemory): Long? =
+        memoryDAO.lastRevisedAt(profile.id, "synthesis") ?: profile.createdAt
+
+    /**
+     * Whether [profile]'s text is the nightly build's: one wrote it, and he has not edited it since. A
+     * profile he wrote himself has no "synthesis" rewrite (and one the first build made looks the same).
+     */
+    suspend fun profileWrittenByBuild(profile: AssistantMemory): Boolean {
+        val builtAt = memoryDAO.lastRevisedAt(profile.id, "synthesis") ?: return false
+        val editedAt = memoryDAO.lastRevisedAt(profile.id, "edit") ?: return true
+        return editedAt < builtAt
+    }
+
+    /**
+     * [profile], written by the model just now, without what he deleted since [sinceMs]: the model may
+     * have kept it, or he deleted it while the call ran.
+     */
+    suspend fun withoutDeletedFacts(memoryScope: String, profile: String, sinceMs: Long): String {
+        val deleted = deletedFacts(memoryScope, sinceMs)
+        if (deleted.isEmpty()) return profile
+        return withContext(computeDispatcher) {
+            val kept = factsOf(memoryScope).map { factWords(it) }
+            withoutFacts(profile, deleted.flatMap { forgottenFacts(it, kept) })
+        }
+    }
+
+    /**
+     * The nightly build was told what he had deleted and wrote the profile without it ([before] is the
+     * text it replaced): noted as a "forget" too, so chats that still hold the old text send it no more.
+     */
+    suspend fun markProfileForgot(memoryScope: String, before: String) {
+        writeMutex.withLock {
+            val profile = profileRowOf(memoryScope)
+            if (profile != null && profile.content != before) {
+                val now = System.currentTimeMillis()
+                memoryDAO.insertRevision(
+                    MemoryRevisionEntity(memoryId = profile.id, content = before, validTo = now, reason = "forget", createdAt = now),
+                )
+            }
+        }
+    }
+
+    /** When [memoryScope]'s profile last lost something he deleted; null when it never did. */
+    suspend fun profileForgotAt(memoryScope: String): Long? = memoryDAO.profileForgotAt(profileScopeOf(memoryScope))
 
     /** Lock-free delete primitive; callers must hold [writeMutex]. */
     private suspend fun deleteMemoryLocked(
@@ -1972,6 +2178,15 @@ class MemoryRepository(
         }
     }
 
+    /**
+     * Whether every memory [job] was written from, and the summary it rewrites, is still there: he may
+     * have deleted one while the model wrote, and the new summary would keep what it said.
+     */
+    suspend fun insightJobStands(job: me.rerere.rikkahub.data.ai.memory.MemoryInsights.Job): Boolean {
+        val ids = job.sources.map { it.id } + listOfNotNull(job.insightId)
+        return memoryDAO.getByIds(ids).size == ids.size
+    }
+
     /** D4 - writes a summary (or rewrites [insightId]) linked to [name]; its sources stay as they are. */
     suspend fun saveInsight(assistantId: String, name: String, insightId: Int?, content: String): AssistantMemory {
         if (insightId != null) return updateContent(insightId, content, scopeId = assistantId, reason = "insight")
@@ -2087,6 +2302,9 @@ class MemoryRepository(
                 }.onFailure { Log.w(TAG, "undo link re-attach failed (entity $entityId)", it) }
             }
             embeddingService?.enqueue(id, content)
+            if (!assistantId.startsWith(PROFILE_SCOPE_PREFIX)) {
+                copyWrite("profile after restoring #$id") { undoForgetLocked(assistantId, original = memory.id, restored = id, content = content) }
+            }
             memory.copy(id = id, content = content)
         }
 
@@ -2480,7 +2698,7 @@ internal fun tokenMatchesWord(token: String, word: String): Boolean {
         longer.substring(stem.length).all { it.isLetter() }
 }
 
-private fun tokenHits(token: String, words: Set<String>): Boolean =
+internal fun tokenHits(token: String, words: Set<String>): Boolean =
     token in words || (token.length >= STEM_MIN_CHARS && words.any { tokenMatchesWord(token, it) })
 
 internal fun memoryQueryTokens(query: String): List<String> {

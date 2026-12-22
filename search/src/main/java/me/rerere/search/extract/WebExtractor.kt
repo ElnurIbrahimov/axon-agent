@@ -3,6 +3,10 @@ package me.rerere.search.extract
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
+import org.jsoup.nodes.Node
+import org.jsoup.nodes.TextNode
+import org.jsoup.select.NodeFilter
+import org.jsoup.select.NodeTraversor
 
 /** What shape of content the caller wants back. */
 enum class ExtractMode {
@@ -49,10 +53,13 @@ data class ExtractedPage(
  */
 object WebExtractor {
 
-    /** Elements that never carry article content. */
+    /**
+     * Elements that never carry article content. A `form` or a `figure` can hold the page's own text
+     * or its tables, so those two are judged one by one ([dropSmallForms], [dropPictureFigures]).
+     */
     private val STRIP_TAGS = listOf(
-        "script", "style", "noscript", "iframe", "svg", "form", "button",
-        "nav", "aside", "header", "footer", "template", "figure",
+        "script", "style", "noscript", "iframe", "svg", "button", "select",
+        "nav", "aside", "header", "footer", "template",
     )
 
     /**
@@ -63,6 +70,12 @@ object WebExtractor {
 
     /** Block elements whose boundaries must survive as paragraph breaks. */
     private const val BLOCK_SELECTOR = "h1, h2, h3, h4, h5, h6, p, li, blockquote, pre, tr, dd, dt"
+    private val BLOCK_TAGS = BLOCK_SELECTOR.split(", ").toSet()
+
+    /** What these hold outside a listed block is a fallback line or typed text, not the page's own. */
+    private val FALLBACK_TAGS = setOf("video", "audio", "canvas", "object", "textarea")
+
+    private val SPACES = Regex(" +")
 
     private val POSITIVE = Regex(
         "article|body|content|entry|main|page|post|story|text|blog",
@@ -112,15 +125,34 @@ object WebExtractor {
 
         doc.select(STRIP_TAGS.joinToString(",")).remove()
         doc.select(STRIP_SELECTORS).remove()
+        dropPictureFigures(doc)
+        dropSmallForms(doc)
 
         val root = when (mode) {
             ExtractMode.ARTICLE -> bestArticleElement(doc)
             else -> doc.body()
         }
 
-        val full = blockAwareText(root)
+        val full = blockAwareText(root, keepLinkRuns = mode == ExtractMode.TEXT)
         val page = meta.copy(text = "").withWindow(full, maxChars, startIndex)
         return if (withLinks && mode == ExtractMode.ARTICLE) page.copy(links = articleLinks(root, baseUrl)) else page
+    }
+
+    /** A figure is a picture with its caption, unless it holds data: WordPress wraps every table in one. */
+    private fun dropPictureFigures(doc: Document) =
+        doc.select("figure").forEach { if (it.selectFirst("table, pre") == null) it.remove() }
+
+    /**
+     * ASP.NET wraps the whole page in one form; a search box or a sign-up is a small one. A form with
+     * next to no text goes even when the page has nothing else: "no text" is what makes the callers
+     * render a page that builds itself with JavaScript, and a lone search box must not hide that.
+     */
+    private fun dropSmallForms(doc: Document) {
+        val pageChars = doc.body().text().length
+        doc.select("form").forEach { form ->
+            val chars = form.text().length
+            if (chars < MIN_CANDIDATE_CHARS || chars * 2 < pageChars) form.remove() else form.unwrap()
+        }
     }
 
     /** Most links kept from one article body. */
@@ -229,21 +261,93 @@ object WebExtractor {
     /**
      * Text with block boundaries preserved as blank lines. `Element.text()` alone collapses
      * everything into one run, which is how "Big HeadingHello world" happens.
+     *
+     * Text outside the listed blocks counts too: a story in a `<div>` with `<br><br>` between its
+     * paragraphs used to vanish as soon as the page had one `<p>`. A loose run made of links is a
+     * menu and is left out, unless [keepLinkRuns] is set or [root] holds no listed block at all (a
+     * list page made of `<div>`s, whose links are its content). Loose text that is hidden or a
+     * fallback ([FALLBACK_TAGS]) is left out too, except on such a page, which was always read whole.
      */
-    private fun blockAwareText(root: Element): String {
-        val blocks = root.select(BLOCK_SELECTOR)
-        if (blocks.isEmpty()) return root.text().trim()
+    private fun blockAwareText(root: Element, keepLinkRuns: Boolean): String {
+        val noListedBlock = root.selectFirst(BLOCK_SELECTOR) == null
+        val keepLinks = keepLinkRuns || noListedBlock
+        val out = StringBuilder()
+        val run = StringBuilder()
+        // Letters and digits only, so the "|" between two menu links does not make the menu prose.
+        var chars = 0
+        var linkChars = 0
+        // The links, and the hidden or fallback elements, the walk is inside of.
+        val links = ArrayList<Element>()
+        val unseen = ArrayList<Element>()
+        var breaks = 0
 
-        val sb = StringBuilder()
-        for (b in blocks) {
-            // Skip a block whose text is fully contained in an ancestor block already emitted.
-            if (b.parents().any { it.`is`(BLOCK_SELECTOR) }) continue
-            val t = if (b.tagName() == "tr") tableRow(b) else b.text().trim()
-            if (t.isNotEmpty()) sb.append(t).append("\n\n")
+        fun put(text: String) {
+            if (text.isNotEmpty()) out.append(text).append("\n\n")
         }
-        val out = sb.toString().trim()
-        return out.ifEmpty { root.text().trim() }
+
+        fun flush() {
+            if (keepLinks || linkChars * 5 < chars * 4) put(run.toString().replace(SPACES, " ").trim())
+            run.setLength(0)
+            chars = 0
+            linkChars = 0
+            breaks = 0
+        }
+
+        // jsoup walks this without recursion, so a very deep page cannot overflow the stack.
+        NodeTraversor.filter(
+            object : NodeFilter {
+                override fun head(node: Node, depth: Int): NodeFilter.FilterResult {
+                    if (node is TextNode) {
+                        if (unseen.isNotEmpty()) return NodeFilter.FilterResult.CONTINUE
+                        val text = node.text()
+                        val count = text.count { it.isLetterOrDigit() }
+                        if (text.isNotBlank()) breaks = 0
+                        run.append(text)
+                        chars += count
+                        if (links.isNotEmpty()) linkChars += count
+                    } else if (node is Element) {
+                        if (node !== root && node.tagName() in BLOCK_TAGS) {
+                            flush()
+                            put(if (node.tagName() == "tr") tableRow(node) else node.text().trim())
+                            return NodeFilter.FilterResult.SKIP_ENTIRELY
+                        }
+                        if (node.tagName() == "br") {
+                            if (++breaks >= 2) flush() else run.append(' ')
+                        }
+                        if (isLink(node)) links.add(node)
+                        // Never the root: a page that shows its article by script marks it hidden.
+                        if (!noListedBlock && node !== root && isUnseen(node)) unseen.add(node)
+                        if (node.isBlock) flush()
+                    }
+                    return NodeFilter.FilterResult.CONTINUE
+                }
+
+                override fun tail(node: Node, depth: Int): NodeFilter.FilterResult {
+                    if (node is Element) {
+                        if (node.isBlock) flush()
+                        if (links.lastOrNull() === node) links.removeAt(links.lastIndex)
+                        if (unseen.lastOrNull() === node) unseen.removeAt(unseen.lastIndex)
+                    }
+                    return NodeFilter.FilterResult.CONTINUE
+                }
+            },
+            root,
+        )
+        flush()
+        return out.toString().trim().ifEmpty { root.text().trim() }
     }
+
+    /**
+     * A link of a menu or a sentence. Not one around a block: that is a card, whose text is the
+     * page's content (a shop's list lost every product name and kept the prices). Nor
+     * `<a name="part2">`, an old bookmark, often never closed: the text after it is not link text.
+     */
+    private fun isLink(node: Element) =
+        node.tagName() == "a" && node.hasAttr("href") && node.allElements.none { it !== node && it.isBlock }
+
+    /** `hidden="until-found"` is a folded answer the browser's own search opens: page text. */
+    private fun isUnseen(node: Element) =
+        node.tagName() in FALLBACK_TAGS || (node.hasAttr("hidden") && node.attr("hidden") != "until-found")
 
     /**
      * A table row as a Markdown row ("| 1 | Hotel | 6,852 |"). A header row (all `th`, first in its

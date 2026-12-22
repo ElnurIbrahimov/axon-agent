@@ -83,7 +83,13 @@ class DeletedAssistantMemoriesTest {
         val own = repo.getMemoriesOfAssistant(dead)
         assertEquals(2, own.size)
         assertTrue("no note in its own pool", own.none { "deleted assistant" in userTags(it.tags) })
-        assertNotNull(repo.getUserProfile(dead))
+        // The oud memory says all of that profile, which must not bring it back a second time.
+        assertEquals(
+            listOf("The user has a cat and plays the oud."),
+            db.memoryDao().getMemoriesOfAssistant(MemoryRepository.profileScopeOf(dead)).map { it.content },
+        )
+        repo.setUserProfile(dead, "")
+        assertNull("cleared, it is gone", repo.getUserProfile(dead))
     }
 
     /** A deletion resumed two hours later: the memories went first, the "About the user" row only then. */

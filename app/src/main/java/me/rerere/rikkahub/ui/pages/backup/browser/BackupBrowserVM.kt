@@ -49,13 +49,14 @@ internal class AppBrowserSource(private val browser: BackupBrowser) : BrowserSou
         trustedCopy: Boolean,
         setAsideFolder: String,
     ): BrowserImportResult {
+        // First: a chat whose assistant is not here is moved to the current one.
+        val assistants = browser.importAssistants(archive, assistantIds)
         val conversations = browser.importConversations(
             archive,
             conversationIds,
             trustedCopy = trustedCopy,
             setAsideFolder = setAsideFolder,
         )
-        val assistants = browser.importAssistants(archive, assistantIds)
         return BrowserImportResult(
             conversationsImported = conversations.imported,
             conversationsSkipped = conversations.skipped,

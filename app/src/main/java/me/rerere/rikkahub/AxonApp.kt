@@ -475,6 +475,7 @@ class AxonApp : Application() {
             AppInitializer("schedule-message-embedding-backfill") { scheduleMessageEmbeddingBackfill() },
             AppInitializer("schedule-memory-embedding-backfill") { scheduleMemoryEmbeddingBackfill() },
             AppInitializer("sweep-video-gen-tasks") { sweepVideoGenTasks() },
+            AppInitializer("unfile-chats-of-missing-folders") { unfileChatsOfMissingFolders() },
             AppInitializer("prune-chat-bin") { pruneChatBin() },
             AppInitializer("finish-assistant-deletes") { finishAssistantDeletes() },
             AppInitializer("prune-notification-history") { pruneNotificationHistory() },
@@ -1508,6 +1509,20 @@ class AxonApp : Application() {
         sweep {
             runCatching { get<me.rerere.rikkahub.videogen.VideoGenRepository>().resumeSweep() }
                 .onFailure { Log.w(TAG, "video gen resume sweep failed", it) }
+        }
+    }
+
+    /**
+     * Chats an earlier merge from a backup put into folders that do not exist here: in no list, only
+     * found by search. Not the same for chats whose assistant is missing: if the settings ever failed
+     * to load, that would move every chat.
+     */
+    private fun unfileChatsOfMissingFolders() {
+        sweep {
+            bootRestoreGate.await()
+            runCatching { get<me.rerere.rikkahub.data.db.AppDatabase>().conversationDao().unfileFromMissingFolders() }
+                .onSuccess { shown -> if (shown > 0) Log.i(TAG, "unfileChatsOfMissingFolders: $shown chats back in the sidebar") }
+                .onFailure { Log.w(TAG, "unfiling the chats of missing folders failed; the next start tries again", it) }
         }
     }
 

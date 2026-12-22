@@ -22,7 +22,8 @@ import org.robolectric.annotation.Config
  * (UIMessage.sentContext). A memory he deleted kept riding those blocks in every later request of
  * an open chat. Now a turn whose kept blocks carry a memory that is gone drops them all, once, and
  * the newest message carries a new base; with every memory still there the blocks go out as they
- * went out.
+ * went out. The profile in a block has no id: a block built before the profile lost a deleted memory
+ * goes the same way, once.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], application = Application::class)
@@ -87,6 +88,49 @@ class DeletedMemoryContextScenarioTest {
         val saved = rig.persisted(id)!!.currentMessages
         assertNull("the first question keeps no block", saved.first { it.toText() == "first question" }.sentContext)
         assertEquals(true, saved.first { it.toText() == "second question" }.sentContext?.base)
+        assertTrue(rig.uncaught.toString(), rig.uncaught.isEmpty())
+    }
+
+    @Test
+    fun `a chat that sent the old profile sends a new block once and is stable again`() {
+        val rig = rig()
+        val memories = rig.koin.get<MemoryRepository>()
+        val pool = MemoryRepository.GLOBAL_MEMORY_ID
+        val moving = rig.drive {
+            val tea = memories.addMemory(pool, "The owner likes green tea")
+            memories.setPinned(tea.id, true)
+            // Archived: no turn carries the row itself, so only the profile tells the model.
+            val row = memories.addMemory(pool, "The owner is moving to Munich")
+            memories.setArchived(row.id, true)
+            memories.setUserProfile(pool, "Speaks three languages. Is moving to Munich.")
+            row.id
+        }
+        rig.provider.script(MODEL_ID, reply("Answer one"), reply("Answer two"), reply("Answer three"))
+        val id = rig.newChat()
+
+        rig.send(id, "first question")
+        rig.awaitIdle(id)
+        val turn1 = rig.chatRequests().single()
+        assertTrue("turn one carried the profile", turn1.sentText("first question").contains("Is moving to Munich."))
+        assertEquals("and not the memory", 0, turn1.occurrences("The owner is moving to Munich"))
+
+        rig.drive { memories.deleteMemory(moving) }
+        rig.send(id, "second question")
+        rig.awaitIdle(id)
+        val turn2 = rig.chatRequests().last()
+        assertEquals("the deleted memory is nowhere in the request", 0, turn2.occurrences("Munich"))
+        assertTrue("the rest of the profile is", turn2.sentText("second question").contains("Speaks three languages."))
+        val saved = rig.persisted(id)!!.currentMessages
+        assertNull("the first question keeps no block", saved.first { it.toText() == "first question" }.sentContext)
+        val base = saved.first { it.toText() == "second question" }.sentContext!!
+        assertTrue(base.base)
+
+        rig.send(id, "third question")
+        rig.awaitIdle(id)
+        val turn3 = rig.chatRequests().last()
+        assertEquals("the second question goes out byte for byte", turn2.sentText("second question"), turn3.sentText("second question"))
+        assertEquals("and keeps its block", base, rig.persisted(id)!!.currentMessages.first { it.toText() == "second question" }.sentContext)
+        assertEquals("the profile is sent once", 1, turn3.occurrences("Speaks three languages."))
         assertTrue(rig.uncaught.toString(), rig.uncaught.isEmpty())
     }
 

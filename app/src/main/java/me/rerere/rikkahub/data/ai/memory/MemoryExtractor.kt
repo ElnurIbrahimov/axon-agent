@@ -607,6 +607,8 @@ private val CREDENTIAL_SHAPED = Regex(
 internal fun buildSummaryDistillationPrompt(
     summary: String,
     existing: List<Pair<Int, String>> = emptyList(),
+    /** What he deleted from the pool: the old chat still says it, and the model must not save it again. */
+    deleted: List<String> = emptyList(),
 ): String = buildString {
     appendLine("This is a summary of a long conversation the user had earlier. Extract durable")
     appendLine("memories about the USER from it: decisions, plans, project facts, and preferences")
@@ -638,6 +640,12 @@ internal fun buildSummaryDistillationPrompt(
             // read-only (extractionOffer). The slot label rides on top, so the text is never cut.
             appendLine("- id=$id: ${content.take(EXTRACTION_MAX_CHARS + OFFER_LABEL_ALLOWANCE)}")
         }
+    }
+    if (deleted.isNotEmpty()) {
+        appendLine()
+        appendLine("The user deleted these memories. Do not write them down again, in these words or others.")
+        appendLine("A change the summary reports (he cancelled, moved, stopped or replaced something) is new: write that down.")
+        deleted.take(MAX_DELETED_FACTS_NAMED).forEach { appendLine("- ${it.take(EXTRACTION_MAX_CHARS)}") }
     }
     appendLine()
     appendLine("Summary:")

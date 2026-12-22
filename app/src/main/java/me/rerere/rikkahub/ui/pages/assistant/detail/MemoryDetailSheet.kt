@@ -311,6 +311,7 @@ internal fun memoryRevisionReasonLabel(reason: String): Int = when (reason) {
     "insight" -> R.string.memory_history_reason_insight
     "merge+trim" -> R.string.memory_history_reason_merge_trim
     "synthesis" -> R.string.memory_history_reason_synthesis
+    "forget" -> R.string.memory_history_reason_forget
     else -> R.string.memory_history_reason_edit
 }
 

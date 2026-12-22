@@ -1376,11 +1376,29 @@ internal fun withSentContextsStored(messages: List<UIMessage>, stamps: Map<Uuid,
  * The memories the stored blocks of [window] carry that a request sends again: every block before
  * its newest real user message (that one gets the turn's own block, see [withSentContexts]).
  */
-internal fun resentMemoryIds(window: List<UIMessage>): Set<Int> {
+internal fun resentMemoryIds(window: List<UIMessage>): Set<Int> =
+    resentContexts(window).flatMapTo(HashSet()) { it.memoryIds }
+
+/** The stored blocks of [window] a request sends again: those before its newest real user message. */
+internal fun resentContexts(window: List<UIMessage>): List<SentContext> {
     val newest = window.indexOfLast { it.isRealUser() }
-    if (newest <= 0) return emptySet()
-    return (0 until newest).flatMapTo(HashSet()) { window[it].sentContext?.memoryIds.orEmpty() }
+    if (newest <= 0) return emptyList()
+    return (0 until newest).mapNotNull { window[it].sentContext }
 }
+
+/**
+ * True when one of the [resent] blocks may hold the profile as it was before it lost a deleted memory
+ * at [forgotAt] (AgentMemory.profileForgotAt): it was built earlier, or by a version that did not note when.
+ */
+internal fun resentProfileOutdated(resent: List<SentContext>, forgotAt: Long?): Boolean =
+    forgotAt != null && resent.any { (it.builtAtMs ?: 0L) <= forgotAt }
+
+/**
+ * What a block built now is stamped with ([SentContext.builtAtMs]): [now], and always later than the
+ * [forgotAt] its profile already reflects. A clock set back would otherwise make the chat drop its new
+ * block again on every turn.
+ */
+internal fun contextBuiltAt(now: Long, forgotAt: Long?): Long = if (forgotAt == null) now else maxOf(now, forgotAt + 1)
 
 /**
  * True when one of the [resent] memories has no stamp in [served] (their AgentMemory.servedStamps):
@@ -4153,10 +4171,18 @@ class GenerationLoop(
         val keptWindow = messages.fromLastDailyBrief().limitContextKeepingSummary(assistant.contextMessageLimit)
         // A memory an earlier block carries was deleted since (or left the prompt): every kept block
         // goes, once, so its text is not sent again, and the newest message carries a new base.
-        val resentIds = if (carriesSentContext && !volatileFrozen) resentMemoryIds(keptWindow) else emptySet()
-        val dropSentContexts = resentIds.isNotEmpty() &&
-            resentMemoryGone(resentIds, agentMemory.servedStamps(assistant.id, assistant.useGlobalMemory, resentIds))
-        if (dropSentContexts) Log.i(TAG, "a memory the chat's context blocks carried is gone: they are sent no more")
+        // The same when the profile in them has lost a deleted memory since: the profile is in the
+        // block's text and has no id, so the time decides.
+        val resentBlocks = if (carriesSentContext && !volatileFrozen) resentContexts(keptWindow) else emptyList()
+        val resentIds = if (resentBlocks.isEmpty()) emptySet() else resentMemoryIds(keptWindow)
+        val profileForgotAt = if (resentBlocks.isEmpty()) null else agentMemory.profileForgotAt(assistant.id, assistant.useGlobalMemory)
+        // Taken before the profile is read below: a block must not claim to be newer than its profile.
+        val blockBuiltAt = contextBuiltAt(System.currentTimeMillis(), profileForgotAt)
+        val dropSentContexts = resentProfileOutdated(resentBlocks, profileForgotAt) || (
+            resentIds.isNotEmpty() &&
+                resentMemoryGone(resentIds, agentMemory.servedStamps(assistant.id, assistant.useGlobalMemory, resentIds))
+            )
+        if (dropSentContexts) Log.i(TAG, "a memory or profile line the chat's context blocks carried is gone: they are sent no more")
         val requestWindow = if (dropSentContexts) keptWindow.withoutSentContexts() else keptWindow
         val sentPlan = if (carriesSentContext && !volatileFrozen) planSentContext(requestWindow) else null
         val carried = sentPlan?.carried
@@ -4398,7 +4424,14 @@ class GenerationLoop(
             }
             val day = today.toString()
             val sections = contextSections(stylePrompt, recentChatsPrompt, systemAddendum, volatilePlaceholderValues)
-            val base = SentContext(text = fullBlock, base = true, memoryIds = memoryBlock.usedIds, day = day, sections = sections)
+            val base = SentContext(
+                text = fullBlock,
+                base = true,
+                memoryIds = memoryBlock.usedIds,
+                day = day,
+                sections = sections,
+                builtAtMs = blockBuiltAt,
+            )
             val over = plan.carried
             if (over == null) {
                 sentStamps[anchorId] = base
@@ -4416,7 +4449,13 @@ class GenerationLoop(
                 day = day,
                 dateLine = dateLine(today),
             )
-            sentStamps[anchorId] = SentContext(text = delta, memoryIds = deltaMemory.usedIds, day = day, sections = sections)
+            sentStamps[anchorId] = SentContext(
+                text = delta,
+                memoryIds = deltaMemory.usedIds,
+                day = day,
+                sections = sections,
+                builtAtMs = blockBuiltAt,
+            )
             append(delta)
         }
         // The volatile block is attached to the WIRE copy only. It used to

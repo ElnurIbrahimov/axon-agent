@@ -32,9 +32,9 @@ class MemoryCurationWiringTest {
     }
 
     @Test
-    fun `deletes serialize through the write lock primitive`() {
+    fun `callers that hold the write lock delete through the primitive`() {
         val repo = repoFile("app/src/main/java/me/rerere/rikkahub/data/repository/MemoryRepository.kt").readText().replace("\r\n", "\n")
-        assertTrue(repo.contains("writeMutex.withLock { deleteMemoryLocked(id, scopeId) }"))
+        // That the public delete waits for the lock is behaviour now: MemoryRepositoryLockOrderTest.
         assertTrue(
             "locked callers use the primitive",
             repo.contains("deleteMemoryLocked(sourceId, reason = me.rerere.rikkahub.data.db.entity.MemoryTrashReason.CONFLICT)"),

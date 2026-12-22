@@ -215,6 +215,22 @@ interface MemoryDAO {
     @Query("UPDATE memoryentity SET reviewed_at = :reviewedAt WHERE id = :id")
     suspend fun setReviewedAt(id: Int, reviewedAt: Long)
 
+    /** When [memoryId]'s text was last replaced for [reason]; null when it never was. */
+    @Query("SELECT MAX(valid_to) FROM memory_revision WHERE memory_id = :memoryId AND reason = :reason")
+    suspend fun lastRevisedAt(memoryId: Int, reason: String): Long?
+
+    /**
+     * When the profile stored in [profileScope] last lost something: a deleted memory's sentences
+     * (its newest "forget" revision), or the whole of it (its newest row in "Recently deleted").
+     */
+    @Query(
+        "SELECT MAX(forgot_at) FROM (" +
+            "SELECT r.valid_to AS forgot_at FROM memory_revision r INNER JOIN memoryentity m ON m.id = r.memory_id " +
+            "WHERE m.assistant_id = :profileScope AND r.reason = 'forget' " +
+            "UNION ALL SELECT t.deleted_at AS forgot_at FROM memory_trash t WHERE t.assistant_id = :profileScope)",
+    )
+    suspend fun profileForgotAt(profileScope: String): Long?
+
     // ---- Memory SOTA program (v41) - entities, links, tags ----
 
     @Query("UPDATE memory_entities SET type = :type WHERE id = :id")
@@ -376,6 +392,21 @@ interface MemoryDAO {
         deleteMemory(id)
         return true
     }
+
+    /**
+     * Removes a row Axon wrote from others (a nightly summary), with its links and its whole trail, and
+     * leaves nothing in "Recently deleted": one of its sources was deleted, so a kept copy would hold
+     * that text, and a summary in the bin means the owner wants none for that name.
+     */
+    @Transaction
+    suspend fun eraseMemory(id: Int) {
+        deleteRevisionsOf(id)
+        deleteLinksForMemory(id)
+        deleteMemory(id)
+    }
+
+    @Query("DELETE FROM memory_revision WHERE memory_id = :memoryId")
+    suspend fun deleteRevisionsOf(memoryId: Int): Int
 
     @Insert
     suspend fun insertTrash(row: me.rerere.rikkahub.data.db.entity.MemoryTrashEntity): Long

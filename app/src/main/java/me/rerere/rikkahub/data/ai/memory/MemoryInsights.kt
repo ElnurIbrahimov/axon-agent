@@ -16,6 +16,8 @@ fun isInsightMemory(tags: String?): Boolean =
  * nightly pass writes one memory pulling them together ("About Kamran, overall: ..."), linked to
  * that name so recall finds it next to them. Sources are never changed or deleted; a summary is
  * rewritten only when one of its sources is newer than it, and one the owner deletes stays gone.
+ * Deleting a source erases the summary (MemoryRepository.deleteMemory): the next night writes it again
+ * from the memories that are left.
  */
 object MemoryInsights {
 

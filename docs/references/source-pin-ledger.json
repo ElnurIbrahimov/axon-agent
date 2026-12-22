@@ -2,11 +2,11 @@
   "generatedBy": "tools/classify-source-pins.mjs",
   "notes": "Frozen baseline for P2.4.1. Counts may only go DOWN; raising one is a reviewed diff. Target: pinFiles < 60. assertions = contains( / containsMatchIn( tokens per pin file (rule in the script header); the total and each file's count may only go down.",
   "targetPinFiles": 60,
-  "totalTestFiles": 1991,
+  "totalTestFiles": 1998,
   "pinFiles": 246,
-  "totalAssertions": 2544,
+  "totalAssertions": 2543,
   "categories": {
-    "behavior": 1741,
+    "behavior": 1748,
     "mixed": 177,
     "source": 61,
     "other-pin": 5,
@@ -133,7 +133,7 @@
     {
       "path": "app/src/test/java/me/rerere/rikkahub/data/ai/memory/MemoryCurationWiringTest.kt",
       "category": "mixed",
-      "assertions": 10
+      "assertions": 9
     },
     {
       "path": "app/src/test/java/me/rerere/rikkahub/data/ai/memory/MemoryDigestTest.kt",

@@ -1,5 +1,10 @@
 package me.rerere.rikkahub.data.ai
 
+import me.rerere.rikkahub.data.ai.memory.ForgottenFact
+import me.rerere.rikkahub.data.ai.memory.MAX_DELETED_FACTS_NAMED
+import me.rerere.rikkahub.data.ai.memory.factWords
+import me.rerere.rikkahub.data.ai.memory.forgottenFacts
+import me.rerere.rikkahub.data.ai.memory.sentencesOf
 import me.rerere.rikkahub.data.model.AssistantMemory
 
 /**
@@ -56,6 +61,21 @@ private fun cutAtLastSentence(text: String, room: Int): String {
         ?: (minOf(room, text.length - 1) downTo 1).firstOrNull { text[it].isWhitespace() }
         ?: room
     return text.substring(0, cut).trimEnd()
+}
+
+/**
+ * [profile] without the sentences that say what the [deleted] memory said, judged against the [kept]
+ * ones ([forgottenFacts]); [profile] itself when none does. The nightly pass writes the profile again
+ * from the memories that are left, so a sentence that held something else too gets it back there.
+ */
+internal fun forgetInProfile(profile: String, deleted: String, kept: List<String>): String =
+    withoutFacts(profile, forgottenFacts(deleted, kept.map { factWords(it) }))
+
+/** [profile] without the sentences that say one of [facts]; [profile] itself when none does. */
+internal fun withoutFacts(profile: String, facts: List<ForgottenFact>): String {
+    val sentences = sentencesOf(profile)
+    val left = sentences.filterNot { sentence -> facts.any { it.isSaidIn(sentence) } }
+    return if (left.size == sentences.size) profile else left.joinToString("").trim()
 }
 
 /** Synthesis target (the model is asked to stay under this). */
@@ -126,11 +146,13 @@ internal fun buildUserProfilePrompt(profile: String?, updatedAt: Long? = null, n
 /**
  * Synthesis prompt: refine the current profile from the stored memories. The current text
  * is INPUT (not overwritten blindly), so a manual edit flows through refinement instead of
- * being clobbered by the next daily pass.
+ * being clobbered by the next daily pass. [removed] are the memories he deleted since the last
+ * build: without them the model keeps a deleted fact, as no memory contradicts it.
  */
 internal fun buildUserProfileSynthesisPrompt(
     memories: List<String>,
     currentProfile: String?,
+    removed: List<String> = emptyList(),
 ): String = buildString {
     appendLine("Maintain a compact \"About the user\" profile for a personal AI assistant.")
     appendLine("Rules:")
@@ -143,6 +165,11 @@ internal fun buildUserProfileSynthesisPrompt(
     appendLine("Current profile:")
     appendLine(currentProfile?.trim()?.takeIf { it.isNotBlank() } ?: "(none yet)")
     appendLine()
+    if (removed.isNotEmpty()) {
+        appendLine("The user deleted these. Take them out, and anything that only repeats them:")
+        removed.take(MAX_DELETED_FACTS_NAMED).forEach { appendLine("- ${it.take(400)}") }
+        appendLine()
+    }
     appendLine("Stored memories (most important first):")
     memories.forEach { appendLine("- ${it.take(400)}") }
 }

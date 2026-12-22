@@ -161,4 +161,172 @@ class WebExtractorTest {
 
         assertTrue(text, text.contains("Grand Hotel and Casino Number 59 of the Strip – 3,000 rooms, opened 1990"))
     }
+
+    private fun fixture(name: String): String =
+        javaClass.getResourceAsStream("/pages/$name")!!.bufferedReader().use { it.readText() }
+
+    private fun read(html: String, mode: ExtractMode = ExtractMode.ARTICLE): String =
+        WebExtractor.extract(html, "https://example.com/p", mode, 100_000, 0).text
+
+    @Test
+    fun `a story in a div with line breaks keeps every paragraph in order`() {
+        // Only the listed tags were read, so one paragraph tag below the story hid the story.
+        val expected = """
+            Lighthouse keeper wins chess cup
+
+            The keeper of the Harbour Point lighthouse won the island chess cup on Sunday, beating forty-one other players over three days.
+
+            She learned the game from her uncle, who kept the same lighthouse before her, and says she still plays by radio in the winter.
+
+            The next cup is planned for the spring, when the ferry runs again and the mainland players can come over.
+
+            Share this
+        """.trimIndent()
+
+        assertEquals(expected, read(fixture("div-story.html")))
+        assertEquals(expected, read(fixture("div-story.html"), ExtractMode.TEXT))
+    }
+
+    @Test
+    fun `a table or code inside a figure is kept and a picture's caption is not`() {
+        val text = read(fixture("wordpress-table.html"))
+
+        assertTrue(text, text.contains("| Kettle | Seconds | Price |\n| --- | --- | --- |"))
+        assertTrue(text, text.contains("| Alder 2 | 152 | 39 |"))
+        assertTrue(text, text.contains("| Birch Mini | 187 |  |"))
+        assertTrue(text, text.contains("Average of three runs"))
+        assertTrue(text, text.contains("litres * 4186 * degrees"))
+        assertFalse(text, text.contains("Photo: the author"))
+    }
+
+    @Test
+    fun `a page wrapped in one form is read, without its pick lists`() {
+        val expected = """
+            Opening hours of the permit office
+
+            The permit office is open from Monday to Thursday between 09:00 and 16:00. On Friday it closes at noon.
+
+            Bring the signed form and one proof of address. Copies are accepted for renewals only.
+
+            The fee is 25 and is paid by card at the desk. A renewal takes about two weeks.
+        """.trimIndent()
+
+        assertEquals(expected, read(fixture("aspnet-form.html")))
+    }
+
+    @Test
+    fun `a search box and a newsletter form are still dropped`() {
+        val html = """
+            <html><body><div class="content">
+              <form action="/search"><label>Search the site</label><input name="q"></form>
+              <p>${"The ferry to the island leaves twice a day in summer. ".repeat(12)}</p>
+              <form class="signup"><p>${"Get the harbour letter every Friday, free of charge. ".repeat(4)}</p><input name="mail"></form>
+            </div></body></html>
+        """.trimIndent()
+
+        for (mode in listOf(ExtractMode.ARTICLE, ExtractMode.TEXT)) {
+            val text = read(html, mode)
+            assertTrue(text, text.contains("The ferry to the island"))
+            assertFalse(text, text.contains("Search the site"))
+            assertFalse(text, text.contains("harbour letter"))
+        }
+    }
+
+    @Test
+    fun `a page that is only a search box is still reported as empty`() {
+        // Callers render a page on the phone when its markup holds no text.
+        val shell = "<html><body><div id='app'></div><form><label>Search the site</label><input name='q'></form></body></html>"
+        assertEquals("", read(shell))
+        assertEquals("", read(shell, ExtractMode.TEXT))
+    }
+
+    @Test
+    fun `a loose run of links is a menu in article mode and kept in text mode`() {
+        val article = read(fixture("link-menu.html"))
+        assertFalse(article, article.contains("Apples"))
+        assertFalse(article, article.contains("Next guide"))
+        assertTrue("a sentence with a link in it is prose", article.contains("See which saw to use before you start"))
+        assertTrue("text after an unclosed bookmark is prose", article.contains("In summer only shorten the long new shoots"))
+
+        val all = read(fixture("link-menu.html"), ExtractMode.TEXT)
+        assertTrue(all, all.contains("Apples | Pears | Plums | Tools"))
+        assertTrue(all, all.contains("Next guide: storing pears"))
+    }
+
+    @Test
+    fun `one line break is a space and two are a paragraph`() {
+        val html = "<html><body><div>Bring a lamp<br>and a rope.<br> <br/>Meet at the pier.<br><br><br>Wear boots.<p>Thanks</p></div></body></html>"
+        assertEquals("Bring a lamp and a rope.\n\nMeet at the pier.\n\nWear boots.\n\nThanks", read(html))
+    }
+
+    @Test
+    fun `twenty thousand nested divs are read without a stack overflow`() {
+        val html = "<div>".repeat(20_000) + "Water at the bottom of the well." + "</div>".repeat(20_000)
+        assertEquals("Water at the bottom of the well.", read(html))
+        assertEquals("Water at the bottom of the well.", read(html, ExtractMode.TEXT))
+    }
+
+    @Test
+    fun `a list page made of divs keeps its links`() {
+        val items = (1..40).joinToString("") { "<div class='row'><a href='/s$it'>Harbour story number $it</a></div>" }
+        val text = read("<html><body><div>$items</div><div>All rights reserved</div></body></html>")
+        assertTrue(text, text.contains("Harbour story number 1\n\nHarbour story number 2"))
+        assertTrue(text, text.contains("Harbour story number 40"))
+    }
+
+    @Test
+    fun `a listing under a heading keeps its item names beside their prices`() {
+        // Each card is a link around the name, with the price after it. The names were dropped as a
+        // menu, so the page read as a list of prices.
+        val text = read(fixture("listing.html"))
+        assertTrue(text, text.startsWith("Garden lanterns\n\nCopper lantern\n\n10.99\n\nIn stock\n\nPaper star\n\n20.99"))
+        assertTrue(text, text.endsWith("Window wreath\n\n120.99\n\nBack in spring"))
+        assertFalse("the menu above it is still a menu", text.contains("Lamps"))
+    }
+
+    @Test
+    fun `hidden and fallback text outside the listed blocks is not page text`() {
+        val html = "<html><body><h1>Clip</h1><p>The boat leaves.</p>" +
+            "<div>Loose line.<video><source src='a.mp4'>Your browser cannot play this.</video></div>" +
+            "<div hidden>Loading<p>Read before too</p></div><textarea>typed</textarea><div>After.</div></body></html>"
+        assertEquals("Clip\n\nThe boat leaves.\n\nLoose line.\n\nRead before too\n\nAfter.", read(html))
+        // A page made only of divs was always read whole, a hidden tab included.
+        assertEquals("First panel\n\nSecond panel", read("<html><body><div>First panel</div><div hidden>Second panel</div></body></html>"))
+    }
+
+    @Test
+    fun `an article that is hidden until a script shows it keeps its loose text`() {
+        val first = "The keeper of the lighthouse won the island chess cup on Sunday, beating forty-one players over three days of play."
+        val second = "She learned the game from her uncle, who kept the same lighthouse before her and still plays by radio."
+        val html = "<html><body><article hidden><h1>Chess cup</h1>$first<br><br>$second<div hidden>Loading</div></article></body></html>"
+        assertEquals("Chess cup\n\n$first\n\n$second", read(html))
+        assertEquals(
+            "Questions\n\nWhen does it open?\n\nAt nine.",
+            read("<html><body><h1>Questions</h1><div>When does it open?</div><div hidden='until-found'>At nine.</div></body></html>"),
+        )
+    }
+
+    @Test
+    fun `a page of listed blocks comes out exactly as before`() {
+        // Research matches quotes against this text, so a page that was read well must not change.
+        val html = """
+            <html><body><article>
+              <h2>Packing list</h2>
+              <p>Take <b>one</b> warm coat<br>and <a href="/hats">a hat</a>.</p>
+              <ul><li><a href="/a">Lamp</a></li><li>Rope <ul><li>ten metres</li></ul></li></ul>
+              <blockquote><p>Never go alone.</p><p>Tell the harbour.</p></blockquote>
+              <pre>on  = 1
+            off = 0</pre>
+              <table><tr><td><table><tr><td>Tide</td><td>04:10</td></tr></table></td><td><p>Low</p></td></tr></table>
+              <dl><dt>Pier</dt><dd>The long one</dd></dl>
+            </article></body></html>
+        """.trimIndent()
+
+        assertEquals(
+            "Packing list\n\nTake one warm coat and a hat.\n\nLamp\n\nRope ten metres\n\n" +
+                "Never go alone. Tell the harbour.\n\non  = 1\noff = 0\n\n| Tide 04:10 | Low |\n\n" +
+                "Pier\n\nThe long one",
+            read(html),
+        )
+    }
 }

@@ -303,6 +303,18 @@ class AppAgentMemory(
             )
         }.onFailure { Log.w("GenerationLoop", "journal prompt failed", it) }.getOrDefault("")
 
+    override suspend fun profileForgotAt(assistantId: Uuid, useGlobalMemory: Boolean): Long? {
+        val scope = scopeId(assistantId, useGlobalMemory)
+        return try {
+            memoryRepo.profileForgotAt(scope)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w("GenerationLoop", "when the profile of $scope last lost a memory is unreadable; the chat keeps its blocks", e)
+            null
+        }
+    }
+
     override suspend fun markUsed(ids: List<Int>) {
         if (ids.isEmpty()) return
         memoryRepo.markMemoriesUsed(ids)

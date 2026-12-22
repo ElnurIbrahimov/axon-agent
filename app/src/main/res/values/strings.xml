@@ -1800,6 +1800,7 @@
   <string name="memory_history_reason_insight">Rewritten overnight</string>
   <string name="memory_history_reason_merge_trim">Merged and trimmed</string>
   <string name="memory_history_reason_synthesis">Rewritten by the daily profile</string>
+  <string name="memory_history_reason_forget">Took out what you deleted</string>
   <string name="memory_belief_title">How I know</string>
   <string name="memory_belief_said_on">You told me on %1$s</string>
   <string name="memory_belief_said">You told me</string>

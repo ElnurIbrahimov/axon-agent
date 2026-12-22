@@ -234,6 +234,8 @@ class AssistantDetailVM(
             // L7-F9 - a partial failure used to look identical to success (failed rows
             // silently dropped out of the selection).
             _memoryDeleteResult.value = (ids.size - failed) to failed
+            // The profile shown beside the list may have lost what these said.
+            _profileRevision.value++
         }
     }
 
@@ -438,6 +440,7 @@ class AssistantDetailVM(
                 .onFailure { Log.e(TAG, "Restoring memory from the bin failed", it) }
                 .getOrDefault(false)
             loadMemoryTrash()
+            _profileRevision.value++
             onDone(ok)
         }
     }
@@ -638,6 +641,7 @@ class AssistantDetailVM(
                     entityIds = deletedEntityIds.remove(memory.id).orEmpty(),
                 )
             }.onFailure { Log.w(TAG, "memory undo failed", it) }
+            _profileRevision.value++
         }
     }
 
@@ -724,6 +728,8 @@ class AssistantDetailVM(
             if (memoryRepository.deleteMemory(id = memory.id)) {
                 deletedEntityIds[memory.id] = linkedEntityIds
             }
+            // The profile on this page may have lost what it said.
+            _profileRevision.value++
         }
     }
 

@@ -70,7 +70,21 @@ private suspend fun applyBatch(
     // row is invisible to the cosine merge (its embedding is still pending), so the
     // batch keeps its own lexical safety net against same-reply duplicate stacking.
     val batchAdds = mutableListOf<Pair<Int, String>>()
+    // A compaction summary retells the old chat, a fact he deleted since included: the same fact is
+    // not saved again. One that changed is (the prompt tells the model the difference), and so are
+    // his own words in a new message.
+    val deletedBefore: (String) -> Boolean =
+        if (provenanceBase?.viaCompaction == true) repo.deletedFactCheck(memoryAssistantId) else { _ -> false }
     for (rawOp in ops) {
+        val content = when (rawOp) {
+            is MemoryOp.Add -> rawOp.content
+            is MemoryOp.Update -> rawOp.content
+            is MemoryOp.Journal -> null
+        }
+        if (content != null && deletedBefore(content)) {
+            Log.i(TAG, "a compaction summary mentions a memory he deleted: not saved again")
+            continue
+        }
         // Plan 1.3 - an "update" whose date, number, name or negation differs from the row it
         // would overwrite is saved as an add; the old row is kept and marked possibly outdated
         // at the end of the add branch.

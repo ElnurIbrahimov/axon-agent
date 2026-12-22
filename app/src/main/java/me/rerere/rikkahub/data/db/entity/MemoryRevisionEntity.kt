@@ -40,4 +40,5 @@ data class MemoryRevisionEntity(
  */
 // "review" (the weekly check-up), "insight" (a nightly summary rewritten) and "synthesis" (the daily
 // profile rebuilt) used to fall back to "edit", so the history could not say why a row changed.
-internal val MEMORY_REVISION_REASONS = setOf("edit", "update", "merge", "conflict", "restore", "review", "insight", "merge+trim", "synthesis")
+// "forget": the profile lost what a memory he deleted had said.
+internal val MEMORY_REVISION_REASONS = setOf("edit", "update", "merge", "conflict", "restore", "review", "insight", "merge+trim", "synthesis", "forget")

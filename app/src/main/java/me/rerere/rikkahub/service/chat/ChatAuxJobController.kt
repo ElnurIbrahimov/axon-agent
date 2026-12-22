@@ -635,7 +635,19 @@ internal class ChatAuxJobController(private val host: AuxHost) {
                 assistant.id.toString()
             }
             val current = host.memoryRepository.getUserProfile(scope)
+            val builtAt = current?.let { host.memoryRepository.profileBuiltAt(it) }
             val all = host.memoryRepository.getMemoriesOfAssistant(scope)
+            // What he deleted since the last build. No memory contradicts a deleted fact, so without
+            // being told the model kept it.
+            val removed = if (current == null) emptyList() else host.memoryRepository.deletedFacts(scope, sinceMs = builtAt ?: 0L)
+            if (removed.isNotEmpty() && all.none { !me.rerere.rikkahub.data.ai.memory.isInsightMemory(it.tags) }) {
+                // He deleted all there was: nothing to write a profile from, and no call to make. Only
+                // a build's text is cleared: what he wrote himself is his, whatever he deleted.
+                if (current != null && host.memoryRepository.profileWrittenByBuild(current)) {
+                    host.memoryRepository.setUserProfile(scope, "")
+                }
+                return
+            }
             // "Don't bring this up": the profile is injected every turn, so a quiet row stays out of it.
             val quietIds = try {
                 host.memoryRepository.beliefs?.views(all.map { it.id })
@@ -651,9 +663,10 @@ internal class ChatAuxJobController(private val host: AuxHost) {
                 // rows already here: feeding either back made the profile restate stale or
                 // second-hand material.
                 all.filterNot { profileExcludes(it.tags) || it.id in quietIds },
-                builtAt = current?.updatedAt ?: current?.createdAt,
+                builtAt = builtAt,
             ).map { it.content }
-            if (memories.size < me.rerere.rikkahub.data.ai.USER_PROFILE_MIN_MEMORIES) return
+            // Below the minimum a profile is not built, but one that exists still loses what he deleted.
+            if (memories.size < me.rerere.rikkahub.data.ai.USER_PROFILE_MIN_MEMORIES && removed.isEmpty()) return
             val model = settings.findModelById(settings.memoryExtractionModelId)
                 ?: settings.findModelById(settings.fastModelId)
                 ?: return
@@ -669,6 +682,7 @@ internal class ChatAuxJobController(private val host: AuxHost) {
                             prompt = me.rerere.rikkahub.data.ai.buildUserProfileSynthesisPrompt(
                                 memories = memories,
                                 currentProfile = current?.content,
+                                removed = removed,
                             ),
                         ),
                     ),
@@ -681,8 +695,12 @@ internal class ChatAuxJobController(private val host: AuxHost) {
             val text = result.message.toText().trim()
             if (text.isBlank()) return
             // A reply cut off by the token limit is trimmed back to its last whole sentence.
-            val profile = me.rerere.rikkahub.data.ai.synthesizedUserProfile(text, result.finishReason)
+            val written = me.rerere.rikkahub.data.ai.synthesizedUserProfile(text, result.finishReason)
+            val profile = host.memoryRepository.withoutDeletedFacts(scope, written, sinceMs = builtAt ?: 0L)
+            // An answer that said only what he deleted: the profile stays as the delete left it.
+            if (profile.isBlank()) return
             host.memoryRepository.setUserProfile(scope, profile, reason = "synthesis")
+            if (removed.isNotEmpty() && current != null) host.memoryRepository.markProfileForgot(scope, before = current.content)
         }.onFailure { Log.w(TAG, "refreshUserProfile failed", it) }
     }
 
@@ -761,6 +779,7 @@ internal class ChatAuxJobController(private val host: AuxHost) {
                             prompt = me.rerere.rikkahub.data.ai.memory.buildSummaryDistillationPrompt(
                                 trimmed.take(12_000),
                                 existing,
+                                deleted = host.memoryRepository.factsNotToSaveAgain(memoryAssistantId),
                             ),
                         ),
                     ),

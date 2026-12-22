@@ -3,6 +3,7 @@ package me.rerere.rikkahub.data.lock
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
@@ -27,6 +28,11 @@ object LockedChats {
     fun replace(ids: Set<String>) {
         state.value = ids
         ready.value = true
+    }
+
+    /** Locks [id] here at once; the caller stores it too. Says nothing about [loaded]. */
+    fun add(id: String) {
+        state.update { it + id }
     }
 
     /**

@@ -219,6 +219,14 @@ class MemoryDedupTest {
         override suspend fun trashById(id: Long) = trash.firstOrNull { it.id == id }
         override suspend fun deleteTrash(id: Long) { trash.removeAll { it.id == id } }
         override suspend fun pruneOrphanRevisions(): Int = 0
+        override suspend fun lastRevisedAt(memoryId: Int, reason: String): Long? =
+            revisions.filter { it.memoryId == memoryId && it.reason == reason }.maxOfOrNull { it.validTo }
+        override suspend fun profileForgotAt(profileScope: String): Long? = null
+        override suspend fun deleteRevisionsOf(memoryId: Int): Int {
+            val before = revisions.size
+            revisions.removeAll { it.memoryId == memoryId }
+            return before - revisions.size
+        }
         override suspend fun pruneTrash(cutoff: Long): Int {
             val before = trash.size
             trash.removeAll { it.deletedAt < cutoff }

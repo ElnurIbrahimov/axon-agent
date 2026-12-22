@@ -327,6 +327,7 @@ class MemoryDreamWorker(
         for ((pool, job) in jobs) {
             val text = ask(MemoryInsights.prompt(job.name, job.sources.map { it.content }))
                 ?.let(MemoryInsights::parse) ?: continue
+            if (!memoryRepository.insightJobStands(job)) continue
             memoryRepository.saveInsight(pool, job.name, job.insightId, MemoryInsights.content(job.name, text))
             written++
         }

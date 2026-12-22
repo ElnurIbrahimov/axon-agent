@@ -162,6 +162,13 @@ interface ConversationDAO {
     @Query("UPDATE conversationentity SET folder_id = '' WHERE folder_id = :folderId")
     suspend fun clearFolder(folderId: String)
 
+    /**
+     * Takes the chats out of folders that do not exist: no list showed them, only search found them.
+     * One whose folder exists is never touched. Returns how many came back into the sidebar.
+     */
+    @Query("UPDATE conversationentity SET folder_id = '' WHERE folder_id != '' AND folder_id NOT IN (SELECT id FROM conversation_folder)")
+    suspend fun unfileFromMissingFolders(): Int
+
     @Query("SELECT COUNT(*) FROM conversationentity")
     suspend fun countAll(): Int
 
