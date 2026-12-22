@@ -40,10 +40,13 @@ sealed interface ScheduleShape {
 }
 
 /** Parses a job's schedule into its renderable shape. Pure - no Android dependencies. */
-fun parseSchedule(job: ScheduledJobEntity): ScheduleShape = when (job.scheduleType) {
-    "once" -> job.atUnixMs?.let { ScheduleShape.OnceAt(it) } ?: ScheduleShape.OnceNoTime
-    "cron" -> parseCron(job.cronExpression?.trim().orEmpty())
-    else -> ScheduleShape.Raw(job.scheduleType)
+fun parseSchedule(job: ScheduledJobEntity): ScheduleShape = parseSchedule(job.scheduleType, job.atUnixMs, job.cronExpression)
+
+/** [parseSchedule] for a schedule that is not a stored job yet (schedule_job's approval card). */
+fun parseSchedule(scheduleType: String, atUnixMs: Long?, cronExpression: String?): ScheduleShape = when (scheduleType) {
+    "once" -> atUnixMs?.let { ScheduleShape.OnceAt(it) } ?: ScheduleShape.OnceNoTime
+    "cron" -> parseCron(cronExpression?.trim().orEmpty())
+    else -> ScheduleShape.Raw(scheduleType)
 }
 
 private fun parseCron(expr: String): ScheduleShape {
@@ -128,10 +131,13 @@ fun runWentWell(outcome: String): Boolean = outcome == "success" || outcome == "
 
 /** Localized one-line summary of the job's schedule. */
 @Composable
-fun summariseSchedule(job: ScheduledJobEntity): String {
+fun summariseSchedule(job: ScheduledJobEntity): String = summariseSchedule(parseSchedule(job))
+
+@Composable
+fun summariseSchedule(schedule: ScheduleShape): String {
     // NonObservableLocale: the locale must come from the composition, not Locale.getDefault().
     val locale = LocalConfiguration.current.locales[0]
-    return when (val shape = parseSchedule(job)) {
+    return when (val shape = schedule) {
         ScheduleShape.OnceNoTime -> stringResource(R.string.sched_sum_once_no_time)
         is ScheduleShape.OnceAt -> stringResource(R.string.sched_sum_once_at, formatAbsoluteTime(shape.atUnixMs))
         is ScheduleShape.EveryNMinutes ->

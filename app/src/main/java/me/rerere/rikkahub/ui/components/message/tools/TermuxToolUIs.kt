@@ -76,13 +76,7 @@ private class TermuxApprovalToolUI(
     }
 
     @Composable
-    override fun ApprovalBody(context: ToolUIContext) {
-        val body = remember(context.arguments) { ShellApprovalText.body(toolName, context.arguments) } ?: return
-        val review = remember(context.tool) { me.rerere.rikkahub.data.ai.tools.ShellRisk.cardReview(context.tool) }
-        review?.let { ReviewLines(it) }
-        me.rerere.rikkahub.data.ai.tools.TermuxIntentCheck.results[context.tool.toolCallId]?.let { IntentLine(it) }
-        TermuxApprovalBody(body)
-    }
+    override fun ApprovalBody(context: ToolUIContext) = ShellCallApprovalBody(toolName, context)
 
     private companion object {
         const val TITLE_MAX_CHARS = 40
@@ -106,10 +100,25 @@ internal val SshExecToolUI: ToolUIRenderer =
 internal val SshExecSavedToolUI: ToolUIRenderer =
     TermuxApprovalToolUI("ssh_exec_saved", R.string.shell_approval_ssh, R.string.tool_ui_shell)
 
+/**
+ * The card body of every shell call, Termux's and the workspace's: what its review flags, the
+ * intent check's line when there is one, and the whole call.
+ */
 @Composable
-private fun TermuxApprovalBody(body: ShellApprovalText.Body) {
+internal fun ShellCallApprovalBody(toolName: String, context: ToolUIContext) {
+    val body = remember(context.arguments) { ShellApprovalText.body(toolName, context.arguments) } ?: return
+    val review = remember(context.tool) { me.rerere.rikkahub.data.ai.tools.ShellRisk.cardReview(context.tool) }
+    review?.let { ReviewLines(it) }
+    me.rerere.rikkahub.data.ai.tools.TermuxIntentCheck.results[context.tool.toolCallId]?.let { IntentLine(it) }
+    TermuxApprovalBody(body)
+}
+
+@Composable
+internal fun TermuxApprovalBody(body: ShellApprovalText.Body) {
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        // The card's own line names the file, session or host too, but a long one is cut there.
+        body.target?.takeIf { it.length > CARD_LINE_CHARS }?.let { CodeBox(it) }
         body.workingDir?.let {
             Text(stringResource(R.string.termux_approval_in_dir, it), style = MaterialTheme.typography.labelSmall, color = muted)
         }
@@ -239,7 +248,7 @@ private fun LiveBox(text: String) {
 
 /** Soft-wrapped, never clipped: a long command scrolls inside the card instead of being cut. */
 @Composable
-private fun CodeBox(text: String) {
+internal fun CodeBox(text: String) {
     Box(
         modifier = Modifier
             .fillMaxWidth()

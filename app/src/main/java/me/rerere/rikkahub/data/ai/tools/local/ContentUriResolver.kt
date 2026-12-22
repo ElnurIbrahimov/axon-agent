@@ -57,35 +57,93 @@ object ContentUriSafetyGuard {
      */
     val OWN_FILE_PROVIDER_AUTHORITY: String = "${me.rerere.rikkahub.BuildConfig.APPLICATION_ID}.fileprovider"
 
+    /** The app's own documents provider (WorkspaceDocumentsProvider): every workspace's files folder. */
+    val OWN_DOCUMENTS_AUTHORITY: String = "${me.rerere.rikkahub.BuildConfig.APPLICATION_ID}.documents"
+
+    /** Where the app's own FileProvider serves each root from (res/xml/file_paths.xml). */
+    @android.annotation.SuppressLint("SdCardPath")
+    private fun ownProviderRoot(root: String): String? {
+        val appId = me.rerere.rikkahub.BuildConfig.APPLICATION_ID
+        val app = "/data/user/0/$appId"
+        return when (root) {
+            "upload" -> "$app/files"
+            "cache" -> "$app/cache"
+            "photos" -> "$app/cache/photos"
+            "recordings" -> "$app/cache/recordings"
+            "external" -> "/storage/emulated/0"
+            "external_files" -> "/storage/emulated/0/Android/data/$appId/files"
+            else -> null
+        }
+    }
+
+    /** Percent-decoded as android.net.Uri does it ('+' stays '+'); null when an escape is broken. */
+    private fun decode(part: String): String? = try {
+        java.net.URLDecoder.decode(part.replace("+", "%2B"), "UTF-8")
+    } catch (_: IllegalArgumentException) {
+        null
+    }
+
     /**
-     * own-FileProvider credential guard. The app's own FileProvider
-     * (res/xml/file_paths.xml) serves the app sandbox, and same-UID access bypasses URI
-     * grants, so a tool-fed URI such as `content://<pkg>.fileprovider/upload/datastore/x`
-     * can reach files that the file:// branch of the path guard refuses. Applies the
-     * shared credential deny-list (CredentialPaths) to the decoded relative path.
-     *
-     * Pure string logic (URLDecoder is JVM) so it is unit-testable on the JVM.
+     * [raw]'s authority and its still encoded path (without the leading '/'), split where Android
+     * splits them: the authority ends at the first '/' or '\', the path at '?' or '#'. Android also
+     * decodes the authority and drops a "user@" in front of it before it looks the provider up.
      */
-    fun checkOwnProvider(raw: String?, ownAuthority: String): Violation? {
-        if (raw.isNullOrBlank() || !raw.startsWith("content://")) return null
-        val afterScheme = raw.removePrefix("content://")
-        val slash = afterScheme.indexOf('/')
-        val authority = if (slash < 0) afterScheme else afterScheme.substring(0, slash)
+    private fun split(raw: String?): Pair<String, String>? {
+        if (raw == null || !raw.startsWith("content://")) return null
+        val body = raw.removePrefix("content://").takeWhile { it != '?' && it != '#' }
+        val authority = body.takeWhile { it != '/' && it != '\\' }
+        return (decode(authority) ?: authority).substringAfterLast('@') to body.drop(authority.length + 1)
+    }
+
+    /**
+     * The real path behind an address of the app's own FileProvider, or null when [raw] is not one
+     * or names a root the provider does not serve. The provider splits the root off at the first
+     * '/' of the encoded path and decodes both parts, so this does too.
+     */
+    fun ownProviderPath(raw: String?, ownAuthority: String = OWN_FILE_PROVIDER_AUTHORITY): String? {
+        val (authority, path) = split(raw) ?: return null
         if (!authority.equals(ownAuthority, ignoreCase = true)) return null
-        val pathPart = if (slash < 0) "" else afterScheme.substring(slash + 1)
-        if (pathPart.isBlank()) return null
-        // FileProvider percent-encodes path segments; decode before matching so an
-        // encoded segment cannot slip past the deny-list.
-        val decoded = runCatching { java.net.URLDecoder.decode(pathPart, "UTF-8") }.getOrDefault(pathPart)
-        return if (me.rerere.rikkahub.data.files.CredentialPaths.isDeniedRelativePath(decoded)) {
-            Violation(
+        val base = decode(path.substringBefore('/'))?.let { ownProviderRoot(it) } ?: return null
+        val file = decode(path.substringAfter('/', "")) ?: return null
+        return "$base/$file"
+    }
+
+    /**
+     * The path rules for an address of the app's own providers. Same-UID access bypasses URI
+     * grants, so `content://<pkg>.fileprovider/upload/...` reaches the whole sandbox. The address
+     * becomes the real path behind it and passes the guard its normal spelling passes:
+     * [PathSafetyGuard.checkWrite] when the tool [write]s, moves away, deletes or extracts into it,
+     * [PathSafetyGuard.check] when it only reads. The credential list runs first, on the decoded
+     * address itself. The app's own documents provider is never written through: its files have a
+     * workspace path and their own tools.
+     *
+     * Pure string logic up to [PathSafetyGuard.canonicalize], so it is unit-testable on the JVM.
+     */
+    fun checkOwnProvider(raw: String?, ownAuthority: String, write: Boolean): Violation? {
+        val (authority, path) = split(raw) ?: return null
+        if (write && authority.equals(OWN_DOCUMENTS_AUTHORITY, ignoreCase = true)) {
+            return Violation(
+                "path_protected",
+                "Workspace files are not changed through this address; use the workspace path with the " +
+                    "workspace tools (workspace_write_file, workspace_edit_file, workspace_shell).",
+            )
+        }
+        if (!authority.equals(ownAuthority, ignoreCase = true)) return null
+        if (me.rerere.rikkahub.data.files.CredentialPaths.isDeniedRelativePath(decode(path).orEmpty())) {
+            return Violation(
                 "path_blocked",
                 "App credential stores and databases cannot be accessed by file tools.",
             )
-        } else {
-            null
         }
+        val file = ownProviderPath(raw, ownAuthority)
+            ?: return Violation("path_blocked", "The app serves no file at this address. Use the file's normal path.")
+        return (if (write) PathSafetyGuard.checkWrite(file) else PathSafetyGuard.check(file))
+            ?.let { Violation(it.code, it.detail) }
     }
+
+    /** [PathSafetyGuard.checkDeleteFloor] for one of the app's own addresses; null for any other. */
+    fun checkOwnDeleteFloor(raw: String, moveSource: Boolean = false): PathSafetyGuard.Violation? =
+        ownProviderPath(raw)?.let { PathSafetyGuard.checkDeleteFloor(it, moveSource = moveSource) }
 }
 
 /**

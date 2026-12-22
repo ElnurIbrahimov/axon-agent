@@ -42,6 +42,10 @@ class ScreenStepChecksTest {
         val send = SensitiveTargets.Target(Kind.SEND, "Send", "com.whatsapp")
         assertNull(sensitiveRecheckRefusal(approved = send, now = send))
         assertEquals("\"target_changed\"", sensitiveRecheckRefusal(send, now = null)!!["error"].toString())
+        val unknown = SensitiveTargets.Target(Kind.UNREADABLE, SensitiveTargets.NO_ANSWER_LABEL, "shop.example")
+        assertNull("his Allow covered more than a harmless button", sensitiveRecheckRefusal(unknown, now = null))
+        assertNull("the page still does not answer", sensitiveRecheckRefusal(unknown, unknown))
+        assertEquals("\"target_changed\"", sensitiveRecheckRefusal(unknown, SensitiveTargets.Target(Kind.PAY, "Pay", "shop.example"))!!["error"].toString())
         val other = SensitiveTargets.Target(Kind.DELETE, "Delete", "com.whatsapp")
         assertEquals("\"target_changed\"", sensitiveRecheckRefusal(send, other)!!["error"].toString())
     }

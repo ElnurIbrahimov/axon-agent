@@ -93,7 +93,7 @@ fun writeTextFileTool(context: Context): Tool = Tool(
         // content:// (no universal seek-to-end), so append on a content:// URI is an error.
         if (ContentUriSafetyGuard.isContentUri(rawPath)) {
             (ContentUriSafetyGuard.check(rawPath)
-                ?: ContentUriSafetyGuard.checkOwnProvider(rawPath, ContentUriSafetyGuard.OWN_FILE_PROVIDER_AUTHORITY))?.let { v ->
+                ?: ContentUriSafetyGuard.checkOwnProvider(rawPath, ContentUriSafetyGuard.OWN_FILE_PROVIDER_AUTHORITY, write = true))?.let { v ->
                 return@Tool errEnvelope(v.code, v.detail)
             }
             if (params["append"]?.jsonPrimitive?.booleanOrNull == true) {

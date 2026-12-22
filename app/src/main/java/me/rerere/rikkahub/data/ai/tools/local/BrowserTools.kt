@@ -180,7 +180,7 @@ private fun textPart(obj: JsonObject): List<UIMessagePart> =
  * route through kotlinx.serialization's JsonPrimitive which formats per the JSON spec
  * (also valid JS string syntax).
  */
-private fun jsString(s: String): String = JsonPrimitive(s).toString()
+internal fun jsString(s: String): String = JsonPrimitive(s).toString()
 
 /**
  * Wrap a tool's dispatch with a RUNNING -> OK/FAILED [me.rerere.rikkahub.browser.BrowserAiAction]
@@ -1411,7 +1411,7 @@ private fun parseFullArg(input: kotlinx.serialization.json.JsonElement): Boolean
  * Falls back to {error:'js_no_result'} on null and {error:'js_parse_failed'} on a
  * value that can't be parsed — both surface to the LLM cleanly without throwing.
  */
-private fun parseJsResult(raw: String?): JsonObject {
+internal fun parseJsResult(raw: String?): JsonObject {
     if (raw == null) return buildJsonObject { put("error", "js_no_result") }
     return runCatching {
         // evaluateJavascript wraps a JS string return value in JSON-quoted form, so
@@ -1686,9 +1686,16 @@ fun createBrowserTool(
         ?.ownedBy(invocationContext?.callerConversationId)
 }
 
+/**
+ * This tool, working only on [caller]'s page. A press is also checked once more here, like the
+ * screen tools check theirs: closest to the click, and the only check a Re-run gets, where the same
+ * selector or number may by now stand for another button.
+ */
 private fun Tool.ownedBy(caller: String?): Tool = copy(
     execute = { input ->
-        BrowserController.ownershipRefusal(caller)?.let { textPart(it) } ?: this.execute(input)
+        val refusal = BrowserController.ownershipRefusal(caller)
+            ?: if (name in BROWSER_PRESS_TOOLS) pressRefusal { cautious -> probeBrowserTarget(name, input, cautious) } else null
+        refusal?.let { textPart(it) } ?: this.execute(input)
     },
 )
 

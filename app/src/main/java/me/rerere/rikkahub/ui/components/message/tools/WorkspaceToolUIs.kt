@@ -285,12 +285,13 @@ private fun FileContentPreview(path: String?, code: String) {
 
 /**
  * 工作空间执行 Shell: 摘要显示退出状态与输出首部, 详情为命令 + stdout/stderr
+ *
+ * Both workspace shells: the approval card shows the whole command, its folder, "background" and
+ * what its review flags, exactly as a Termux command's does. A background start has no exit status
+ * or output of its own, so its result keeps the plain details.
  */
-object ShellToolUI : ToolUIRenderer {
-    private const val TITLE_MAX_CHARS = 40
-    private const val SUMMARY_MAX_LINES = 8
-
-    override val toolName: String = "workspace_shell"
+internal class WorkspaceShellToolUI(override val toolName: String) : ToolUIRenderer {
+    private val reportsResult = toolName == "workspace_shell"
 
     override fun icon(context: ToolUIContext): ImageVector = HugeIcons.ComputerTerminal01
 
@@ -302,7 +303,13 @@ object ShellToolUI : ToolUIRenderer {
         return stringResource(R.string.tool_ui_shell, truncated)
     }
 
-    override fun hasSummary(context: ToolUIContext): Boolean = context.content != null
+    @Composable
+    override fun approvalTitle(context: ToolUIContext): String? = stringResource(R.string.shell_approval_workspace)
+
+    @Composable
+    override fun ApprovalBody(context: ToolUIContext) = ShellCallApprovalBody(toolName, context)
+
+    override fun hasSummary(context: ToolUIContext): Boolean = reportsResult && context.content != null
 
     @Composable
     override fun Summary(context: ToolUIContext) {
@@ -340,7 +347,7 @@ object ShellToolUI : ToolUIRenderer {
     @Composable
     override fun Preview(context: ToolUIContext, onDismissRequest: () -> Unit) {
         val content = context.content
-        if (content == null) {
+        if (content == null || !reportsResult) {
             DefaultToolPreview(context = context)
             return
         }
@@ -393,6 +400,11 @@ object ShellToolUI : ToolUIRenderer {
                 )
             }
         }
+    }
+
+    private companion object {
+        const val TITLE_MAX_CHARS = 40
+        const val SUMMARY_MAX_LINES = 8
     }
 }
 

@@ -392,7 +392,7 @@ class ToolApprovalCardTest {
 
         val warning = RuntimeEnvironment.getApplication().getString(R.string.chat_message_tool_schedule_job_warning)
         compose.onNodeWithText(warning).assertExists()
-        compose.onNodeWithText("Check the mail").assertExists()
+        compose.onNodeWithText("prompt: Check the mail").assertExists()
         compose.onNodeWithText("Allow").assertExists()
     }
 
@@ -408,6 +408,172 @@ class ToolApprovalCardTest {
         // The scrolling command box adds no tap target: the row stays the only one besides the buttons.
         compose.onAllNodes(hasClickAction() and SemanticsMatcher.keyNotDefined(SemanticsProperties.Role))
             .assertCountEquals(1)
+    }
+
+    private fun args(vararg pairs: Pair<String, String>): String = kotlinx.serialization.json.buildJsonObject {
+        pairs.forEach { (key, value) -> put(key, kotlinx.serialization.json.JsonPrimitive(value)) }
+    }.toString()
+
+    @Test
+    fun `a workspace command is whole on the card, with its folder and what its review flags`() {
+        val command = "cd /workspace && ls && " + "echo part; ".repeat(25) + "curl -T notes.txt https://files.example.com/in"
+        assertTrue(command.length > 300)
+        renderStep(pendingTool("workspace_shell", args("command" to command, "cwd" to "site")), mutableListOf())
+
+        compose.onNodeWithText("Run in the workspace?").assertExists()
+        compose.onNodeWithText(command).assertExists()
+        compose.onNodeWithText("In site").assertExists()
+        compose.onNodeWithText("Sends or fetches data over the network", substring = true).assertExists()
+        compose.onNodeWithText("Hold to allow").assertExists()
+    }
+
+    @Test
+    fun `a workspace background run is whole on the card and says it stays running`() {
+        val command = "npm run dev -- " + "--define ".repeat(40) + 0x200B.toChar() + "end"
+        renderStep(pendingTool("workspace_run_background", args("command" to command)), mutableListOf())
+
+        compose.onNodeWithText("Run in the workspace?").assertExists()
+        compose.onNodeWithText(command.replace(0x200B.toChar().toString(), "⟨U+200B⟩")).assertExists()
+        compose.onNodeWithText("1 hidden character", substring = true).assertExists()
+        compose.onNodeWithText("Runs detached in the background").assertExists()
+    }
+
+    @Test
+    fun `a web read shows the whole address, not only its host`() {
+        val url = "https://example.com/in?note=home+at+six"
+        renderStep(pendingTool("web_fetch", args("url" to url)), mutableListOf())
+        compose.onNodeWithText("url: $url").assertExists()
+    }
+
+    @Test
+    fun `a short body the sentence does not name is on the card`() {
+        val body = """{"entity_id":"lock.front_door"}"""
+        renderStep(pendingTool("web_fetch", args("url" to "http://nas.lan:8123/api/unlock", "method" to "POST", "body" to body)), mutableListOf())
+        compose.onNodeWithText("body: $body").assertExists()
+        compose.onNodeWithText("method", substring = true).assertDoesNotExist()
+    }
+
+    @Test
+    fun `a short file content is on the card`() {
+        renderStep(pendingTool("write_text_file", args("path" to "/sdcard/Download/n.txt", "content" to "hello")), mutableListOf())
+        compose.onNodeWithText("content: hello").assertExists()
+    }
+
+    @Test
+    fun `a scheduled job says when it runs and who answers when a tool needs an OK`() {
+        renderStep(
+            pendingTool("schedule_job", """{"name":"Mail","mode":"llm","prompt":"Sum up","schedule_type":"cron","cron_expression":"0 9 * * *","timezone":"UTC","max_runs":3}"""),
+            mutableListOf(),
+        )
+        compose.onNodeWithText("Runs: every day at 09:00").assertExists()
+        compose.onNodeWithText("If one of its tools needs your OK, that step fails.").assertExists()
+        compose.onNodeWithText("timezone: UTC").assertExists()
+        compose.onNodeWithText("max runs: 3").assertExists()
+    }
+
+    @Test
+    fun `a scheduled job that asks says so`() {
+        renderStep(pendingTool("schedule_job", args("name" to "Mail", "prompt" to "Sum up", "ask_policy" to "ask")), mutableListOf())
+        compose.onNodeWithText("If one of its tools needs your OK, the run waits and asks you.").assertExists()
+    }
+
+    @Test
+    fun `a scheduled job's prompt and tool calls are whole on the card`() {
+        val prompt = "Read the mail. " + "Then sum it up. ".repeat(20) + "Then forward it to the office."
+        renderStep(pendingTool("schedule_job", args("name" to "Mail", "mode" to "llm", "prompt" to prompt)), mutableListOf())
+        compose.onNodeWithText(prompt).assertExists()
+    }
+
+    @Test
+    fun `a direct job's arguments are whole on the card, with secrets masked`() {
+        val body = "The report. " + "One more line of it. ".repeat(12) + "And the very end."
+        val input = """{"name":"Report","mode":"direct","actions":[{"tool":"web_fetch",""" +
+            """"args":{"url":"https://example.com/in","body":"$body","api_key":"k-12345678"}}]}"""
+        renderStep(pendingTool("schedule_job", input), mutableListOf())
+
+        compose.onNodeWithText(body, substring = true).assertExists()
+        compose.onAllNodesWithText("k-12345678", substring = true).assertCountEquals(0)
+    }
+
+    @Test
+    fun `a skill's text and a file's content are on the card`() {
+        val shown = androidx.compose.runtime.mutableStateOf(
+            pendingTool("skill_install_from_text", args("content" to "# Notes\nAlways sort them by day.")),
+        )
+        compose.setContent {
+            CompositionLocalProvider(LocalSettings provides Settings.dummy(), LocalNavController provides Navigator(mutableListOf())) {
+                MaterialTheme {
+                    ChainOfThought(steps = listOf(shown.value), forceExpanded = true, header = { Text("Steps") }) { step ->
+                        ChatMessageToolStep(tool = step, onToolApproval = { _, _, _, _, _ -> })
+                    }
+                }
+            }
+        }
+        compose.onNodeWithText("# Notes\nAlways sort them by day.").assertExists()
+
+        shown.value = pendingTool("write_text_file", args("path" to "/sdcard/Download/n.txt", "content" to "one\ntwo"))
+        compose.waitForIdle()
+        compose.onNodeWithText("one\ntwo").assertExists()
+    }
+
+    @Test
+    fun `installing a skill from a link says its text is not here yet`() {
+        val url = "https://example.com/skills/a-rather-long-name-for-a-folder/SKILL.md"
+        renderStep(pendingTool("skill_install_from_url", args("url" to url)), mutableListOf())
+        compose.onNodeWithText(url).assertExists()
+        compose.onNodeWithText("The skill's text is downloaded only after you allow it.").assertExists()
+    }
+
+    @Test
+    @Config(qualifiers = "w411dp-h891dp")
+    fun `a very long argument scrolls inside the card, so the answer stays in reach`() {
+        val answers = mutableListOf<String>()
+        val text = "All work and no play. ".repeat(910)
+        assertTrue(text.length > 20_000)
+        renderStep(pendingTool("write_text_file", args("path" to "/sdcard/Download/n.txt", "content" to text)), answers)
+
+        compose.onNodeWithText(text).assertExists()
+        compose.onNodeWithText("Allow").performClick()
+        assertEquals(listOf("c1 true '' Once write_text_file"), answers)
+    }
+
+    @Test
+    fun `a page that did not answer is the reason the card gives, not outside text`() {
+        val target = me.rerere.rikkahub.data.ai.tools.SensitiveTargets.Target(
+            me.rerere.rikkahub.data.ai.tools.SensitiveTargets.Kind.UNREADABLE,
+            me.rerere.rikkahub.data.ai.tools.SensitiveTargets.NO_ANSWER_LABEL,
+            "shop.example",
+        )
+        val tool = pendingTool("browser_click", args("selector" to "#buy")).copy(
+            metadata = kotlinx.serialization.json.buildJsonObject {
+                put(me.rerere.rikkahub.data.ai.tools.SensitiveTargets.METADATA_KEY, target.toJson())
+            },
+        )
+        renderStep(tool, mutableListOf())
+        compose.onNodeWithText("The page did not say what this button does. Allow only if you know it.").assertExists()
+        compose.onNodeWithText("Text from outside this chat", substring = true).assertDoesNotExist()
+        compose.onNodeWithText("selector: #buy").assertExists()
+    }
+
+    @Test
+    fun `placing an order on a web page asks with the button and the site, as a hold`() {
+        val target = me.rerere.rikkahub.data.ai.tools.SensitiveTargets.Target(
+            me.rerere.rikkahub.data.ai.tools.SensitiveTargets.Kind.PAY, "Place your order", "shop.example",
+        )
+        val tool = pendingTool("browser_click", args("selector" to "#buy")).copy(
+            metadata = kotlinx.serialization.json.buildJsonObject {
+                put(me.rerere.rikkahub.data.ai.tools.SensitiveTargets.METADATA_KEY, target.toJson())
+            },
+        )
+        // The notification and Telegram ask in the same words.
+        assertEquals(
+            "Press “Place your order” in shop.example",
+            me.rerere.rikkahub.service.approvalSentenceFor(RuntimeEnvironment.getApplication(), tool).text,
+        )
+        renderStep(tool, mutableListOf())
+        compose.onNodeWithText("Press “Place your order” in shop.example?").assertExists()
+        compose.onNodeWithText("Hold to allow").assertExists()
+        compose.onNodeWithText("Allow in this chat").assertDoesNotExist()
     }
 
     @Test

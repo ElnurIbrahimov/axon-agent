@@ -371,10 +371,18 @@ phone cannot resolve is left to the proxy, an accepted residual for a proxy insi
   / mcp / …) - the same list the web file route and agent file tools enforce, applied at
   the single boundary every content:// read crosses.
 - **Files that load into later prompts** (2026-11-16). The generic file tools (write, copy,
-  move, delete, mkdir, zip/unzip destination and entries, `ssh_download`, content-URI copies)
-  may read but never change `files/skills/**`, `files/forge/**`, a workspace's `linux/` root
-  or any `AGENTS.md` under `files/workspaces/**` (`PathSafetyGuard.checkWrite`, refusal code
-  `path_protected`). Without this, one approved or "Always allowed" `write_text_file` could
+  move, delete, mkdir, zip/unzip destination and entries, `ssh_download`) may read but never
+  change `files/skills/**`, `files/forge/**`, a workspace's `linux/` root or any `AGENTS.md`
+  under `files/workspaces/**` (`PathSafetyGuard.checkWrite`, refusal code `path_protected`).
+  Since 2026-12-22 this holds for the app's own `content://` addresses too; before that the
+  content branch checked only the credential list, so `content://<app>.fileprovider/upload/skills/...`
+  went around it. `ContentUriSafetyGuard.checkOwnProvider` turns such an address into the real path
+  behind it and runs the normal guard (`check` to read, `checkWrite` to write or extract, plus
+  `checkTreeWrite` and the delete floor to delete, move away or replace). An address whose root the
+  provider does not serve is refused, the app's own documents provider (`<app>.documents`) is never
+  written through (use the workspace path), and `GuardedFileProvider` applies the same write rule
+  itself as the last line. A move to a `content://` target checks its local source like any other
+  move. Without this rule, one approved or "Always allowed" `write_text_file` could
   plant instructions in every future system prompt, past the skill-install card that asks
   even in YOLO. The workspace's own tools keep their per-call card for these paths, and a
   workspace write to `AGENTS.md`, `~/.agents` or `/skills` now asks even in YOLO
@@ -950,6 +958,23 @@ card waits does not turn the approved press into a refusal. A press run outside 
 saved workflow, Re-run) carries no approval and is refused when it would land on one. scroll's
 sideways fallback swipe is refused where it would cross a row of the phone, contacts or messages
 app (`row_swipe_refused`).
+
+The built-in browser follows the same rule since 2026-12-22 (`BrowserPressProbe`): browser_click,
+browser_click_and_read, browser_submit and an Enter by browser_press_key are in `PROBED_TOOLS`. A
+read-only script asks the open page which control the call would press (the button around a clicked
+icon, the submit button of the form Enter is in) and for its labels; they go through
+`SensitiveTargets.classify`, and the site's host stands where the app's package would. A form with
+card fields, or a payment provider's frame in it, counts as a payment whatever its button says.
+A real button counts by its first three words however long it is ("Pay $45.99 with Visa ending
+1234"). Search boxes, cookie banners, text fields and plain links whose headline merely holds such a
+word stay quiet, also when they count clicks with an inline onclick; a word that deletes counts on a
+link too, and a link that acts by itself (data-method, data-turbo-method, data-confirm, hx-..., or no
+web address) is judged as a button. The tool checks once more
+right before it clicks (`ownedBy`), which is also what a Re-run gets. The page is untrusted: its
+answer is only a label (120 characters, hidden characters written out). A page that does not answer
+within 2 seconds asks and the card says so; that Allow holds when the page then turns out to say
+something harmless. A hostile page can still lie about its own button; the rule covers an agent
+steered into a real one. The tools do not reach inside frames, so neither does the check.
 
 B4 (2026-12-13) screen and listing fixes:
 - An action whose window's app can't be read (a screen change under way) is refused with

@@ -14,6 +14,10 @@ tool's name:
   - the working folder, file path or session;
   - for an edit, both the replaced text and the new text;
   - for session input, whether Enter follows and which keys are sent.
+  The two workspace shells (`workspace_shell`, `workspace_run_background`) use the same card body:
+  the whole command, its folder, "background" and what the review flags. Every other tool's card
+  shows the arguments its line cuts or leaves out in the same scrolling box, secrets masked
+  (`wholeArguments` in `ui/components/message/tools/WholeArguments.kt`).
 - **Hidden characters.** Characters that render as nothing or reorder a line are written out as
   `⟨U+XXXX⟩`, with a red count above the box. That covers control characters, bidi overrides,
   zero-width marks and tag characters. Source: `data/ai/tools/ShellApprovalText.kt`.
@@ -23,6 +27,8 @@ tool's name:
     fewer, in Termux's home, with no working folder or background run.
   - Anything else says "open Axon to read it".
   - The web API answers `approve_in_app`.
+  - A `workspace_shell` command follows the same rule (no `cwd`); a background run is never
+    approved there.
   - ssh, Shizuku, file writes and edits, `skill_export_to_termux` and `termux_read_file` are never
     approved there. Their in-app cards show the command, host and stdin, or the path.
   - The web confirmation is bound to the call: the tool, the end of its call id, and the

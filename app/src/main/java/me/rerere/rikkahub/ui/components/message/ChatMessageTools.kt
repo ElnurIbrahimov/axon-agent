@@ -54,7 +54,6 @@ import kotlinx.serialization.json.jsonPrimitive
 import me.rerere.ai.ui.ToolApprovalState
 import me.rerere.ai.ui.effectiveSource
 import me.rerere.ai.ui.UIMessagePart
-import me.rerere.common.http.jsonObjectOrNull
 import me.rerere.hugeicons.HugeIcons
 import me.rerere.hugeicons.stroke.BubbleChatQuestion
 import me.rerere.hugeicons.stroke.Refresh03
@@ -62,16 +61,17 @@ import me.rerere.hugeicons.stroke.Tick01
 import me.rerere.hugeicons.stroke.Tools
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.ai.tools.ToolResultProvenance
+import me.rerere.rikkahub.ui.components.message.tools.CardLine
 import me.rerere.rikkahub.ui.components.message.tools.ToolUIContext
 import me.rerere.rikkahub.ui.components.message.tools.ToolUIRegistry
 import me.rerere.rikkahub.ui.components.message.tools.ToolUIRenderer
+import me.rerere.rikkahub.ui.components.message.tools.WholeArguments
 import me.rerere.rikkahub.ui.components.richtext.ZoomableAsyncImage
 import me.rerere.rikkahub.ui.components.ui.ChainOfThoughtScope
 import me.rerere.rikkahub.ui.components.ui.DotLoading
 import me.rerere.rikkahub.ui.context.LocalToaster
 import me.rerere.rikkahub.ui.modifier.shimmer
 import me.rerere.rikkahub.utils.JsonInstant
-import me.rerere.rikkahub.utils.jsonPrimitiveOrNull
 import me.rerere.rikkahub.ui.components.ui.AppBottomSheet
 import me.rerere.rikkahub.ui.components.ui.AppQuietButton
 import me.rerere.rikkahub.ui.components.ui.AppSecondaryButton
@@ -80,10 +80,7 @@ import me.rerere.rikkahub.ui.theme.appSurfaces
 
 // Per-tool icon/title/summary/preview rendering now lives in ToolUIRegistry
 // (see message/tools/BuiltinToolUIs.kt). This file only keeps the cross-cutting
-// approval-card UI and the interactive ask_user flow, plus the small JSON helper
-// they rely on.
-private fun JsonElement?.getStringContent(key: String): String? =
-    this?.jsonObjectOrNull?.get(key)?.jsonPrimitiveOrNull?.contentOrNull
+// approval-card UI and the interactive ask_user flow.
 
 private const val ASK_USER_TOOL_NAME = "ask_user"
 
@@ -336,6 +333,8 @@ fun ChainOfThoughtScope.ChatMessageToolStep(
                                 else -> stringResource(R.string.tool_approval_sentence, sentence.text)
                             },
                             detail = when {
+                                sensitive?.label == me.rerere.rikkahub.data.ai.tools.SensitiveTargets.NO_ANSWER_LABEL ->
+                                    stringResource(R.string.tool_approval_press_no_answer_detail)
                                 cautiousPress -> stringResource(R.string.tool_approval_press_caution_detail)
                                 sensitive != null -> stringResource(R.string.tool_approval_sensitive_detail)
                                 ownTitle != null -> renderer.approvalDetail(context) ?: tool.toolName
@@ -388,68 +387,25 @@ fun ChainOfThoughtScope.ChatMessageToolStep(
                                     )
                                 }
                                 renderer.ApprovalBody(context)
-                                // schedule_job is the one approval that AUTHORISES future autonomous
-                                // execution, not just one tool. Surface the consequence here so the
-                                // user knows what they're approving — every tool the cron prompt
-                                // invokes will run without prompts. (HARDLINE blocks still apply.)
-                                if (tool.toolName == "schedule_job") {
-                                    Text(
-                                        text = stringResource(R.string.chat_message_tool_schedule_job_warning),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.error,
-                                    )
-                                    // Surface mode-specific detail so the user sees WHAT will run.
-                                    val jobInput = tool.inputAsJson()
-                                    val mode = jobInput.getStringContent("mode")
-                                    if (mode == "direct") {
-                                        val actions = runCatching {
-                                            (jobInput as? JsonObject)?.get("actions")
-                                                ?.jsonArray
-                                        }.getOrNull()
-                                        if (actions != null) {
-                                            Column {
-                                                actions.forEachIndexed { i, el ->
-                                                    val obj = el as? JsonObject
-                                                    val toolName = obj?.get("tool")?.jsonPrimitive?.contentOrNull ?: "?"
-                                                    val args = obj?.get("args")?.toString().orEmpty()
-                                                    val truncatedArgs = if (args.length > 120) args.take(120) + "…" else args
-                                                    Text(
-                                                        text = "  ${i + 1}. $toolName $truncatedArgs",
-                                                        style = MaterialTheme.typography.labelSmall,
-                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                    )
-                                                }
-                                            }
-                                        }
-                                    } else if (mode == "llm") {
-                                        val prompt = jobInput.getStringContent("prompt").orEmpty()
-                                        if (prompt.isNotEmpty()) {
-                                            val truncatedPrompt = if (prompt.length > 200) prompt.take(200) + "…" else prompt
-                                            Text(
-                                                text = truncatedPrompt,
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            )
-                                        }
-                                    }
-                                }
                                 // MCP control tools: render args via the redacting helper so headers
                                 // like Authorization / X-Api-Key never appear plainly in the approval
                                 // card. Generic args display would leak them (audit finding).
-                                if (tool.toolName.startsWith("mcp_")) {
-                                    val mcpRendered = runCatching {
+                                val mcpRendered = if (tool.toolName.startsWith("mcp_")) {
+                                    runCatching {
                                         (tool.inputAsJson() as? JsonObject)?.let {
                                             me.rerere.rikkahub.data.ai.mcp.control.McpApprovalRenderer
                                                 .render(tool.toolName, it)
                                         }
                                     }.getOrNull()
-                                    if (!mcpRendered.isNullOrBlank()) {
-                                        Text(
-                                            text = mcpRendered,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        )
-                                    }
+                                } else {
+                                    null
+                                }
+                                if (!mcpRendered.isNullOrBlank()) {
+                                    Text(
+                                        text = mcpRendered,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
                                 }
                                 // Workflow_* mutators: human-readable approval body ("Create workflow X /
                                 // When: WiFi connects to HomeWiFi / Do: 1. ssh_exec_saved(host=home) / …").
@@ -467,6 +423,36 @@ fun ChainOfThoughtScope.ChatMessageToolStep(
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         )
                                     }
+                                }
+                                me.rerere.rikkahub.ui.components.message.tools.JobApprovalNote(tool.toolName, tool.inputAsJson())
+                                // What the lines above do not show in full, whole: he approves what he can read.
+                                if (mcpRendered.isNullOrBlank()) {
+                                    val cardLine = when {
+                                        sensitive != null -> CardLine.Sentence(emptySet())
+                                        ownTitle != null -> CardLine.Words(ownTitle + "\n" + renderer.approvalDetail(context).orEmpty())
+                                        sentence.keyArgs != null -> CardLine.Arguments
+                                        else -> CardLine.Sentence(sentence.says)
+                                    }
+                                    WholeArguments(tool, cardLine)
+                                }
+                                if (tool.toolName == "skill_install_from_url") {
+                                    Text(
+                                        text = stringResource(R.string.tool_approval_skill_url_note),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.error,
+                                    )
+                                }
+                                // schedule_job is the one approval that AUTHORISES future autonomous
+                                // execution, not just one tool. Surface the consequence here so the
+                                // user knows what they're approving — every tool the cron prompt
+                                // invokes will run without prompts. (HARDLINE blocks still apply.)
+                                // Its prompt or tool calls are above, whole.
+                                if (tool.toolName == "schedule_job") {
+                                    Text(
+                                        text = stringResource(R.string.chat_message_tool_schedule_job_warning),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.error,
+                                    )
                                 }
                                 // For screen-read tools "Always allow" is really
                                 // "this app for 8 hours", so the card names the app the grant would

@@ -10,7 +10,8 @@ import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 
 /**
- * What a Termux call will really do, written out for the person approving it.
+ * What a shell call (Termux, ssh, Shizuku, the workspace) will really do, written out for the
+ * person approving it.
  *
  * The approval card, the notification and the web prompt all used to show only the tool's name,
  * so a command steered by a web page was approved unseen. Characters that render as nothing or
@@ -44,7 +45,8 @@ object ShellApprovalText {
     // The base lists ShellRisk's shell-tool sets, TOOLS and ToolApprovalDefaults.TASK_SCOPED_GRANTS
     // are built from (with ShellRisk.WORKSPACE_SHELLS). They name nothing from another object:
     // ShellRisk and ToolApprovalDefaults read them while those are being set up, so a reference
-    // back would read a field that is not set yet.
+    // back would read a field that is not set yet. The functions below run later, so they may read
+    // ShellRisk.WORKSPACE_SHELLS; no list here may.
 
     /** Termux's shells: a one-off command, and a session's start and its typed input. */
     val TERMUX_SHELLS: Set<String> = setOf("termux_run_command", "termux_session_start", "termux_session_send")
@@ -58,8 +60,14 @@ object ShellApprovalText {
     /** The shells that run on his phone: Termux's, and Shizuku's (the shell user, no root). */
     val PHONE_SHELL_TOOLS: Set<String> = TERMUX_SHELLS + "shizuku_exec"
 
-    /** Every tool whose card shows the command, file text or typed input it will run. */
+    /**
+     * The shell tools a task grant covers and the paid intent check reads. The workspace's shells
+     * are not here (they have neither), though their card shows the command whole too: [hasBody].
+     */
     val TOOLS: Set<String> = PHONE_SHELL_TOOLS + TERMUX_FILE_WRITERS + SSH_SHELLS
+
+    /** Whether the card of [toolName] shows the command, file text or typed input it will run. */
+    fun hasBody(toolName: String): Boolean = toolName in TOOLS || toolName in ShellRisk.WORKSPACE_SHELLS
 
     /**
      * Tools whose approval means nothing unless the person reads what they will do: a shell
@@ -104,7 +112,7 @@ object ShellApprovalText {
     }
 
     fun body(toolName: String, inputJson: String): Body? {
-        if (toolName !in TOOLS) return null
+        if (!hasBody(toolName)) return null
         val parsed = try {
             json.parseToJsonElement(inputJson.ifBlank { "{}" })
         } catch (e: Exception) {
@@ -116,7 +124,7 @@ object ShellApprovalText {
     }
 
     fun body(toolName: String, args: JsonElement?): Body? {
-        if (toolName !in TOOLS) return null
+        if (!hasBody(toolName)) return null
         val obj = args as? JsonObject ?: return rawBody(args?.toString().orEmpty())
         fun str(key: String) = (obj[key] as? JsonPrimitive)?.contentOrNull
         fun bool(key: String) = (obj[key] as? JsonPrimitive)?.booleanOrNull
@@ -133,6 +141,12 @@ object ShellApprovalText {
                     modes = listOfNotNull("background".takeIf { bool("background") == true }),
                 )
             }
+            in ShellRisk.WORKSPACE_SHELLS -> build(
+                Kind.COMMAND,
+                str("command").orEmpty(),
+                workingDir = str("cwd")?.takeIf { it.isNotBlank() },
+                modes = listOfNotNull("background".takeIf { toolName == "workspace_run_background" }),
+            )
             "shizuku_exec" -> build(Kind.COMMAND, str("command").orEmpty(), target = "Shizuku")
             "ssh_exec", "ssh_exec_saved" -> {
                 val stdin = str("stdin")?.takeIf { it.isNotEmpty() }
@@ -163,24 +177,27 @@ object ShellApprovalText {
 
     /**
      * The shade may approve only a single short line with nothing hidden, run plainly in Termux's
-     * home; anything more (a working folder, a background or remote run, a file) opens the app.
+     * home or the workspace's own folder; anything more (another working folder, a background or
+     * remote run, a file) opens the app.
      */
     fun shade(toolName: String, inputJson: String): ShadeApproval? {
         val body = body(toolName, inputJson) ?: return null
         val singleShort = body.lineCount <= 1 && body.text.length <= SHADE_MAX_CHARS && body.hiddenCount == 0
         val approvable = singleShort && body.replaced == null && body.keys.isEmpty() &&
             body.workingDir == null && body.modes.isEmpty() && body.target == null &&
-            toolName in TERMUX_SHELLS &&
+            (toolName in TERMUX_SHELLS || toolName in ShellRisk.WORKSPACE_SHELLS) &&
             ShellRisk.assess(toolName, inputJson).isEmpty()
         return ShadeApproval(body.text, body.lineCount, approvable)
     }
 
     /**
      * Whether a surface that shows only a line of text (the notification shade, the web phone
-     * prompt) may approve this call. A tool outside [NEEDS_FULL_VIEW] keeps its old rule.
+     * prompt) may approve this call. A tool that is neither in [NEEDS_FULL_VIEW] nor a workspace
+     * shell keeps its old rule.
      */
     fun approvableOutsideApp(toolName: String, inputJson: String): Boolean =
-        toolName !in NEEDS_FULL_VIEW || shade(toolName, inputJson)?.approveInShade == true
+        (toolName !in NEEDS_FULL_VIEW && toolName !in ShellRisk.WORKSPACE_SHELLS) ||
+            shade(toolName, inputJson)?.approveInShade == true
 
     private fun rawBody(raw: String): Body = build(Kind.COMMAND, raw)
 

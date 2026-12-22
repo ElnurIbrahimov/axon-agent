@@ -67,7 +67,7 @@ fun openFileTool(
         // the DocumentsProvider already exposes a readable content:// URI).
         if (ContentUriSafetyGuard.isContentUri(rawPath)) {
             (ContentUriSafetyGuard.check(rawPath)
-                ?: ContentUriSafetyGuard.checkOwnProvider(rawPath, ContentUriSafetyGuard.OWN_FILE_PROVIDER_AUTHORITY))?.let { v ->
+                ?: ContentUriSafetyGuard.checkOwnProvider(rawPath, ContentUriSafetyGuard.OWN_FILE_PROVIDER_AUTHORITY, write = false))?.let { v ->
                 return@Tool listOf(UIMessagePart.Text(fmErrEnvelope(v.code, v.detail)))
             }
             val uri = android.net.Uri.parse(rawPath)

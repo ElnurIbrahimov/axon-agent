@@ -2206,10 +2206,10 @@ class GenerationLoop(
         // For a stop left out of [wrapUpStopReasons]: true when the summary is still wanted (the
         // reflection gave no guidance). Asked once, only when the reply has no closing words.
         decideWrapUp: (suspend (stopReason: String, messages: List<UIMessage>) -> Boolean)? = null,
-        // What a screen call would press, read from the live screen (probeSensitiveTarget), judged with
+        // What a call would press, read from the live screen or browser page (probePressTarget), judged with
         // the wider list when [cautious]: the proposal, resume and run-time checks all read it here.
-        probeTarget: (toolName: String, input: JsonElement, cautious: Boolean) -> me.rerere.rikkahub.data.ai.tools.SensitiveTargets.Target? =
-            { name, input, cautious -> me.rerere.rikkahub.data.ai.tools.local.probeSensitiveTarget(name, input, cautious) },
+        probeTarget: suspend (toolName: String, input: JsonElement, cautious: Boolean) -> me.rerere.rikkahub.data.ai.tools.SensitiveTargets.Target? =
+            { name, input, cautious -> me.rerere.rikkahub.data.ai.tools.local.probePressTarget(name, input, cautious) },
         // Returns once the caller has saved the "started" mark ([startedAt]) of [toolCallId], which
         // the loop has just emitted. A call with side effects runs only after it (see runToolBatch).
         awaitToolStartSaved: suspend (toolCallId: String, startedAt: Long) -> Unit = { _, _ -> },
@@ -2336,7 +2336,7 @@ class GenerationLoop(
         private val continueTask: Boolean,
         private val wrapUpStopReasons: Set<String>,
         private val decideWrapUp: (suspend (stopReason: String, messages: List<UIMessage>) -> Boolean)?,
-        private val probeTarget: (toolName: String, input: JsonElement, cautious: Boolean) -> me.rerere.rikkahub.data.ai.tools.SensitiveTargets.Target?,
+        private val probeTarget: suspend (toolName: String, input: JsonElement, cautious: Boolean) -> me.rerere.rikkahub.data.ai.tools.SensitiveTargets.Target?,
         private val awaitToolStartSaved: suspend (toolCallId: String, startedAt: Long) -> Unit,
     ) : FlowCollector<GenerationChunk> by collector {
         val provider = model.findProvider(settings.providers) ?: error("Provider not found")
@@ -2848,7 +2848,7 @@ class GenerationLoop(
                     tool.inputAsJson(),
                     me.rerere.rikkahub.data.ai.tools.SensitiveTargets.cautiousFor(approved, messages),
                 )
-                if (now == null || now.label != approved.label || now.packageName != approved.packageName) {
+                if (sensitiveRecheckRefusal(approved, now) != null) {
                     Log.w(TAG, "generateText: ${tool.toolName} target changed while waiting for approval")
                     return tool.copy(
                         output = listOf(

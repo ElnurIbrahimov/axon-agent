@@ -54,8 +54,12 @@ internal fun screenActionFailed(toolName: String, output: List<UIMessagePart>): 
  * proposed or approved. An approved Send / Pay / Delete / ... must still be the same button in the
  * same app; a call that now lands on one (an earlier call typed the text that turned a mic button
  * into Send) is refused so it can be asked about. Null lets the call run.
+ *
+ * A press approved on a page that would not say what it is ([SensitiveTargets.NO_ANSWER_LABEL]) runs
+ * when the page has since answered and it is nothing to ask about: his Allow covered more than that.
  */
 internal fun sensitiveRecheckRefusal(approved: SensitiveTargets.Target?, now: SensitiveTargets.Target?): JsonObject? = when {
+    approved?.label == SensitiveTargets.NO_ANSWER_LABEL && now == null -> null
     approved != null ->
         if (now == null || now.label != approved.label || now.packageName != approved.packageName) {
             buildJsonObject {

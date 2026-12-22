@@ -225,6 +225,9 @@ something states it.
 - content:// writes open with mode "wt" ("w" only where "wt" is unsupported): plain "w" does not
   truncate on many providers, and a shorter write left the old tail behind.
 - The refusal reads: use a new name; only replace it if the owner asked.
+- An address of the app's own (`content://<app>.fileprovider/...`) passes the same path rules as the
+  file's normal path (2026-12-22): skills, staged Forge skills, a workspace's `AGENTS.md` and Linux
+  root are `path_protected` for every writing tool, and `content://<app>.documents/...` is read-only.
 
 ## Every other tool, one line each (2026-12-16)
 
@@ -238,7 +241,7 @@ in this file, so a new tool adds its line here (or to a family row above) in the
 | `ask_user` | READ_ONLY | Ask the user one or more questions when you need clarification, additional information, or confirmation. |
 | `batch_delete` | WRITE_LOCAL | Delete many files or directories in one call. |
 | `browser_back` | REMOTE_READ | Navigate the browser one step back in history. |
-| `browser_click` | PRIVILEGED | Click an element matching a CSS selector. |
+| `browser_click` | PRIVILEGED | Click an element matching a CSS selector. This, `browser_click_and_read`, `browser_submit` and Enter by `browser_press_key` always ask when they would press Send, Pay, Delete or the like (security-hardening.md, "Screen presses after outside text"). `python tools/browser-press-probe/run.py` checks what it reads off sample pages. |
 | `browser_current_url` | REMOTE_READ | Return the browser's current URL and page title. |
 | `browser_done` | READ_ONLY | Signal that the AI has finished its current browser task. |
 | `browser_eval_js` | PRIVILEGED | Run arbitrary JavaScript in the page and return its last expression. |

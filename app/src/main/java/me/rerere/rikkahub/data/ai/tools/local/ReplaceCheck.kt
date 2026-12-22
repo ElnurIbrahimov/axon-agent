@@ -39,12 +39,14 @@ internal fun localReplaceCheck(target: File, overwrite: Boolean): ReplaceCheck {
  * [name] first. It is empty only when its stream reads nothing, or when it cannot be opened and
  * [providerSaysEmpty] (the provider's own answer: missing or 0 bytes) says so. FileNotFoundException
  * is Android's catch-all for any failed provider open (an offline cloud tree too), so on its own it
- * proves nothing. A SecurityException propagates (the caller answers "not granted").
+ * proves nothing. A SecurityException propagates (the caller answers "not granted"). [floor] is the
+ * delete floor for what would be replaced, asked only when something is there to replace.
  */
 internal fun streamReplaceCheck(
     name: String,
     overwrite: Boolean,
     providerSaysEmpty: () -> Boolean = { false },
+    floor: () -> PathSafetyGuard.Violation? = { null },
     open: () -> InputStream?,
 ): ReplaceCheck {
     fun askProvider(): Boolean = try {
@@ -64,6 +66,7 @@ internal fun streamReplaceCheck(
     }
     if (!holdsData) return ReplaceCheck.Go(null)
     if (!overwrite) return ReplaceCheck.Refuse("file_exists", FM_REPLACE_REFUSAL)
+    floor()?.let { return ReplaceCheck.Refuse(it.code, it.detail) }
     return try {
         ReplaceCheck.Go(AgentTrash.keepStreamBeforeReplace(name, open))
     } catch (e: IOException) {

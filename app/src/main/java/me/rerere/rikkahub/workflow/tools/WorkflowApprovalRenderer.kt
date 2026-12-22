@@ -1,6 +1,8 @@
 package me.rerere.rikkahub.workflow.tools
 
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
@@ -214,6 +216,15 @@ object WorkflowApprovalRenderer {
     private fun isSensitiveKey(key: String): Boolean {
         val lower = key.lowercase().replace("-", "_").replace(" ", "_")
         return SENSITIVE_KEY_PARTS.any { part -> lower == part || lower.contains(part) }
+    }
+
+    /** [element] with every value under a secret-shaped name masked: this list's names on top of the shared ones. */
+    fun redact(element: JsonElement): JsonElement = maskNamed(me.rerere.rikkahub.utils.SecretRedaction.redact(element))
+
+    private fun maskNamed(element: JsonElement): JsonElement = when (element) {
+        is JsonObject -> JsonObject(element.mapValues { (key, value) -> if (isSensitiveKey(key)) JsonPrimitive("***") else maskNamed(value) })
+        is JsonArray -> JsonArray(element.map(::maskNamed))
+        else -> element
     }
 
     private val SENSITIVE_KEY_PARTS = setOf(

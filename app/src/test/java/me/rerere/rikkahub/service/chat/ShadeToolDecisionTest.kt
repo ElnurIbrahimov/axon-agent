@@ -31,6 +31,14 @@ class ShadeToolDecisionTest {
     }
 
     @Test
+    fun `a workspace command may be approved from the shade only as one short plain line`() {
+        assertTrue(shadeOffersToolDecision("workspace_shell", """{"command":"ls -la"}"""))
+        assertFalse(shadeOffersToolDecision("workspace_shell", """{"command":"ls ${"a ".repeat(150)}"}"""))
+        assertFalse(shadeOffersToolDecision("workspace_shell", """{"command":"cd x\nrm -rf build"}"""))
+        assertFalse(shadeOffersToolDecision("workspace_run_background", """{"command":"npm run dev"}"""))
+    }
+
+    @Test
     fun `other tools keep the existing rule`() {
         assertTrue(shadeOffersToolDecision("search_web", """{"query":"x"}"""))
         assertFalse(shadeOffersToolDecision("mcp_add", "{}"))

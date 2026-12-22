@@ -30,6 +30,7 @@ fun approvalSentenceFor(context: Context, tool: UIMessagePart.Tool): ApprovalSen
     val point = ApprovalPoint.of(tool)
     val args = tool.inputAsJson()
     val target = point?.let { ApprovalTarget(it.label, it.packageName?.let { pkg -> appLabelOf(context, pkg) }) }
+        ?: pageTarget(tool)
         ?: notificationTarget(context, tool.toolName, args)
     val ownChat = me.rerere.rikkahub.data.telegram.TelegramBotPreferences.lastReadDefaultChatId?.toString()
     // A calendar edit names the event and its calendar, read from the phone's calendar now.
@@ -43,6 +44,12 @@ fun approvalSentenceFor(context: Context, tool: UIMessagePart.Tool): ApprovalSen
     return me.rerere.rikkahub.data.ai.media.MediaLedger.approvalNote(tool.toolName)
         ?.let { note -> sentence.copy(text = "${sentence.text} ($note)") }
         ?: sentence
+}
+
+/** The button and site of a browser press that asked because of what it commits (SensitiveTargets). */
+private fun pageTarget(tool: UIMessagePart.Tool): ApprovalTarget? {
+    if (tool.toolName !in me.rerere.rikkahub.data.ai.tools.local.BROWSER_PRESS_TOOLS) return null
+    return me.rerere.rikkahub.data.ai.tools.SensitiveTargets.of(tool)?.let { ApprovalTarget(it.label, it.packageName) }
 }
 
 /** A notification reply or button press names the app the notification came from, read off its key. */

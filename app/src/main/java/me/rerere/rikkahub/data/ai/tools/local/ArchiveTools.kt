@@ -47,14 +47,15 @@ private const val UNZIP_MAX_ENTRY_BYTES = 1L * 1024 * 1024 * 1024
 
 /**
  * Guard a single archive path argument the same way the file-manager tools do: content://
- * URIs go through [ContentUriSafetyGuard] (structural; SAF grant is the real gate), every
+ * URIs go through [ContentUriSafetyGuard] (structural; SAF grant is the real gate, and an address
+ * of the app's own passes the rules of the path behind it, [write] included), every
  * other path is `~`-expanded then run through [PathSafetyGuard] on its file:// -stripped
  * form. Returns null when safe, otherwise an [arcErr] envelope to return verbatim.
  */
 private fun guardArchivePath(raw: String, tree: Boolean = false, write: Boolean = false): List<UIMessagePart>? {
     if (isContent(raw)) {
         (ContentUriSafetyGuard.check(raw)
-            ?: ContentUriSafetyGuard.checkOwnProvider(raw, ContentUriSafetyGuard.OWN_FILE_PROVIDER_AUTHORITY))
+            ?: ContentUriSafetyGuard.checkOwnProvider(raw, ContentUriSafetyGuard.OWN_FILE_PROVIDER_AUTHORITY, write))
             ?.let { return arcErr(it.code, "detail" to it.detail) }
         return null
     }
@@ -210,7 +211,7 @@ fun zipFilesTool(context: Context): Tool = Tool(
         val overwriteDestination = obj["overwrite"]?.jsonPrimitive?.contentOrNull?.toBooleanStrictOrNull() ?: false
         val replaceCheck = try {
             if (isContent(destination)) {
-                streamReplaceCheck(contentDocName(destination), overwriteDestination, { ContentUriResolver.providerSaysEmpty(context, destination) }) { ContentUriResolver.openInput(context, destination) }
+                streamReplaceCheck(contentDocName(destination), overwriteDestination, { ContentUriResolver.providerSaysEmpty(context, destination) }, { ContentUriSafetyGuard.checkOwnDeleteFloor(destination) }) { ContentUriResolver.openInput(context, destination) }
             } else {
                 localReplaceCheck(File(destination.removePrefix("file://")), overwriteDestination)
             }

@@ -23,6 +23,14 @@ class ApprovalSentenceTest {
     }
 
     @Test
+    fun `a press on a web page names the button and the site`() {
+        val s = ask("browser_click", """{"selector":"#buy"}""", ApprovalTarget("Place your order", "shop.example"))
+        assertEquals("Press “Place your order” in shop.example", s.text)
+        assertTrue(s.irreversible)
+        assertEquals("selector: #buy", ask("browser_click", """{"selector":"#buy"}""").keyArgs)
+    }
+
+    @Test
     fun `an overwrite says replace and the trash`() {
         assertEquals(
             "Replace /sdcard/Documents/notes.txt (the old file goes to the trash)",

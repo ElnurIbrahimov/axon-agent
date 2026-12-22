@@ -49,8 +49,8 @@ internal fun postsChatNotifications(conversation: me.rerere.rikkahub.data.model.
 
 /**
  * Whether the approval notice may carry Approve/Deny. Tools that may never be always-allowed need
- * the in-app card; a Termux call may be answered from the shade only when its command is one short
- * plain line, shown whole in the notice.
+ * the in-app card; a Termux or workspace command may be answered from the shade only when it is one
+ * short plain line, shown whole in the notice.
  */
 internal fun shadeOffersToolDecision(toolName: String, input: String): Boolean =
     toolName !in me.rerere.rikkahub.data.ai.tools.ToolApprovalDefaults.NO_ALWAYS_ALLOW &&
@@ -204,7 +204,7 @@ internal class ChatNotificationController(private val host: NotificationHost) {
         val toolName = pendingTool.toolName
             .removePrefix("mcp__")
             .substringAfter("__", missingDelimiterValue = pendingTool.toolName.removePrefix("mcp__"))
-        // A Termux call shows what it will run. Only a single short plain line may be approved
+        // A shell call shows what it will run. Only a single short plain line may be approved
         // from the shade; anything longer, multi-line or with hidden characters opens the app.
         val shade = me.rerere.rikkahub.data.ai.tools.ShellApprovalText.shade(pendingTool.toolName, pendingTool.input)
         val needsApproval = host.context.getString(R.string.setting_mcp_page_needs_approval)
@@ -226,7 +226,11 @@ internal class ChatNotificationController(private val host: NotificationHost) {
                 shade == null -> "$needsApproval: ${sentence.text}"
                 shade.approveInShade -> "$needsApproval: ${shade.text}"
                 else -> host.context.resources.getQuantityString(
-                    R.plurals.termux_approval_open_app,
+                    if (pendingTool.toolName in me.rerere.rikkahub.data.ai.tools.ShellRisk.WORKSPACE_SHELLS) {
+                        R.plurals.workspace_approval_open_app
+                    } else {
+                        R.plurals.termux_approval_open_app
+                    },
                     shade.lineCount.coerceAtLeast(1),
                     shade.lineCount.coerceAtLeast(1),
                 )

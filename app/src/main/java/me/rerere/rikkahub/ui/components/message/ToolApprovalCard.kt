@@ -148,7 +148,8 @@ internal fun ToolApprovalCard(
                     text = title,
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.SemiBold,
-                    maxLines = 2,
+                    // Room for a whole sentence: a message's text stands in it.
+                    maxLines = 4,
                     overflow = TextOverflow.Ellipsis,
                 )
                 if (detail != null) {
@@ -156,7 +157,8 @@ internal fun ToolApprovalCard(
                         text = detail,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
+                        // Room for the arguments the line names; one line hid all but the first.
+                        maxLines = 4,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }

@@ -21,6 +21,14 @@ class WebApprovalDetailTest {
     }
 
     @Test
+    fun `a workspace command names its first line too`() {
+        assertEquals(
+            "workspace_shell #abc123: ls -la",
+            webApprovalDetail(tool("call_000abc123", "workspace_shell", """{"command":"ls -la"}""")),
+        )
+    }
+
+    @Test
     fun `a long first line is clipped but the line count survives`() {
         val detail = webApprovalDetail(
             tool("call_1", "termux_run_command", """{"command":"echo ${"y".repeat(300)}\nrm x"}"""),

@@ -23,21 +23,31 @@ import java.util.Base64 as JBase64
  * trees / single-document URIs via [ContentUriResolver].
  *
  * Security: [ContentUriSafetyGuard] does structural validation; the OS-level SAF grant is
- * the access gate. URIs pointing at the app's OWN FileProvider additionally
- * run the shared credential deny-list via [ContentUriSafetyGuard.checkOwnProvider], because
- * same-UID access bypasses URI grants. An ungranted URI surfaces a clean
- * `directory_not_granted` envelope.
+ * the access gate. URIs pointing at the app's OWN providers additionally pass the rules of the
+ * real path behind them via [ContentUriSafetyGuard.checkOwnProvider], because same-UID access
+ * bypasses URI grants. An ungranted URI surfaces a clean `directory_not_granted` envelope.
  */
 
 private const val CONTENT_DEFAULT_READ = 65536
 private const val CONTENT_MAX_READ = 1048576
 
-private fun contentUriViolation(raw: String): ContentUriSafetyGuard.Violation? =
+private fun contentUriViolation(raw: String, write: Boolean): ContentUriSafetyGuard.Violation? =
     ContentUriSafetyGuard.check(raw)
-        ?: ContentUriSafetyGuard.checkOwnProvider(raw, ContentUriSafetyGuard.OWN_FILE_PROVIDER_AUTHORITY)
+        ?: ContentUriSafetyGuard.checkOwnProvider(raw, ContentUriSafetyGuard.OWN_FILE_PROVIDER_AUTHORITY, write)
 
-private fun guardOrNull(raw: String): List<UIMessagePart>? {
-    contentUriViolation(raw)?.let { v ->
+/**
+ * What takes [raw] away (a delete, a move's source) needs the write rule, and for one of the app's
+ * own addresses also the tree and delete rules its normal path passes.
+ */
+private fun contentRemovalViolation(raw: String, moveSource: Boolean): ContentUriSafetyGuard.Violation? {
+    contentUriViolation(raw, write = true)?.let { return it }
+    val path = ContentUriSafetyGuard.ownProviderPath(raw) ?: return null
+    return (PathSafetyGuard.checkTreeWrite(path) ?: ContentUriSafetyGuard.checkOwnDeleteFloor(raw, moveSource))
+        ?.let { ContentUriSafetyGuard.Violation(it.code, it.detail) }
+}
+
+private fun guardOrNull(raw: String, write: Boolean): List<UIMessagePart>? {
+    contentUriViolation(raw, write)?.let { v ->
         return fmTextPart(fmErrEnvelope(v.code, v.detail))
     }
     return null
@@ -46,7 +56,7 @@ private fun guardOrNull(raw: String): List<UIMessagePart>? {
 // ---------- list_files ----------
 
 internal fun listFilesContent(context: Context, raw: String, obj: JsonObject): List<UIMessagePart> {
-    guardOrNull(raw)?.let { return it }
+    guardOrNull(raw, write = false)?.let { return it }
     // MediaStore URIs aren't tree-listable.
     if (raw.startsWith("content://media/")) {
         return fmTextPart(buildJsonObject {
@@ -80,7 +90,7 @@ internal fun listFilesContent(context: Context, raw: String, obj: JsonObject): L
 // ---------- read_file ----------
 
 internal fun readFileContent(context: Context, raw: String, obj: JsonObject): List<UIMessagePart> {
-    guardOrNull(raw)?.let { return it }
+    guardOrNull(raw, write = false)?.let { return it }
     val maxBytes = (obj["max_bytes"]?.jsonPrimitive?.intOrNull ?: CONTENT_DEFAULT_READ)
         .coerceIn(1, CONTENT_MAX_READ)
     var overflow = false
@@ -125,7 +135,7 @@ internal fun readFileContent(context: Context, raw: String, obj: JsonObject): Li
 // ---------- write_binary_file ----------
 
 internal fun writeBinaryFileContent(context: Context, raw: String, obj: JsonObject): List<UIMessagePart> {
-    guardOrNull(raw)?.let { return it }
+    guardOrNull(raw, write = true)?.let { return it }
     val b64 = obj["base64_content"]?.jsonPrimitive?.contentOrNull
         ?: return fmTextPart(fmErrEnvelope("missing_content", "base64_content is required"))
     val bytes = try {
@@ -176,7 +186,7 @@ internal fun writeBinaryFileContent(context: Context, raw: String, obj: JsonObje
 // ---------- delete_file ----------
 
 internal fun deleteFileContent(context: Context, raw: String, obj: JsonObject): List<UIMessagePart> {
-    guardOrNull(raw)?.let { return it }
+    contentRemovalViolation(raw, moveSource = false)?.let { return fmTextPart(fmErrEnvelope(it.code, it.detail)) }
     val doc = ContentUriResolver.resolve(context, raw)
         ?: return fmTextPart(ContentUriResolver.notGrantedEnvelope(raw))
     val recursive = obj["recursive"]?.jsonPrimitive?.booleanOrNull ?: false
@@ -202,7 +212,7 @@ internal fun deleteFileContent(context: Context, raw: String, obj: JsonObject): 
 // ---------- create_directory ----------
 
 internal fun createDirectoryContent(context: Context, raw: String, obj: JsonObject): List<UIMessagePart> {
-    guardOrNull(raw)?.let { return it }
+    guardOrNull(raw, write = true)?.let { return it }
     val name = obj["name"]?.jsonPrimitive?.contentOrNull
         ?: return fmTextPart(fmErrEnvelope(
             "missing_name",
@@ -233,7 +243,7 @@ internal fun createDirectoryContent(context: Context, raw: String, obj: JsonObje
 // ---------- file_info ----------
 
 internal fun fileInfoContent(context: Context, raw: String, obj: JsonObject): List<UIMessagePart> {
-    guardOrNull(raw)?.let { return it }
+    guardOrNull(raw, write = false)?.let { return it }
     val doc = ContentUriResolver.resolve(context, raw)
     if (doc == null || !doc.exists()) {
         return fmTextPart(buildJsonObject {
@@ -257,7 +267,7 @@ internal fun fileInfoContent(context: Context, raw: String, obj: JsonObject): Li
 private const val CONTENT_FIND_VISIT_CAP = 10_000
 
 internal fun findFilesContent(context: Context, raw: String, obj: JsonObject): List<UIMessagePart> {
-    guardOrNull(raw)?.let { return it }
+    guardOrNull(raw, write = false)?.let { return it }
     val root = ContentUriResolver.resolve(context, raw)
         ?: return fmTextPart(ContentUriResolver.notGrantedEnvelope(raw))
     if (!root.isDirectory) {
@@ -303,7 +313,8 @@ internal fun moveOrCopyContent(
     // Open the source stream (file:// or content://).
     val srcStream = when {
         rawSrc.startsWith("content://") -> {
-            contentUriViolation(rawSrc)?.let {
+            // A move takes its source away; a copy only reads it.
+            (if (deleteSrc) contentRemovalViolation(rawSrc, moveSource = true) else contentUriViolation(rawSrc, write = false))?.let {
                 return fmTextPart(fmErrEnvelope(it.code, it.detail))
             }
             try {
@@ -315,7 +326,11 @@ internal fun moveOrCopyContent(
         }
         else -> {
             val expanded = AgentWorkspace.expand(rawSrc)
-            PathSafetyGuard.check(expanded)?.let {
+            (if (deleteSrc) {
+                PathSafetyGuard.checkTreeWrite(expanded) ?: PathSafetyGuard.checkDeleteFloor(expanded, moveSource = true)
+            } else {
+                PathSafetyGuard.check(expanded)
+            })?.let {
                 return fmTextPart(fmErrEnvelope(it.code, it.detail))
             }
             val f = java.io.File(expanded)
@@ -333,11 +348,11 @@ internal fun moveOrCopyContent(
         var kept: java.io.File? = null
         val dstStream = when {
             rawDst.startsWith("content://") -> {
-                contentUriViolation(rawDst)?.let {
+                contentUriViolation(rawDst, write = true)?.let {
                     return@use fmTextPart(fmErrEnvelope(it.code, it.detail))
                 }
                 try {
-                    when (val check = streamReplaceCheck(contentDocName(rawDst), overwrite, { ContentUriResolver.providerSaysEmpty(context, rawDst) }) { ContentUriResolver.openInput(context, rawDst) }) {
+                    when (val check = streamReplaceCheck(contentDocName(rawDst), overwrite, { ContentUriResolver.providerSaysEmpty(context, rawDst) }, { ContentUriSafetyGuard.checkOwnDeleteFloor(rawDst) }) { ContentUriResolver.openInput(context, rawDst) }) {
                         is ReplaceCheck.Refuse -> return@use fmTextPart(fmErrEnvelope(check.code, check.detail))
                         is ReplaceCheck.Go -> kept = check.keptAt
                     }

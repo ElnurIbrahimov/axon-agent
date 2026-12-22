@@ -26,7 +26,10 @@ object SensitiveTargets {
         CONFIRM("confirm", cautious = true), UNREADABLE("unreadable", cautious = true),
     }
 
-    /** What the action would press: [label] as read from the screen, in [packageName]. */
+    /**
+     * What the action would press: [label] as read from the screen, in [packageName]. On a page in
+     * the built-in browser that is the site's host.
+     */
     data class Target(val kind: Kind, val label: String, val packageName: String?) {
         fun toJson(): JsonObject = buildJsonObject {
             put("kind", kind.wire)
@@ -47,16 +50,20 @@ object SensitiveTargets {
     }
 
     private val PHRASES: Map<Kind, List<String>> = mapOf(
+        // First: "Submit order" and "Send money" pay, though they also hold a word that sends.
+        Kind.PAY to listOf(
+            "pay", "pay now", "buy", "buy now", "purchase", "checkout", "check out", "place order", "order now",
+            "confirm payment", "confirm order", "subscribe", "donate", "transfer", "send money",
+            "place your order", "complete order", "complete your order", "complete purchase", "submit order",
+            "ödə", "ödəyin", "ödəniş et", "satın al", "sifariş et", "sifariş ver", "abunə ol", "köçür",
+            "sifarişi təsdiqlə",
+            "оплатить", "оплата", "купить", "оформить заказ", "заказать", "подписаться", "перевести",
+            "подтвердить заказ", "завершить заказ",
+        ),
         Kind.SEND to listOf(
             "send", "send now", "send message", "post", "publish", "submit", "tweet",
             "göndər", "göndərin", "göndərmək", "dərc et",
             "отправить", "отправь", "послать", "опубликовать",
-        ),
-        Kind.PAY to listOf(
-            "pay", "pay now", "buy", "buy now", "purchase", "checkout", "check out", "place order", "order now",
-            "confirm payment", "confirm order", "subscribe", "donate", "transfer", "send money",
-            "ödə", "ödəyin", "ödəniş et", "satın al", "sifariş et", "sifariş ver", "abunə ol", "köçür",
-            "оплатить", "оплата", "купить", "оформить заказ", "заказать", "подписаться", "перевести",
         ),
         Kind.DELETE to listOf(
             "delete", "remove", "erase", "uninstall", "wipe", "clear all", "clear data", "reset", "factory reset",
@@ -99,6 +106,9 @@ object SensitiveTargets {
     /** The label of a press on a control with no text, no description, no labelled child and no id. */
     const val UNREADABLE_LABEL = "a control with no label"
 
+    /** The label of a press on a web page that gave no usable answer about it. */
+    const val NO_ANSWER_LABEL = "a control the page did not name"
+
     // "İ".lowercase() is "i" plus a combining dot (U+0307): dropped, so "İcazə ver" reads as "icazə ver".
     private fun words(text: String): List<String> =
         text.lowercase().replace("\u0307", "").split(Regex("[^\\p{L}\\p{M}\\p{N}]+")).filter { it.isNotEmpty() }
@@ -107,6 +117,13 @@ object SensitiveTargets {
         val p = words(phrase)
         return p.isNotEmpty() && windowed(p.size).any { it == p }
     }
+
+    /**
+     * [holds]; on a plain [link] a one-word phrase must be the whole label: "Checkout", not
+     * "Washington Post". Words that delete are no headline words, so they always count.
+     */
+    private fun List<String>.names(phrase: String, link: Boolean): Boolean =
+        holds(phrase) && (!link || size == 1 || words(phrase).size > 1)
 
     /**
      * The kind of commitment a button label names, or null. A label is checked as words: a
@@ -118,18 +135,20 @@ object SensitiveTargets {
     /**
      * [classify], plus with [cautious] the wider list ([Kind.CONFIRM]) on labels of up to four words.
      * T5: in Settings ([packageName]) a Save commits a network setting (Private DNS, a VPN profile).
+     * [link]: a web page's plain link, whose words are often a headline ("Transfer news"); a word
+     * that deletes counts there too ("Delete Permanently").
      */
-    fun classify(label: String?, cautious: Boolean, packageName: String? = null): Kind? {
+    fun classify(label: String?, cautious: Boolean, packageName: String? = null, link: Boolean = false): Kind? {
         val tokens = words(label ?: return null)
         if (tokens.isEmpty()) return null
         if ("cookies" in tokens || "cookie" in tokens) return null
         if (tokens.size <= MAX_LABEL_WORDS) {
             for ((kind, phrases) in PHRASES) {
-                if (phrases.any { tokens.holds(it) }) return kind
+                if (phrases.any { tokens.names(it, link && kind != Kind.DELETE) }) return kind
             }
             if (packageName in ScreenTargetGuard.SETTINGS_PACKAGES && SETTINGS_SAVE.any { tokens.holds(it) }) return Kind.GRANT
         }
-        if (cautious && tokens.size <= MAX_CONFIRM_WORDS && CONFIRM_PHRASES.any { tokens.holds(it) }) return Kind.CONFIRM
+        if (cautious && tokens.size <= MAX_CONFIRM_WORDS && CONFIRM_PHRASES.any { tokens.names(it, link) }) return Kind.CONFIRM
         return null
     }
 

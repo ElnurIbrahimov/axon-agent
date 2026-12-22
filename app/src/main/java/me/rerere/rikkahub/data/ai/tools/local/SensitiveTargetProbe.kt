@@ -3,6 +3,7 @@ package me.rerere.rikkahub.data.ai.tools.local
 import android.graphics.Rect
 import android.util.Log
 import android.view.accessibility.AccessibilityNodeInfo
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -26,7 +27,7 @@ private val MESSENGERS = listOf(
     "com.Slack", "com.microsoft.teams", "com.twitter", "com.linkedin",
 )
 
-private val MESSAGE_FIELD = Regex("(?i)message|chat|compose|reply|comment|caption|tweet|post|mesaj|сообщ")
+internal val MESSAGE_FIELD = Regex("(?i)message|chat|compose|reply|comment|caption|tweet|post|mesaj|сообщ")
 
 /** Phone, contacts and messages apps where a sideways swipe across a row calls, messages or deletes. */
 private val SWIPE_ACTION_APPS = listOf(
@@ -43,11 +44,14 @@ private const val TAP_SLOP_PX = 24
 /** The hold card's words for a row swipe (also what an approval is checked against again). */
 internal const val ROW_SWIPE_LABEL = "Swipe across a row (calls, messages or deletes)"
 
-/** Tools whose target this probe reads, so they are read again right before they run. */
+/** The card's words for Enter in a chat box, on the screen or on a web page. */
+internal const val ENTER_IN_MESSAGE_LABEL = "Enter in a message field"
+
+/** Tools whose target a probe reads ([probePressTarget]), so they are read again right before they run. */
 internal val PROBED_TOOLS: Set<String> = setOf(
     "tap", "long_press", "click_node", "keyboard_press_key", "swipe",
     "shizuku_exec", "termux_run_command", "termux_session_start", "termux_session_send",
-)
+) + BROWSER_PRESS_TOOLS
 
 /**
  * F8 - what a screen call is about to press, read from the live screen before it is approved:
@@ -102,10 +106,12 @@ fun probeSensitiveTarget(toolName: String, input: JsonElement, cautious: Boolean
  * ([ToolCallScope.approvedTarget]). A call run outside the agent loop carries neither and is judged
  * like a new proposal. Null lets the press go ahead.
  */
-internal suspend fun pressRefusal(now: (cautious: Boolean) -> SensitiveTargets.Target?): JsonObject? {
+internal suspend fun pressRefusal(now: suspend (cautious: Boolean) -> SensitiveTargets.Target?): JsonObject? {
     val scope = currentCoroutineContext()[ToolCallScope]
     val target = try {
         now(scope?.pressCautious == true)
+    } catch (e: CancellationException) {
+        throw e
     } catch (t: Throwable) {
         Log.w(TAG, "could not read what the press lands on: ${t.message}")
         null
@@ -244,7 +250,7 @@ private fun enterTarget(svc: RikkaAccessibilityService): SensitiveTargets.Target
     val pkg = focused.packageName?.toString()
     val field = listOfNotNull(focused.hintText, focused.viewIdResourceName, focused.contentDescription).joinToString(" ")
     if (MESSENGERS.none { pkg?.startsWith(it) == true } && !MESSAGE_FIELD.containsMatchIn(field)) return null
-    return SensitiveTargets.Target(SensitiveTargets.Kind.SEND, "Enter in a message field", pkg)
+    return SensitiveTargets.Target(SensitiveTargets.Kind.SEND, ENTER_IN_MESSAGE_LABEL, pkg)
 }
 
 /** The shell text of a call that runs commands on this phone (Shizuku, Termux), else null. */

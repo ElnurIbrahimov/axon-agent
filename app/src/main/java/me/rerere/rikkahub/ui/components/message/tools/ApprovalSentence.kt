@@ -39,6 +39,11 @@ data class ApprovalSentence(
      * that matters (a file write's content or a job's prompt is not in its sentence).
      */
     val complete: Boolean = false,
+    /**
+     * The arguments [text] shows as they are, by name. The card lists every other one under its
+     * sentence (see [wholeArguments]), so nothing it leaves out is silent.
+     */
+    val says: Set<String> = emptySet(),
 )
 
 /** What a screen call points at, read off the live screen when it asked: the control's words and the app's name. */
@@ -98,13 +103,20 @@ fun approvalSentence(
     calendar: me.rerere.rikkahub.data.ai.tools.local.CalendarCallSummary? = null,
 ): ApprovalSentence {
     val obj = args as? JsonObject
+    // Which arguments the sentence is made of: [read] ones count as said when their text stands in
+    // it, [worded] ones when it says them in other words ("Add to ..." for append).
+    val read = HashSet<String>()
+    val worded = HashSet<String>()
     fun text(key: String): String? =
-        (obj?.get(key) as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
-    fun number(key: String): Int? = (obj?.get(key) as? JsonPrimitive)?.doubleOrNull?.toInt()
-    fun flag(key: String): Boolean? = (obj?.get(key) as? JsonPrimitive)?.let { it.booleanOrNull ?: it.contentOrNull?.toBooleanStrictOrNull() }
+        (obj?.get(key) as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }.also { read += key }
+    fun number(key: String): Int? = (obj?.get(key) as? JsonPrimitive)?.doubleOrNull?.toInt().also { read += key }
+    fun flag(key: String): Boolean? = (obj?.get(key) as? JsonPrimitive)
+        ?.let { it.booleanOrNull ?: it.contentOrNull?.toBooleanStrictOrNull() }.also { worded += key }
     val inApp = target?.appLabel?.takeIf { it.isNotBlank() }?.let { " in $it" }.orEmpty()
     val named = target?.label?.takeIf { it.isNotBlank() }?.let { quoted(it, LABEL_CHARS) }
     val spot = named ?: spotOf(number("x"), number("y"), number("nx"), number("ny")) ?: "the screen"
+    // "50% across" is nx in other words, when it is nx that names the spot.
+    if (named == null && (number("x") == null || number("y") == null)) worded += listOf("nx", "ny")
     val fromApp = (target?.appLabel ?: notificationPackage(text("notification_key")))?.let { " from $it" }.orEmpty()
     // A send to a chat the model named, unless it is his default chat: the card says so and opens the chat.
     val otherChat = text("chat_id")?.takeIf { toolName == "telegram_send_message" && it != ownTelegramChat }
@@ -115,6 +127,8 @@ fun approvalSentence(
         "set_text" -> text("text")?.let { typed ->
             "Type ${quoted(typed, TEXT_CHARS)}" + (named?.let { " into $it" } ?: "") + inApp
         }
+        // A press on a page's Send, Pay or Delete names the button and the site.
+        in me.rerere.rikkahub.data.ai.tools.local.BROWSER_PRESS_TOOLS -> named?.let { "Press $it$inApp" }
         "swipe" -> "Swipe ${swipeWay(number("start_x"), number("start_y"), number("end_x"), number("end_y"))}$inApp"
         "scroll" -> "Scroll ${text("direction") ?: "the screen"}" +
             (text("until_text")?.let { " until ${quoted(it, LABEL_CHARS)} shows" } ?: "") + inApp
@@ -132,8 +146,8 @@ fun approvalSentence(
         "schedule_job" -> "Schedule ${text("name")?.let { quoted(it, LABEL_CHARS) } ?: "a job"} to run on its own"
         "delete_job" -> "Delete the scheduled job" + (text("id")?.let { " $it" } ?: "")
         "write_text_file" -> text("path")?.let { path ->
-            val adds = (obj?.get("append") as? JsonPrimitive)?.booleanOrNull == true
-            val replaces = (obj?.get("overwrite") as? JsonPrimitive)?.booleanOrNull == true
+            val adds = flag("append") == true
+            val replaces = flag("overwrite") == true
             val where = clipped(path, URL_CHARS)
             when {
                 adds -> "Add to $where"
@@ -147,7 +161,9 @@ fun approvalSentence(
             val parsed = url.toHttpUrlOrNull()
             val host = parsed?.host ?: clipped(url, URL_CHARS)
             val keyNames = webFetchKeyNames(obj)
-            val method = webFetchMethod(obj)
+            val method = webFetchMethod(obj).also { worded += "method" }
+            // A plain "https://host" is all in its host; a path, a query, a port or http is not.
+            if (parsed != null && url.trimEnd('/') == "https://${parsed.host}") worded += "url"
             // A write names where on the server it lands, with a port that isn't the default one
             // (nas.lan:2375 is its Docker API, not its web UI): "Send DELETE to nas.lan /api/items/42".
             val where = parsed?.let { u ->
@@ -166,7 +182,7 @@ fun approvalSentence(
         } with another app"
         "ssh_exec" -> text("command")?.let { "Run ${quoted(it, TEXT_CHARS)}" + (text("host")?.let { host -> " on $host" } ?: "") }
         "workspace_shell" -> text("command")?.let { "Run ${quoted(it, TEXT_CHARS)}" }
-        "global_action" -> text("action")?.let { "Press ${it.lowercase().replace('_', ' ')}" }
+        "global_action" -> text("action")?.let { "Press ${it.lowercase().replace('_', ' ')}" }.also { worded += "action" }
         "take_screenshot" -> "Take a screenshot$inApp"
         "read_window_tree" -> "Read what is on the screen$inApp"
         "get_location" -> "Share your precise location"
@@ -177,8 +193,8 @@ fun approvalSentence(
         "calendar_update_event" -> calendar?.title?.let { title ->
             val changes = listOfNotNull(
                 text("title")?.let { "title ${quoted(it, LABEL_CHARS)}" },
-                text("start")?.let { raw -> "start ${calendarArgTime(raw)}" },
-                text("end")?.let { raw -> "end ${calendarArgTime(raw)}" },
+                text("start")?.let { raw -> "start ${calendarArgTime(raw)}" }.also { worded += "start" },
+                text("end")?.let { raw -> "end ${calendarArgTime(raw)}" }.also { worded += "end" },
                 text("location")?.let { "place ${quoted(it, LABEL_CHARS)}" },
                 text("description")?.let { "notes ${quoted(it, NOTES_CHARS)}" },
             )
@@ -219,7 +235,16 @@ fun approvalSentence(
         }
     }
     return if (sentence != null) {
-        ApprovalSentence(sentence, null, irreversible, complete = plain && toolName !in PARTLY_SAID && otherChat == null && !unnamedChange)
+        val says = obj?.keys.orEmpty().filterTo(HashSet()) { key ->
+            key in worded || (key in read && wordsAt(sentence, (obj?.get(key) as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()) >= 0)
+        }
+        ApprovalSentence(
+            sentence,
+            null,
+            irreversible,
+            complete = plain && toolName !in PARTLY_SAID && otherChat == null && !unnamedChange,
+            says = says,
+        )
     } else {
         ApprovalSentence(
             humanToolName(toolName),
@@ -271,17 +296,33 @@ private fun swipeWay(x1: Int?, y1: Int?, x2: Int?, y2: Int?): String {
     }
 }
 
-/** Up to three plain arguments as "key: value", secrets masked, long values cut. */
-private fun keyArgsLine(obj: JsonObject?): String? {
-    val safe = obj?.let(SecretRedaction::redact) as? JsonObject ?: return null
-    return safe.entries
+/** The arguments [keyArgsLine] has room for: the first few plain ones that are not empty. */
+internal fun lineArguments(safe: JsonObject): Map<String, String> =
+    safe.entries
         .mapNotNull { (key, value) ->
-            (value as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
-                ?.let { "${key.replace('_', ' ')}: ${clipped(it, ARG_CHARS)}" }
+            (value as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }?.let { key to it }
         }
         .take(MAX_KEY_ARGS)
-        .joinToString(" · ")
+        .toMap()
+
+/** Up to three plain arguments as "key: value", secrets masked, long names and values cut. */
+private fun keyArgsLine(obj: JsonObject?): String? {
+    val safe = obj?.let(SecretRedaction::redact) as? JsonObject ?: return null
+    return lineArguments(safe).entries
+        .joinToString(" · ") { (key, value) -> "${clipped(key.replace('_', ' '), ARG_CHARS)}: ${clipped(value, ARG_CHARS)}" }
         .ifEmpty { null }
+}
+
+/** Where [text] shows [value] as whole words, in any case; -1 when it does not. */
+internal fun wordsAt(text: String, value: String): Int {
+    if (value.isEmpty()) return -1
+    fun joins(outside: Char?, inside: Char) = outside != null && outside.isLetterOrDigit() && inside.isLetterOrDigit()
+    var at = text.indexOf(value, ignoreCase = true)
+    while (at >= 0) {
+        if (!joins(text.getOrNull(at - 1), value.first()) && !joins(text.getOrNull(at + value.length), value.last())) return at
+        at = text.indexOf(value, at + 1, ignoreCase = true)
+    }
+    return -1
 }
 
 private fun quoted(text: String, max: Int): String = "“" + clipped(text, max) + "”"

@@ -193,7 +193,7 @@ internal class GenerationLoopHarness(
         room = room,
         onAfterToolExecution = onAfterToolExecution,
         turnClock = turnClock,
-        probeTarget = probeTarget,
+        probeTarget = { name, input, cautious -> probeTarget(name, input, cautious) },
         othersTurn = othersTurn,
         othersRefusal = othersRefusal,
         tokenBudgetBaseline = tokenBudgetBaseline,

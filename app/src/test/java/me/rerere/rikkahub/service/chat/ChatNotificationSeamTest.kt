@@ -65,6 +65,34 @@ class ChatNotificationSeamTest {
         )
     }
 
+    private fun askFor(command: String): Notification {
+        val chat = chat("working on it")
+        val input = kotlinx.serialization.json.buildJsonObject { put("command", kotlinx.serialization.json.JsonPrimitive(command)) }
+        ChatNotificationController(Host(app, hide = false, chat)).sendToolApprovalRequiredNotification(
+            chat.id,
+            "Rex",
+            me.rerere.ai.ui.UIMessagePart.Tool(toolCallId = "c1", toolName = "workspace_shell", input = input.toString()),
+        )
+        return posted()
+    }
+
+    @Test
+    fun `a long workspace command sends him to the app instead of showing its harmless start`() {
+        val notice = askFor("cd /workspace && ls && " + "echo part; ".repeat(30) + "rm -rf site")
+        assertEquals(
+            "A 1-line workspace command needs approval. Open Axon to read it.",
+            notice.extras.getCharSequence(Notification.EXTRA_TEXT).toString(),
+        )
+        assertEquals("no Approve on what it cannot show", 0, notice.actions?.size ?: 0)
+    }
+
+    @Test
+    fun `a short workspace command is shown whole and may be answered from the notice`() {
+        val notice = askFor("ls -la")
+        assertTrue(notice.extras.getCharSequence(Notification.EXTRA_TEXT).toString().endsWith(": ls -la"))
+        assertEquals(2, notice.actions?.size ?: 0)
+    }
+
     @Test
     fun `with the setting off the notice has no lock-screen copy`() {
         val chat = chat("the plan for Friday")

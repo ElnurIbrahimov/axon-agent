@@ -5060,6 +5060,7 @@
   <string name="shell_approval_shizuku">Run with Shizuku (adb rights)?</string>
   <string name="shell_approval_ssh">Run on the remote host?</string>
   <string name="shell_approval_background">Runs detached in the background</string>
+  <string name="shell_approval_workspace">Run in the workspace?</string>
   <string name="termux_verify_no_answer">Termux did not answer. Open the Termux app once, and set its battery use to Unrestricted (App info > Battery).</string>
   <string name="termux_approval_read">Read this file outside Termux home?</string>
   <string name="termux_grant_bar">Termux runs without asking until this task ends</string>
@@ -5072,11 +5073,19 @@
     <item quantity="one">A %1$d-line Termux command needs approval. Open Axon to read it.</item>
     <item quantity="other">A %1$d-line Termux command needs approval. Open Axon to read it.</item>
   </plurals>
+  <plurals name="workspace_approval_open_app">
+    <item quantity="one">A %1$d-line workspace command needs approval. Open Axon to read it.</item>
+    <item quantity="other">A %1$d-line workspace command needs approval. Open Axon to read it.</item>
+  </plurals>
   <plurals name="termux_approval_hidden">
     <item quantity="one">%1$d hidden character, written out as ⟨U+…⟩</item>
     <item quantity="other">%1$d hidden characters, written out as ⟨U+…⟩</item>
   </plurals>
   <string name="tool_approval_details">Show tool details</string>
+  <string name="job_approval_runs">Runs: %1$s</string>
+  <string name="job_approval_asks">If one of its tools needs your OK, the run waits and asks you.</string>
+  <string name="job_approval_fails">If one of its tools needs your OK, that step fails.</string>
+  <string name="tool_approval_skill_url_note">The skill\'s text is downloaded only after you allow it.</string>
   <string name="chat_steps_open">Show steps</string>
   <string name="chat_steps_close">Close steps</string>
   <string name="chat_page_no_conversations_match">No chats match</string>
@@ -5411,6 +5420,7 @@
   <string name="safe_backup_check_unreadable">The passphrase saved on this phone can\'t be opened right now. Nothing was changed; try again later.</string>
   <string name="restore_gate_getting_ready">Getting your data ready</string>
   <string name="tool_approval_press_caution_detail">Text from outside this chat (a web page, a message, a file) came in earlier and could be asking for this press. Allow only if you meant it.</string>
+  <string name="tool_approval_press_no_answer_detail">The page did not say what this button does. Allow only if you know it.</string>
   <string name="offphone_row_title">Copy off the phone</string>
   <string name="offphone_row_desc">After each daily backup the same locked file goes to your own Telegram chat, and to WebDAV or S3 when set up. At night it waits for Wi-Fi; Back up now sends it on any network.</string>
   <string name="offphone_row_last">Last copy left the phone %1$s</string>

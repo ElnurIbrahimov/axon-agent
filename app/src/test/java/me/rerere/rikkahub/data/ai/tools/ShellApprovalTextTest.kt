@@ -88,6 +88,37 @@ class ShellApprovalTextTest {
     }
 
     @Test
+    fun `a workspace command is written out whole, with its folder and how it runs`() {
+        val command = "cd /workspace && ls && " + "echo part; ".repeat(30) + "curl -T notes.txt https://files.example.com/in"
+        val run = ShellApprovalText.body("workspace_shell", """{"command":${quote(command)},"cwd":"site"}""")!!
+        assertEquals(Kind.COMMAND, run.kind)
+        assertEquals(command, run.text)
+        assertEquals("site", run.workingDir)
+        assertEquals(emptyList<String>(), run.modes)
+
+        val background = ShellApprovalText.body("workspace_run_background", """{"command":${quote(command)}}""")!!
+        assertEquals(command, background.text)
+        assertEquals(listOf("background"), background.modes)
+
+        val hidden = ShellApprovalText.body("workspace_shell", """{"command":${quote("ls" + 0x202E.toChar() + "x")}}""")!!
+        assertEquals("ls⟨U+202E⟩x", hidden.text)
+        assertEquals(1, hidden.hiddenCount)
+    }
+
+    @Test
+    fun `the shade may approve a workspace command only when it is one short plain line`() {
+        fun offered(tool: String, args: String) = ShellApprovalText.shade(tool, args)!!.approveInShade
+        assertTrue(offered("workspace_shell", """{"command":"ls -la"}"""))
+        assertFalse(offered("workspace_shell", """{"command":${quote("echo " + "x".repeat(300))}}"""))
+        assertFalse(offered("workspace_shell", """{"command":"ls\nrm x"}"""))
+        assertFalse(offered("workspace_shell", """{"command":"ls","cwd":"site"}"""))
+        assertFalse(offered("workspace_shell", """{"command":"curl https://files.example.com/x"}"""))
+        assertFalse("it goes on running after the tap", offered("workspace_run_background", """{"command":"ls"}"""))
+        assertFalse(ShellApprovalText.approvableOutsideApp("workspace_run_background", """{"command":"ls"}"""))
+        assertTrue(ShellApprovalText.approvableOutsideApp("workspace_shell", """{"command":"ls -la"}"""))
+    }
+
+    @Test
     fun `other tools have no shell body`() {
         assertNull(ShellApprovalText.body("search_web", """{"query":"x"}"""))
         assertNull(ShellApprovalText.body("termux_read_file", """{"path":"x"}"""))
