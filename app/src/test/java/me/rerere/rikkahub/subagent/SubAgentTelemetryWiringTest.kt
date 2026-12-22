@@ -36,11 +36,7 @@ class SubAgentTelemetryWiringTest {
         assertTrue(gate.contains("ToolRuntimeLimits.clearConversationMaxToolSteps(conversationId.toString())"))
     }
 
-    @Test
-    fun `chat loop reads the per-conversation step limit`() {
-        val source = repoFile("app/src/main/java/me/rerere/rikkahub/service/ChatService.kt").readText().replace("\r\n", "\n")
-        assertTrue(source.contains(".effectiveMaxToolSteps(conversationId.toString())"))
-    }
+    // That a turn stops at its chat's own step limit: TurnInputScenarioTest.
 
     @Test
     fun `a cancelled or failed run still stamps its usage`() {

@@ -50,12 +50,6 @@ class MemoryEphemeralGateTest {
                 "memoryToolsAllowed(assistant.enableMemory, ephemeral)",
             ),
         )
-        assertTrue(
-            "the turn must be told it is incognito",
-            SourcePin.contains(
-                SourcePin.text("app/src/main/java/me/rerere/rikkahub/service/ChatService.kt"),
-                "ephemeral = conversation.isEphemeral,",
-            ),
-        )
+        // That the turn is told it is incognito: TurnInputScenarioTest.
     }
 }

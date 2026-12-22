@@ -92,6 +92,19 @@ class MyScenarioTest {
   `rig.service.handleToolApproval(id, toolCallId, approved = true)`.
 - `GatedScriptedProvider.requests` records every request (model id, messages, streamed or not,
   the reasoning level, and the tools it carried by name in `toolNames`).
+- Each recorded request also has its longest answer (`maxTokens`), its cache key (`sessionId`) and,
+  when the scenario sets `rig.provider.statusNow`, the chat's status line as it went out.
+- With a fast model set, the title, the extraction and the check after a turn run at the same time,
+  in no fixed order. `rig.provider.sideAnswer = GatedScriptedProvider.Companion::afterTheTurn`
+  answers them from their prompts and keeps them in `sideRequests`, so the scripted replies and
+  `requests` hold only the turn itself.
+- `rig.provider.loopWasTold` is given every argument the generation loop got for a turn, by name
+  (`LoopArguments`), each time a turn streams a request. `TurnArgumentsScenarioTest` compares them
+  with what the loop uses when it is told nothing, so an argument a change forgets is named there.
+- `rig.provider.diskNow` is read as each request of a turn goes out (`Recorded.onDisk`), and
+  `failedReplies` counts the scripted failures so far.
+- `AppForeground` puts the app in the background (or in front) for a test about notices, and puts it
+  back: the state is one object for the whole test process.
 - `rig.provider.maxRequestChars` is the model's window in characters: a longer streamed request is
   refused as too long and counted in `refusedTooLong` (`MidTurnCompactionScenarioTest`).
 - `rig.toolSourceOverride = rig.koin.get<LocalTools>()` gives the engine the app's real built-in
@@ -128,6 +141,32 @@ scenario scripts its members exactly as before and their reply numbers do not mo
 - `LocalRequestReportTest` (`data/ai/local/`): what the llama.cpp and LiteRT providers receive for
   a realistic assistant over three turns, and what their own trimming keeps; it writes
   `app/build/reports/local-request-report/report.md`.
+- The turn itself, corner by corner: `TurnModelScenarioTest` (which model, and what stops a turn
+  before it asks), `TurnCompactionScenarioTest`, `TurnTokenCapScenarioTest`,
+  `TurnNoticeScenarioTest`, `TurnEndingScenarioTest`; what a turn starts with, how long a shell grant
+  lasts and the calls around a turn: `TurnInputScenarioTest`, `TurnGrantScenarioTest`,
+  `TurnAfterScenarioTest`; what it leaves out when he is not in it, a member's own turn in a room, and
+  every argument of the generation loop: `TurnPresenceScenarioTest`, `TurnRoomScenarioTest`,
+  `TurnArgumentsScenarioTest`.
+
+## Turn transcripts
+`TurnTranscriptTest` plays twelve scripted chats and compares everything each one did with a JSON
+file in `app/src/test/resources/turn-transcripts/`: every request and what was on disk as it went out,
+the work after the turn, the saved chat, the cards, the notices, the status line, the queue.
+`TurnTranscript` (testsupport/chat) writes the text; the class comments say what is left out and why.
+It is the check for a change that is meant to change nothing.
+
+Recording is on purpose only, from code known to be right, and the diff of the files is read before
+it is committed:
+
+```bash
+TURN_TRANSCRIPTS_RECORD=1 ./gradlew :app:testFullDebugUnitTest --tests "*.TurnTranscriptTest" --rerun
+```
+
+A missing file fails and a different one fails at the first difference; what this run did is then in
+`app/build/reports/turn-transcripts/`. `TURN_TRANSCRIPTS_PLAYS=20` (without the first variable) plays
+each chat twenty times in one run and wants the same text every time. `TURN_TRANSCRIPTS_LOOP=io` runs
+the loop on a thread of its own, as on the phone; it never records.
 
 ## Telegram turns
 `TelegramTurnBridge` (service/) is the part of a Telegram turn after its message is queued:

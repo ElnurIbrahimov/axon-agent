@@ -5,8 +5,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * Wiring pins for opt-in smart routing: the completion-path intercept, the toggle. The preference
- * round-trip is a behaviour test now (SettingsRoundTripTest).
+ * Wiring pins for opt-in smart routing: the toggle. The preference round-trip is a behaviour test
+ * now (SettingsRoundTripTest), and so is where a turn goes (TurnModelScenarioTest).
  */
 class SmartRoutingWiringTest {
 
@@ -19,15 +19,6 @@ class SmartRoutingWiringTest {
             dir = dir.parentFile
         }
         error("repo root not found")
-    }
-
-    @Test
-    fun `completion path intercepts the model resolution`() {
-        val service = repoFile("app/src/main/java/me/rerere/rikkahub/service/ChatService.kt").readText().replace("\r\n", "\n")
-        // Room members keep their own model: smart routing never moves them.
-        assertTrue(service.contains("if (!settings.smartRoutingEnabled || isRoomMember) return@runCatching null"))
-        assertTrue(service.contains("SmartRouting.routeToFastModel("))
-        assertTrue(service.contains("val primaryModelId = routedOverrideId"))
     }
 
     @Test

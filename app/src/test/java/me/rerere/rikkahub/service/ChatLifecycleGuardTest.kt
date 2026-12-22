@@ -5,9 +5,9 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * Pins for two chat-session edges the message-level unit harnesses cannot reach: the Stop path's
+ * Pin for a chat-session edge the message-level unit harnesses cannot reach: the Stop path's
  * join must itself be non-cancellable so the pending-tool repair always runs even when the
- * caller's scope dies right after Stop, and the streaming collector merges through the CAS helper.
+ * caller's scope dies right after Stop.
  *
  * What each retry of a turn carries (range, failover, reflection and resume state, the one-shot
  * overrides) is a behaviour test now: TurnAttemptTest, ReentryCountersScenarioTest and
@@ -35,12 +35,5 @@ class ChatLifecycleGuardTest {
         )
     }
 
-    @Test
-    fun `the streaming collector merges via the CAS helper`() {
-        val src = chatServiceSource()
-        assertTrue(
-            "the streaming collector must re-merge under updateConversationState (ten-lens-2026-10-11 L1D-08)",
-            src.contains("updateConversationState(conversationId) { current ->"),
-        )
-    }
+    // That a streamed reply merges into the chat as it is by then: TurnWriteBackScenarioTest.
 }

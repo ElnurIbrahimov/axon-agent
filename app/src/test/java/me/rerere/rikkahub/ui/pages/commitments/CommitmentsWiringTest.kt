@@ -37,10 +37,8 @@ class CommitmentsWiringTest {
 
     @Test
     fun `extraction is wired with its own gate, decoupled from memory`() {
-        val service = repoFile("app/src/main/java/me/rerere/rikkahub/service/ChatService.kt").readText().replace("\r\n", "\n")
-        // improve-10 M01 - the merged extraction launches under EXTRACTION; the commitment
-        // arm keeps its OWN gate inside the merged entry point (pinned below).
-        assertTrue(service.contains("aux.extractAfterTurn(conversationId, assistant, headlessAtSchedule = extractionHeadless)"))
+        // That a turn starts it, with memory off too: TurnAfterScenarioTest. The commitment arm keeps
+        // its OWN gate inside the merged entry point (pinned below).
         // I8.2 - the extraction body moved to ChatAuxJobController.
         val aux = repoFile("app/src/main/java/me/rerere/rikkahub/service/chat/ChatAuxJobController.kt").readText().replace("\r\n", "\n")
         assertTrue(aux.contains("commitmentStore.addDrafts("))

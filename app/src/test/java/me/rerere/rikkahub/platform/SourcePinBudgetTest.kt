@@ -80,7 +80,9 @@ class SourcePinBudgetTest {
     // 2026-12-07 lowered 257 -> 255: the room wiring pins (RoomUiWiringTest, and the ChatService
     // read in RoomPersistenceTest) are behaviour tests now (RoomPassMarkerRenderTest,
     // RoomWireViewScenarioTest).
-    private val pinFileCeiling = 253
+    // 2026-12-22 lowered 253 -> 248: the checks on the text of a chat turn are behaviour tests now
+    // (the Turn*ScenarioTest classes); the ceiling is the measured count again.
+    private val pinFileCeiling = 248
 
     /**
      * Text assertions in those files, frozen 2026-12-12. A text assertion is every `contains(` or
@@ -90,7 +92,7 @@ class SourcePinBudgetTest {
      * one, may only go DOWN: lower it in the change that converts a pin to a behaviour test, and
      * never raise it to make room for a new text assertion.
      */
-    private val pinAssertionCeiling = 2672
+    private val pinAssertionCeiling = 2511
 
     private val assertionToken = Regex("""(?<![A-Za-z0-9_])(?:contains|containsMatchIn)\(""")
 

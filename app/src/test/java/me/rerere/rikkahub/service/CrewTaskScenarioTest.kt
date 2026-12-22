@@ -123,6 +123,8 @@ class CrewTaskScenarioTest {
         val task = done.roomConfig.teamTask!!
         assertEquals("one work turn and one check", 2, task.turnsUsed)
         assertTrue("reviewed once by Rex", task.reviewed)
+        val plan = rig.provider.requests.first { it.modelId == LEAD }.messages.joinToString("\n") { it.toText() }
+        assertTrue("the plan is made with the board's rules, though nothing is on it yet: $plan", plan.contains("Team work lives on the board"))
         val row = rig.drive { rig.koin.get<RoomTaskStore>().read(id.toString()) }.single()
         assertEquals(RoomTaskEntity.Status.DONE.wire, row.status)
         assertEquals("Paris", row.result)

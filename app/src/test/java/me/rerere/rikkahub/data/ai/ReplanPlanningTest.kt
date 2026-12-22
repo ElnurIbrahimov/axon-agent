@@ -41,14 +41,13 @@ class ReplanPlanningTest {
     }
 
     @Test
-    fun `the loop and service are wired for replanning`() {
+    fun `the loop is wired for replanning`() {
         val loop = read("app/src/main/java/me/rerere/rikkahub/data/ai/GenerationLoop.kt")
         assertTrue(loop.contains("replanNote: String? = null,"))
         assertTrue(loop.contains("PlanningPass.replanUserText(planningText, replanNote)"))
         assertTrue("dig 02 F1 - planning input goes through the shared resolver",
             loop.contains("PlanningPass.planningInput("))
-        val service = read("app/src/main/java/me/rerere/rikkahub/service/ChatService.kt")
-        assertTrue(service.contains("replanNote = reflectionNote,"))
+        // That a second try's plan gets the reflection's note: TurnInputScenarioTest.
     }
 
     @Test

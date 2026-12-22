@@ -12,8 +12,8 @@ import org.junit.Test
  * deep-10 04-F1 - `subagent_dispatch(tools=[...])` is a privilege boundary the dispatching
  * model asked for; before this the argument was parsed, stored and echoed but NEVER applied
  * (the child ran on the parent's full tool surface). These pins cover the scope semantics
- * plus both wiring ends: SubAgentEngine sets/clears the scope around a run, and ChatService
- * consults it where a conversation's tools are assembled.
+ * plus both wiring ends: SubAgentEngine sets/clears the scope around a run, and the shared tool
+ * builder consults it.
  */
 class SubAgentToolScopesTest {
 
@@ -130,16 +130,11 @@ class SubAgentToolScopesTest {
     }
 
     @Test
-    fun `ChatService consults the scope at both tool-assembly sites`() {
-        // I8.4 - the rerun assembly site moved to ChatApprovalController.
-        // dig 01 F9.1 - the two assembly sites now share ONE builder in the approval
-        // controller; the scope filter lives there, and both entry points call the builder.
-        val svc = repoFile("app/src/main/java/me/rerere/rikkahub/service/ChatService.kt").readText().replace("\r\n", "\n")
-        val approval = repoFile("app/src/main/java/me/rerere/rikkahub/service/chat/ChatToolAssembly.kt").readText().replace("\r\n", "\n")
-        val sites = Regex("SubAgentToolScopes\\.filter\\(conversationId").findAll(svc + approval).count()
-        assertEquals("the shared builder carries the single scope filter", 1, sites)
-        assertTrue("generation path must use the shared builder", svc.contains("toolAssembly.buildConversationTools("))
-        assertTrue("rerun path must use the shared builder", approval.contains("buildConversationTools("))
+    fun `the shared tool builder carries the scope filter`() {
+        // A turn and a rerun build their tools with it; that a scoped chat's turn is offered only its
+        // own tools is TurnInputScenarioTest's.
+        val assembly = repoFile("app/src/main/java/me/rerere/rikkahub/service/chat/ChatToolAssembly.kt").readText().replace("\r\n", "\n")
+        assertEquals(1, Regex("SubAgentToolScopes\\.filter\\(conversationId").findAll(assembly).count())
     }
 
     private fun repoFile(relative: String): File {

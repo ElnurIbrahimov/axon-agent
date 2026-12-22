@@ -107,17 +107,11 @@ class ToolApprovalAllowListTest {
 
     @Test
     fun `the grant ends when the long task does`() {
-        // The rounds run inside ChatService's turn job, which a JVM test cannot drive; the rule is
-        // tested above and its three call sites are pinned here.
+        // The rule is tested above; that a turn, a turn waiting for him and a long task's rounds apply
+        // it (and a task that stops on its own ends the grant) is TurnGrantScenarioTest's.
         val service = SourcePin.stripComments(SourcePin.text("app/src/main/java/me/rerere/rikkahub/service/ChatService.kt"))
-        assertTrue(
-            "a round's end keeps the grant while the task goes on",
-            SourcePin.contains(service, "shellGrantsEndWithTurn(waitsForAnswer, inLongTask = conversationId in _longTasks.value)"),
-        )
         val endLongTask = service.substringAfter("fun endLongTask(conversationId: Uuid) {").substringBefore("\n    }")
         assertTrue("ending the task ends the grant", endLongTask.contains("ToolApprovalAllowList.endTurn(conversationId)"))
-        val idle = service.substringAfter("LongTaskStep.IDLE ->").substringBefore("LongTaskStep.OUT_OF_TIME")
-        assertTrue("a task that stops on its own ends the grant", idle.contains("ToolApprovalAllowList.endTurn(conversationId)"))
         // A round that throws used to leave long-task mode, and so the grant, on.
         val failure = service.substringAfter("internal fun endLongTaskOnFailure(conversationId: Uuid) {").substringBefore("\n    }")
         assertTrue("a failed round ends the task", failure.contains("endLongTask(conversationId)"))

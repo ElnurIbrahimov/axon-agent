@@ -69,11 +69,7 @@ class RecallFloorTest {
         assertTrue(src.contains("it.secondarySimilarity >= minSimilarity"))
     }
 
-    @Test
-    fun `the recall fetch is gated on the trivial guard`() {
-        val src = java.io.File("src/main/java/me/rerere/rikkahub/service/ChatService.kt").readText().replace("\r\n", "\n")
-        assertTrue(src.contains("isTrivialRecallQuery(recallQuery)"))
-    }
+    // That a trivial turn fetches nothing but its pinned memories: PinnedMemoryTrivialTurnTest.
 
     // 2026-10-22 ten-lens L04-2 - the guard used to call anything <= 3 lowercase tokens an ack, so
     // these short, ordinary questions skipped recall while their capitalised twins did not.

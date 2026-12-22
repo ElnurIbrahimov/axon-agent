@@ -57,15 +57,7 @@ class ChatDurabilityTest {
         assertTrue(svc.contains("joinThenRepair(jobs, STOP_JOIN_TIMEOUT_MS, appScope) {\n            approval.repairPendingTools(conversationId)"))
     }
 
-    @Test
-    fun `the mid-execute breadcrumb covers auto tools`() {
-        val svc = svc()
-        assertFalse(
-            "the Approved-only gate must be gone (01-F4)",
-            svc.contains("p.output.isEmpty() &&\n                                p.approvalState is ToolApprovalState.Approved"),
-        )
-        assertTrue(svc.contains("p.executionStartedAt != null &&\n                                p.output.isEmpty()"))
-    }
+    // The mid-execute breadcrumb, for a tool that runs unasked too: TurnInputScenarioTest.
 
     @Test
     fun `completion and approval notifications are per-conversation`() {

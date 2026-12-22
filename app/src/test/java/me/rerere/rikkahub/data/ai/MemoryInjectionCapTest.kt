@@ -90,14 +90,10 @@ class MemoryInjectionCapTest {
     }
 
     @Test
-    fun `memory-off skips recall and the loop stamps only the capped set`() {
-        // deep-10 05-F2 - source pins for the two wiring ends: the recall gate on the
-        // assistant's memory flag, and the post-cap stamping inside the loop.
-        val chat = java.io.File("src/main/java/me/rerere/rikkahub/service/ChatService.kt").readText().replace("\r\n", "\n")
-        assertTrue(
-            "recall must short-circuit when the assistant has memory off",
-            chat.contains("if (!assistant.enableMemory)"),
-        )
+    fun `the loop stamps only the capped set`() {
+        // deep-10 05-F2 - source pins for the post-cap stamping inside the loop. That memory off
+        // skips recall, and that a follow-up is recalled by the message before it too:
+        // TurnInputScenarioTest.
         val loop = java.io.File("src/main/java/me/rerere/rikkahub/data/ai/GenerationLoop.kt").readText().replace("\r\n", "\n")
         assertTrue(
             "the loop must stamp from the post-cap selection",
@@ -114,11 +110,6 @@ class MemoryInjectionCapTest {
                 adapter.contains("selected = selected,") &&
                 adapter.contains("previous = previous,") &&
                 adapter.contains("usedIds = selected.map { it.id }"),
-        )
-        // Memory SOTA program - the recall query anchors on the last two user messages.
-        assertTrue(
-            "follow-up recall must keep its topic anchor",
-            chat.contains("takeLast(2)"),
         )
     }
 

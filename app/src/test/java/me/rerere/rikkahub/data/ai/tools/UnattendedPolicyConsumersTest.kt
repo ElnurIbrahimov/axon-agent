@@ -117,25 +117,12 @@ class UnattendedPolicyConsumersTest {
 
     @Test
     fun `a sealed run's model has no built-in provider tools`() {
-        // PinnedRunPolicyTest.sealedRunStripsBuiltInProviderTools: provider search / URL context
-        // run server-side, outside every app gate, so the turn's model goes through modelForRun.
-        val chat = read("src/main/java/me/rerere/rikkahub/service/ChatService.kt")
-        assertTrue(chat.contains("val model = modelForRun("))
-        assertTrue(chat.contains("sealed = me.rerere.rikkahub.data.ai.tools.HeadlessConversations.isSealed(conversationId)"))
+        // Provider search / URL context run server-side, outside every app gate. The turn itself, its
+        // title (made after the worker unseals) and the skipped memory check: TurnAfterScenarioTest.
         // PinnedRunPolicyTest.sealedRunCompactionStripsBuiltInTools: so does a compaction summary.
         val compaction = read("src/main/java/me/rerere/rikkahub/service/chat/ChatCompactionController.kt")
         assertTrue(compaction.contains("val model = compactionModelFor(settings, conversation.id)"))
         assertTrue(!compaction.contains("val model = resolveCompressionModel(settings)"))
-        // PinnedRunPolicyTest.sealedRunTitleStripsBuiltInTools: and the title call. It runs after
-        // the worker unseals, so the turn captures the seal when it schedules the call.
-        assertTrue(chat.contains("val titleSealed = me.rerere.rikkahub.data.ai.tools.HeadlessConversations.isSealed(conversationId)"))
-        assertTrue(chat.contains("aux.generateTitle(conversationId, finalConversation, sealed = titleSealed)"))
-        val aux = read("src/main/java/me/rerere/rikkahub/service/chat/ChatAuxJobController.kt")
-        assertTrue(aux.contains("val model = titleModelFor(settings, sealed)"))
-        // PinnedRunPolicyTest.sealedRunSkipsMemoryRelevanceCheck: the one pre-turn helper call is
-        // skipped in a sealed run.
-        val gate = chat.substringAfter("if (runsMemoryRelevanceCheck(", "").substringBefore("checkMemoryRelevance(")
-        assertTrue("the gate asks whether the run is sealed", gate.contains("sealed = me.rerere.rikkahub.data.ai.tools.HeadlessConversations.isSealed(conversationId),"))
     }
 
     @Test

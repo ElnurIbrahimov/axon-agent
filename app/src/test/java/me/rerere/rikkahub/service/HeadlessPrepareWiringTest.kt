@@ -66,8 +66,7 @@ class HeadlessPrepareWiringTest {
 
     @Test
     fun `memory extraction uses the headless flag captured at schedule time`() {
-        val svc = chatServiceSrc()
-        assertTrue(svc.contains("headlessAtSchedule = extractionHeadless"))
+        // That a turn captures it when it schedules the job: TurnAfterScenarioTest.
         // I8.2 - the extraction bodies moved to ChatAuxJobController.
         val aux = auxSrc()
         assertTrue(aux.contains("isHeadless = headlessAtSchedule"))

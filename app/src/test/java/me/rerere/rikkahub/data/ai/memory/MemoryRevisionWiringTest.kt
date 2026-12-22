@@ -105,11 +105,9 @@ class MemoryRevisionWiringTest {
 
     @Test
     fun `compaction distillation is wired`() {
-        val service = File("src/main/java/me/rerere/rikkahub/service/ChatService.kt").readText().replace("\r\n", "\n")
-        // I8.2 - the distillation body moved; the aux-kind dispatch stays in the service.
+        // That a turn starts it for a fresh summary: TurnCompactionScenarioTest.
         val aux = File("src/main/java/me/rerere/rikkahub/service/chat/ChatAuxJobController.kt").readText().replace("\r\n", "\n")
         assertTrue(aux.contains("fun distillMemoriesFromCompaction("))
-        assertTrue(service.contains("AuxJobKind.COMPACTION_DISTILL"))
         assertTrue(aux.contains("buildSummaryDistillationPrompt("))
         assertTrue(aux.contains("data.ai.memory.applyMemoryOps("))
         val extractor = File("src/main/java/me/rerere/rikkahub/data/ai/memory/MemoryExtractor.kt").readText().replace("\r\n", "\n")

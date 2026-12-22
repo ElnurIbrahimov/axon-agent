@@ -102,6 +102,17 @@ internal class GatedScriptedProvider : Provider<ProviderSetting.OpenAI> {
         val builtInTools: Set<me.rerere.ai.provider.BuiltInTools> = emptySet(),
         /** The request headers it carried (the assistant's, a crew lead's, the model's). */
         val headers: List<me.rerere.ai.provider.CustomHeader> = emptyList(),
+        /** The longest answer it asked for (null: the provider's own limit). */
+        val maxTokens: Int? = null,
+        /** The key the provider caches the prompt under. */
+        val sessionId: String? = null,
+        /** The chat's status line as the request went out (see [statusNow]). */
+        val status: String? = null,
+        val temperature: Float? = null,
+        val topP: Float? = null,
+        val customBody: List<me.rerere.ai.provider.CustomBody> = emptyList(),
+        /** What the database held as the request went out (see [diskNow]). */
+        val onDisk: String? = null,
     )
 
     private val scripts = ConcurrentHashMap<String, ArrayDeque<Step>>()
@@ -119,6 +130,31 @@ internal class GatedScriptedProvider : Provider<ProviderSetting.OpenAI> {
      */
     val routerPrompts = CopyOnWriteArrayList<String>()
 
+    /** Read as each request goes out, for a scenario that checks what the chat's status line says then. */
+    @Volatile var statusNow: (() -> String?)? = null
+
+    /** Read as each request of a turn goes out (not a side call), for what a restart would find then. */
+    @Volatile var diskNow: (() -> String?)? = null
+
+    /** Given what the generation loop was told, each time a turn streams a request ([LoopArguments]). */
+    @Volatile var loopWasTold: ((Map<String, Any?>) -> Unit)? = null
+
+    /**
+     * Answers a side call (a title, an extraction, a check: work after the turn, several at once and
+     * in no fixed order) from its prompt, and keeps it in [sideRequests] instead of [requests]. Null
+     * for a prompt it does not know: that call takes the next scripted reply like any other.
+     */
+    @Volatile var sideAnswer: ((prompt: String) -> String?)? = null
+
+    /**
+     * Waited for before a side call is answered. On the phone a title comes back long after the turn's
+     * last save; here it can come back during it.
+     */
+    @Volatile var sideWaits: (suspend () -> Unit)? = null
+
+    /** Every call [sideAnswer] answered, in the order they came. */
+    val sideRequests = CopyOnWriteArrayList<Recorded>()
+
     /** What the room's router answers next, one answer per call; with none left it reads nobody in particular. */
     fun route(vararg answers: String) {
         synchronized(routes) { routes.addAll(answers) }
@@ -133,6 +169,9 @@ internal class GatedScriptedProvider : Provider<ProviderSetting.OpenAI> {
      * before it takes a scripted reply. Null: no limit.
      */
     @Volatile var maxRequestChars: Int? = null
+
+    /** Replies that failed as scripted ([Step.Fail], [Step.Reply.failAfterChunk]) so far. */
+    val failedReplies = java.util.concurrent.atomic.AtomicInteger()
 
     /** Requests refused by [maxRequestChars]. */
     val refusedTooLong = java.util.concurrent.atomic.AtomicInteger()
@@ -177,19 +216,29 @@ internal class GatedScriptedProvider : Provider<ProviderSetting.OpenAI> {
     /** The gate of [modelId]'s [replyNo]-th reply (1-based). */
     fun gate(modelId: String, replyNo: Int): Gate = gates.getOrPut(modelId to replyNo) { Gate() }
 
-    private fun next(
-        modelId: String,
-        messages: List<UIMessage>,
-        streamed: Boolean,
-        reasoningLevel: ReasoningLevel? = null,
-        toolNames: List<String> = emptyList(),
-        builtInTools: Set<me.rerere.ai.provider.BuiltInTools> = emptySet(),
-        headers: List<me.rerere.ai.provider.CustomHeader> = emptyList(),
-    ): Pair<Step, Int> {
-        requests += Recorded(modelId, messages, streamed, reasoningLevel, toolNames, builtInTools, headers)
+    private fun recorded(messages: List<UIMessage>, streamed: Boolean, params: TextGenerationParams) = Recorded(
+        modelId = params.model.modelId,
+        messages = messages,
+        streamed = streamed,
+        reasoningLevel = params.reasoningLevel,
+        toolNames = params.tools.map { it.name },
+        builtInTools = params.model.tools,
+        headers = params.customHeaders,
+        maxTokens = params.maxTokens,
+        sessionId = params.sessionId,
+        status = statusNow?.invoke(),
+        temperature = params.temperature,
+        topP = params.topP,
+        customBody = params.customBody,
+    )
+
+    private fun next(messages: List<UIMessage>, streamed: Boolean, params: TextGenerationParams): Pair<Step, Int> {
+        val modelId = params.model.modelId
+        requests += recorded(messages, streamed, params).copy(onDisk = diskNow?.invoke())
         val replyNo = replyCounts.merge(modelId, 1, Int::plus)!!
         val step = synchronized(scripts) { scripts[modelId]?.removeFirstOrNull() }
             ?: error("the script for $modelId ran out at reply $replyNo")
+        if (step is Step.Fail) failedReplies.incrementAndGet()
         return step to replyNo
     }
 
@@ -212,7 +261,17 @@ internal class GatedScriptedProvider : Provider<ProviderSetting.OpenAI> {
                 usage = routeUsage,
             )
         }
-        val (step, replyNo) = next(params.model.modelId, messages, streamed = false, params.reasoningLevel, params.tools.map { it.name }, params.model.tools, params.customHeaders)
+        sideAnswer?.invoke(prompt)?.let { answer ->
+            sideRequests += recorded(messages, streamed = false, params)
+            sideWaits?.invoke()
+            return TextGenerationResult(
+                id = "${params.model.modelId}-side",
+                model = params.model.modelId,
+                message = UIMessage(role = MessageRole.ASSISTANT, parts = listOf(UIMessagePart.Text(answer))),
+                finishReason = "stop",
+            )
+        }
+        val (step, replyNo) = next(messages, streamed = false, params)
         val reply = when (step) {
             is Step.Fail -> throw step.error
             is Step.Reply -> step.message.also { if (step.pauseAfterChunk != null) pause(params.model.modelId, replyNo) }
@@ -232,13 +291,14 @@ internal class GatedScriptedProvider : Provider<ProviderSetting.OpenAI> {
         params: TextGenerationParams,
     ): Flow<StreamChunk> {
         val modelId = params.model.modelId
+        loopWasTold?.let { told -> told(LoopArguments.ofThisTurn()) }
         maxRequestChars?.let { limit ->
             if (requestChars(messages) > limit) {
                 refusedTooLong.incrementAndGet()
                 throw IllegalStateException("This model's maximum context length is $limit characters")
             }
         }
-        val (step, replyNo) = next(modelId, messages, streamed = true, params.reasoningLevel, params.tools.map { it.name }, params.model.tools, params.customHeaders)
+        val (step, replyNo) = next(messages, streamed = true, params)
         val reply = when (step) {
             is Step.Fail -> throw step.error
             is Step.Reply -> step
@@ -258,6 +318,7 @@ internal class GatedScriptedProvider : Provider<ProviderSetting.OpenAI> {
                     // Let what arrived reach the loop first (it batches what arrives together), so
                     // this is a failure after real output, which is never retried.
                     kotlinx.coroutines.delay(FAIL_SETTLE_MS)
+                    failedReplies.incrementAndGet()
                     throw reply.failure ?: IllegalStateException("scripted failure mid-reply")
                 }
             }
@@ -274,6 +335,17 @@ internal class GatedScriptedProvider : Provider<ProviderSetting.OpenAI> {
 
         /** The router's answer when a scenario scripts none: the message is for the group in general. */
         const val NOBODY_IN_PARTICULAR = """{"to": [], "everyone": false, "greeting": false}"""
+
+        /**
+         * A [sideAnswer] for the title, the extraction and the check that follow a turn: a title, nothing
+         * to keep, nothing wrong. Planning, reflection and summaries are part of a turn and stay scripted.
+         */
+        fun afterTheTurn(prompt: String): String? = when {
+            "\nExchange:\n" in prompt -> """{"memories":{"ops":[]},"commitments":[]}"""
+            prompt.startsWith("You check an assistant's report") -> "NONE"
+            "into a short title" in prompt || prompt.startsWith("Title for:") -> "A short title"
+            else -> null
+        }
 
         fun reply(text: String, pauseAfterChunk: Int? = null, usage: TokenUsage? = null) = Step.Reply(
             UIMessage(role = MessageRole.ASSISTANT, parts = listOf(UIMessagePart.Text(text)), usage = usage),

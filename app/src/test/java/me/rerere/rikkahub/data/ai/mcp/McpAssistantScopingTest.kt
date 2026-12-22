@@ -12,8 +12,7 @@ import kotlin.uuid.Uuid
  * deep-10 04-F3 - pins the per-assistant MCP exposure contract: a conversation's MCP
  * surface follows ITS assistant's allowlist - never the global assistantId pointer - so a
  * server enabled on assistant A neither leaks into B's conversations nor starves A's when
- * the pointer sits on B. Control-tool resolution and the call-site wiring are pinned at
- * source level.
+ * the pointer sits on B.
  */
 class McpAssistantScopingTest {
 
@@ -82,21 +81,7 @@ class McpAssistantScopingTest {
         assertEquals(b.id, controlToolAssistant(settings, Uuid.random()).id)
     }
 
-    @Test
-    fun `call sites pass the conversation assistant and builders accept the caller`() {
-        // The rerun site reaches the shared builder through ApprovalHost (B9): ChatService and the assembly hold the calls.
-        val chat = java.io.File("src/main/java/me/rerere/rikkahub/service/ChatService.kt").readText().replace("\r\n", "\n") +
-            java.io.File("src/main/java/me/rerere/rikkahub/service/chat/ChatToolAssembly.kt").readText().replace("\r\n", "\n")
-        // dig 01 F9.1 - the shared builder holds one call; the availability probe is the
-        // other remaining site.
-        assertEquals(
-            2,
-            Regex("getAllAvailableTools\\(assistant\\.id\\)").findAll(chat).count(),
-        )
-        assertTrue(chat.contains("validateMcpServerNames(assistant.id)"))
-
-        val factory = java.io.File("src/main/java/me/rerere/rikkahub/data/ai/tools/ChatToolFactory.kt").readText().replace("\r\n", "\n")
-        assertTrue(factory.contains("suspend fun validateMcpServerNames(assistantId: Uuid)"))
-        // The control tools act for the calling assistant (mcp_list, mcp_add): LocalToolsWiringTest.
-    }
+    // The call sites (the bad-name check, the tools a turn is offered) use the chat's own assistant:
+    // TurnModelScenarioTest and TurnInputScenarioTest. The control tools act for the calling
+    // assistant (mcp_list, mcp_add): LocalToolsWiringTest.
 }
