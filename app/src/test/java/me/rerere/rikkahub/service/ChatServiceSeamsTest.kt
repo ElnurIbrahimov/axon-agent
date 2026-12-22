@@ -17,6 +17,8 @@ import me.rerere.rikkahub.service.chat.CompactionHost
 import me.rerere.rikkahub.service.chat.MutationHost
 import me.rerere.rikkahub.service.chat.NotificationHost
 import me.rerere.rikkahub.service.chat.ToolAssemblyHost
+import me.rerere.rikkahub.service.chat.turn.TurnHost
+import me.rerere.rikkahub.service.chat.turn.TurnRunner
 import me.rerere.rikkahub.testsupport.chat.ChatEngineRig
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -52,6 +54,7 @@ class ChatServiceSeamsTest {
         ChatCompactionController::class.java to CompactionHost::class.java,
         ChatAuxJobController::class.java to AuxHost::class.java,
         ChatConversationMutationController::class.java to MutationHost::class.java,
+        TurnRunner::class.java to TurnHost::class.java,
     )
 
     @Test
@@ -90,7 +93,7 @@ class ChatServiceSeamsTest {
     fun `the hosted controllers are built by lazy too`() {
         val eager = ChatService::class.java.declaredFields.filter { it.type in hosted.keys }.map { it.name }
         assertEquals("built eagerly", emptyList<String>(), eager)
-        for (property in listOf("approval", "notifications", "toolAssembly", "compactionController", "aux", "mutations")) {
+        for (property in listOf("approval", "notifications", "toolAssembly", "compactionController", "aux", "mutations", "turns")) {
             assertEquals(property, Lazy::class.java, ChatService::class.java.getDeclaredField("$property\$delegate").type)
         }
     }

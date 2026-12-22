@@ -4,6 +4,7 @@ import io.ktor.server.cio.CIOApplicationEngine
 import io.ktor.server.engine.EmbeddedServer
 import java.net.HttpURLConnection
 import java.net.URL
+import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -28,8 +29,9 @@ class ServerCorsTest {
 
     @Before
     fun start() {
-        port = 20000 + (System.nanoTime() % 10000).toInt()
-        server = startWebServer(port = port, host = "127.0.0.1") { }.start(wait = false)
+        // Port 0: the system picks a free one. A port of our own choosing was taken now and then.
+        val started = startWebServer(port = 0, host = "127.0.0.1") { }.start(wait = false).also { server = it }
+        port = runBlocking { started.engine.resolvedConnectors().first().port }
     }
 
     @After
