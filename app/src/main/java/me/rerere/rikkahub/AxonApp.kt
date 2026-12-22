@@ -1502,7 +1502,7 @@ class AxonApp : Application() {
     /**
      * Full-protocol round - the boot/resume sweep for video-generation tasks (see
      * VideoGenRepository.resumeSweep): re-enqueues rows orphaned by a process death,
-     * fails expired ones, re-delivers skipped terminal notifications and applies retention.
+     * re-delivers skipped terminal notifications and applies retention.
      */
     private fun sweepVideoGenTasks() {
         sweep {

@@ -391,7 +391,7 @@ in this file, so a new tool adds its line here (or to a family row above) in the
 | `use_skill` | READ_ONLY | Load and apply a skill to get specialized instructions or capabilities. |
 | `verify_fingerprint` | PRIVILEGED | Show the system biometric prompt to verify the user's identity using fingerprint, face, or other registered biometric. |
 | `vibrate` | WRITE_LOCAL | Vibrate the device for a short duration, or follow a custom on/off pattern. |
-| `video_generation_status` | READ_ONLY | Check video generation tasks: status (pending, running, succeeded, failed) and the result when done. |
+| `video_generation_status` | READ_ONLY | Check video generation tasks: status (pending, running, succeeded, failed) and the result when done; `check_again` asks the provider once more about a task the app gave up (free, makes no new video). |
 | `wake_screen` | WRITE_LOCAL | Turn the screen on. |
 | `whisper_status` | READ_ONLY | Check whether whisper.cpp transcription is ready to use. |
 | `workflow_create` | WRITE_LOCAL | Create a workflow: a trigger plus a fixed graph of steps; the approval card shows the whole graph. |

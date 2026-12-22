@@ -207,10 +207,13 @@ class FalVideoGenerationProvider(
             val status = client.executeJson(falAuthorized(setting, falRequestUrl(setting.model, taskId, status = true)).get().build(), id)
             when (status.string("status")) {
                 "COMPLETED" -> {
-                    // A failed request also ends COMPLETED; its result call answers the error.
+                    // A failed request also ends COMPLETED; its result call answers the error. Only a
+                    // refusal of the request itself is that verdict: an outage, a rate limit or a
+                    // key problem on this one call says nothing about the video, so it is asked again.
                     val result = try {
                         client.executeJson(falAuthorized(setting, falRequestUrl(setting.model, taskId, status = false)).get().build(), id)
                     } catch (e: VideoGenerationApiException) {
+                        if (!isFinalFalRefusal(e.statusCode)) throw e
                         return@videoResult VideoGenerationTask(
                             id = taskId, provider = id, model = setting.model,
                             status = VideoGenerationStatus.FAILED, error = VideoGenerationError(e.code, e.message),
@@ -223,6 +226,10 @@ class FalVideoGenerationProvider(
             }
         }
 }
+
+/** Whether fal's answer to the result call is about the request (422, 400, ...), not about this moment or this key. */
+internal fun isFinalFalRefusal(statusCode: Int): Boolean =
+    statusCode in 400..499 && statusCode !in setOf(401, 402, 403, 408, 409, 425, 429)
 
 private fun falAuthorized(setting: VideoGenerationProviderSetting.Fal, url: HttpUrl): Request.Builder =
     Request.Builder().url(url).header("Authorization", "Key ${setting.apiKey.trim()}")

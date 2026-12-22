@@ -1722,6 +1722,12 @@
   <string name="video_gen_page_base_url_desc">International keys use %1$s; mainland China keys use %2$s.</string>
   <string name="video_gen_page_region_mainland">Mainland China</string>
   <string name="video_gen_page_region_international">International</string>
+  <string name="video_gen_notice_no_answer_title">Video not here yet</string>
+  <string name="video_gen_notice_not_saved_title">Video ready, but not saved</string>
+  <string name="video_gen_notice_not_saved">Your video is ready, but it could not be saved here: %1$s.</string>
+  <string name="video_gen_notice_never_saved">The provider made your video, but it could not be saved on this phone.</string>
+  <string name="video_gen_notice_tap_link">Tap to open it.</string>
+  <string name="video_gen_notice_check_again">Check again</string>
   <string name="video_gen_page_note">The generate_video tool uses this provider. Finished videos arrive as a notification and in the media gallery.</string>
   <string name="video_gen_page_caps">Daily limits</string>
   <string name="video_gen_page_caps_desc">How many paid images, videos and songs the assistant may make a day. Past a limit it says so instead of spending. Empty = no limit; 0 = none allowed. Counts only, no prices: prices go stale.</string>

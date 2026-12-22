@@ -1,27 +1,37 @@
 package me.rerere.rikkahub.videogen
 
-import java.io.File
-import org.junit.Assert.assertTrue
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Test
 
-/**
- * Ten-lens 09-P2 / improve-10 M06 - the poll chain is bounded to roughly 45 minutes: a
- * flat 45 s cadence (self-chained one-shots) x 50 attempts = 2250 s (~37.5 min) plus the
- * polls themselves.
- */
+/** When a paid video is asked about: often at first, then rarely, and for a whole day. */
 class VideoGenPollBoundsTest {
 
+    private val minute = 60_000L
+    private val hour = 60 * minute
+
     @Test
-    fun `the retry budget stays under the 45 minute wall-clock target`() {
-        val worstWaitSeconds = VideoGenPollWorker.MAX_ATTEMPTS * VideoGenPollWorker.POLL_INTERVAL_SECONDS
-        assertTrue("~45 min budget, got ${worstWaitSeconds}s", worstWaitSeconds <= 45 * 60)
-        assertTrue(VideoGenPollWorker.MAX_ATTEMPTS <= 50)
+    fun `quick polls for about 40 minutes, then one every 15 minutes, then none after a day`() {
+        for ((attempt, ageMs, seconds) in listOf(
+            Triple(0, 0L, 45L),
+            Triple(49, 40 * minute, 45L),
+            Triple(50, 40 * minute, 900L),
+            Triple(50, 1 * minute, 900L),
+            Triple(5_000, 24 * hour - 1, 900L),
+            // A phone that was offline: few polls spent, and the job is hours old.
+            Triple(3, 20 * hour, 45L),
+            Triple(0, 24 * hour, null),
+            Triple(50, 72 * hour, null),
+            // The phone's clock was set back after the job started.
+            Triple(0, -5 * hour, 45L),
+        )) {
+            assertEquals("poll $attempt at $ageMs ms", seconds, nextVideoPollSeconds(attempt, ageMs))
+        }
     }
 
     @Test
-    fun `the worker keeps the flat 45 s chained cadence the budget is built on`() {
-        val src = File("src/main/java/me/rerere/rikkahub/videogen/VideoGenPollWorker.kt").readText().replace("\r\n", "\n")
-        assertTrue(src.contains("POLL_INTERVAL_SECONDS = 45L"))
-        assertTrue(src.contains("setInitialDelay"))
+    fun `the quick polls cover about 40 minutes`() {
+        assertEquals(37L, VIDEO_FAST_POLLS * VIDEO_FAST_POLL_SECONDS / 60)
+        assertNull(nextVideoPollSeconds(attempt = 0, ageMs = VIDEO_GIVE_UP_MS))
     }
 }

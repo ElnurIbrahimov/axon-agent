@@ -1,9 +1,11 @@
 package me.rerere.rikkahub.data.datastore
 
+import me.rerere.ai.core.ReasoningLevel
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.rikkahub.data.model.Assistant
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Test
 
@@ -33,5 +35,20 @@ class ConversationModelTest {
         val saved = edited.withoutConversationModel(stored, grok.id)
         assertEquals(flash.id, saved.assistants.single().chatModelId)
         assertEquals("Marianne 2", saved.assistants.single().name)
+    }
+
+    @Test
+    fun `editing the assistant from a chat keeps the assistant's own default model`() {
+        val edited = stored.forConversation(grok.id).assistants.single().copy(reasoningLevel = ReasoningLevel.HIGH)
+        val saved = stored.withAssistantEdited(edited).assistants.single()
+        assertEquals(flash.id, saved.chatModelId)
+        assertEquals(ReasoningLevel.HIGH, saved.reasoningLevel)
+    }
+
+    @Test
+    fun `an assistant that follows the global default goes on following it`() {
+        val following = stored.copy(assistants = listOf(assistant.copy(chatModelId = null)))
+        val edited = following.forConversation(grok.id).assistants.single().copy(micLanguage = "az")
+        assertNull(following.withAssistantEdited(edited).assistants.single().chatModelId)
     }
 }

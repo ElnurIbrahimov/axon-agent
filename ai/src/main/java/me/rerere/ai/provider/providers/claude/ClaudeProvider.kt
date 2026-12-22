@@ -656,8 +656,10 @@ class ClaudeProvider(private val client: OkHttpClient, context: Context? = null)
             // context window instead of a flat 64k (which exceeded several models' real
             // output limit and triggered a 400 + the one-shot replay for every call). An
             // explicit params.maxTokens always wins; the 400 replay stays as the backstop.
-            val caps = claudeCapsFor(params.model.modelId)
-            val reasoningModel = params.model.abilities.contains(ModelAbility.REASONING)
+            val caps = thinkingCapsFor(params.model.modelId)
+            // A model added by hand can lack the mark. One that always thinks is asked for an effort
+            // all the same: left out, it thinks at the deepest.
+            val reasoningModel = params.model.abilities.contains(ModelAbility.REASONING) || caps?.thinkingField == false
             val requestedMaxTokens = params.maxTokens ?: claudeDefaultMaxTokens(params.model.contextLength)
             // A model that always thinks spends its thinking from max_tokens too: a small cap (a
             // title at 512) could be used up before any answer.
@@ -720,14 +722,21 @@ class ClaudeProvider(private val client: OkHttpClient, context: Context? = null)
             // before its signature) goes out with thinking off for this request, as Anthropic's
             // rules require; with thinking on, the request was refused with 400 every time.
             val thinkingLevel = if (!keepThinkingLevel && claudeToolTurnLacksThinking(messages)) ReasoningLevel.OFF else params.reasoningLevel
-            if (params.model.abilities.contains(ModelAbility.REASONING)) {
+            if (reasoningModel) {
                 when (resolveClaudeThinkingDialect(providerSetting, caps)) {
                     ClaudeThinkingDialect.ADAPTIVE -> {
                         // Below the minimum allowance thinking cannot run, so a small cap turns
                         // it off the way this model allows (the ceiling is the max_tokens
                         // actually sent, not only an explicit one).
                         val tooSmall = maxTokensSent - 1 < MIN_CLASSIC_THINKING_BUDGET
-                        if (tooSmall || thinkingLevel == ReasoningLevel.OFF) {
+                        if (caps != null && !caps.thinkingField) {
+                            val effort = when {
+                                tooSmall || thinkingLevel == ReasoningLevel.OFF -> caps.efforts.first()
+                                thinkingLevel == ReasoningLevel.AUTO -> "medium"
+                                else -> clampClaudeEffort(thinkingLevel.effort, caps)
+                            }
+                            put("output_config", buildJsonObject { put("effort", effort) })
+                        } else if (tooSmall || thinkingLevel == ReasoningLevel.OFF) {
                             when (caps?.off ?: ClaudeOff.DISABLED) {
                                 // Thinking cannot be disabled here: the lowest effort instead.
                                 ClaudeOff.OMIT_LOW_EFFORT -> put("output_config", buildJsonObject {

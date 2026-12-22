@@ -1750,6 +1750,14 @@ fun Settings.withoutConversationModel(stored: Settings, chatModelId: Uuid?): Set
 }
 
 /**
+ * These settings with [edited] saved as the chat screen changed it. The screen reads an assistant whose
+ * model may be the chat's own pick ([forConversation]); the default is set only on the assistant's page,
+ * so the stored one always stays.
+ */
+internal fun Settings.withAssistantEdited(edited: Assistant): Settings =
+    copy(assistants = assistants.map { if (it.id == edited.id) edited.copy(chatModelId = it.chatModelId) else it })
+
+/**
  * One provider per id in a settings write. Two providers with one id (an import that kept the
  * sender's id: a built-in provider has the same id on every phone) crashed the provider list on its
  * duplicate key, and the next decode kept the first copy, dropping the owner's key and models. The

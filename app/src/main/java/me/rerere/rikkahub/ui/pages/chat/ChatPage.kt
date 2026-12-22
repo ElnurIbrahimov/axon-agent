@@ -1164,15 +1164,7 @@ private fun ChatPageContent(
                         // Switching the model applies to this chat at once; no follow-up prompt.
                         onUpdateChatModel = { model -> vm.setChatModel(model) },
                         onOpenModels = if (conversation.roomMode.isRoom) openRoomSheet else null,
-                        onUpdateAssistant = { updated ->
-                            vm.updateSettings { stored ->
-                                stored.copy(
-                                    assistants = stored.assistants.map { assistant ->
-                                        if (assistant.id == updated.id) updated else assistant
-                                    }
-                                )
-                            }
-                        },
+                        onUpdateAssistant = vm::updateAssistant,
                         onUpdateSearchService = { index ->
                             vm.updateSettings { stored -> stored.copy(searchServiceSelected = index) }
                         },
@@ -1565,15 +1557,7 @@ private fun ChatFilesPickerSheet(
             onCompressContext = { additionalPrompt, targetTokens, keepRecentMessages ->
                 vm.handleCompressContext(additionalPrompt, targetTokens, keepRecentMessages)
             },
-            onUpdateAssistant = { updated ->
-                vm.updateSettings { stored ->
-                    stored.copy(
-                        assistants = stored.assistants.map { assistant ->
-                            if (assistant.id == updated.id) updated else assistant
-                        }
-                    )
-                }
-            },
+            onUpdateAssistant = vm::updateAssistant,
             onUpdateConversation = {
                 vm.updateConversation(it)
                 vm.saveConversationAsync()

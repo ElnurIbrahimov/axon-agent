@@ -5,8 +5,9 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * The automation failure chip's Retry and Pause, and the commitment nudge's Done and Snooze, carry
- * no conversation id. They used to stop at the receiver's conversation check and do nothing.
+ * The automation failure chip's Retry and Pause, the commitment nudge's Done and Snooze and the video
+ * notice's Check again carry no conversation id. The first four used to stop at the receiver's
+ * conversation check and do nothing.
  */
 class NotificationActionRoutingTest {
 
@@ -17,6 +18,7 @@ class NotificationActionRoutingTest {
             ChatNotificationActionReceiver.ACTION_CRON_PAUSE,
             ChatNotificationActionReceiver.ACTION_COMMITMENT_DONE,
             ChatNotificationActionReceiver.ACTION_COMMITMENT_SNOOZE,
+            ChatNotificationActionReceiver.ACTION_VIDEO_CHECK_AGAIN,
         ).forEach { assertFalse(it, actionNeedsConversation(it)) }
     }
 

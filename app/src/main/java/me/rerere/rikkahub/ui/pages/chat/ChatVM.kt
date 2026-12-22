@@ -50,6 +50,7 @@ import me.rerere.rikkahub.data.datastore.getAssistantById
 import me.rerere.rikkahub.data.datastore.getCurrentAssistant
 import me.rerere.rikkahub.data.datastore.getCurrentChatModel
 import me.rerere.rikkahub.data.datastore.forConversation
+import me.rerere.rikkahub.data.datastore.withAssistantEdited
 import me.rerere.rikkahub.data.datastore.withoutConversationModel
 import me.rerere.rikkahub.data.files.FilesManager
 import me.rerere.rikkahub.data.model.Assistant
@@ -399,6 +400,11 @@ class ChatVM(
      */
     fun updateSettings(transform: (Settings) -> Settings): Job = viewModelScope.launch {
         settingsStore.update(transform)
+    }
+
+    /** The composer and the "+" sheet save an assistant here; its default model stays ([withAssistantEdited]). */
+    fun updateAssistant(edited: Assistant): Job = viewModelScope.launch {
+        settingsStore.update { it.withAssistantEdited(edited) }
     }
 
     // 检查用户头像删除

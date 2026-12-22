@@ -1,12 +1,18 @@
 package me.rerere.videogen.provider.providers
 
+import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
 import me.rerere.videogen.model.VideoGenerationRequest
 import me.rerere.videogen.model.VideoGenerationStatus
+import me.rerere.videogen.model.VideoGenerationTask
 import me.rerere.videogen.provider.VideoGenerationProviderSetting
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
 import okhttp3.Request
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 import okio.Buffer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -68,5 +74,32 @@ class HostedVideoProvidersTest {
         val done = parseFalVideoResult(json("""{"video":{"url":"https://v3b.fal.media/v.mp4","content_type":"video/mp4"}}"""), "r1", setting.model)
         assertEquals(VideoGenerationStatus.SUCCEEDED, done.status)
         assertEquals("https://v3b.fal.media/v.mp4", done.outputs.single().url)
+    }
+
+    /** What a poll of a fal job reads when its status is COMPLETED and the result call answers [code]. */
+    private fun falPoll(code: Int): Result<VideoGenerationTask> {
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            val status = chain.request().url.encodedPath.endsWith("/status")
+            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1)
+                .code(if (status) 200 else code).message("answer")
+                .body((if (status) """{"status":"COMPLETED"}""" else """{"detail":"why"}""").toResponseBody())
+                .build()
+        }.build()
+        return runBlocking { FalVideoGenerationProvider(client).query(VideoGenerationProviderSetting.Fal(apiKey = "k"), "r1") }
+    }
+
+    @Test
+    fun `a brief fal problem on the result call says ask again, not that the video failed`() {
+        for (code in listOf(429, 503, 500, 401, 402, 403, 408, 409, 425)) {
+            val failure = falPoll(code).exceptionOrNull()
+            assertEquals("$code", code, (failure as? VideoGenerationApiException)?.statusCode)
+        }
+    }
+
+    @Test
+    fun `fal refusing the request itself is a failed video`() {
+        for (code in listOf(422, 400, 404)) {
+            assertEquals("$code", VideoGenerationStatus.FAILED, falPoll(code).getOrThrow().status)
+        }
     }
 }

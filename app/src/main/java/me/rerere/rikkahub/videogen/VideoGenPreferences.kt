@@ -1,6 +1,8 @@
 package me.rerere.rikkahub.videogen
 
 import android.content.Context
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import kotlinx.coroutines.flow.Flow
@@ -174,9 +176,11 @@ fun MediaGenConfig<ImageGenProvider>.imageSetting(): ImageGenerationProviderSett
     }
 }
 
-class VideoGenPreferences(private val context: Context) : me.rerere.rikkahub.data.ai.media.MediaCaps {
-
-    private val store = context.videoGenDataStore
+class VideoGenPreferences(
+    context: Context,
+    /** The app's sealed file; a test hands in one in memory. */
+    private val store: DataStore<Preferences> = context.videoGenDataStore,
+) : me.rerere.rikkahub.data.ai.media.MediaCaps {
 
     fun configFlow(): Flow<VideoGenConfig> = store.data.map { prefs ->
         VideoGenConfig(
