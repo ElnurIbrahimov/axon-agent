@@ -22,6 +22,7 @@ import me.rerere.rikkahub.service.TelegramBotService.Companion.STREAM_EDIT_INTER
 import me.rerere.rikkahub.service.TelegramBotService.Companion.STREAM_EDIT_MIN_GAP_MS
 import me.rerere.rikkahub.service.TelegramBotService.Companion.STREAM_TICK
 import me.rerere.rikkahub.service.TelegramBotService.Companion.TURN_START_WAIT_MS
+import me.rerere.rikkahub.service.chat.REPEATED_FAILURE_DENIAL
 
 private const val TAG = "TelegramBotService"
 
@@ -194,7 +195,7 @@ internal class TelegramTurnBridge(
                             conversationId = convId,
                             toolCallId = tool.toolCallId,
                             approved = false,
-                            reason = "aborted_repeated_failure: ${tool.toolName} returned an error $recentFailures times in this turn — stop retrying and report to the user.",
+                            reason = "$REPEATED_FAILURE_DENIAL: ${tool.toolName} returned an error $recentFailures times in this turn — stop retrying and report to the user.",
                             toolName = tool.toolName,
                         )
                         try {

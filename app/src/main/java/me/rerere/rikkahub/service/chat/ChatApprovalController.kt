@@ -7,6 +7,7 @@ import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.service.closeStaleApprovedTools
 import me.rerere.rikkahub.service.afterPreviousGeneration
 import me.rerere.ai.ui.finishPendingTools
+import me.rerere.rikkahub.service.AppOrigin
 import me.rerere.rikkahub.service.ChatService
 import me.rerere.rikkahub.service.cancelledToolByUser
 import me.rerere.rikkahub.service.closeOrphanedTools
@@ -33,7 +34,9 @@ import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.ui.finishUnresumableTools
 import me.rerere.ai.ui.effectiveSource
 import me.rerere.rikkahub.R
+import me.rerere.rikkahub.browser.BrowserController
 import me.rerere.rikkahub.data.ai.GenerationLoop
+import me.rerere.rikkahub.data.ai.tools.HeadlessConversations
 import me.rerere.rikkahub.data.ai.tools.createSearchTools
 import me.rerere.rikkahub.data.ai.tools.createSkillTools
 import me.rerere.rikkahub.data.ai.tools.createWorkspaceTools
@@ -171,6 +174,25 @@ internal fun withOutsideTextCleared(conversation: Conversation, atMs: Long): Con
     updated[index] = node.copy(messages = node.messages.map { if (it.id == message.id) marked else it })
     return conversation.copy(messageNodes = updated)
 }
+
+/**
+ * A browser task may run for a few minutes from browser_open, and the wait for his answer counted:
+ * a press he allowed later was refused, and so was the next call after a question he took his time
+ * over, with the page still open. Any answer of his in the chat the page belongs to starts the time
+ * again. Never for a run nobody attends, while it runs or in the chat it left behind ([title]), and
+ * what a press would hit is still read again before it runs.
+ */
+internal fun reopenBrowserWindow(conversationId: Uuid, title: String) {
+    if (HeadlessConversations.shouldAutoApprove(conversationId) || AppOrigin.isMachineChatTitle(title)) return
+    // No time running (he stopped the task, or it is done): nothing to start again.
+    if (BrowserController.currentTaskStartedAt == null) return
+    if (BrowserController.isBound() && BrowserController.currentOwner() == conversationId.toString()) {
+        BrowserController.startTaskWindow()
+    }
+}
+
+/** How the reason starts when Telegram refuses a call that keeps failing: a no he did not give. */
+internal const val REPEATED_FAILURE_DENIAL = "aborted_repeated_failure"
 
 internal class ChatApprovalController(private val host: ApprovalHost) {
     /**
@@ -354,6 +376,9 @@ internal class ChatApprovalController(private val host: ApprovalHost) {
                         node.currentMessage.parts.any { part ->
                             part is UIMessagePart.Tool && part.isPending
                         }
+                }
+                if (decisionApplied && !pendingNow && !resumeNotPresent && !reason.startsWith(REPEATED_FAILURE_DENIAL)) {
+                    reopenBrowserWindow(conversationId, live.title)
                 }
                 val notPresent = resumeNotPresent && decisionApplied && !pendingNow
                 if (notPresent) me.rerere.rikkahub.data.ai.tools.HeadlessConversations.beginAppTurn(conversationId)

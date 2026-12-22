@@ -159,19 +159,20 @@ object BrowserController {
     @Volatile
     private var mode: Mode = Mode.Idle
 
+    private val _foregroundOwner = MutableStateFlow<String?>(null)
+
     /** The chat that opened the foreground page with browser_open; null for a page the user opened. */
-    @Volatile
-    private var foregroundOwner: String? = null
+    val foregroundOwner: StateFlow<String?> = _foregroundOwner.asStateFlow()
 
     /** browser_open from [conversationId] now owns the foreground page. */
     fun claimForeground(conversationId: String?) {
-        foregroundOwner = conversationId
+        _foregroundOwner.value = conversationId
     }
 
     /** The chat the open page belongs to (see [browserCallerRefused]). */
     fun currentOwner(): String? = when (val m = mode) {
         is Mode.Headless -> m.callerConvId
-        is Mode.Foreground -> foregroundOwner
+        is Mode.Foreground -> foregroundOwner.value
         Mode.Idle -> null
     }
 
@@ -317,7 +318,7 @@ object BrowserController {
         synchronized(bindLock) {
             mode = Mode.Foreground(WeakReference(webView))
             // A freshly bound Activity is the user's until browser_open claims it.
-            foregroundOwner = null
+            _foregroundOwner.value = null
         }
         if (!bindDeferred.isCompleted) {
             bindDeferred.complete(Unit)
@@ -351,7 +352,7 @@ object BrowserController {
             val current = m.activityRef.get()
             if (current === webView || current == null) {
                 mode = Mode.Idle
-                foregroundOwner = null
+                _foregroundOwner.value = null
                 // Reset task timer + action log when the visible Activity is torn down. Headless
                 // mode has its own teardown via [unbindHeadless]; this branch is foreground-only.
                 currentTaskStartedAt = null
