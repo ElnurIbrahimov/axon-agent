@@ -710,7 +710,7 @@ internal fun <T> kotlinx.coroutines.flow.Flow<T>.inactivityTimeout(
                             "(received $received)",
                     )
                 }
-                val item = next.getOrNull() ?: break
+                val item = next.itemOrEnd() ?: break
                 lastItemAt = now()
                 if (isHeartbeat(item)) {
                     if (received == 0) onHeartbeat()
