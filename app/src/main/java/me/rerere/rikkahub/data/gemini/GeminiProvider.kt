@@ -310,6 +310,9 @@ class GeminiProvider(
             }
 
             override fun onFailure(eventSource: EventSource, t: Throwable?, response: Response?) {
+                // The model had said it was done; only the goodbye was lost (as in onClosed). The adapter
+                // serves every attempt, so this one must have brought something itself.
+                if (emitted && adapter.finished && response?.isSuccessful != false) return resumeOnce(GeminiStreamAttemptOutcome.Success)
                 // A 401 that gets here was already refreshed once (withRefreshOnUnauthorized),
                 // which marks the account INVALID when the new token is refused too.
                 // Read once: resolveStreamFailureCause and classifyGeminiError both want the body,

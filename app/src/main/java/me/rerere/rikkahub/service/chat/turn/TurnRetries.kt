@@ -9,6 +9,7 @@ import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.ai.ReflectionPolicy
 import me.rerere.rikkahub.data.datastore.findModelById
 import me.rerere.rikkahub.service.AuxJobKind
+import me.rerere.rikkahub.service.endsInCutCalls
 import me.rerere.rikkahub.service.replyToResume
 
 private const val TAG = "ChatService"
@@ -147,7 +148,7 @@ internal class TurnRetries(
         if (roomTurn != null) roomTurn.processingStatus.value = null
         else host.getOrCreateSession(conversationId).processingStatus.value = null
 
-        // A connection that dropped after the reply started is picked up where it stopped.
+        // A connection that dropped after the reply started is picked up where it stopped, a cut call included.
         val dropped = ended.generationFailure
         if (roomTurn == null && dropped != null && dropped !is CancellationException) {
             // A reply an approval resume or a retry re-entered is this turn's too.
@@ -166,6 +167,8 @@ internal class TurnRetries(
         // The resume stays on the model that dropped (not the chain's first) and keeps
         // the reflection state, so it cannot restart the failover or reflection budget.
         // What the reply already cost stays on it, a Stop during the resume included.
-        turns.reenterReply(conversationId, resumeId, carried.resumeReply(resumeId))
+        // A reply that stopped inside a tool call is asked again: there is no text to go on from.
+        val cutCall = host.getConversationFlow(conversationId).value.currentMessages.any { it.id == resumeId && it.endsInCutCalls() }
+        turns.reenterReply(conversationId, resumeId, if (cutCall) carried.afterCutCall() else carried.resumeReply(resumeId))
     }
 }

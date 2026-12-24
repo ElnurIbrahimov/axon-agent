@@ -148,7 +148,7 @@ row as NOT HERE instead of failing; in this clone a missing tag still fails.
 | v2.8.92-myagent | `98de95b4` | 2.8.92-myagent | 283 | 2026-10-28 |
 | v2.8.93-myagent | `4ad02995` | 2.8.93-myagent | 284 | 2026-10-29 |
 | v2.9.0-myagent | `467f02cd5` | 2.9.0-myagent | 284 | 2026-12-20 |
-| v2.9.1-myagent | `f52f01eaa` | 2.9.1-myagent | 284 | 2026-12-22 |
+| v2.9.1-myagent | `2a5d3b88e` | 2.9.1-myagent | 284 | 2026-12-24 |
 
 > v2.8.89 was tagged on **partial gate evidence** (owner time constraint), and says so here
 > because the table is the release record. The `--from-scratch` full lane was attempted four

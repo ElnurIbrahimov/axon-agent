@@ -166,6 +166,11 @@ class TurnAttemptTest {
     }
 
     @Test
+    fun `asking again after a cut call keeps the turn as it is and counts one more`() {
+        assertEquals(full.copy(messageRange = null, resumeAttempt = 2), full.afterCutCall())
+    }
+
+    @Test
     fun `an auto-continue takes a fresh budget and leaves the room's wake behind`() {
         val half = Uuid.random()
 
