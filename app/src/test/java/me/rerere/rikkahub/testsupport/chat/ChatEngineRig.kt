@@ -86,6 +86,11 @@ internal class ChatEngineRig(
     loopDispatcher: kotlinx.coroutines.CoroutineDispatcher = kotlinx.coroutines.Dispatchers.Main,
     /** Keeps every SQL statement the database runs in [queries], for a test that checks what was read. */
     recordQueries: Boolean = false,
+    /**
+     * When set, requests go through the app's own OpenAI client and are answered here, as a host
+     * would: for what [provider], which never touches HTTP, cannot show. [provider] is then unused.
+     */
+    host: okhttp3.Interceptor? = null,
     configure: (Settings) -> Settings = { it },
 ) : AutoCloseable {
 
@@ -201,7 +206,7 @@ internal class ChatEngineRig(
     val koin: Koin
 
     /** The rig's own HTTP client, shut in [close] so its threads and pool don't outlive the test. */
-    private val http = OkHttpClient()
+    private val http = OkHttpClient.Builder().apply { host?.let { addInterceptor(it) } }.build()
 
     init {
         bootRestoreGate.complete(Unit)
@@ -212,7 +217,7 @@ internal class ChatEngineRig(
             single { scope }
             single { db }
             single { SettingsStore(app, scope, dataStore) }
-            single { ProviderManager(http, app).apply { registerProvider("openai", provider) } }
+            single { ProviderManager(http, app).apply { if (host == null) registerProvider("openai", provider) } }
             single<LocalToolSource> { toolSource }
             // The loop's dispatcher seam (production: Dispatchers.IO). On Main the turn's stream is
             // produced and collected on the test thread, so its chunks, pauses and failures reach

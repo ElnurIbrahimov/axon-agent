@@ -618,6 +618,14 @@ internal data class TurnAttempt(
     )
 
     /**
+     * Asks again after the connection dropped while a tool call was being written: an ordinary turn
+     * on the reply, whose cut call is answered "it never ran", so the model writes it again. A turn
+     * that was a Continue stays one: its first step only answers the call, so no text is asked for
+     * twice, and its loop guard goes on leaving out the rounds before it.
+     */
+    fun afterCutCall() = copy(messageRange = null, resumeAttempt = resumeAttempt + 1)
+
+    /**
      * Continues reply [replyId], half written when its stream failed, in [mode]. It gets a fresh
      * time budget ([turnDeadlineMs]: a long task's, or null for a new one) and, in a room, no
      * wake or sealed ids: the member finishes its own reply without a new cue.
@@ -750,9 +758,22 @@ internal fun isDroppedConnection(failure: Throwable): Boolean {
 }
 
 /**
+ * Whether this reply stopped while tool calls were being written: the failed request left them, none
+ * of them ran, and no other call waits. The turn can ask again (see [TurnAttempt.afterCutCall]).
+ */
+internal fun me.rerere.ai.ui.UIMessage.endsInCutCalls(): Boolean {
+    val waiting = getTools().filter { !it.isExecuted }
+    // Started and still without a result: it may have run, so nobody may say it did not.
+    return waiting.isNotEmpty() && waiting.all { it.executionStartedAt == null } && waiting.all {
+        (it.approvalState as? me.rerere.ai.ui.ToolApprovalState.Denied)?.source == me.rerere.ai.ui.DenialSource.GENERATION_FAILED
+    }
+}
+
+/**
  * The reply to pick up after [failure], or null: the connection dropped, the reply this turn
  * wrote (or the one it is [continuing]) has text and no tool call waiting, and the turn has
- * resumed fewer than [MAX_RESUMES_AFTER_DROP] times.
+ * resumed fewer than [MAX_RESUMES_AFTER_DROP] times. A reply that [endsInCutCalls] is picked up
+ * after any failure a fresh request can get past: nothing of the cut step is kept.
  */
 internal fun replyToResume(
     failure: Throwable,
@@ -761,10 +782,14 @@ internal fun replyToResume(
     attempt: Int,
     continuing: kotlin.uuid.Uuid?,
 ): kotlin.uuid.Uuid? {
-    if (attempt >= MAX_RESUMES_AFTER_DROP || !isDroppedConnection(failure)) return null
+    if (attempt >= MAX_RESUMES_AFTER_DROP) return null
     val reply = conversation.messageNodes.lastOrNull()?.currentMessage ?: return null
     if (reply.role != MessageRole.ASSISTANT) return null
     if (reply.id in idsBeforeTurn && reply.id != continuing) return null
+    if (reply.endsInCutCalls()) return reply.id.takeIf {
+        me.rerere.rikkahub.data.ai.shouldRetryGenerationStreamFailure(failure, retryAttempt = 0L, maxRetries = 1, receivedMeaningfulOutput = false)
+    }
+    if (!isDroppedConnection(failure)) return null
     if (reply.toText().isBlank()) return null
     if (reply.parts.any { it is me.rerere.ai.ui.UIMessagePart.Tool && !it.isExecuted }) return null
     return reply.id

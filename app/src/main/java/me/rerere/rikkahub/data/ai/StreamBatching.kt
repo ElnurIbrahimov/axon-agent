@@ -2,6 +2,7 @@ package me.rerere.rikkahub.data.ai
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.channels.ChannelResult
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
@@ -55,6 +56,17 @@ internal fun <T> Flow<T>.batchedAsArrived(): Flow<List<T>> = flow {
             producer.cancel()
         }
     }
+}
+
+/**
+ * The item a stream's channel gave, or null once the stream is over. The provider clients end a
+ * refused request or a broken connection by closing their channel with the failure, and that is
+ * thrown here: read as a plain end, it left a cut reply looking finished and never reached the
+ * retries, the backup model or the error card.
+ */
+internal fun <T> ChannelResult<T>.itemOrEnd(): T? {
+    exceptionOrNull()?.let { throw it }
+    return getOrNull()
 }
 
 /**

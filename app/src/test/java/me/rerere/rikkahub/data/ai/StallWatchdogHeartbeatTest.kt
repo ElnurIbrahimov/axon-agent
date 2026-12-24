@@ -1,14 +1,22 @@
 package me.rerere.rikkahub.data.ai
 
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.buffer
+import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import me.rerere.ai.core.TokenUsage
 import me.rerere.rikkahub.costguards.TokenBudgetTracker
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.IOException
 
 /**
  * Keep-alive pings prove the server is alive between chunks, but a server that only pings
@@ -53,6 +61,35 @@ class StallWatchdogHeartbeatTest {
             isHeartbeat = { it == "ping" },
         ).toList()
         assertEquals(listOf("answer"), out)
+    }
+
+    @Test
+    fun `a stream closed with a failure ends with that failure, after what arrived`() = runBlocking {
+        // As the provider clients build theirs (sseChunkFlow): okhttp's callback closes the channel.
+        val source = callbackFlow {
+            trySend("ten eleven")
+            close(IOException("connection reset"))
+            awaitClose {}
+        }.buffer(Channel.UNLIMITED).flowOn(Dispatchers.IO)
+        val got = mutableListOf<String>()
+        val failure = runCatching {
+            source.inactivityTimeout(firstChunkTimeoutMs = 60_000, chunkTimeoutMs = 60_000, now = { 0L }).collect { got += it }
+        }.exceptionOrNull()
+        assertEquals(listOf("ten eleven"), got)
+        assertTrue("$failure", failure is IOException && failure.message == "connection reset")
+    }
+
+    @Test
+    fun `a stream closed without a failure is simply over`() = runBlocking {
+        val source = callbackFlow {
+            trySend("done")
+            close()
+            awaitClose {}
+        }.buffer(Channel.UNLIMITED).flowOn(Dispatchers.IO)
+        assertEquals(
+            listOf("done"),
+            source.inactivityTimeout(firstChunkTimeoutMs = 60_000, chunkTimeoutMs = 60_000, now = { 0L }).toList(),
+        )
     }
 
     @Test

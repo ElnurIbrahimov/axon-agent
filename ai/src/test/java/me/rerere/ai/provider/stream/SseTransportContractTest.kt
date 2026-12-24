@@ -23,7 +23,11 @@ import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Request
 import okhttp3.Response
+import okhttp3.ResponseBody
 import okhttp3.ResponseBody.Companion.toResponseBody
+import okio.Buffer
+import okio.ForwardingSource
+import okio.buffer
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -40,7 +44,8 @@ import org.junit.Test
  * its causes (the Responses stream too, so failover treats all four alike); a rejected key is
  * parked and its status kept; an empty error body keeps its status and the Retry-After wait; a
  * reply that is not an event stream still shows the server's own message; an undecodable event
- * is skipped (but fails a Responses stream); any other decoder failure ends the stream.
+ * is skipped (but fails a Responses stream); any other decoder failure ends the stream; a
+ * connection that breaks only after the reply was finished does not undo it.
  */
 class SseTransportContractTest {
 
@@ -67,6 +72,8 @@ class SseTransportContractTest {
         body: String,
         contentType: String = "text/event-stream",
         headers: Map<String, String> = emptyMap(),
+        /** When set, the connection breaks with it after [body] instead of closing. */
+        breaksWith: IOException? = null,
     ) {
         val client: OkHttpClient = OkHttpClient.Builder().addInterceptor { chain ->
             val response = Response.Builder()
@@ -74,10 +81,20 @@ class SseTransportContractTest {
                 .protocol(Protocol.HTTP_1_1)
                 .code(code)
                 .message("Fake")
-                .body(body.toResponseBody(contentType.toMediaType()))
+                .body(if (breaksWith == null) body.toResponseBody(contentType.toMediaType()) else broken(body, contentType, breaksWith))
             headers.forEach { (name, value) -> response.header(name, value) }
             response.build()
         }.build()
+
+        private fun broken(body: String, contentType: String, failure: IOException) = object : ResponseBody() {
+            private val source = object : ForwardingSource(Buffer().writeUtf8(body)) {
+                override fun read(sink: Buffer, byteCount: Long): Long =
+                    super.read(sink, byteCount).also { if (it == -1L) throw failure }
+            }.buffer()
+            override fun contentType() = contentType.toMediaType()
+            override fun contentLength() = -1L
+            override fun source() = source
+        }
     }
 
     private class Outcome(val chunks: List<StreamChunk>, val failure: Throwable?) {
@@ -217,6 +234,39 @@ class SseTransportContractTest {
             "the Responses failure says text already reached the chat",
             (responsesFailure as ResponseStreamFailureException).receivedMeaningfulOutput,
         )
+    }
+
+    /** "Hello Sam" and the model's word that it is done, but not the transport's own last marker. */
+    private fun saidDone(api: Api): String = when (api) {
+        Api.CLAUDE -> finished(api).substringBefore("event: message_stop")
+        Api.CHAT_COMPLETIONS -> finished(api).substringBefore("data: [DONE]")
+        Api.GEMINI, Api.RESPONSES -> finished(api)
+    }
+
+    @Test
+    fun `a connection that breaks after the model was done leaves the reply whole`() {
+        for (api in Api.entries) {
+            val outcome = collectFrom(api, Host(200, saidDone(api), breaksWith = IOException("connection reset")))
+            assertNull("$api failed: ${outcome.failure}", outcome.failure)
+            assertEquals("$api reply", "Hello Sam", outcome.text)
+            assertEquals("$api finishes once", 1, outcome.finishes)
+        }
+    }
+
+    @Test
+    fun `a connection that breaks before that is a cut reply`() {
+        val reset = IOException("connection reset")
+        for (api in Api.entries) {
+            val outcome = collectFrom(api, Host(200, cut(api), breaksWith = reset))
+            assertEquals("$api still delivers what arrived", "Hello ", outcome.text)
+            assertEquals("$api never finishes", 0, outcome.finishes)
+            assertTrue("$api got ${outcome.failure}", causes(outcome.failure).any { it.message == reset.message })
+        }
+        // A blank finish reason on every chunk says nothing about the end.
+        val blank = """{"id":"c-sam","choices":[{"index":0,"delta":{"content":"Hello "},"finish_reason":""}]}"""
+        val outcome = collectFrom(Api.CHAT_COMPLETIONS, Host(200, sse(blank), breaksWith = reset))
+        assertEquals("Hello ", outcome.text)
+        assertTrue("got ${outcome.failure}", causes(outcome.failure).any { it.message == reset.message })
     }
 
     @Test

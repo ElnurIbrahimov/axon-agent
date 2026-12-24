@@ -48,13 +48,17 @@ class StreamIntegrityTest {
      * thread. A DeepSeek interruption thrown under the lock was closed with only after the lock
      * was released, so the grace, onClosed or a [DONE] could take it, find the decoder finished
      * and close the flow as a success first. Every accept/onClosed must close the flow before
-     * letting go.
+     * letting go. The three places that finish a reply share closeFinished(), read here as if its
+     * body stood in each of them.
      */
     @Test
     fun `the stream transport closes the flow before it lets go of the decoder lock`() {
-        val src = File("src/main/java/me/rerere/ai/provider/stream/SseChunkFlow.kt").readText()
+        val written = File("src/main/java/me/rerere/ai/provider/stream/SseChunkFlow.kt").readText()
             .replace("\r\n", "\n")
             .lines().joinToString("\n") { it.substringBefore("//") }
+        val shared = written.substringAfter("    fun closeFinished() {\n", "").substringBefore("\n    }\n")
+        assertTrue("the shared ending finishes the decoder", "decoder.onClosed()" in shared)
+        val src = written.replace("    fun closeFinished() {\n$shared\n    }\n", "").replace("closeFinished()", shared)
         val opener = "synchronized(decoder) {"
         val blocks = generateSequence(src.indexOf(opener)) { at -> src.indexOf(opener, at + 1).takeIf { it >= 0 } }
             .map { start ->
@@ -70,7 +74,7 @@ class StreamIntegrityTest {
             .filter { it.indexOf(opener, 1) < 0 }
             .toList()
         val finishing = blocks.filter { "decoder.onClosed()" in it || "decoder.accept(" in it }
-        assertEquals("the event, the socket close and the grace", 3, finishing.size)
+        assertEquals("the event, the broken and the clean socket close, and the grace", 4, finishing.size)
         for (block in finishing) {
             assertTrue("closes on success under the lock:\n$block", "close()" in block)
             assertTrue("closes on failure under the lock:\n$block", "close(e)" in block)

@@ -88,6 +88,21 @@ internal fun sseChunkFlow(
     val canceledByCollector = AtomicBoolean(false)
 
     /**
+     * Ends the flow as a whole reply. The decoder can still fail the attempt here (a provider
+     * interruption, a cut tool call): that closes the flow with the failure, and must not escape
+     * okhttp. Call it under the decoder's lock.
+     */
+    fun closeFinished() {
+        try {
+            sendChunks(decoder.onClosed())
+            close()
+        } catch (e: Throwable) {
+            Log.w(tag, "Stream ended with a failure", e)
+            close(e)
+        }
+    }
+
+    /**
      * Once a finish reason arrived, completes the stream [SseStream.finishGraceMs] after the last
      * event (a gateway can send the last chunk and hold the socket open). A later event that
      * carries something, such as the usage chunk, starts the wait again; an empty keep-alive
@@ -111,13 +126,7 @@ internal fun sseChunkFlow(
             // close the flow as a success ahead of a DeepSeek interruption thrown here.
             synchronized(decoder) {
                 if (!isActive) return@launch
-                try {
-                    sendChunks(decoder.onClosed())
-                    close()
-                } catch (e: Throwable) {
-                    Log.w(tag, "Stream ended with a failure", e)
-                    close(e)
-                }
+                closeFinished()
             }
             eventSource.cancel()
         }
@@ -179,6 +188,16 @@ internal fun sseChunkFlow(
             // The collector already stopped (or the reply completed and the source was let
             // go): the flow is closed and nothing said here can reach it.
             if (canceledByCollector.get()) return
+            // The model had already said it was done: only the goodbye was lost (no [DONE], a reset
+            // instead of a clean close), so the reply is whole, as in onClosed. A real finish reason
+            // is asked for where the client can tell: some hosts send a blank one on every chunk.
+            if (response == null || response.isSuccessful) synchronized(decoder) {
+                if (stream.finishReasonSeen?.invoke() ?: decoder.sawTerminalMarker) {
+                    Log.w(tag, "The connection broke after the reply was finished", t)
+                    closeFinished()
+                    return
+                }
+            }
             // P6: the status only. Response.toString() carries the full URL, and Vertex's used to hold its key.
             Log.w(tag, sseFailureLogLine(t, response), t)
             close(stream.failure?.invoke(t, response) ?: sseFailureCause(t, response, tag))
@@ -187,15 +206,7 @@ internal fun sseChunkFlow(
         override fun onClosed(eventSource: EventSource) {
             synchronized(decoder) {
                 if (decoder.sawTerminalMarker) {
-                    // The decoder fails the attempt here too (a provider interruption, a cut
-                    // tool call); that must close the flow with the failure, not escape okhttp.
-                    try {
-                        sendChunks(decoder.onClosed())
-                        close()
-                    } catch (e: Throwable) {
-                        Log.w(tag, "Stream ended with a failure", e)
-                        close(e)
-                    }
+                    closeFinished()
                 } else {
                     // A clean close without the provider's terminal marker is
                     // a truncated reply, not success.
